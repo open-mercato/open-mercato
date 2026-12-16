@@ -146,7 +146,6 @@ describe('runInboundSync', () => {
   it.each([
     [new CalendarRateLimitError('429', { retryAfter: 30 }), 'rate_limited'],
     [new CalendarAuthError('revoked'), 'requires_reauth'],
-    [new Error('unavailable'), 'error'],
   ] as const)('does not commit listing progress after a failed expansion (%s)', async (error, outcome) => {
     const conn = createConnection()
     const { em } = createMockEm(conn)
@@ -161,6 +160,45 @@ describe('runInboundSync', () => {
     expect(result.outcome).toBe(outcome)
     expect(conn.providerState).toBeFalsy()
     expect(enqueueWork).not.toHaveBeenCalled()
+  })
+
+  it('charges only the failing series and advances the listing cursor', async () => {
+    const conn = createConnection()
+    const { em, store } = createMockEm(conn)
+    const fake = new FakeCalendarProviderAdapter()
+    fake.seedEvent({ ...sampleEvent(), isSeriesMaster: true })
+    jest.spyOn(fake, 'listInstances').mockRejectedValueOnce(new Error('Series unavailable'))
+    const enqueueWork = jest.fn()
+    const result = await runInboundSync({
+      em, applyDeps: { em } as ApplyEventDeps, getAdapter: () => fake, enqueueWork,
+    }, { connectionId: conn.id, tenantId: TENANT_ID })
+    expect(result).toMatchObject({ outcome: 'completed', pagesProcessed: 2 })
+    expect(conn.providerState).toBeTruthy()
+    expect(store.links[0]).toMatchObject({ expansionAttempts: 1, expansionNextAt: expect.any(Date) })
+    expect(enqueueWork).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'expand', linkId: store.links[0].id }), { delayMs: expect.any(Number) },
+    )
+  })
+
+  it('queues a malformed instance separately and continues expanding the master', async () => {
+    const conn = createConnection()
+    const { em, store } = createMockEm(conn)
+    const fake = new FakeCalendarProviderAdapter()
+    fake.seedEvent({ ...sampleEvent(), isSeriesMaster: true })
+    jest.spyOn(fake, 'listInstances').mockResolvedValueOnce({
+      instances: [
+        { ...sampleEvent(), externalId: 'broken', start: '' },
+        { ...sampleEvent(), externalId: 'next', kind: 'birthday' },
+      ],
+      nextPageState: null, coveredUntil: new Date(),
+    })
+    const enqueueWork = jest.fn()
+    const result = await runInboundSync({
+      em, applyDeps: { em } as ApplyEventDeps, getAdapter: () => fake, enqueueWork,
+    }, { connectionId: conn.id, tenantId: TENANT_ID })
+    expect(result).toMatchObject({ outcome: 'completed', eventsApplied: 2 })
+    expect(store.links[0].expansionAttempts).toBe(0)
+    expect(enqueueWork).toHaveBeenCalledWith(expect.objectContaining({ kind: 'apply', externalId: 'broken' }))
   })
 
   it('recovers overdue intents and excludes failed rechecks', async () => {

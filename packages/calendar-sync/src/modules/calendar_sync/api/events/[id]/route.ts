@@ -4,7 +4,7 @@ import { calendarOrganizationId } from '../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -39,9 +39,9 @@ function normalizeMatches(
 
 export async function GET(
   req: Request,
-  context: { params: Promise<{ id: string }> | { id: string } },
+  context: { auth?: AuthContext; params: Promise<{ id: string }> | { id: string } },
 ) {
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth ?? await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }

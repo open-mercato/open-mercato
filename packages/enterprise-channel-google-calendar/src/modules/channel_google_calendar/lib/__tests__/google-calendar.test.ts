@@ -290,6 +290,26 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     }
   }
 
+  it('prefixes only bare recurrence rules and preserves existing recurrence lines', () => {
+    const body = buildGoogleEventBody({
+      icalUid: null,
+      status: 'confirmed',
+      title: 'All-day meeting',
+      description: null,
+      location: null,
+      start: '2026-03-28T23:00:00.000Z',
+      end: '2026-03-29T22:00:00.000Z',
+      allDay: true,
+      timezone: 'Europe/Warsaw',
+      recurrence: ['FREQ=WEEKLY', 'RRULE:FREQ=MONTHLY', 'EXDATE:20260329'],
+      organizer: null,
+      attendees: [],
+      conference: null,
+      crmInteractionId: null,
+    }, { patch: true })
+    expect(body.recurrence).toEqual(['RRULE:FREQ=WEEKLY', 'RRULE:FREQ=MONTHLY', 'EXDATE:20260329'])
+  })
+
   it('serializes an all-day event as local dates with an exclusive end across a DST change', () => {
     const body = buildGoogleEventBody({
       icalUid: null,

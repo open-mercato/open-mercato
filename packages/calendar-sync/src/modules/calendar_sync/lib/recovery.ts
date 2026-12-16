@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CalendarEventLink, CalendarExternalEvent } from '../data/entities'
 import { readCalendarSyncConfig } from './config'
 import { demoteInteractionToExternal, mergeUidCollision, type DemotionDeps } from './demotion'
@@ -11,26 +12,25 @@ export async function recoverInterruptedOperations(deps: DemotionDeps, tenantId:
   const scope = { tenantId, organizationId, deletedAt: null }
   const links = await deps.em.find(CalendarEventLink, {
     ...scope, interactionId: { $ne: null }, stateChangedAt: { $lt: cutoff },
-    $or: [{ state: { $in: ['promoting', 'demoting'] } }, { mergedFromInteractionId: { $ne: null } }],
-  }, { limit: 100, orderBy: { stateChangedAt: 'ASC' } })
-  const seen = new Set<string>()
-  for (const link of links) {
-    const interactionId = link.interactionId
-    if (!interactionId) continue
-    const key = [interactionId, link.state, link.mergedFromInteractionId].join(':')
-    if (seen.has(key)) continue
-    seen.add(key)
+    $or: [
+      { state: 'promoting', isPrimary: true },
+      { state: 'demoting' },
+      { mergedFromInteractionId: { $ne: null } },
+    ],
+  }, { limit: 100, orderBy: { stateChangedAt: 'ASC', id: 'ASC' } })
+  async function recoverLink(link: CalendarEventLink, interactionId: string) {
     if (link.mergedFromInteractionId) {
       const primary = await deps.em.findOne(CalendarEventLink, { ...scope, interactionId, isPrimary: true })
-      if (primary?.icalUid) {
-        await mergeUidCollision(deps, {
-          tenantId, organizationId, survivingInteractionId: interactionId,
-          duplicateInteractionId: link.mergedFromInteractionId, survivingPrimaryLinkId: primary.id,
-          providerIcalUid: primary.icalUid,
-        })
-      }
+      if (!primary?.icalUid) return false
+      const merged = await mergeUidCollision(deps, {
+        tenantId, organizationId, survivingInteractionId: interactionId,
+        duplicateInteractionId: link.mergedFromInteractionId, survivingPrimaryLinkId: primary.id,
+        providerIcalUid: primary.icalUid,
+      })
+      return merged.outcome === 'delete'
     } else if (link.state === 'demoting') {
-      await demoteInteractionToExternal(deps, { tenantId, organizationId, interactionId, staleBefore: cutoff })
+      const result = await demoteInteractionToExternal(deps, { tenantId, organizationId, interactionId, staleBefore: cutoff })
+      return result.demoted
     } else if (link.state === 'promoting' && link.isPrimary) {
       await runHubReadCommittedTx(deps.em.fork(), async trx => {
         if (link.icalUid) await acquireMeetingLock(trx, organizationId, link.icalUid)
@@ -72,6 +72,29 @@ export async function recoverInterruptedOperations(deps: DemotionDeps, tenantId:
         }
         await trx.flush()
       })
+    }
+    return true
+  }
+
+  const seen = new Set<string>()
+  for (const link of links) {
+    const interactionId = link.interactionId
+    if (!interactionId) continue
+    const key = [interactionId, link.state, link.mergedFromInteractionId].join(':')
+    if (seen.has(key)) continue
+    seen.add(key)
+    try {
+      if (await recoverLink(link, interactionId)) continue
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.link_recovery_failed' })
+    }
+    try {
+      await deps.em.fork().nativeUpdate(CalendarEventLink, {
+        ...scope, interactionId, state: link.state, mergedFromInteractionId: link.mergedFromInteractionId ?? null,
+        stateChangedAt: { $lt: cutoff },
+      }, { stateChangedAt: now })
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.recovery_backoff_failed' })
     }
   }
 }

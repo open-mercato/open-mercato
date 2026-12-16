@@ -9,7 +9,7 @@ import {
   CalendarInteractionStatus,
   CalendarSyncSettings,
 } from '../../data/entities'
-import { applyGoneCopyRule, applyNormalizedEvent, type ApplyEventDeps } from '../apply-normalized-event'
+import { applyGoneCopyRule, applyNormalizedEvent, executeInteractionUpdateWithWatermark, type ApplyEventDeps } from '../apply-normalized-event'
 import { extractMeetingUrlFromText, stripHtmlPreservingLinks } from '../content-hash'
 import {
   demoteInteractionToExternal,
@@ -17,7 +17,7 @@ import {
   handleUserDeletedInteraction,
   mergeUidCollision,
 } from '../demotion'
-import { isEffectivelyPristine, recoverPendingWriteMarker } from '../interaction-status'
+import { addSiblingParticipants, isEffectivelyPristine, mergePersonLinks, recoverPendingWriteMarker } from '../interaction-status'
 import type { InteractionSnapshotRow } from '../interaction-status'
 import type { NormalizedCalendarEvent } from '../provider/types'
 
@@ -295,6 +295,43 @@ function makeEvent(overrides: Partial<NormalizedCalendarEvent> & { isOrganizer?:
     ...rest,
   }
 }
+
+describe('watermark conflict retries', () => {
+  it('merges people and participants into the current CRM arrays after a conflict', async () => {
+    const { addConnection, store, deps, executedCommands } = createInMemoryHarness()
+    const expectedRow = { id: randomUUID(), updatedAt: new Date(1) }
+    const crmLink = { id: randomUUID(), type: 'company', label: 'Customer' }
+    const crmParticipant = { userId: USER_A, role: 'organizer' }
+    const person = { type: 'person' as const, id: PERSON_1, label: 'Attendee' }
+    store.interactions.set(expectedRow.id, {
+      ...expectedRow, updatedAt: new Date(2), linkedEntities: [crmLink], participants: [crmParticipant],
+    })
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection: addConnection(USER_B), interactionId: expectedRow.id, expectedRow,
+      updatePatch: current => ({
+        ...mergePersonLinks(current, [person]).patch,
+        ...addSiblingParticipants(current, [USER_B]),
+      }),
+    })
+    expect(executedCommands).toHaveLength(2)
+    expect(store.interactions.get(expectedRow.id)).toMatchObject({
+      linkedEntities: [crmLink, person], participants: [crmParticipant, { userId: USER_B }],
+    })
+  })
+
+  it('skips the retry when the concurrent edit already linked the person', async () => {
+    const { addConnection, store, deps, executedCommands } = createInMemoryHarness()
+    const expectedRow = { id: randomUUID(), updatedAt: new Date(1) }
+    const person = { type: 'person' as const, id: PERSON_1, label: 'Attendee' }
+    store.interactions.set(expectedRow.id, { ...expectedRow, updatedAt: new Date(2), linkedEntities: [person] })
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection: addConnection(USER_A), interactionId: expectedRow.id, expectedRow,
+      updatePatch: current => mergePersonLinks(current, [person]).patch,
+    })
+    expect(executedCommands).toHaveLength(1)
+    expect(store.interactions.get(expectedRow.id)?.updatedAt).toEqual(new Date(2))
+  })
+})
 
 describe('content-hash utilities', () => {
   it('strips HTML tags while preserving anchor URLs and extracts known meeting URLs', () => {
@@ -616,7 +653,7 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
     const second = randomUUID()
     harness.matchedEmails.set('client@customer.com', PERSON_1)
     harness.matchedEmails.set('other@customer.com', second)
-    const event = makeEvent({ title: 'X'.repeat(700) })
+    const event = makeEvent({ title: 'X'.repeat(700), recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=SU'] })
     event.attendees.push({ ...event.attendees[1], email: 'other@customer.com' })
     const input = { connection, rawEvent: event, runMode: 'incremental' as const }
     jest.mocked(harness.deps.commands.execute).mockRejectedValueOnce(new Error('CRM unavailable'))
@@ -626,8 +663,51 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
     expect(result.action).toBe('created_interaction')
     const payload = interactionCreateSchema.parse(harness.executedCommands[0].input)
     expect(payload.title).toHaveLength(500)
+    expect(payload.recurrenceRule).toBe('FREQ=WEEKLY;BYDAY=SU')
     expect(payload.linkedEntities).toEqual([{ type: 'person', id: second, label: 'CRM attendee' }])
     expect(payload.participants?.[0]).toHaveProperty('rsvpStatus', 'accepted')
+  })
+
+  it('keeps only live person matches when a person disappears before promotion', async () => {
+    const harness = createInMemoryHarness()
+    const connection = harness.addConnection(USER_A)
+    const active = randomUUID()
+    harness.matchedEmails.set('client@customer.com', PERSON_1)
+    harness.matchedEmails.set('other@customer.com', active)
+    harness.deps.interactions.resolvePersonLabels = async () => ({ [active]: 'Active attendee' })
+    const event = makeEvent()
+    event.attendees.push({ ...event.attendees[1], email: 'other@customer.com' })
+    await applyNormalizedEvent(harness.deps, { connection, rawEvent: event, runMode: 'incremental' })
+    expect(harness.executedCommands[0].input.entityId).toBe(active)
+    expect(harness.store.links[0].managedPersonIds).toEqual([active])
+  })
+
+  it('backs off broken recoveries so a full page of stale links cannot starve the next reservation', async () => {
+    const harness = createInMemoryHarness()
+    const connection = harness.addConnection(USER_A)
+    const broken = Array.from({ length: 100 }, () => Object.assign(new CalendarEventLink(), {
+      tenantId: TENANT_ID, organizationId: ORG_ID, id: randomUUID(), connection, interactionId: randomUUID(),
+      mergedFromInteractionId: randomUUID(), stateChangedAt: new Date(0), state: 'linked' as const,
+    }))
+    const reservation = Object.assign(new CalendarEventLink(), {
+      tenantId: TENANT_ID, organizationId: ORG_ID, id: randomUUID(), connection, interactionId: randomUUID(),
+      state: 'promoting' as const, isPrimary: true, stateChangedAt: new Date(1),
+    })
+    harness.store.links.push(...broken, reservation)
+    harness.em.findOne.mockRejectedValueOnce(new Error('Recovery failed'))
+    harness.em.find.mockResolvedValueOnce(broken)
+    const nativeUpdate = jest.fn(async (_entity, where, patch) => {
+      for (const link of broken) {
+        if (link.interactionId === where.interactionId) Object.assign(link, patch)
+      }
+    })
+    Object.assign(harness.em, { nativeUpdate })
+    await recoverInterruptedOperations(harness.deps, TENANT_ID, ORG_ID)
+    expect(nativeUpdate).toHaveBeenCalledTimes(100)
+    expect(reservation.state).toBe('promoting')
+    await recoverInterruptedOperations(harness.deps, TENANT_ID, ORG_ID)
+    expect(reservation.state).toBe('linked')
+    expect(nativeUpdate).toHaveBeenCalledTimes(100)
   })
 
   it('recovers only stale missing reservations and schedules external replacement', async () => {

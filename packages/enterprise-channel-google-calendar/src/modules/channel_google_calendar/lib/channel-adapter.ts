@@ -1,3 +1,5 @@
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createHash, randomBytes } from 'node:crypto'
 import type {
   BuildOAuthAuthorizeUrlInput,
@@ -24,6 +26,7 @@ import type {
 import { buildCalendarSyncWebhookUrl } from '@open-mercato/calendar-sync/modules/calendar_sync/lib/config'
 import {
   CalendarAuthError,
+  CalendarNotFoundError,
   CalendarProviderUnavailableError,
   CalendarRateLimitError,
   type CalendarProviderTransport,
@@ -43,6 +46,8 @@ import {
 import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from './config'
 import { assertEnterpriseModulesEnabled } from './enterprise-gate'
 import { GoogleCalendarClient } from './google-calendar-client'
+
+const logger = createLogger('channel_google_calendar')
 
 const PUSH_STATE_KEYS = [
   'watchChannelId',
@@ -283,8 +288,12 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
         signal: AbortSignal.timeout(15_000),
         deadline: Date.now() + 15_000,
       })
-    } catch {
-      // Best-effort stop (404/410 when already expired)
+    } catch (error) {
+      if (error instanceof CalendarNotFoundError) return
+      const code = 'google_calendar_watch_stop_failed'
+      const failure = new Error('[internal] Google Calendar watch cancellation failed')
+      logger.error(failure.message, { code })
+      getTelemetryRuntime()?.reportError(failure, { module: 'channel_google_calendar', code })
     }
   }
 

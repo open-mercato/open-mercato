@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { recoverInterruptedOperations } from '../lib/recovery'
 import { raw, type EntityManager } from '@mikro-orm/postgresql'
 import { scheduledPages, scheduledRows, scheduledPageSize } from '../lib/scheduled-pages'
@@ -63,7 +64,11 @@ export default async function handle(
   const now = new Date()
 
   const { tenantId, organizationId } = scope
-  await recoverInterruptedOperations(createRuntimeDemotionDeps(ctx, em), tenantId, organizationId)
+  try {
+    await recoverInterruptedOperations(createRuntimeDemotionDeps(ctx, em), tenantId, organizationId)
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.recovery_sweep_failed' })
+  }
   const connections = scheduledPages(
     after => em.find(CalendarConnection, {
       ...pollScope(scope),

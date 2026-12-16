@@ -8,6 +8,9 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/cache/(.*)$': '<rootDir>/../cache/src/$1',
+    '^@open-mercato/queue$': '<rootDir>/../queue/src/index.ts',
+    '^@open-mercato/events$': '<rootDir>/../events/src/index.ts',
     '^@open-mercato/enterprise-channel-google-calendar/(.*)$': '<rootDir>/src/$1',
     '^@open-mercato/calendar-sync$': '<rootDir>/../calendar-sync/src/index.ts',
     '^@open-mercato/calendar-sync/(.*)$': '<rootDir>/../calendar-sync/src/$1',
@@ -29,6 +32,7 @@ module.exports = {
       },
     ],
   },
+  transformIgnorePatterns: ['node_modules/(?!(@mikro-orm|kysely)/)'],
   testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'],
   passWithNoTests: true,
 }

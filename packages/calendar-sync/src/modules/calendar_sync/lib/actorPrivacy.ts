@@ -1,6 +1,6 @@
 import type { PrivacyHandler, PrivacyRequest } from '@open-mercato/shared/modules/privacy'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, EntityName, FilterQuery } from '@mikro-orm/postgresql'
 import { createActorRetentionPrivacyHandler } from '@open-mercato/shared/modules/privacy-actor-retention'
 import { CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity } from '../data/entities'
 
@@ -50,6 +50,56 @@ function createCalendarParticipantPrivacyHandler(em: EntityManager) {
   ], { subjectKind: 'customers:person', identifierKind: 'person_id' })
 }
 
+async function exportCalendarOwner(em: EntityManager, { scope, subject }: PrivacyRequest) {
+  if (!scope.tenantId || subject?.kind !== 'auth:user' || !subject.id) return { sections: [] }
+  const userId = subject.id
+  async function project<Entity extends object>(
+    entity: EntityName<Entity>,
+    where: FilterQuery<Entity>,
+    fields: (keyof Entity & string)[],
+  ) {
+    const rows = await findWithDecryption<Entity>(em, entity, where, { fields }, scope)
+    return rows.map(row => Object.fromEntries(fields.map(field => [field, row[field]])))
+  }
+
+  const connections = await findWithDecryption<CalendarConnection>(em, CalendarConnection,
+    { ...scope, userId },
+    { fields: ['id', 'organizationId', 'providerKey', 'externalCalendarId', 'status', 'shareEventDetails', 'createdAt'] },
+    scope,
+  )
+  const sections = [
+    {
+      key: 'calendar_sync_connections',
+      records: connections.map(({ id, organizationId, providerKey, externalCalendarId, status, shareEventDetails, createdAt }) =>
+        ({ id, organizationId, providerKey, externalCalendarId, status, shareEventDetails, createdAt })),
+    },
+    {
+      key: 'calendar_sync_channel_setups',
+      records: await project<CalendarChannelSetup>(CalendarChannelSetup, { ...scope, userId },
+        ['channelId', 'organizationId', 'createdAt', 'lastAttemptAt']),
+    },
+    {
+      key: 'calendar_sync_external_events',
+      records: await project<CalendarExternalEvent>(CalendarExternalEvent, { ...scope, ownerUserId: userId },
+        ['id', 'connectionId', 'organizationId', 'title', 'description', 'location', 'startsAt', 'endsAt', 'timezone', 'allDay', 'isPrivate']),
+    },
+    {
+      key: 'calendar_sync_event_links',
+      records: await project<CalendarEventLink>(CalendarEventLink, { ...scope, connection: { ...scope, userId } },
+        ['id', 'organizationId', 'placement', 'state', 'startsAt', 'createdAt']),
+    },
+    {
+      key: 'calendar_sync_series_identities',
+      records: connections.length
+        ? await project<CalendarSeriesIdentity>(CalendarSeriesIdentity,
+            { ...scope, connectionId: { $in: connections.map(({ id }) => id) } },
+            ['connectionId', 'organizationId', 'seriesExternalId', 'createdAt'])
+        : [],
+    },
+  ]
+  return { sections: sections.filter(section => section.records.length > 0) }
+}
+
 export function createCalendarSyncPrivacyHandler(em: EntityManager): PrivacyHandler {
   const owner = createCalendarOwnerPrivacyHandler(em)
   const participant = createCalendarParticipantPrivacyHandler(em)
@@ -59,7 +109,6 @@ export function createCalendarSyncPrivacyHandler(em: EntityManager): PrivacyHand
       return [...await owner.findSubjects(scope, lookup), ...await participant.findSubjects(scope, lookup)]
     },
     countSubject: (request) => handler(request).countSubject(request),
-    exportSubject: () => owner.exportSubject(),
-    eraseSubject: (request, options) => handler(request).eraseSubject(request, options),
+    exportSubject: request => exportCalendarOwner(em, request),
   }
 }

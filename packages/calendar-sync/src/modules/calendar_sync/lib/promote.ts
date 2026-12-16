@@ -10,6 +10,8 @@ import { resolvePersonLinks } from './person-links'
 import { executeInteractionUpdateWithWatermark, type ApplyEventDeps } from './apply-normalized-event'
 import { computeSyncedFieldsHash } from './content-hash'
 import {
+  addSiblingParticipants,
+  mergePersonLinks,
   selectBestPrimaryCandidate,
   swapPrimaryTwoPhase,
   upsertInteractionStatus,
@@ -51,11 +53,26 @@ export async function promoteExternalEvent(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
 ): Promise<PromoteExternalEventResult> {
+  const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
+  return promoteWithPeople(deps, input, people)
+}
+
+export async function promoteMatchedExternalEvent(deps: ApplyEventDeps, input: PromoteExternalEventInput) {
+  const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds, 'skipMissing')
+  if (people.length === 0) return
+  await promoteWithPeople(deps, input, people)
+}
+
+async function promoteWithPeople(
+  deps: ApplyEventDeps,
+  input: PromoteExternalEventInput,
+  people: Awaited<ReturnType<typeof resolvePersonLinks>>,
+): Promise<PromoteExternalEventResult> {
   const now = (deps.now ?? (() => new Date()))()
-  const { tenantId, organizationId, externalEvent, link, connection, personIds, trigger } = input
+  const { tenantId, organizationId, externalEvent, link, connection, trigger } = input
   const icalUid = link.icalUid ?? `provider:${connection.providerKey}:${connection.id}:${link.externalEventId ?? link.id}`
   const instanceKey = link.instanceKey ?? ''
-  const people = await resolvePersonLinks(deps.interactions, tenantId, organizationId, personIds)
+  const personIds = people.map(person => person.id)
   const reservedInteractionId = randomUUID()
 
   // (a) Reserve primary link in one short transaction
@@ -124,7 +141,7 @@ export async function promoteExternalEvent(
       throw new Error('Could not reserve or locate promoted interaction')
     }
 
-    const addedPersonIds: string[] = []
+    let addedPersonIds: string[] = []
     let attachedLinkId: string | undefined
     const winnerRow = await deps.interactions.findById({
       interactionId: winnerInteractionId,
@@ -155,23 +172,14 @@ export async function promoteExternalEvent(
 
     // Union requested personIds into winner interaction
     if (personIds.length > 0) {
-      const linked = Array.isArray(winnerRow.linkedEntities) ? [...winnerRow.linkedEntities] : []
-      const keys = new Set(linked.map((e) => `${e.type}:${e.id}`))
-      let changed = false
-      for (const person of people) {
-        const pid = person.id
-        if (winnerRow.entityId !== pid && !keys.has(`person:${pid}`)) {
-          addedPersonIds.push(pid)
-          linked.push(person)
-          keys.add(`person:${pid}`)
-          changed = true
-        }
-      }
-      if (changed) {
-        await executeInteractionUpdateWithWatermark(deps, {
-          connection, interactionId: winnerInteractionId, expectedRow: winnerRow, updatePatch: { linkedEntities: linked },
-        })
-      }
+      await executeInteractionUpdateWithWatermark(deps, {
+        connection, interactionId: winnerInteractionId, expectedRow: winnerRow,
+        updatePatch: current => {
+          const merged = mergePersonLinks(current, people)
+          addedPersonIds = merged.addedPersonIds
+          return merged.patch
+        },
+      })
     }
 
     return {
@@ -360,21 +368,10 @@ export async function promoteExternalEvent(
   // Add attached sibling users as participants
   const uniqueSibUsers = [...new Set(siblingUserIds)].filter((u) => u !== connection.userId)
   if (uniqueSibUsers.length > 0 && createdRow) {
-    const nextParticipants = Array.isArray(createdRow.participants)
-      ? createdRow.participants.map((p) => ({ ...p }))
-      : []
-    let changed = false
-    for (const uid of uniqueSibUsers) {
-      if (!nextParticipants.some((p) => p.userId === uid)) {
-        nextParticipants.push({ userId: uid, role: 'attendee', rsvpStatus: 'accepted' })
-        changed = true
-      }
-    }
-    if (changed) {
-      await executeInteractionUpdateWithWatermark(deps, {
-        connection, interactionId: reservedInteractionId, expectedRow: createdRow, updatePatch: { participants: nextParticipants },
-      })
-    }
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection, interactionId: reservedInteractionId, expectedRow: createdRow,
+      updatePatch: current => addSiblingParticipants(current, uniqueSibUsers),
+    })
   }
 
   await deps.events?.emit('calendar_sync.external_event.promoted', {

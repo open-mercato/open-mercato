@@ -67,6 +67,7 @@ it.each([pollTick, horizonRoll])('pages scheduled reads within one tenant and or
       .sort((left, right) => left[key].localeCompare(right[key])).slice(0, options.limit)
   })
   const em = { fork: () => ({ find }) }
+  if (handler === pollTick) jest.mocked(recoverInterruptedOperations).mockRejectedValueOnce(new Error('Recovery unavailable'))
   await handler(job, { resolve: () => em } as never)
   if (handler === pollTick) {
     expect(recoverInterruptedOperations).toHaveBeenCalledWith(

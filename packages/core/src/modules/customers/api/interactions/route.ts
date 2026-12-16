@@ -304,7 +304,9 @@ function decodeCursor(token: string | undefined, type: 'date' | 'number' | 'text
     const parsed = cursorSchema.parse(JSON.parse(decoded))
     return {
       id: parsed.id,
-      sortValue: normalizeCursorValue(parsed.sortValue, type),
+      sortValue: type === 'date' && typeof parsed.sortValue === 'string'
+        ? parsed.sortValue
+        : normalizeCursorValue(parsed.sortValue, type),
     }
   } catch {
     return null
@@ -641,6 +643,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
 
     let pageRows: InteractionListRow[]
     let hasMore: boolean
+    let nextCursor: string | undefined
 
     if (sortFieldIsEncrypted || searchNeedsDecryption || actorNeedsDecryption) {
       // Every candidate carries its own organization: the scan can span organizations
@@ -680,7 +683,10 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       const matchesSearch = (row: EncryptedSortCandidate) => !searchNeedsDecryption || matchesDecryptedSearch(row, searchTerm as string)
       let candidateRows: EncryptedSortCandidate[]
       if (actorNeedsDecryption) {
-        const batchSize = 100
+        const searchBudget = resolveEncryptedSearchMaxRows()
+        const budget = sortFieldIsEncrypted
+          ? Math.min(resolveEncryptedSortMaxRows() ?? searchBudget, searchBudget)
+          : searchBudget
         const batchOrder = sortFieldIsEncrypted ? sql.raw('id') : sql.raw(sortSql)
         const direction = sortFieldIsEncrypted ? 'asc' : sortDir
         const comparison = sql.raw(direction === 'asc' ? '>' : '<')
@@ -692,14 +698,16 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
           ).as('__batch_sort'))
           .orderBy(sql`${batchOrder} ${sql.raw(direction)}`)
           .orderBy('id', direction)
-          .limit(batchSize)
         let after = sortFieldIsEncrypted ? null : cursor
         candidateRows = []
-        while (true) {
-          const batch = await (after
+        for (let remaining = budget; remaining > 0; remaining -= 100) {
+          const batchSize = Math.min(100, remaining)
+          const finalBatch = remaining === batchSize
+          const rows = await (after
             ? batchQuery.where(sql<boolean>`(${batchOrder}, id) ${comparison} (${after.sortValue}, ${after.id})`)
             : batchQuery
-          ).execute() as EncryptedSortCandidate[]
+          ).limit(finalBatch ? batchSize + 1 : batchSize).execute() as EncryptedSortCandidate[]
+          const batch = rows.slice(0, batchSize)
           const decrypted = await mapWithConcurrency(batch, 8, async row => {
             if (!sortFieldIsEncrypted && !searchNeedsDecryption && row.owner_user_id === actorUserIdLower) return row
             return decryptCandidate(row)
@@ -708,6 +716,15 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
           if (batch.length < batchSize || (!sortFieldIsEncrypted && candidateRows.length > query.limit)) break
           const last = batch[batch.length - 1]
           after = { id: last.id, sortValue: String(last.__batch_sort) }
+          if (rows.length > batchSize) {
+            if (sortFieldIsEncrypted) {
+              logger.warn('Encrypted actor sort hit its row cap; results may be incomplete', {
+                component: 'interactions.GET', cap: budget, sortField: sortConfig.column, tenantId: auth.tenantId,
+              })
+            } else {
+              nextCursor = encodeCursor(after)
+            }
+          }
         }
       } else {
         const cap = searchNeedsDecryption ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
@@ -920,7 +937,6 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     )
     const enriched = await applyResponseEnrichers(baseItems, 'customers.interaction', enricherContext)
 
-    let nextCursor: string | undefined
     if (hasMore && pageRows.length > 0) {
       const last = pageRows[pageRows.length - 1]
       nextCursor = encodeCursor({

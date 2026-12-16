@@ -6,7 +6,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
@@ -26,9 +26,9 @@ const retryRateLimit = readEndpointRateLimitConfig('CALENDAR_SYNC_SETUP_RETRY', 
   points: 1, duration: 60, keyPrefix: 'calendar_sync_setup_retry',
 })
 
-export async function POST(req: Request) {
+export async function POST(req: Request, context?: { auth?: AuthContext }) {
   try {
-    const auth = await getAuthFromRequest(req)
+    const auth = context?.auth ?? await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }

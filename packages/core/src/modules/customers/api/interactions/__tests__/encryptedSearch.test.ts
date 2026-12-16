@@ -47,8 +47,8 @@ function createKysely(): Kysely<any> {
     if (/\bilike\b/i.test(compiled.sql)) return { rows: [] }
     if (compiled.sql.includes('__batch_sort')) {
       const after = pageIds[0] ?? ''
-      const ids = [...plaintextById.keys()].filter(id => id > after).slice(0, 100)
-      return { rows: ids.map(id => ({ id, organization_id: orgId, __batch_sort: new Date('2026-03-01T00:00:00.000Z') })) }
+      const ids = [...plaintextById.keys()].filter(id => id > after).slice(0, Number(compiled.parameters.at(-1)))
+      return { rows: ids.map(id => ({ id, organization_id: orgId, __batch_sort: '2026-03-01 00:00:00.123456+00' })) }
     }
     return {
       rows: Array.from(plaintextById.keys()).map((id) => ({
@@ -122,6 +122,7 @@ describe('interactions list — search over encrypted title and body', () => {
     plaintextById.clear()
     mockGetEncryptedFieldNames.mockImplementation(async () => ['title', 'body'])
     delete process.env.OM_ENCRYPTED_SEARCH_MAX_ROWS
+    delete process.env.OM_ENCRYPTED_SORT_MAX_ROWS
   })
 
   test('finds a match the first page of history would not show, by decrypting the candidates', async () => {
@@ -140,9 +141,8 @@ describe('interactions list — search over encrypted title and body', () => {
     expect(ilikeQueries()).toHaveLength(0)
   })
 
-  test('pages past unmatched encrypted attendees without a search cap or repeated first page', async () => {
+  test('pages past unmatched encrypted attendees across batches without repeating the first page', async () => {
     mockGetEncryptedFieldNames.mockImplementation(async () => ['participants'])
-    process.env.OM_ENCRYPTED_SEARCH_MAX_ROWS = '5'
     for (let index = 1; index <= 102; index += 1) {
       plaintextById.set(rowId(index), {
         title: 'Meeting', body: '', participants: [{ userId: index > 100 ? rowId(200) : rowId(201) }],
@@ -155,6 +155,42 @@ describe('interactions list — search over encrypted title and body', () => {
     expect(recorded[1].parameters).toContain(rowId(100))
     const second = await (await list(`${query}&cursor=${encodeURIComponent(first.nextCursor)}`)).json() as { items: Array<{ id: string }> }
     expect(second.items.map(item => item.id)).toEqual([rowId(102)])
+  })
+
+  test.each(['', '&search=meeting'])('returns a scan cursor for a sparse actor after exhausting the budget %s', async search => {
+    mockGetEncryptedFieldNames.mockImplementation(async () => ['participants', 'title'])
+    process.env.OM_ENCRYPTED_SEARCH_MAX_ROWS = '5'
+    for (let index = 1; index <= 6; index += 1) {
+      plaintextById.set(rowId(index), {
+        title: 'Meeting', body: '', participants: [{ userId: index === 6 ? rowId(200) : rowId(201) }],
+      })
+    }
+    const query = `actorUserId=${rowId(200)}&sortField=scheduledAt&sortDir=asc${search}`
+    const first = await (await list(query)).json()
+    expect(first.items).toEqual([])
+    expect(first.nextCursor).toBeTruthy()
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].parameters.at(-1)).toBe(6)
+
+    const second = await (await list(`${query}&cursor=${encodeURIComponent(first.nextCursor)}`)).json()
+    expect(recorded[1].parameters).toEqual(expect.arrayContaining([rowId(5), '2026-03-01 00:00:00.123456+00']))
+    expect(second.items).toMatchObject([{ id: rowId(6) }])
+    expect(second.nextCursor).toBeUndefined()
+  })
+
+  test('sorts only the bounded encrypted actor set and pages within that same set', async () => {
+    mockGetEncryptedFieldNames.mockImplementation(async () => ['participants', 'title'])
+    process.env.OM_ENCRYPTED_SORT_MAX_ROWS = '2'
+    for (const [index, title] of ['Beta', 'Alpha', 'AAA'].entries()) {
+      plaintextById.set(rowId(index + 1), { title, body: '', participants: [{ userId: rowId(200) }] })
+    }
+    const query = `actorUserId=${rowId(200)}&sortField=title&sortDir=asc&limit=1`
+    const first = await (await list(query)).json()
+    expect(first.items).toMatchObject([{ id: rowId(2) }])
+    expect(first.nextCursor).toBeTruthy()
+    const second = await (await list(`${query}&cursor=${encodeURIComponent(first.nextCursor)}`)).json()
+    expect(second.items).toMatchObject([{ id: rowId(1) }])
+    expect(second.nextCursor).toBeUndefined()
   })
 
   test('pages over matches only', async () => {

@@ -23,8 +23,14 @@ const mockCreateJob = jest.fn()
 const mockFailJob = jest.fn()
 const mockNativeUpdate = jest.fn()
 
+const mockReportError = jest.fn()
+const mockAuth = jest.fn()
+jest.mock('../../lib/route-errors', () => ({
+  reportCalendarRouteError: (...args: unknown[]) => mockReportError(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
+  getAuthFromRequest: () => mockAuth(),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -91,6 +97,7 @@ function request(body: Record<string, unknown>) {
 
 beforeEach(() => {
   jest.resetAllMocks()
+  mockAuth.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
   mockOwnedConnection.mockResolvedValue({ id: resourceId })
   mockReadChannelRow.mockResolvedValue({
     id: channelId,
@@ -227,4 +234,20 @@ it('releases the exact full-sync reservation and fails progress if the queue rej
     id: resourceId, userId, tenantId, organizationId, fullResyncRequestedAt: expect.any(Date),
   }), { fullResyncRequestedAt: null, fullResyncProgressJobId: null })
   expect(mockFailJob).toHaveBeenCalledWith(otherId, expect.anything(), { tenantId, organizationId, userId })
+})
+
+it('reuses dispatcher auth and queues a full sync when progress creation fails', async () => {
+  const error = new Error('progress offline')
+  mockCreateJob.mockRejectedValueOnce(error)
+  mockFindOne.mockResolvedValue({ id: resourceId, channelId, tenantId, organizationId, status: 'active' })
+
+  const response = await runConnection(request({ id: resourceId, mode: 'full' }), {
+    auth: { sub: userId, tenantId, orgId: organizationId },
+  })
+
+  expect(mockAuth).not.toHaveBeenCalled()
+  expect(mockReportError).toHaveBeenCalledWith(error, 'calendar_sync.createProgressJobFailed')
+  expect(response.status).toBe(202)
+  expect(await response.json()).toEqual({ queued: true })
+  expect(mockEnqueueInboundSync).toHaveBeenCalledWith({ connectionId: resourceId, tenantId })
 })

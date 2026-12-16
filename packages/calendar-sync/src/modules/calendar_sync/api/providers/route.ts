@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import {
   isExplicitlyEmptyOrganizationScope,
   resolveActiveOrganizationId,
@@ -31,9 +31,9 @@ const providerCatalogItemSchema = z.object({
   availability: z.enum(['ready', 'setup_required', 'forbidden']),
 })
 
-export async function GET(req: Request) {
+export async function GET(req: Request, context?: { auth?: AuthContext }) {
   try {
-    const auth = await getAuthFromRequest(req)
+    const auth = context?.auth ?? await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }

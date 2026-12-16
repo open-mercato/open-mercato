@@ -16,6 +16,7 @@ import {
   assertReadCommitted,
 } from './meeting-locks'
 import {
+  mergePersonLinks,
   handoverPrimary,
   isEffectivelyPristine,
   selectBestPrimaryCandidate,
@@ -697,24 +698,11 @@ export async function mergeUidCollision(
       organizationId: input.organizationId,
     })
     if (survivor && !survivor.deletedAt) {
-      const existingLinked = Array.isArray(survivor.linkedEntities) ? [...survivor.linkedEntities] : []
-      const existingKeys = new Set(existingLinked.map((e) => `${e.type}:${e.id}`))
-      let changed = false
-      const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, step1.unionPersonIds)
-      for (const person of people) {
-        const personId = person.id
-        if (!existingKeys.has(`person:${personId}`) && survivor.entityId !== personId) {
-          existingLinked.push(person)
-          existingKeys.add(`person:${personId}`)
-          changed = true
-        }
-      }
-      if (changed) {
-        await executeInteractionUpdateWithWatermark(deps, {
-          connection: step1.connection, interactionId: input.survivingInteractionId,
-          expectedRow: survivor, updatePatch: { linkedEntities: existingLinked },
-        })
-      }
+      const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, step1.unionPersonIds, 'skipMissing')
+      await executeInteractionUpdateWithWatermark(deps, {
+        connection: step1.connection, interactionId: input.survivingInteractionId,
+        expectedRow: survivor, updatePatch: current => mergePersonLinks(current, people).patch,
+      })
     }
   }
 

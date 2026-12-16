@@ -329,7 +329,7 @@ export function buildGoogleEventBody(
     ...(event.location ? { location: event.location } : {}),
     start,
     end,
-    ...(event.recurrence && event.recurrence.length > 0 ? { recurrence: event.recurrence } : {}),
+    ...(event.recurrence && event.recurrence.length > 0 ? { recurrence: event.recurrence.map(line => line.replace(/^FREQ=/i, 'RRULE:FREQ=')) } : {}),
     attendees: event.attendees.map((a) => ({
       email: a.email,
       ...(a.name ? { displayName: a.name } : {}),

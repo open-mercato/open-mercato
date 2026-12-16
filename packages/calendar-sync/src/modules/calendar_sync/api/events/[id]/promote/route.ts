@@ -3,7 +3,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { calendarOrganizationId } from '../../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -26,9 +26,9 @@ const paramsSchema = z.object({
 
 export async function POST(
   req: Request,
-  context: { params: Promise<{ id: string }> | { id: string } },
+  context: { auth?: AuthContext; params: Promise<{ id: string }> | { id: string } },
 ) {
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth ?? await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }

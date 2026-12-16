@@ -9,10 +9,7 @@ export const privacy: PrivacyModuleDeclaration = {
       tables: ['calendar_sync_connections', 'calendar_sync_channel_setups', 'calendar_sync_event_links', 'calendar_sync_external_events', 'calendar_sync_series_identities'],
       handler: 'calendarSyncPrivacyHandler',
       eraseMode: 'anonymize',
-      erasePhase: 'dependant',
-      eraseOrder: 60,
-      supportedEraseModes: ['anonymize', 'hard_delete'],
-      capabilities: ['erase', 'retention'],
+      capabilities: ['export'],
     },
   ],
   exemptTables: {

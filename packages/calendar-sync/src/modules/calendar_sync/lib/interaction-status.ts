@@ -41,6 +41,34 @@ export type InteractionSnapshotRow = {
   customFields?: Record<string, unknown> | null
 }
 
+export function mergePersonLinks(
+  row: InteractionSnapshotRow,
+  people: readonly { type: 'person'; id: string; label: string }[],
+) {
+  const linkedEntities = [...(row.linkedEntities ?? [])]
+  const personIds = new Set(linkedEntities.filter(link => link.type === 'person').map(link => link.id))
+  const addedPersonIds: string[] = []
+  for (const person of people) {
+    if (row.entityId === person.id || personIds.has(person.id)) continue
+    linkedEntities.push(person)
+    personIds.add(person.id)
+    addedPersonIds.push(person.id)
+  }
+  return { addedPersonIds, patch: addedPersonIds.length ? { linkedEntities } : null }
+}
+
+export function addSiblingParticipants(row: InteractionSnapshotRow, userIds: string[]) {
+  const participants = [...(row.participants ?? [])]
+  const present = new Set(participants.map(participant => participant.userId))
+  for (const userId of userIds) {
+    if (!present.has(userId)) {
+      participants.push({ userId, role: 'attendee', rsvpStatus: 'accepted' })
+      present.add(userId)
+    }
+  }
+  return participants.length === (row.participants?.length ?? 0) ? null : { participants }
+}
+
 export function isUidStartCollision(
   existingStartsAt: Date | null | undefined,
   incomingStartsAt: Date | null | undefined,

@@ -89,6 +89,8 @@
         "@open-mercato/documents",
         "@open-mercato/shared",
         "@open-mercato/core",
+        "@open-mercato/calendar-sync",
+        "@open-mercato/enterprise-channel-google-calendar",
         "@open-mercato/channel-discord",
         "@open-mercato/checkout",
         "@open-mercato/webhooks",

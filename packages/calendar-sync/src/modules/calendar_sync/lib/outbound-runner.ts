@@ -120,7 +120,7 @@ function buildOutboundPayload(
     end: end.toISOString(),
     allDay,
     timezone: allDay ? timezone : row.timezone ?? null,
-    recurrence: row.recurrenceRule ? [row.recurrenceRule] : null,
+    recurrence: row.recurrenceRule ? [`RRULE:${row.recurrenceRule.replace(/^RRULE:/i, '')}`] : null,
     organizer: null,
     attendees,
     conference: row.meetingUrl
@@ -478,11 +478,11 @@ export async function runOutboundSync(
         const conference = sanitizeConferenceData(created)
         await executeInteractionUpdateWithWatermark(deps.applyDeps, {
           connection: conn, interactionId, expectedRow: row,
-          updatePatch: {
+          updatePatch: current => current.meetingUrl === row.meetingUrl ? {
             meetingUrl: conference.meetingUrl,
             meetingProvider: conference.meetingProvider,
             meetingDetails: conference.meetingDetails,
-          },
+          } : null,
         })
       }
 
@@ -528,11 +528,11 @@ export async function runOutboundSync(
         const conference = sanitizeConferenceData(patched)
         await executeInteractionUpdateWithWatermark(deps.applyDeps, {
           connection: conn, interactionId, expectedRow: row,
-          updatePatch: {
+          updatePatch: current => current.meetingUrl === row.meetingUrl ? {
             meetingUrl: conference.meetingUrl,
             meetingProvider: conference.meetingProvider,
             meetingDetails: conference.meetingDetails,
-          },
+          } : null,
         })
       }
 

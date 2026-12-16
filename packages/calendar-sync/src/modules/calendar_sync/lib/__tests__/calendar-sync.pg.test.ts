@@ -71,7 +71,7 @@ describePostgres('calendar sync on PostgreSQL', () => {
     })
   })
 
-  it('reports retained owner and participant records only within the requested scope', async () => {
+  it('reports owner and participant records only within the requested scope', async () => {
     await orm.em.fork().transactional(async transaction => {
       await transaction.execute(`set local search_path to "${schema}"`)
       const migration = new Migration20261215123000_calendar_sync(transaction.getDriver(), orm.config)
@@ -97,8 +97,13 @@ describePostgres('calendar sync on PostgreSQL', () => {
       expect(subjects).toEqual([{ kind: 'auth:user', id: userId }, { kind: 'customers:person', id: personId }])
       expect(await handler.findSubjects!({ ...scope, organizationId: randomUUID() }, lookup)).toEqual([])
       expect(await handler.findSubjects!({ ...scope, tenantId: randomUUID() }, lookup)).toEqual([])
-      const result = await handler.eraseSubject!({ scope, subject: subjects[1], lookup }, { dryRun: true, mode: 'hard_delete' })
-      expect(result.blockers).toMatchObject([{ table: 'calendar_sync_event_links', count: 1 }])
+      const result = await handler.exportSubject({ scope, subject: subjects[0], lookup })
+      expect(result.sections).toMatchObject([
+        { key: 'calendar_sync_connections', records: [{ id: connectionId }] },
+        { key: 'calendar_sync_event_links', records: [{ placement: 'interaction' }] },
+      ])
+      expect(await handler.exportSubject({ scope: { ...scope, organizationId: randomUUID() }, subject: subjects[0], lookup }))
+        .toEqual({ sections: [] })
     })
   })
 

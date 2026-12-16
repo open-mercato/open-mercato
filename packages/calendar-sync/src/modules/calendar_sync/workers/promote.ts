@@ -1,3 +1,4 @@
+import { mergePersonLinks } from '../lib/interaction-status'
 import { resolvePersonLinks } from '../lib/person-links'
 import { executeInteractionUpdateWithWatermark } from '../lib/apply-normalized-event'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -9,7 +10,7 @@ import {
   CalendarExternalEvent,
 } from '../data/entities'
 import { arraysEqualSorted } from '../lib/content-hash'
-import { promoteExternalEvent } from '../lib/promote'
+import { promoteMatchedExternalEvent } from '../lib/promote'
 import { CALENDAR_SYNC_QUEUES, type PromoteJobPayload } from '../lib/queues'
 import { createRuntimeApplyDeps, type ResolverLike } from '../lib/runtime-deps'
 
@@ -65,17 +66,11 @@ export default async function handle(
         organizationId: payload.organizationId,
       })
       if (row && !row.deletedAt) {
-        const linked = Array.isArray(row.linkedEntities) ? [...row.linkedEntities] : []
-        const exists =
-          row.entityId === payload.entityId ||
-          linked.some((e) => e.type === 'person' && e.id === payload.entityId)
-        if (!exists) {
-          linked.push(...await resolvePersonLinks(applyDeps.interactions, payload.tenantId, payload.organizationId, [payload.entityId]))
-          await executeInteractionUpdateWithWatermark(applyDeps, {
-            connection: existingPrimary.connection, interactionId: existingPrimary.interactionId,
-            expectedRow: row, updatePatch: { linkedEntities: linked },
-          })
-        }
+        const people = await resolvePersonLinks(applyDeps.interactions, payload.tenantId, payload.organizationId, [payload.entityId], 'skipMissing')
+        await executeInteractionUpdateWithWatermark(applyDeps, {
+          connection: existingPrimary.connection, interactionId: existingPrimary.interactionId,
+          expectedRow: row, updatePatch: current => mergePersonLinks(current, people).patch,
+        })
       }
     }
     return
@@ -131,7 +126,7 @@ export default async function handle(
   const uniquePersonIds = [...new Set(personIds)]
   if (uniquePersonIds.length === 0) return
 
-  await promoteExternalEvent(applyDeps, {
+  await promoteMatchedExternalEvent(applyDeps, {
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
     externalEvent: ext,

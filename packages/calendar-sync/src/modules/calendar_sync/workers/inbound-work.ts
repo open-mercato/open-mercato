@@ -2,7 +2,6 @@ import { LockMode } from '@mikro-orm/core'
 import { CALENDAR_CONNECTION_LOG_SCOPE } from '../lib/log-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
-import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -13,7 +12,7 @@ import {
 import { applyGoneCopyRule, applyNormalizedEvent } from '../lib/apply-normalized-event'
 import { readChannelRow, resolveCalendarProviderCredentials, type CredentialsServiceLike } from '../lib/channel-reader'
 import { readCalendarSyncConfig } from '../lib/config'
-import { buildProviderContext, deferMasterExpansion, runMasterExpansionPage } from '../lib/inbound-runner'
+import { buildProviderContext, deferMasterExpansion, runMasterExpansionPage, inboundRetryDelay } from '../lib/inbound-runner'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
 import { CalendarFenceLostError, checkHubFence, type WorkFenceSpec } from '../lib/meeting-locks'
 import { CalendarAuthError, CalendarRateLimitError } from '../lib/provider/errors'
@@ -52,7 +51,7 @@ async function recordIntentFailure(
     const { connection } = await checkHubFence(trx, fence)
     const scope = { tenantId: connection.tenantId, organizationId: connection.organizationId! }
     const now = new Date()
-    const nextAt = (count: number) => new Date(now.getTime() + retryDelay(count))
+    const nextAt = (count: number) => new Date(now.getTime() + inboundRetryDelay(count))
     if (kind === 'identity') {
       if (!seriesExternalId) return null
       const identity = await trx.findOne(CalendarSeriesIdentity, {
@@ -81,10 +80,6 @@ async function recordIntentFailure(
     await trx.flush()
     return count
   })
-}
-
-function retryDelay(attempt: number): number {
-  return Math.min(calculateBackoffDelayMs(attempt, { baseDelayMs: 60_000 }), 3_600_000)
 }
 
 export default async function handle(
@@ -283,6 +278,7 @@ export default async function handle(
         if (!masterLink || !masterLink.externalEventId || masterLink.retiredAt || masterLink.expansionFailedAt) {
           return
         }
+        if (masterLink.expansionNextAt && masterLink.expansionNextAt > now) return
         if (!masterLink.expansionRequestedAt && !masterLink.expansionStartedAt) return
         const resuming = Boolean(masterLink.expansionPageState && masterLink.expansionStartedAt)
         const windowFrom = resuming ? masterLink.expansionFrom : masterLink.expansionRequestedFrom
@@ -395,7 +391,7 @@ export default async function handle(
     const failures = await recordIntentFailure(em, fence, payload, config.inboundRetryMaxAttempts)
     if (failures === null) return
     if (failures < config.inboundRetryMaxAttempts) {
-      await enqueueInboundWork({ ...payload, attempt: failures + 1 }, { delayMs: retryDelay(failures) })
+      await enqueueInboundWork({ ...payload, attempt: failures + 1 }, { delayMs: inboundRetryDelay(failures) })
       return
     }
 

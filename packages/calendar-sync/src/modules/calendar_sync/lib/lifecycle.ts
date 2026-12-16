@@ -12,6 +12,7 @@ import {
   CalendarSeriesIdentity,
   type CalendarConnectionPausedReason,
   type CalendarConnectionStatus,
+  type CalendarLinkState,
 } from '../data/entities'
 import { emitCalendarSyncEvent } from '../events'
 import { readCalendarSyncConfig, type CalendarSyncConfig } from './config'
@@ -38,6 +39,7 @@ import {
 
 const logger = createLogger('calendar_sync').child({ component: 'lifecycle' })
 
+const CLEANUP_BATCH_SIZE = 100
 const DISCOVERY_BACKOFF_BASE_MS = 5 * 60_000
 
 export type DesiredConnectionTransition = {
@@ -301,8 +303,7 @@ export async function runFencedConnectionCleanup(
     return { completed: false, capped: precheck.capped }
   }
 
-  // Step 2: fenced cleanup transaction (unlink non-deleting links, hand over primaries, purge external rows & series identities)
-  const completed = await runHubReadCommittedTx(deps.em, async (trx) => {
+  const cleanupBatch = async (trx: EntityManager): Promise<boolean | 'more'> => {
     const conn = await trx.findOne(
       CalendarConnection,
       { id: input.connectionId, tenantId: input.tenantId, deletedAt: null },
@@ -317,21 +318,27 @@ export async function runFencedConnectionCleanup(
       return false
     }
 
+    if (conn.cleanupEpoch === conn.leaseEpoch) return true
     const now = nowFn()
-    if (conn.organizationId) {
-      const meetings = await trx.find(CalendarEventLink, {
-        connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
-      }, { fields: ['icalUid'] })
-      await acquireMeetingLocksOrdered(trx, conn.organizationId, meetings.flatMap(link => link.icalUid ? [link.icalUid] : []))
-    }
-    const links = await trx.find(CalendarEventLink, {
+    const scope = {
       connection: conn.id,
       tenantId: conn.tenantId,
+      ...(conn.organizationId ? { organizationId: conn.organizationId } : {}),
+      state: { $nin: ['deleting', 'unlinked'] as CalendarLinkState[] },
       deletedAt: null,
+    }
+    const batch = await trx.find(CalendarEventLink, scope, {
+      fields: ['id', 'icalUid'], orderBy: { id: 'asc' }, limit: CLEANUP_BATCH_SIZE,
     })
-
+    const meetings = new Map(batch.map(link => [link.id, link.icalUid]))
+    if (conn.organizationId) {
+      await acquireMeetingLocksOrdered(trx, conn.organizationId, batch.flatMap(link => link.icalUid ? [link.icalUid] : []))
+    }
+    const links = batch.length ? await trx.find(CalendarEventLink, {
+      ...scope, id: { $in: [...meetings.keys()] },
+    }, { refresh: true }) : []
     for (const link of links) {
-      if (link.state === 'deleting') continue
+      if (link.icalUid !== meetings.get(link.id)) continue
       const wasPrimary = link.isPrimary
       const interactionId = link.interactionId
 
@@ -345,6 +352,7 @@ export async function runFencedConnectionCleanup(
         // Two-phase flush so partial unique index on (interaction_id) WHERE is_primary is never violated
         await trx.flush()
         const siblings = await trx.find(CalendarEventLink, {
+          tenantId: conn.tenantId,
           organizationId: link.organizationId,
           interactionId,
           icalUid: link.icalUid,
@@ -359,6 +367,11 @@ export async function runFencedConnectionCleanup(
           nextPrimary.pendingWriteWasPristine = link.pendingWriteWasPristine
         }
       }
+    }
+
+    if (batch.length > 0) {
+      await trx.flush()
+      return 'more'
     }
 
     await trx.nativeUpdate(CalendarExternalEvent, {
@@ -376,8 +389,12 @@ export async function runFencedConnectionCleanup(
     }
     await trx.flush()
     return true
-  })
+  }
 
+  let completed: boolean | 'more'
+  do {
+    completed = await runHubReadCommittedTx(deps.em.fork(), cleanupBatch)
+  } while (completed === 'more')
   return { completed, capped: false }
 }
 

@@ -222,6 +222,7 @@ describe('runOutboundSync', () => {
       id: INTERACTION_ID,
       title: 'Demo with Acme',
       body: 'Agenda',
+      recurrenceRule: 'FREQ=WEEKLY;BYDAY=SU',
       status: 'planned',
       scheduledAt: '2026-12-20T14:00:00.000Z',
       durationMinutes: 45,
@@ -291,6 +292,7 @@ describe('runOutboundSync', () => {
     expect(insertEvent).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
       event: expect.objectContaining({
         allDay: false,
+        recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=SU'],
         start: '2026-12-20T14:00:00.000Z',
         end: '2026-12-20T14:45:00.000Z',
       }),
@@ -303,6 +305,7 @@ describe('runOutboundSync', () => {
     interactionRow.durationMinutes = null
     interactionRow.timezone = 'Europe/Warsaw'
     interactionRow.allDay = true
+    interactionRow.recurrenceRule = 'RRULE:FREQ=WEEKLY;BYDAY=SU'
     const r2 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r2.action).toBe('patched_provider')
     expect(link.contentHash).not.toBe(insertHash)
@@ -310,6 +313,7 @@ describe('runOutboundSync', () => {
     expect(patchEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       event: expect.objectContaining({
         allDay: true,
+        recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=SU'],
         start: '2026-03-28T23:00:00.000Z',
         end: '2026-03-29T22:00:00.000Z',
         timezone: 'Europe/Warsaw',

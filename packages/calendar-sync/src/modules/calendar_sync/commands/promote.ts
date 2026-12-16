@@ -191,9 +191,12 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
         const row = await applyDeps.interactions.findById({ tenantId, organizationId, interactionId })
         if (primary && row?.linkedEntities) {
           const added = new Set(after.addedPersonIds)
-          const linkedEntities = row.linkedEntities.filter(person => person.type !== 'person' || !added.has(person.id))
           await executeInteractionUpdateWithWatermark(applyDeps, {
-            connection: primary.connection, interactionId, expectedRow: row, updatePatch: { linkedEntities }, maxRetries: 1,
+            connection: primary.connection, interactionId, expectedRow: row,
+            updatePatch: current => {
+              const linkedEntities = current.linkedEntities?.filter(person => person.type !== 'person' || !added.has(person.id))
+              return linkedEntities?.length === current.linkedEntities?.length ? null : { linkedEntities }
+            },
           })
         }
       }

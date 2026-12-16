@@ -1,3 +1,4 @@
+import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { scheduledRows, scheduledPageSize } from './scheduled-pages'
 import { randomUUID } from 'node:crypto'
@@ -229,6 +230,27 @@ export function buildProviderContext(input: {
   }
 }
 
+export function inboundRetryDelay(attempt: number): number {
+  return Math.min(calculateBackoffDelayMs(attempt, { baseDelayMs: 60_000 }), 3_600_000)
+}
+
+function rethrowConnectionFailure(error: unknown) {
+  if (error instanceof CalendarFenceLostError || error instanceof CalendarAuthError || error instanceof CalendarRateLimitError) {
+    throw error
+  }
+}
+
+async function retryEvent(
+  error: unknown,
+  connection: CalendarConnection,
+  externalId: string,
+  enqueue: typeof enqueueInboundWork,
+) {
+  rethrowConnectionFailure(error)
+  getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.event_apply_failed' })
+  await enqueue({ kind: 'apply', connectionId: connection.id, tenantId: connection.tenantId, externalId, attempt: 1 })
+}
+
 export async function runInboundSync(
   deps: InboundRunDeps,
   input: { connectionId: string; tenantId: string },
@@ -432,19 +454,7 @@ export async function runInboundSync(
           })
           eventsApplied += 1
         } catch (err) {
-          if (err instanceof CalendarFenceLostError || err instanceof CalendarAuthError || err instanceof CalendarRateLimitError) throw err
-          getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.event_apply_failed' })
-          // Enqueue per-event retry before page progress commits
-          const extId = 'externalId' in item ? item.externalId : undefined
-          if (extId) {
-            await enqueueWorkFn({
-              kind: 'apply',
-              connectionId: conn.id,
-              tenantId: conn.tenantId,
-              externalId: extId,
-              attempt: 1,
-            })
-          }
+          await retryEvent(err, conn, item.externalId, enqueueWorkFn)
           continue
         }
 
@@ -457,21 +467,31 @@ export async function runInboundSync(
               deletedAt: null,
             })
             if (masterLink?.skipReason === 'series_master' && !masterLink.expansionFailedAt) {
-              const fanout = await runMasterExpansionPage(deps, {
-                connection: conn,
-                adapter,
-                masterLink,
-                creds,
-                accountIdentifier: lease.accountIdentifier,
-                windowFrom: traversal.horizonFrom,
-                windowTo: traversal.horizonTo,
-                masterVersion: fullItem.version ?? '',
-                runMode: traversal.mode,
-                fence,
-                enqueueWork: enqueueWorkFn,
-              })
-              pagesProcessed += fanout.pagesUsed
-              eventsApplied += fanout.instancesApplied
+              if (masterLink.expansionNextAt && masterLink.expansionNextAt > tickNow) continue
+              pagesProcessed += 1
+              try {
+                const fanout = await runMasterExpansionPage(deps, {
+                  connection: conn,
+                  adapter,
+                  masterLink,
+                  creds,
+                  accountIdentifier: lease.accountIdentifier,
+                  windowFrom: traversal.horizonFrom,
+                  windowTo: traversal.horizonTo,
+                  masterVersion: fullItem.version ?? '',
+                  runMode: traversal.mode,
+                  fence,
+                  enqueueWork: enqueueWorkFn,
+                })
+                eventsApplied += fanout.instancesApplied
+              } catch (error) {
+                rethrowConnectionFailure(error)
+                getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.expansion_failed' })
+                await deferMasterExpansion(
+                  deps.em, conn, item.externalId, traversal.horizonFrom, traversal.horizonTo,
+                  fence, nowFn(), enqueueWorkFn, false, masterLink.expansionGeneration,
+                )
+              }
             }
           } else {
             // Defer expansion to inbound-work queue
@@ -482,40 +502,44 @@ export async function runInboundSync(
 
       // Handle deletedExternalIds
       for (const deletedExtId of pageResult.deletedExternalIds) {
-        const link = await deps.em.fork().findOne(CalendarEventLink, {
-          connection: conn.id,
-          externalEventId: deletedExtId,
-          deletedAt: null,
-        })
-        if (!link) continue
-        if (link.placement === 'skipped' && link.skipReason === 'series_master') {
-          await markSeriesMasterRetired(deps.em, conn, link, fence, nowFn(), enqueueWorkFn)
-          continue
-        }
-        await applyNormalizedEvent(deps.applyDeps, {
-          connection: conn,
-          rawEvent: {
-            minimal: true,
-            externalId: deletedExtId,
-            seriesExternalId: link.externalSeriesId ?? null,
-            instanceKey: link.instanceKey || null,
-            status: 'cancelled',
-            updatedAt: null,
-            version: null,
-          },
-          runMode: traversal.mode,
-          fromDeletedIds: true,
-          fence,
-        })
-        const armed = await deps.em.fork().findOne(CalendarEventLink, {
-          id: link.id, connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
-          recheckNextAt: { $lte: nowFn() }, recheckFailedAt: null, cancelledKeptSince: { $ne: null },
-        })
-        if (armed) {
-          await enqueueWorkFn({
-            kind: 'recheck', connectionId: conn.id, tenantId: conn.tenantId, linkId: armed.id,
-            recheckVersion: armed.recheckVersion,
+        try {
+          const link = await deps.em.fork().findOne(CalendarEventLink, {
+            connection: conn.id,
+            externalEventId: deletedExtId,
+            deletedAt: null,
           })
+          if (!link) continue
+          if (link.placement === 'skipped' && link.skipReason === 'series_master') {
+            await markSeriesMasterRetired(deps.em, conn, link, fence, nowFn(), enqueueWorkFn)
+            continue
+          }
+          await applyNormalizedEvent(deps.applyDeps, {
+            connection: conn,
+            rawEvent: {
+              minimal: true,
+              externalId: deletedExtId,
+              seriesExternalId: link.externalSeriesId ?? null,
+              instanceKey: link.instanceKey || null,
+              status: 'cancelled',
+              updatedAt: null,
+              version: null,
+            },
+            runMode: traversal.mode,
+            fromDeletedIds: true,
+            fence,
+          })
+          const armed = await deps.em.fork().findOne(CalendarEventLink, {
+            id: link.id, connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
+            recheckNextAt: { $lte: nowFn() }, recheckFailedAt: null, cancelledKeptSince: { $ne: null },
+          })
+          if (armed) {
+            await enqueueWorkFn({
+              kind: 'recheck', connectionId: conn.id, tenantId: conn.tenantId, linkId: armed.id,
+              recheckVersion: armed.recheckVersion,
+            })
+          }
+        } catch (error) {
+          await retryEvent(error, conn, deletedExtId, enqueueWorkFn)
         }
       }
 
@@ -872,7 +896,7 @@ export async function runMasterExpansionPage(
       pageState,
     })
   } catch (err) {
-    if (err instanceof CalendarExpansionRestartRequiredError) {
+    if (err instanceof CalendarExpansionRestartRequiredError && pageState != null) {
       getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.expansion_restart' })
       await deferMasterExpansion(deps.em, connection, masterLink.externalEventId!, windowFrom, windowTo, fence, now, input.enqueueWork, true)
       return { pagesUsed: 1, instancesApplied: 0 }
@@ -884,14 +908,18 @@ export async function runMasterExpansionPage(
 
   let applied = 0
   for (const inst of result.instances) {
-    await applyNormalizedEvent(deps.applyDeps, {
-      connection,
-      rawEvent: 'icalUid' in inst && !inst.icalUid ? { ...inst, icalUid: masterLink.icalUid } : inst,
-      runMode,
-      fence,
-      lookbackCutoff: windowFrom,
-    })
-    applied += 1
+    try {
+      await applyNormalizedEvent(deps.applyDeps, {
+        connection,
+        rawEvent: 'icalUid' in inst && !inst.icalUid ? { ...inst, icalUid: masterLink.icalUid } : inst,
+        runMode,
+        fence,
+        lookbackCutoff: windowFrom,
+      })
+      applied += 1
+    } catch (error) {
+      await retryEvent(error, connection, inst.externalId, input.enqueueWork)
+    }
   }
 
   const committed = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
@@ -955,8 +983,9 @@ export async function deferMasterExpansion(
   now: Date,
   enqueueWork: typeof enqueueInboundWork,
   restart = false,
+  failedGeneration?: string,
 ): Promise<void> {
-  const linkId = await runHubReadCommittedTx(em.fork(), async (trx) => {
+  const deferred = await runHubReadCommittedTx(em.fork(), async (trx) => {
     await checkHubFence(trx, fence)
     const link = await trx.findOne(CalendarEventLink, {
       connection: conn.id,
@@ -967,6 +996,8 @@ export async function deferMasterExpansion(
     await acquireExpandLock(trx, link.id)
     await trx.refresh(link)
     if (link.retiredAt || link.deletedAt || link.expansionFailedAt) return null
+    if (failedGeneration !== undefined && link.expansionGeneration !== failedGeneration) return null
+    if (link.expansionNextAt && link.expansionNextAt > now) return null
     if (restart) {
       link.expansionPageState = null
       link.expansionStartedAt = null
@@ -977,12 +1008,25 @@ export async function deferMasterExpansion(
     link.expansionRequestedAt = now
     link.expansionRequestedFrom = from
     link.expansionRequestedTo = to
-    link.expansionNextAt = now
+    let delayMs = 0
+    if (failedGeneration !== undefined) {
+      link.expansionAttempts += 1
+      if (link.expansionAttempts >= readCalendarSyncConfig().inboundRetryMaxAttempts) {
+        link.expansionFailedAt = now
+        link.expansionNextAt = null
+        await trx.flush()
+        return null
+      }
+      delayMs = inboundRetryDelay(link.expansionAttempts)
+    }
+    link.expansionNextAt = new Date(now.getTime() + delayMs)
     await trx.flush()
-    return link.id
+    return { linkId: link.id, delayMs }
   })
-  if (linkId) {
-    await enqueueWork({ kind: 'expand', connectionId: conn.id, tenantId: conn.tenantId, linkId })
+  if (deferred) {
+    const job = { kind: 'expand' as const, connectionId: conn.id, tenantId: conn.tenantId, linkId: deferred.linkId }
+    if (deferred.delayMs) await enqueueWork(job, { delayMs: deferred.delayMs })
+    else await enqueueWork(job)
   }
 }
 

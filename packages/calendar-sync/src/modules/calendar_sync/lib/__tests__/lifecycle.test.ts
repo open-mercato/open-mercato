@@ -293,20 +293,29 @@ describe('connection revocation and cleanup', () => {
       placement: 'interaction', isPrimary: false,
     })
     const deleting = Object.assign(new CalendarEventLink(), { ...scope, connection, id: randomUUID(), state: 'deleting' })
+    const copies: CalendarEventLink[] = [primary, deleting]
+    const lockCounts: number[] = []
     const manager = {
-      transactional: jest.fn(async (run: (transaction: unknown) => Promise<unknown>) => run(manager)),
+      fork: jest.fn().mockReturnThis(),
+      getConnection: () => ({ execute: async () => { lockCounts[lockCounts.length - 1] += 1 } }),
+      transactional: jest.fn(async (run: (transaction: unknown) => Promise<unknown>) => {
+        lockCounts.push(0)
+        return run(manager)
+      }),
       count: jest.fn(async () => 1),
       findOne: jest.fn(async (entity: unknown) => {
         if (entity === CommunicationChannel) return channel
         if (entity === CalendarConnection) return connection
         return null
       }),
-      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>, options?: { limit?: number }) => {
         if (entity === CalendarConnection) return [connection]
         if (entity !== CalendarEventLink) return []
         if (where.interactionId) return [primary, sibling]
         if (where.state === 'deleting') return [deleting]
-        return [primary, deleting]
+        const ids = (where.id as { $in?: string[] } | undefined)?.$in
+        const excluded = (where.state as { $nin?: string[] } | undefined)?.$nin
+        return copies.filter(link => !excluded?.includes(link.state) && (!ids || ids.includes(link.id))).slice(0, options?.limit)
       }),
       flush: jest.fn(),
       nativeUpdate: jest.fn(),
@@ -318,7 +327,7 @@ describe('connection revocation and cleanup', () => {
     }
     const target = { connectionId: connection.id, tenantId: channel.tenantId }
     const input = { channelId: channel.id, tenantId: channel.tenantId }
-    return { deps, manager, connection, channel, target, input, now, primary, sibling, deleting }
+    return { deps, manager, connection, channel, target, input, now, primary, sibling, deleting, copies, lockCounts }
   }
 
   it('revokes an active lease, cleans scoped copies once per epoch and resumes pending deletes on reconnect', async () => {
@@ -347,6 +356,33 @@ describe('connection revocation and cleanup', () => {
     })
     expect(deps.enqueueInbound).toHaveBeenCalledWith(target)
     expect(deps.enqueueOutboundJob).toHaveBeenCalledWith(expect.objectContaining({ ...target, linkId: deleting.id }))
+  })
+
+  it('limits meeting locks per transaction and commits the epoch only after all batches', async () => {
+    const { connection, copies, target, deps, lockCounts, deleting } = fixture()
+    connection.status = 'paused'
+    for (let index = 0; index < 205; index += 1) {
+      copies.push(Object.assign(new CalendarEventLink(), { connection, id: randomUUID(), icalUid: randomUUID() }))
+    }
+    expect(await runFencedConnectionCleanup(deps, target)).toEqual({ completed: true, capped: false })
+    expect(lockCounts).toEqual([0, 100, 100, 6, 0])
+    expect(copies.filter(link => link.state !== 'unlinked')).toEqual([deleting])
+    expect(connection.cleanupEpoch).toBe(connection.leaseEpoch)
+    expect(connection.cleanupAttempts).toBe(1)
+  })
+
+  it('stops between batches if the channel reconnects and leaves the epoch unfinished', async () => {
+    const { manager, connection, channel, target, deps, primary } = fixture()
+    connection.status = 'paused'
+    manager.transactional.mockImplementationOnce(async run => run(manager)).mockImplementationOnce(async run => {
+      const result = await run(manager)
+      channel.status = 'connected'
+      return result
+    })
+    expect(await runFencedConnectionCleanup(deps, target)).toEqual({ completed: false, capped: false })
+    expect(primary.state).toBe('unlinked')
+    expect(manager.nativeDelete).not.toHaveBeenCalled()
+    expect(connection.cleanupEpoch).toBeFalsy()
   })
 
   it.each(['epoch', 'channel'])('abandons stale cleanup when the %s changes after the precheck', async change => {

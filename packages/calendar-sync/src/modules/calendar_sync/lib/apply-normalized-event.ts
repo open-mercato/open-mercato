@@ -35,6 +35,7 @@ import {
   type HubQueueDispatcher,
 } from './demotion'
 import {
+  addSiblingParticipants,
   comparePrimaryRank,
   handoverPrimary,
   isEffectivelyPristine,
@@ -275,7 +276,7 @@ function mapInteractionFieldsFromEvent(
     ownerUserId: userId,
     visibility: 'team',
     source: `calendar_sync:${connection.providerKey}`,
-    ...(rrule ? { recurrenceRule: rrule } : {}),
+    ...(rrule ? { recurrenceRule: rrule.replace(/^RRULE:/i, '') } : {}),
     ...(recurrenceEnd ? { recurrenceEnd: recurrenceEnd.toISOString() } : {}),
     syncOrigin: 'calendar_sync',
   }
@@ -309,6 +310,11 @@ function mergeUserParticipant(
   }
   list[idx] = { ...current, role, rsvpStatus }
   return { participants: list, changed: true }
+}
+
+function participantPatch(row: InteractionSnapshotRow, userId: string, event: NormalizedCalendarEvent) {
+  const merged = mergeUserParticipant(row.participants, userId, event)
+  return merged.changed ? { participants: merged.participants } : null
 }
 
 function buildExternalKind(event: NormalizedCalendarEvent): CalendarExternalEventKind {
@@ -829,7 +835,7 @@ export async function applyNormalizedEvent(
   }
 
   let pendingHash: string
-  const personIds = [...matchedPersonIds]
+  let personIds = [...matchedPersonIds]
   try {
     if (personIds.length === 0 && shouldAutoCreate && deps.autoCreatePeople) {
       personIds.push(...await deps.autoCreatePeople({
@@ -840,6 +846,8 @@ export async function applyNormalizedEvent(
       }))
     }
 
+    const people = await resolvePersonLinks(deps.interactions, connection.tenantId, organizationId, personIds, 'skipMissing')
+    personIds = people.map(person => person.id)
     if (personIds.length === 0) {
       await releaseFailedReservation(deps, {
         connection,
@@ -856,7 +864,6 @@ export async function applyNormalizedEvent(
       return { action: 'external_upserted', linkId: reservedLinkId, interactionId: null }
     }
 
-    const people = await resolvePersonLinks(deps.interactions, connection.tenantId, organizationId, personIds)
     const createPayload = {
       tenantId: connection.tenantId,
       organizationId,
@@ -1471,16 +1478,13 @@ async function attachToSharedInteraction(
     return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
   }
 
-  const merged = mergeUserParticipant(row.participants, connection.userId, event)
-  if (merged.changed) {
-    await executeInteractionUpdateWithWatermark(deps, {
-      connection,
-      interactionId: targetInteractionId,
-      updatePatch: { participants: merged.participants },
-      expectedRow: row,
-      fence,
-    })
-  }
+  await executeInteractionUpdateWithWatermark(deps, {
+    connection,
+    interactionId: targetInteractionId,
+    updatePatch: current => participantPatch(current, connection.userId, event),
+    expectedRow: row,
+    fence,
+  })
 
   return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
 }
@@ -1675,25 +1679,13 @@ async function finalizeInteractionPromotion(
 
   const uniqueSibUsers = [...new Set(attachedUserIds)].filter((u) => u !== connection.userId)
   if (uniqueSibUsers.length > 0 && createdRow) {
-    const participants = Array.isArray(createdRow.participants)
-      ? createdRow.participants.map((p) => ({ ...p }))
-      : []
-    let changed = false
-    for (const uid of uniqueSibUsers) {
-      if (!participants.some((p) => p.userId === uid)) {
-        participants.push({ userId: uid, role: 'attendee', rsvpStatus: 'accepted' })
-        changed = true
-      }
-    }
-    if (changed) {
-      await executeInteractionUpdateWithWatermark(deps, {
-        connection,
-        interactionId,
-        updatePatch: { participants },
-        expectedRow: createdRow,
-        fence,
-      })
-    }
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection,
+      interactionId,
+      updatePatch: current => addSiblingParticipants(current, uniqueSibUsers),
+      expectedRow: createdRow,
+      fence,
+    })
   }
 }
 
@@ -1841,16 +1833,13 @@ async function applyUpdateToExistingInteractionLink(
   }
 
   if (!link.isPrimary) {
-    const merged = mergeUserParticipant(row.participants, connection.userId, event)
-    if (merged.changed) {
-      await executeInteractionUpdateWithWatermark(deps, {
-        connection,
-        interactionId,
-        updatePatch: { participants: merged.participants },
-        expectedRow: row,
-        fence,
-      })
-    }
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection,
+      interactionId,
+      updatePatch: current => participantPatch(current, connection.userId, event),
+      expectedRow: row,
+      fence,
+    })
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       if (fence) await checkHubFence(trx, fence)
       const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
@@ -1962,13 +1951,16 @@ async function applyUpdateToExistingInteractionLink(
     meetingUrl: conference.meetingUrl,
     meetingProvider: conference.meetingProvider,
     meetingDetails: conference.meetingDetails,
-    participants: mergeUserParticipant(row.participants, connection.userId, event).participants,
   }
 
   await executeInteractionUpdateWithWatermark(deps, {
     connection,
     interactionId,
-    updatePatch,
+    updatePatch: current => ({
+      ...updatePatch,
+      participants: mergeUserParticipant(current.participants, connection.userId, event).participants,
+    }),
+    maxRetries: 1,
     expectedRow: row,
     fence,
   })
@@ -2001,18 +1993,20 @@ export async function executeInteractionUpdateWithWatermark(
   input: {
     connection: Pick<CalendarConnection, 'tenantId' | 'organizationId' | 'userId'>
     interactionId: string
-    updatePatch: Record<string, unknown>
+    updatePatch: (row: InteractionSnapshotRow) => Record<string, unknown> | null
     expectedRow: InteractionSnapshotRow
     fence?: HubFenceSpec
     maxRetries?: number
   },
 ): Promise<void> {
-  const { connection, interactionId, updatePatch, fence } = input
+  const { connection, interactionId, fence } = input
   const organizationId = connection.organizationId!
   const maxRetries = input.maxRetries ?? 3
   let currentRow = input.expectedRow
 
   for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    const updatePatch = input.updatePatch(currentRow)
+    if (!updatePatch) return
     const expectedMs = (
       currentRow.updatedAt instanceof Date ? currentRow.updatedAt : new Date(currentRow.updatedAt)
     ).getTime()
@@ -2331,16 +2325,16 @@ async function applyCancellationEdge(
   }
 
   if (pre.decision === 'unlinked_attendee') {
-    const remaining = (row.participants ?? []).filter((p) => p.userId !== connection.userId)
-    if (remaining.length !== (row.participants ?? []).length) {
-      await executeInteractionUpdateWithWatermark(deps, {
-        connection,
-        interactionId,
-        updatePatch: { participants: remaining },
-        expectedRow: row,
-        fence,
-      })
-    }
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection,
+      interactionId,
+      updatePatch: current => {
+        const participants = (current.participants ?? []).filter(person => person.userId !== connection.userId)
+        return participants.length === (current.participants?.length ?? 0) ? null : { participants }
+      },
+      expectedRow: row,
+      fence,
+    })
     return { action: 'unlinked_attendee', linkId: link.id, interactionId }
   }
 

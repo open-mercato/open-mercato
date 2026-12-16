@@ -4,7 +4,7 @@ import { calendarOrganizationId } from '../../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -64,9 +64,9 @@ async function authorizeInteractionAccess(
 
 export async function GET(
   req: Request,
-  context: { params: Promise<{ interactionId: string }> | { interactionId: string } },
+  context: { auth?: AuthContext; params: Promise<{ interactionId: string }> | { interactionId: string } },
 ) {
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth ?? await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }
@@ -155,9 +155,9 @@ export async function GET(
 
 export async function PUT(
   req: Request,
-  context: { params: Promise<{ interactionId: string }> | { interactionId: string } },
+  context: { auth?: AuthContext; params: Promise<{ interactionId: string }> | { interactionId: string } },
 ) {
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth ?? await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }

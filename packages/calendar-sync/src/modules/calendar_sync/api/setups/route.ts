@@ -3,7 +3,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import {
   isExplicitlyEmptyOrganizationScope,
   resolveActiveOrganizationId,
@@ -46,9 +46,9 @@ function encodeCursor(createdAt: Date, channelId: string): string {
   return Buffer.from(JSON.stringify({ createdAt: createdAt.toISOString(), channelId }), 'utf8').toString('base64')
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, context?: { auth?: AuthContext }) {
   try {
-    const auth = await getAuthFromRequest(req)
+    const auth = context?.auth ?? await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
