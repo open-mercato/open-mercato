@@ -257,9 +257,7 @@ async function loadScopedCatalogProductId(
      where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
      limit 1`
   const params = [catalogVariantId, scope.organizationId, scope.tenantId]
-  const rows = typeof em.execute === 'function'
-    ? await em.execute<Array<{ product_id: string }>>(sql, params)
-    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
+  const rows = await em.execute<Array<{ product_id: string }>>(sql, params)
   return rows[0]?.product_id ?? null
 }
 
@@ -298,13 +296,36 @@ async function loadEffectiveProfileForVariant(
   return productProfile
 }
 
+async function assertScopedLot(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+  lotId?: string,
+): Promise<void> {
+  if (!lotId) return
+  const lot = await findOneWithDecryption(
+    em,
+    InventoryLot,
+    { id: lotId, catalogVariantId, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!lot) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.lot_not_found') })
+  }
+}
+
 async function resolveReceiveLotId(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   scope: Scope,
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
-  if (input.lotId?.trim()) return input.lotId.trim()
+  if (input.lotId) {
+    await assertScopedLot(em, scope, input.catalogVariantId, input.lotId)
+    return input.lotId
+  }
   const lotNumber = input.lotNumber?.trim()
   if (!lotNumber) return undefined
 
@@ -505,6 +526,7 @@ async function resolveReceivedAtForBalance(
     InventoryMovement,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -857,6 +879,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
+      await assertScopedLot(trx, scope, input.catalogVariantId, input.lotId)
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
@@ -1444,6 +1467,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
+      await assertScopedLot(trx, scope, input.catalogVariantId, input.lotId)
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,

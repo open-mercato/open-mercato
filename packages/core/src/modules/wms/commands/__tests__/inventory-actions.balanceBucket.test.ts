@@ -356,7 +356,28 @@ describe('wms inventory balance bucket creation', () => {
     )
   })
 
-  it('scopes the received-at movement lookup of a bucket to the tenant only', async () => {
+  it('rejects a supplied lot outside the balance scope or catalog variant', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    const lotId = 'c0d0f0b0-8888-4888-8888-888888888888'
+    mockLookups(calls, [null, null])
+
+    await expect(commandRegistry.get('wms.inventory.receive')!.execute!(
+      { ...receiveInput(5), lotId },
+      createCtx(em) as never,
+    )).rejects.toMatchObject({ status: 422 })
+
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em.trx,
+      InventoryLot,
+      { id: lotId, catalogVariantId: VARIANT_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
+      undefined,
+      { tenantId: TENANT, organizationId: ORG },
+    )
+    expect(em.trx.create).not.toHaveBeenCalled()
+  })
+
+  it('scopes the received-at movement lookup to the balance tenant and organization', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
@@ -369,8 +390,7 @@ describe('wms inventory balance bucket creation', () => {
     )
     expect(movementLookups.length).toBeGreaterThan(0)
     for (const call of movementLookups) {
-      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
-      expect(call[2]).not.toHaveProperty('organizationId')
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
     }
   })
 
