@@ -5,6 +5,7 @@
   "customer_groups.errors.creditAccountCustomerNotFound": "Der ausgewählte Kunde existiert in dieser Organisation nicht.",
   "customer_groups.errors.creditAccountNotFound": "Kreditkonto nicht gefunden.",
   "customer_groups.errors.creditHoldReasonRequired": "Ein Sperrgrund ist erforderlich, solange das Konto gesperrt ist.",
+  "customer_groups.errors.creditLedgerLoadFailed": "Das Kreditbuch konnte nicht geladen werden.",
   "customer_groups.errors.credit_account_exists": "Für diesen Kunden und diese Währung existiert bereits ein Kreditkonto.",
   "customer_groups.errors.credit_currency_unsupported": "Kreditkonten benötigen eine aktive Währung mit zwei Nachkommastellen.",
   "customer_groups.errors.customerNotFound": "Kunde nicht gefunden.",

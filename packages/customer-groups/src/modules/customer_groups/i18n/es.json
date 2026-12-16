@@ -5,6 +5,7 @@
   "customer_groups.errors.creditAccountCustomerNotFound": "El cliente seleccionado no existe en esta organización.",
   "customer_groups.errors.creditAccountNotFound": "No se encontró la cuenta de crédito.",
   "customer_groups.errors.creditHoldReasonRequired": "Se requiere un motivo de bloqueo mientras la cuenta esté bloqueada.",
+  "customer_groups.errors.creditLedgerLoadFailed": "No se pudo cargar el libro de crédito.",
   "customer_groups.errors.credit_account_exists": "Ya existe una cuenta de crédito para este cliente y esta moneda.",
   "customer_groups.errors.credit_currency_unsupported": "Las cuentas de crédito requieren una moneda activa con dos decimales.",
   "customer_groups.errors.customerNotFound": "Cliente no encontrado.",
