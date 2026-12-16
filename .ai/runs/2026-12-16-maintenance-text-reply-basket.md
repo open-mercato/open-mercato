@@ -33,12 +33,12 @@ Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda rema
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Narrow carry-forward
-- [ ] 1.1 Preserve only the unique pending/ready source test hunk; runtime is already on main.
-- [ ] 1.2 Run scoped composer and attachment tests, scoped type checking/lint.
+- [x] 1.1 Preserve only the unique pending/ready source test hunk; runtime is already on main. — dfa07e693080e1a6273968c506b01ac870a40362
+- [x] 1.2 Run scoped composer and attachment tests, scoped type checking/lint. — 581f938dc5; 32 tests/3 suites, strict source/test TypeScript and diff whitespace check pass.
 ### Phase 2: Review and live QA
-- [ ] 2.1 Review/autofix and live QA round 1: denied/allowed attachment grants and pending policy.
-- [ ] 2.2 Review/autofix and live QA round 2: exposed attachments, staged IDs, refresh failure.
-- [ ] 2.3 Review/autofix and live QA round 3: never-exposed text-only reply after organization switch.
+- [x] 2.1 Review/autofix and live QA round 1: denied/allowed attachment grants and pending policy.
+- [x] 2.2 Review/autofix and live QA round 2: exposed attachments, staged IDs, refresh failure.
+- [x] 2.3 Review/autofix and live QA round 3: never-exposed text-only reply after organization switch.
 ### Phase 3: Handoff
 - [ ] 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims.
 
@@ -61,3 +61,15 @@ Parent explicitly classified this as partial overlap: main lacks the meaningful 
 Owner run d344cd66-dad4-454f-8995-a165e65b6a05, actor pkarw, claim ref refs/om-locks/pr-12889 at a25c71c529ed9d8a96fd9ac7c7f86a4e42f7ec74. Fresh remote head6e6ee17 verified; no foreign claim/assignee/in-progress or reset. Previous source/replacement claims are released. Source stays open and replacement stays draft for parent acceptance.
 
 Three source-review/autofix and real live browser/API QA rounds remain required. No test rerun, collection or static source comparison counts as live QA. Only observed in-scope defects may be fixed. No CI waiver or human-QA substitution.
+
+## Completed source reviews and live QA — own head581f938dc5
+
+Three substantive local source-review/autofix assessments found no in-scope defect; no artificial fix commit was made. These are source assessments, not independent GitHub approvals: draft12889 lacks current-head formal triage and CI explicitly refuses draft PRs. Neither gate is waived.
+
+- Round1: actual denied/allowed attachment visibility, denied direct list403, successful text-only reply201, and reply201 while the policy response was held after a native all-organizations switch; no generic attachment list calls or attachmentIds for denied/pending cases.
+- Round2: real uploaded attachment UUID appears unchanged in successful reply payload; separate actor loses permission after exposure, refresh returns403, visible error remains and no reply is posted.
+- Round3: narrow tenant-bound actor switches through the real topbar to a newly created organization, navigates to its own fixture message in that selected scope, and sends a long text-only reply at375px. No attachment list/IDs.
+
+All browser/API fixtures were created and deleted through native APIs in the task-owned ephemeral production app43451. No developer database or BASE_URL-only integration suite. Headless provider Playwright1.62.1; browser snapshots/screenshots and HTTP request evidence are retained in task assets. Initial driver probes corrected the heading accessible-name matcher (priority is included) and direct API bearer authentication; those probes are not QA rounds. Fixture cleanup API events emitted unrelated query-index delete-scope handler errors; no residual test/runtime change is inferred from those logs.
+
+The own runtime has been stopped before this documentation checkpoint. A final exact-head native runtime verification follows this plan-only commit; its source tree is unchanged. Final per-round links, exact head mapping and cleanup are saved as parent asset text-reply-residual-coverage.md. Source12778 remains open, replacement12889 remains draft; parent owns acceptance, formal review/triage, CI and finalization. Step3.1 remains a parent-handoff checkpoint rather than a ready/closure claim.
