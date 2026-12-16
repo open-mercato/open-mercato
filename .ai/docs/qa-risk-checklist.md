@@ -25,6 +25,8 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Every new route: from tenant B, request tenant A's ids and expect 404.
 - Check "All organizations" on reads and on writes. The symptom can be an endless reload, not an error.
+- Test organization scope as a non-superadmin admin with two organizations. A superadmin hides home-versus-selected bugs, because only its session follows the top-bar switcher.
+- Switch organization in the top bar without reloading: lists, calendars and detail views must refetch. Then create a record with the non-home organization selected and check that it lands there.
 - On a fresh login, start editing while the organization switcher is loading. An edit survives initialization of the same scope, and switching scopes rechecks the form policy.
 - Seeded `employee` is not a no-permission role for sales. Build a narrow role.
 - A role that cannot use an action must not see it, and direct URLs must be refused too.

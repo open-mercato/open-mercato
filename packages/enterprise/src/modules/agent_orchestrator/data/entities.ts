@@ -7,12 +7,19 @@ import type {
   ProcessMilestoneReached,
   ProcessRunTriggeredBy,
   ProcessTrigger,
+  ProcessWorkflowMode,
 } from './validators'
 
 export type AgentRunStatus = 'running' | 'ok' | 'error' | 'cancelled'
 
 /** Distinguishes production traffic from eval replays across runs and proposals. */
 export type AgentRunSource = 'runtime' | 'eval'
+
+/** Policy family of an `agent_guardrail_sets` row. */
+export type AgentGuardrailSetKind = 'grounding' | 'integrity'
+
+/** Who invoked a run, stamped on `agent_runs.invoker_kind`. */
+export type AgentRunInvokerKind = 'user' | 'api_key' | 'workflow' | 'agent_token' | 'integration'
 
 /** Span kinds; OTel GenAI semantic conventions are the naming target for span attributes. */
 export type AgentSpanKind = 'llm' | 'tool' | 'system'
@@ -42,6 +49,26 @@ export type AgentToolCallStatus = 'ok' | 'error'
   name: 'agent_runs_invocation_uq',
   expression:
     `create unique index "agent_runs_invocation_uq" on "agent_runs" ("workflow_instance_id", "step_id", "invocation_id") where "workflow_instance_id" is not null and "step_id" is not null and "invocation_id" is not null`,
+})
+@Index({
+  name: 'agent_runs_org_correlation_idx',
+  expression:
+    `create index "agent_runs_org_correlation_idx" on "agent_runs" ("organization_id", "correlation_id") where "correlation_id" is not null`,
+})
+@Index({
+  name: 'agent_runs_org_invoker_user_created_idx',
+  expression:
+    `create index "agent_runs_org_invoker_user_created_idx" on "agent_runs" ("organization_id", "invoker_user_id", "created_at") where "invoker_user_id" is not null`,
+})
+@Index({
+  name: 'agent_runs_org_entry_point_created_idx',
+  expression:
+    `create index "agent_runs_org_entry_point_created_idx" on "agent_runs" ("organization_id", "entry_point", "created_at") where "entry_point" is not null`,
+})
+@Index({
+  name: 'agent_runs_org_integrity_outcome_created_idx',
+  expression:
+    `create index "agent_runs_org_integrity_outcome_created_idx" on "agent_runs" ("organization_id", "integrity_outcome", "created_at") where "integrity_outcome" is not null`,
 })
 export class AgentRun {
   [OptionalProps]?:
@@ -74,12 +101,26 @@ export class AgentRun {
     | 'evalPassed'
     | 'goldenCaseId'
     | 'goldenPassed'
-    | 'contextRouting'
     | 'outputArtifactKey'
-    | 'humanConfirmedAt'
     | 'flaggedAt'
     | 'flaggedBy'
     | 'rerunOfRunId'
+    | 'invokerKind'
+    | 'invokerUserId'
+    | 'invokerApiKeyId'
+    | 'invokerOwnerUserId'
+    | 'principalId'
+    | 'principalUserId'
+    | 'onBehalfOfUserId'
+    | 'entryPoint'
+    | 'channel'
+    | 'correlationId'
+    | 'definitionHash'
+    | 'captureLevel'
+    | 'rawOutputKey'
+    | 'integrityOutcome'
+    | 'artifactCaptureFailedCount'
+    | 'artifactCaptureFailureReason'
     | 'completedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -96,6 +137,72 @@ export class AgentRun {
 
   @Property({ name: 'agent_id', type: 'varchar', length: 100 })
   agentId!: string
+
+  // ── Invocation facts (stamped at creation, independent of trace capture) ──
+  /** Who invoked the run: `user | api_key | workflow | agent_token | integration`. */
+  @Property({ name: 'invoker_kind', type: 'varchar', length: 32, nullable: true })
+  invokerKind?: AgentRunInvokerKind | null
+
+  /** FK id → auth.users; the interactive user, the workflow's acting user or the agent-token agent user. */
+  @Property({ name: 'invoker_user_id', type: 'uuid', nullable: true })
+  invokerUserId?: string | null
+
+  /** FK id → api_keys; set for `api_key` invokers. */
+  @Property({ name: 'invoker_api_key_id', type: 'uuid', nullable: true })
+  invokerApiKeyId?: string | null
+
+  /** FK id → auth.users; the API key owner, or the human an agent token acts for. */
+  @Property({ name: 'invoker_owner_user_id', type: 'uuid', nullable: true })
+  invokerOwnerUserId?: string | null
+
+  /** FK id → agent_principals; the principal the run executed under. */
+  @Property({ name: 'principal_id', type: 'uuid', nullable: true })
+  principalId?: string | null
+
+  /** FK id → auth.users; the principal's agent user (actor on every write). */
+  @Property({ name: 'principal_user_id', type: 'uuid', nullable: true })
+  principalUserId?: string | null
+
+  /** FK id → auth.users; the human the principal acted on behalf of. */
+  @Property({ name: 'on_behalf_of_user_id', type: 'uuid', nullable: true })
+  onBehalfOfUserId?: string | null
+
+  /** Which door started the run (`run_api`, `workflow`, `eval`, `ai_assistant`, ...). */
+  @Property({ name: 'entry_point', type: 'varchar', length: 32, nullable: true })
+  entryPoint?: string | null
+
+  /** The ai-assistant channel, recorded only for `ai_assistant` / `tool` entry points. */
+  @Property({ name: 'channel', type: 'varchar', length: 32, nullable: true })
+  channel?: string | null
+
+  /** Shared correlation id across the run tree and its audit rows. */
+  @Property({ name: 'correlation_id', type: 'varchar', length: 128, nullable: true })
+  correlationId?: string | null
+
+  /** `sha256:<hex>` hash of the agent definition the run executed. */
+  @Property({ name: 'definition_hash', type: 'varchar', length: 100, nullable: true })
+  definitionHash?: string | null
+
+  /** Resolved trace content capture level (`off | metadata | full`); null when trace capture is disabled. */
+  @Property({ name: 'capture_level', type: 'varchar', length: 16, nullable: true })
+  captureLevel?: string | null
+
+  // ── Output integrity and artifact capture (stamped at completion) ──────────
+  /** storage key of the encrypted pre-repair model output (`kind=raw_output`); null when integrity left the output unchanged. */
+  @Property({ name: 'raw_output_key', type: 'varchar', length: 500, nullable: true })
+  rawOutputKey?: string | null
+
+  /** Derived output-integrity outcome (`clean | repaired | flagged | not_applicable | needs_review`); null without integrity rule checks. */
+  @Property({ name: 'integrity_outcome', type: 'varchar', length: 32, nullable: true })
+  integrityOutcome?: string | null
+
+  /** Agent-produced files that were NOT stored. */
+  @Property({ name: 'artifact_capture_failed_count', type: 'integer', default: 0 })
+  artifactCaptureFailedCount: number = 0
+
+  /** Why files were not stored (`encryption_unavailable | storage_unavailable`); null when all were stored. */
+  @Property({ name: 'artifact_capture_failure_reason', type: 'varchar', length: 200, nullable: true })
+  artifactCaptureFailureReason?: string | null
 
   /**
    * Where this run came from. `eval` marks a replay: a real run with real spans
@@ -210,16 +317,9 @@ export class AgentRun {
   @Property({ name: 'golden_passed', type: 'boolean', nullable: true })
   goldenPassed?: boolean | null
 
-  /** TDCR routed-vs-pruned context summary (context overlay). */
-  @Property({ name: 'context_routing', type: 'jsonb', nullable: true })
-  contextRouting?: unknown | null
-
   /** storage-s3 key for the offloaded, encrypted full output payload. */
   @Property({ name: 'output_artifact_key', type: 'varchar', length: 500, nullable: true })
   outputArtifactKey?: string | null
-
-  @Property({ name: 'human_confirmed_at', type: Date, nullable: true })
-  humanConfirmedAt?: Date | null
 
   /** Operator triage flag (trace inspector); null = unflagged. */
   @Property({ name: 'flagged_at', type: Date, nullable: true })
@@ -471,11 +571,12 @@ export class AgentCorrection {
   createdAt: Date = new Date()
 }
 
-export type AgentEvalCaseSourceType = 'correction' | 'golden_run' | 'file'
+export type AgentEvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
 export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 
 /**
- * A regression eval case promoted from a correction or a golden run. Editable
+ * A regression eval case promoted from a correction or a golden run, imported
+ * from an eval-set file, or authored by hand (`manual`, no source row). Editable
  * (carries `updated_at` → optimistic lock); an engineer approves a draft before
  * it is exported to the lifecycle gate. Other modules referenced by FK id only.
  */
@@ -484,9 +585,15 @@ export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 @Index({ name: 'agent_eval_cases_agent_status_idx', properties: ['organizationId', 'agentDefinitionId', 'status'] })
 @Index({ name: 'agent_eval_cases_agent_input_key_idx', properties: ['organizationId', 'agentDefinitionId', 'inputKey'] })
 @Index({ name: 'agent_eval_cases_source_idx', properties: ['organizationId', 'agentDefinitionId', 'sourceType', 'sourceId'] })
+@Index({
+  name: 'agent_eval_cases_external_key_idx',
+  expression:
+    `create index "agent_eval_cases_external_key_idx" on "agent_eval_cases" ("organization_id", "agent_definition_id", "external_key") where "external_key" is not null`,
+})
 export class AgentEvalCase {
   [OptionalProps]?:
-    | 'name' | 'processType' | 'inputKey' | 'expected' | 'assertions' | 'status' | 'approvedByUserId'
+    | 'sourceId' | 'externalKey' | 'name' | 'processType' | 'inputKey' | 'expected' | 'assertions' | 'status'
+    | 'approvedByUserId'
     | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -501,9 +608,17 @@ export class AgentEvalCase {
   @Property({ name: 'source_type', type: 'varchar', length: 20 })
   sourceType!: AgentEvalCaseSourceType
 
-  /** FK id → agent_corrections or agent_runs (per sourceType). */
-  @Property({ name: 'source_id', type: 'uuid' })
-  sourceId!: string
+  /**
+   * FK id → agent_corrections (`correction`) or agent_runs (`golden_run`). Null for
+   * a `manual` case, which has no source row, and for a `file` case, which is
+   * identified by `externalKey`.
+   */
+  @Property({ name: 'source_id', type: 'uuid', nullable: true })
+  sourceId?: string | null
+
+  /** The eval-set file's case key for a `file` case; null for every other source. */
+  @Property({ name: 'external_key', type: 'varchar', length: 200, nullable: true })
+  externalKey?: string | null
 
   @Property({ name: 'agent_definition_id', type: 'varchar', length: 100 })
   agentDefinitionId!: string
@@ -779,12 +894,18 @@ export type AgentRunSessionStatus = 'pending' | 'completed'
  * row, keyed by the per-run session token, is the shared store both processes
  * reach: the runner `open`s it before sending; `submit_outcome` resolves the
  * active agent from it and writes the validated `outcome`; the runner polls for
- * the completed outcome and `dispose`s the row when the run ends.
+ * the completed outcome and `dispose`s the row when the run ends. A row whose
+ * `expires_at` has passed is treated as gone (a crashed runner never reached its
+ * `dispose`) and is swept on the next `open` in the same scope.
  */
 @Entity({ tableName: 'agent_run_sessions' })
 @Index({ name: 'agent_run_sessions_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Index({
+  name: 'agent_run_sessions_expires_at_idx',
+  expression: 'create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null',
+})
 export class AgentRunSession {
-  [OptionalProps]?: 'runId' | 'outcome' | 'status' | 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'runId' | 'outcome' | 'status' | 'expiresAt' | 'createdAt' | 'updatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -811,6 +932,10 @@ export class AgentRunSession {
 
   @Property({ name: 'status', type: 'varchar', length: 20, default: 'pending' })
   status: AgentRunSessionStatus = 'pending'
+
+  /** When the correlation stops being valid; lookups ignore the row after this instant. */
+  @Property({ name: 'expires_at', type: Date, nullable: true })
+  expiresAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -848,8 +973,27 @@ export type GuardrailResult = 'pass' | 'warn' | 'block'
 @Index({ name: 'agent_guardrail_checks_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'agent_guardrail_checks_run_idx', properties: ['agentRunId', 'createdAt'] })
 @Index({ name: 'agent_guardrail_checks_proposal_idx', properties: ['proposalId'] })
+@Index({
+  name: 'agent_guardrail_checks_kind_result_outcome_idx',
+  properties: ['tenantId', 'organizationId', 'kind', 'result', 'outcome'],
+})
+@Index({
+  name: 'agent_guardrail_checks_run_holds_idx',
+  expression:
+    `create index "agent_guardrail_checks_run_holds_idx" on "agent_guardrail_checks" ("tenant_id", "organization_id", "agent_run_id", "holds_auto_approval") where "holds_auto_approval" = true`,
+})
 export class AgentGuardrailCheck {
-  [OptionalProps]?: 'result' | 'evidence' | 'proposalId' | 'createdAt'
+  [OptionalProps]?:
+    | 'result'
+    | 'evidence'
+    | 'proposalId'
+    | 'ruleId'
+    | 'outcome'
+    | 'holdsAutoApproval'
+    | 'droppedCount'
+    | 'repairedCount'
+    | 'shadow'
+    | 'createdAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -884,10 +1028,34 @@ export class AgentGuardrailCheck {
   @Property({ name: 'result', type: 'varchar', length: 10, default: 'pass' })
   result: GuardrailResult = 'pass'
 
+  /** The integrity rule that produced the check; null for non-integrity checks. */
+  @Property({ name: 'rule_id', type: 'varchar', length: 100, nullable: true })
+  ruleId?: string | null
+
+  /** The `abstain_or_review` outcome the check records (`needs_review | not_applicable`), if any. */
+  @Property({ name: 'outcome', type: 'varchar', length: 32, nullable: true })
+  outcome?: string | null
+
+  /** A `warn` check that asks the disposition gate to hold auto-approval for a human. */
+  @Property({ name: 'holds_auto_approval', type: 'boolean', default: false })
+  holdsAutoApproval: boolean = false
+
+  /** Items an integrity rule dropped from the output. */
+  @Property({ name: 'dropped_count', type: 'integer', nullable: true })
+  droppedCount?: number | null
+
+  /** Items an integrity rule repaired in the output. */
+  @Property({ name: 'repaired_count', type: 'integer', nullable: true })
+  repairedCount?: number | null
+
+  /** Recorded in shadow mode (`OM_AGENT_INTEGRITY=off`): evaluated, never enforced. */
+  @Property({ name: 'shadow', type: 'boolean', default: false })
+  shadow: boolean = false
+
   /**
-   * Redacted evidence ONLY — never raw PII; pointers/offsets into the encrypted
-   * artifact store (trace spec) rather than plaintext spans. Shape enforced by a
-   * Zod schema in data/validators.ts.
+   * Redacted rule-specific evidence ONLY (pointers, reason codes, counts) —
+   * never raw PII. First-class attributes live on the typed columns above.
+   * Shape enforced by a Zod schema in data/validators.ts.
    */
   @Property({ name: 'evidence', type: 'jsonb', nullable: true })
   evidence?: unknown | null
@@ -899,8 +1067,8 @@ export class AgentGuardrailCheck {
 /**
  * A versioned guardrail SET for one capability (Wave 3, Phase 4 — grounding).
  * Append-only by version (omits `updated_at`/`deleted_at`): each row pins a
- * capability's policy body under a CONTENT-HASH `version`. The grounding sync
- * (setup.ts `seedDefaults`) upserts one row per `(organizationId, capability,
+ * capability's policy body under a CONTENT-HASH `version`. The grounding and
+ * integrity syncs upsert one row per `(organizationId, kind, capability,
  * version)` — re-syncing an unchanged body is a no-op (idempotent), and editing
  * the body produces a new content-hash → a new append-only version. The
  * `guardrailSetVersion` recorded on every grounding `AgentGuardrailCheck` is this
@@ -910,9 +1078,9 @@ export class AgentGuardrailCheck {
 @Entity({ tableName: 'agent_guardrail_sets' })
 @Index({ name: 'agent_guardrail_sets_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'agent_guardrail_sets_capability_idx', properties: ['organizationId', 'capability'] })
-@Unique({ name: 'agent_guardrail_sets_version_uq', properties: ['organizationId', 'capability', 'version'] })
+@Unique({ name: 'agent_guardrail_sets_version_uq', properties: ['organizationId', 'kind', 'capability', 'version'] })
 export class AgentGuardrailSet {
-  [OptionalProps]?: 'createdAt'
+  [OptionalProps]?: 'kind' | 'createdAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -922,6 +1090,10 @@ export class AgentGuardrailSet {
 
   @Property({ name: 'organization_id', type: 'uuid' })
   organizationId!: string
+
+  /** Which policy family the set belongs to; isolates grounding and integrity versions of one capability. */
+  @Property({ name: 'kind', type: 'varchar', length: 32, default: 'grounding' })
+  kind: AgentGuardrailSetKind = 'grounding'
 
   @Property({ name: 'capability', type: 'varchar', length: 100 })
   capability!: string
@@ -941,10 +1113,9 @@ export class AgentGuardrailSet {
 /**
  * Which authentication path an agent principal uses (agent identity spec).
  * `internal` = in-process `INVOKE_AGENT` step, NO network auth and NO interactive
- * credential (Phase 1; the only mode provisioned today). `oauth_client` =
- * net-new OAuth client-credentials `/token` server (Phase 3). `authmd` =
- * `auth.md` / ID-JAG self-registration (Phase 4). The non-`internal` modes are
- * declared here as forward-compatible seams; only `internal` is provisioned now.
+ * credential. `oauth_client` = OAuth client-credentials via the `/token` server
+ * (`lib/identity/agentTokenService.ts`). `authmd` = `auth.md` / ID-JAG
+ * self-registration (`lib/identity/agentAuthMdService.ts`).
  */
 export type AgentCredentialMode = 'internal' | 'oauth_client' | 'authmd'
 
@@ -1020,9 +1191,10 @@ export class AgentPrincipal {
  * for, and is the per-request REVOCATION spine: the `/token` server refuses to
  * mint while every minted token re-checks `revokedAt`/`expiresAt` on the NEXT
  * write, so revoking stops further agent action immediately rather than at token
- * expiry. The `issuer`/`subject`/`audience` columns are forward-compatible seams
- * for the later `auth.md`/ID-JAG path (Phase 4) — null for the OAuth-now path, so
- * the same record bridges both with no schema change. Editable (revoke) → carries
+ * expiry. The `issuer`/`subject`/`audience` columns carry the ID-JAG identity of an
+ * `authmd` grant (`lib/identity/agentAuthMdService.ts` finds-or-creates the grant by
+ * `issuer` + `subject`) and stay null for an `oauth_client` grant, so one record
+ * serves both paths. Editable (revoke) → carries
  * `updated_at` for optimistic locking. Dual tenancy (tenant_id + organization_id);
  * reads filter by organization_id. Other modules (`auth.User`, the agent
  * principal) are referenced by FK id only — NOT as ORM relations.
@@ -1071,13 +1243,15 @@ export class AgentDelegationGrant {
   @Property({ name: 'revoked_by_user_id', type: 'uuid', nullable: true })
   revokedByUserId?: string | null
 
-  /** Forward-compatible ID-JAG seam (Phase 4); null for the OAuth-now path. */
+  /** ID-JAG assertion issuer (`iss`) of an `authmd` grant; null for an `oauth_client` grant. */
   @Property({ name: 'issuer', type: 'varchar', length: 500, nullable: true })
   issuer?: string | null
 
+  /** ID-JAG assertion subject (`sub`) of an `authmd` grant; null for an `oauth_client` grant. */
   @Property({ name: 'subject', type: 'varchar', length: 500, nullable: true })
   subject?: string | null
 
+  /** ID-JAG assertion audience (`aud`) of an `authmd` grant; null for an `oauth_client` grant. */
   @Property({ name: 'audience', type: 'varchar', length: 500, nullable: true })
   audience?: string | null
 
@@ -1119,7 +1293,7 @@ export type AgentProposalSource = 'runtime' | 'eval'
   properties: ['organizationId', 'source', 'disposition', 'createdAt'],
 })
 export class AgentProposal {
-  [OptionalProps]?: 'source' | 'disposition' | 'dispositionBy' | 'dispositionReason'
+  [OptionalProps]?: 'source' | 'disposition' | 'dispositionByUserId' | 'dispositionRule' | 'dispositionReason'
     | 'workflowInstanceId' | 'stepId' | 'userTaskId' | 'confidence' | 'guardResults' | 'createdAt'
     | 'updatedAt' | 'deletedAt' | 'selectedOptionId' | 'autoDispositionBlock'
 
@@ -1184,8 +1358,13 @@ export class AgentProposal {
   @Property({ name: 'disposition', type: 'varchar', length: 20, default: 'pending' })
   disposition: AgentProposalDisposition = 'pending'
 
-  @Property({ name: 'disposition_by', type: 'varchar', length: 100, nullable: true })
-  dispositionBy?: string | null
+  /** The user who disposed the proposal; null for a rule verdict or while pending. */
+  @Property({ name: 'disposition_by_user_id', type: 'uuid', nullable: true })
+  dispositionByUserId?: string | null
+
+  /** The rule that disposed the proposal (e.g. `threshold`); null for a human verdict or while pending. */
+  @Property({ name: 'disposition_rule', type: 'varchar', length: 64, nullable: true })
+  dispositionRule?: string | null
 
   @Property({ name: 'disposition_reason', type: 'text', nullable: true })
   dispositionReason?: string | null
@@ -1338,10 +1517,9 @@ export class ProcessDefinition {
     | 'description'
     | 'inputDefaults'
     | 'inputSchema'
-    | 'outcomeSchema'
+    | 'workflowMode'
     | 'triggers'
     | 'milestones'
-    | 'uiMetadata'
     | 'enabled'
     | 'createdBy'
     | 'createdAt'
@@ -1371,6 +1549,14 @@ export class ProcessDefinition {
   @Property({ name: 'workflow_id', type: 'varchar', length: 150 })
   workflowId!: string
 
+  /**
+   * How the bound workflow is authored: `single_agent` when this definition
+   * generated it (`generatedWorkflowId(id)`), `workflow` when it binds a
+   * hand-authored one. Stored, never inferred from the workflow id's shape.
+   */
+  @Property({ name: 'workflow_mode', type: 'varchar', length: 20, default: 'workflow' })
+  workflowMode: ProcessWorkflowMode = 'workflow'
+
   /** Default input merged under the run-time input; encrypted (encryption.ts). */
   @Property({ name: 'input_defaults', type: 'jsonb', nullable: true })
   inputDefaults?: unknown | null
@@ -1378,15 +1564,6 @@ export class ProcessDefinition {
   /** Optional JSON-Schema (OUTCOME-compatible subset) validating start input. */
   @Property({ name: 'input_schema', type: 'jsonb', nullable: true })
   inputSchema?: unknown | null
-
-  /**
-   * Optional JSON-Schema describing the BUSINESS outcome a completed execution
-   * produces. Documentation and validation of `ProcessInstance.outcome_*`, not a
-   * completion requirement: a research or monitoring process produces nothing and
-   * completes perfectly validly.
-   */
-  @Property({ name: 'outcome_schema', type: 'jsonb', nullable: true })
-  outcomeSchema?: unknown | null
 
   /**
    * The declared entry points (`ProcessTrigger[]`, `.max(20)`): `schedule`,
@@ -1420,10 +1597,6 @@ export class ProcessDefinition {
   /** How the business value of one case is derived (`ProcessValueModel`); null = no value tracking. */
   @Property({ name: 'value_model', type: 'jsonb', nullable: true })
   valueModel?: Record<string, unknown> | null
-
-  /** Optional presentation hints (icon, accent, column preferences). Display only. */
-  @Property({ name: 'ui_metadata', type: 'jsonb', nullable: true })
-  uiMetadata?: unknown | null
 
   @Property({ name: 'enabled', type: 'boolean', default: true })
   enabled: boolean = true
@@ -1487,6 +1660,14 @@ export type ProcessInstanceStatus =
 @Index({ name: 'process_instances_subject_type_idx', properties: ['organizationId', 'subjectType'] })
 @Index({ name: 'process_instances_definition_idx', properties: ['processDefinitionId', 'createdAt'] })
 @Index({ name: 'process_instances_source_idx', properties: ['sourceEntityType', 'sourceEntityId'] })
+// The event-trigger debounce probe: "did this definition start from this trigger
+// within the window?" answered by one index range scan, however many other
+// executions the window holds.
+@Index({
+  name: 'process_instances_trigger_debounce_idx',
+  expression:
+    `create index "process_instances_trigger_debounce_idx" on "process_instances" ("organization_id", "process_definition_id", "triggered_by_kind", "triggered_by_ref", "created_at" desc)`,
+})
 @Index({
   name: 'process_instances_waiting_since_idx',
   expression:
@@ -1519,13 +1700,13 @@ export type ProcessInstanceStatus =
 export class ProcessInstance {
   [OptionalProps]?: 'processDefinitionId' | 'workflowInstanceId' | 'workflowId' | 'workflowVersion'
     | 'startPublishAfter' | 'startEventPublishedAt' | 'starterEnqueuedAt'
-    | 'triggeredBy' | 'idempotencyKey' | 'input' | 'sourceEntityType' | 'sourceEntityId'
-    | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
-    | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud'
+    | 'triggeredBy' | 'triggeredByKind' | 'triggeredByRef' | 'idempotencyKey' | 'input'
+    | 'sourceEntityType' | 'sourceEntityId' | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
+    | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud' | 'docsRequested' | 'questionOpen'
     | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'cost' | 'currency'
     | 'runCount' | 'pendingProposalCount'
     | 'outcomeType' | 'outcomeId' | 'outcomeLabel' | 'failureReason'
-    | 'assigneeUserId' | 'teamId' | 'waitingSince' | 'lastActivityAt' | 'completedAt'
+    | 'waitingSince' | 'lastActivityAt' | 'completedAt'
     | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -1568,6 +1749,14 @@ export class ProcessInstance {
    */
   @Property({ name: 'triggered_by', type: 'jsonb', nullable: true })
   triggeredBy?: ProcessRunTriggeredBy | null
+
+  /** `triggeredBy.kind`, as a column so the event-trigger debounce is an index probe. */
+  @Property({ name: 'triggered_by_kind', type: 'varchar', length: 32, nullable: true })
+  triggeredByKind?: ProcessRunTriggeredBy['kind'] | null
+
+  /** `triggeredBy.ref` (the event pattern for an event trigger), as a column for the same probe. */
+  @Property({ name: 'triggered_by_ref', type: 'varchar', length: 255, nullable: true })
+  triggeredByRef?: string | null
 
   /** Business-execution idempotency key; unique per (org, definition) — see the index above. */
   @Property({ name: 'idempotency_key', type: 'varchar', length: 200, nullable: true })
@@ -1625,9 +1814,17 @@ export class ProcessInstance {
   @Property({ name: 'subject_fraud', type: 'boolean', nullable: true })
   subjectFraud?: boolean | null
 
-  /** Non-filterable display extras only (never queried in SQL). Zod-validated. */
+  /** Non-filterable display extras only (never queried in SQL, never read for status). Zod-validated. */
   @Property({ name: 'subject_facets', type: 'jsonb', nullable: true })
   subjectFacets?: unknown | null
+
+  /** The subject declared it waits on documents; with a pending proposal the status is `docs_requested`. */
+  @Property({ name: 'docs_requested', type: 'boolean', default: false })
+  docsRequested: boolean = false
+
+  /** The subject declared an open question; with a pending proposal the status is `question_open`. */
+  @Property({ name: 'question_open', type: 'boolean', default: false })
+  questionOpen: boolean = false
 
   // ── Derived display + aggregates ────────────────────────────────────────────
   @Property({ name: 'status', type: 'varchar', length: 30, default: 'running' })
@@ -1695,13 +1892,7 @@ export class ProcessInstance {
   @Property({ name: 'failure_reason', type: 'text', nullable: true })
   failureReason?: string | null
 
-  // ── Routing / SLA (mirrored from workflows for fast filtering) ──────────────
-  @Property({ name: 'assignee_user_id', type: 'uuid', nullable: true })
-  assigneeUserId?: string | null
-
-  @Property({ name: 'team_id', type: 'uuid', nullable: true })
-  teamId?: string | null
-
+  // ── SLA ─────────────────────────────────────────────────────────────────────
   /** When the execution entered a human-waiting state (Stuck >24h filter). */
   @Property({ name: 'waiting_since', type: Date, nullable: true })
   waitingSince?: Date | null
@@ -1786,8 +1977,10 @@ export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
 
 /**
  * One file an OpenCode file-agent produced in a run (scanned from the per-run
- * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). Append-only
- * (immutable after capture, so no `updated_at`); keeps `deleted_at` for DSAR/erasure.
+ * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). The captured
+ * file facts never change, but the row is updated when the effector promotes it
+ * (`promotedAttachmentId`) and when DSAR/erasure soft-deletes it (`deleted_at`), so
+ * it carries `updated_at`.
  * The file BYTES live in `storage-s3` (referenced by `storageKey`, encrypted at rest);
  * this row is inert metadata until an `attachments.attach_artifact` proposal is
  * approved and the effector materializes a durable `Attachment` (`promotedAttachmentId`).
@@ -1802,7 +1995,7 @@ export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
     `create unique index "agent_run_artifacts_run_sha_uq" on "agent_run_artifacts" ("run_id", "sha256", "file_name") where "deleted_at" is null`,
 })
 export class AgentRunArtifact {
-  [OptionalProps]?: 'source' | 'caption' | 'promotedAttachmentId' | 'createdAt' | 'deletedAt'
+  [OptionalProps]?: 'source' | 'caption' | 'promotedAttachmentId' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1847,6 +2040,9 @@ export class AgentRunArtifact {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
@@ -2063,7 +2259,9 @@ export class AgentEvalSuiteRun {
 export type EvalCaseRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error' | 'skipped'
 
 /**
- * One case, executed once, inside a suite run. Append-only.
+ * One case, executed once, inside a suite run. One row per execution (never
+ * reused for a re-run), updated in place as the execution moves from `pending`
+ * through `running` to its verdict, so it carries `updated_at`.
  *
  * `agentRunId` is the load-bearing link: every case run points at a REAL AgentRun
  * with real spans, tool calls, tokens and cost, so the existing trace inspector
@@ -2079,7 +2277,7 @@ export type EvalCaseRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'e
 export class AgentEvalCaseRun {
   [OptionalProps]?:
     | 'agentRunId' | 'trialIndex' | 'status' | 'score' | 'passed'
-    | 'latencyMs' | 'costMinor' | 'currency' | 'errorMessage' | 'createdAt'
+    | 'latencyMs' | 'costMinor' | 'currency' | 'errorMessage' | 'createdAt' | 'updatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -2133,6 +2331,9 @@ export class AgentEvalCaseRun {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }
 
 // ── Model pricing catalog (spec 2026-12-10 cost accounting) ───────────────────
@@ -2347,6 +2548,53 @@ export class AgentPricingDiscrepancyReview {
 
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+export type AgentRunReviewDisposition = 'acknowledged' | 'escalated' | 'false_positive'
+
+/**
+ * Append-only human review acknowledgement for a trace run in the `needs-review`
+ * or `not-applicable` queues. Kept separate from `agent_runs` so terminal run
+ * telemetry stays immutable and encrypted reviewer notes (`note`) are isolated
+ * from high-volume run list reads. At most one acknowledgement per run within
+ * `(tenant_id, organization_id)`.
+ */
+@Entity({ tableName: 'agent_run_reviews' })
+@Index({ name: 'agent_run_reviews_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Unique({ name: 'agent_run_reviews_run_uq', properties: ['tenantId', 'organizationId', 'agentRunId'] })
+export class AgentRunReview {
+  [OptionalProps]?: 'note' | 'reviewedAt' | 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  /** FK id → agent_runs; NOT an ORM relation. */
+  @Property({ name: 'agent_run_id', type: 'uuid' })
+  agentRunId!: string
+
+  /** `acknowledged` | `escalated` | `false_positive`. */
+  @Property({ name: 'disposition', type: 'varchar', length: 30 })
+  disposition!: AgentRunReviewDisposition
+
+  /** Optional reviewer note; encrypted at rest via `encryption.ts`. */
+  @Property({ name: 'note', type: 'text', nullable: true })
+  note?: string | null
+
+  /** FK id → auth.users; the reviewer who acknowledged the run. */
+  @Property({ name: 'reviewed_by', type: 'uuid' })
+  reviewedBy!: string
+
+  @Property({ name: 'reviewed_at', type: Date, onCreate: () => new Date() })
+  reviewedAt: Date = new Date()
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
 }
 
 /** The row family a trace content retention cursor walks. */
