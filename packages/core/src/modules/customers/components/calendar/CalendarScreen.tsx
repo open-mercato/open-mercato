@@ -181,7 +181,13 @@ export type CalendarScreenProps = {
 export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }: CalendarScreenProps = {}) {
   const t = useT()
   const activeOrganizationId = useCurrentOrganization()?.id ?? null
-  const [view, setView] = React.useState<CalendarView>('week')
+  const [view, setCurrentView] = React.useState<CalendarView>('week')
+  const setView = React.useCallback((next: CalendarView) => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('view', next)
+    window.history.replaceState(null, '', url)
+    setCurrentView(next)
+  }, [])
   const timeZone = useDisplayTimeZone()
   const weekStartsOn = useWeekStartsOn()
   const [anchorInstant, setAnchor] = React.useState<Date>(() => new Date())
@@ -207,7 +213,6 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     const targetKey = calendarViewStateKey(currentUserId)
     const persisted = readPersistedCalendarViewState(currentUserId)
     if (persisted) {
-      if (persisted.view) setView(persisted.view)
       if (persisted.anchor) setAnchor(new Date(persisted.anchor))
       if (persisted.agendaHorizonDays) setAgendaHorizonDays(persisted.agendaHorizonDays)
       if (persisted.preset !== undefined) setPreset(persisted.preset)
@@ -217,8 +222,15 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
         setDebouncedSearch(persisted.searchText)
       }
       if (persisted.filters) setFilters(persisted.filters)
-    } else if (typeof window !== 'undefined' && window.innerWidth < PHONE_BREAKPOINT_PX) {
-      setView('day')
+    }
+    const selected = new URLSearchParams(window.location.search).get('view')
+    if (selected === 'day' || selected === 'week' || selected === 'month' || selected === 'agenda') {
+      setCurrentView(selected)
+      setPreset(null)
+    } else if (persisted?.view) {
+      setCurrentView(persisted.view)
+    } else if (window.innerWidth < PHONE_BREAKPOINT_PX) {
+      setCurrentView('day')
       setPreset(null)
     }
     setHydratedStateKey(targetKey)
@@ -463,7 +475,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       setView('agenda')
       setAgendaHorizonDays(next === 'next30' ? 30 : DEFAULT_AGENDA_HORIZON_DAYS)
     }
-  }, [])
+  }, [setView])
 
   const handleAnchorChange = React.useCallback((date: Date) => {
     setAnchor(date)
@@ -473,7 +485,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const handleViewChange = React.useCallback((next: CalendarView) => {
     setView(next)
     setPreset(null)
-  }, [])
+  }, [setView])
 
   const handleTimeGridNavigate = React.useCallback((deltaDays: number) => {
     setAnchor((current) => addDays(new TZDate(current.getTime(), timeZone), deltaDays))
@@ -484,14 +496,14 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     setView('day')
     setAnchor(date)
     setPreset(null)
-  }, [])
+  }, [setView])
 
   const handleSeeConflict = React.useCallback((item: CalendarItem) => {
     setView('week')
     setAnchor(item.start)
     setPreset(null)
     setHighlightItemId(item.id)
-  }, [])
+  }, [setView])
 
   const handleJoin = React.useCallback((item: CalendarItem) => {
     const url = resolveCalendarJoinUrl(item)
@@ -615,7 +627,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [editorOpen, focusSearch, openCreateEditor])
+  }, [editorOpen, focusSearch, openCreateEditor, setView])
 
   const showInitialLoading = (isLoading && !hasLoadedOnce) || !preferencesHydrated
 

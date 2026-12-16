@@ -22,6 +22,8 @@ describe('@open-mercato/scheduler-provider-local conformance', () => {
     expect(schedulerTriggerProvider.packageVersion).toBe(packageJson.version)
     expect(provider.packageVersion).toBe(packageJson.version)
     expect(provider.id).toBe(LOCAL_TRIGGER_PROVIDER_ID)
+    expect(schedulerTriggerProvider.packageVersion).toBe(packageJson.version)
+    expect(provider.packageVersion).toBe(packageJson.version)
     expect(provider.capabilities.activeClock).toBe(true)
     expect(provider.capabilities.requiredExecutionBaseline).toBe('local')
     await provider.reconcile({ kind: 'remove', scheduleId: 'sched-1' })
