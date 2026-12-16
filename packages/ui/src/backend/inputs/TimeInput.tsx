@@ -50,12 +50,14 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
     if (value !== emitted.current) {
       setDraft(null)
       editing.current = false
+      emitted.current = value
     }
   }, [value])
 
+  const normalize = (next: number) => snapMinute(Math.max(0, Math.min(maximum, next)), step)
+
   const commit = (next: number) => {
-    const bounded = Math.max(0, Math.min(maximum, next))
-    emitted.current = snapMinute(bounded, step)
+    emitted.current = normalize(next)
     onChange(emitted.current)
   }
 
@@ -75,7 +77,7 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
         event.currentTarget.select()
       }}
       onKeyDown={(event) => {
-        if (/^[0-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && !editing.current) {
+        if (/^[0-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && !editing.current && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) {
           event.currentTarget.select()
         }
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -85,7 +87,7 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
         onKeyDown(event)
       }}
       onPaste={(event) => {
-        if (!editing.current) event.currentTarget.select()
+        if (!editing.current && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) event.currentTarget.select()
       }}
       onChange={(event) => {
         const raw = event.currentTarget.value
@@ -95,7 +97,7 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
         if (raw !== '' && Number(raw) <= maximum) commit(Number(raw))
       }}
       onBlur={() => {
-        if (draft !== null) commit(Number(draft))
+        if (draft !== null && normalize(Number(draft)) !== emitted.current) commit(Number(draft))
         setDraft(null)
         editing.current = false
       }}
