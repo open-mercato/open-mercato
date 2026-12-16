@@ -3,6 +3,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { AgentCorrection } from '../../../data/entities'
+import { readSubjectFacets } from '../subjectFacets'
 import { KPI_WINDOW_DAYS, type KpiWindow, type ProcessValueModel } from './indicators'
 import { parseKpis, parseValueModel } from './parse'
 import { parseProcessMilestones } from '../../tasks/milestones'
@@ -94,10 +95,6 @@ function readMilestones(raw: unknown): Array<{ key: string; at: Date }> {
   return milestones
 }
 
-function isFacetRecord(value: unknown): value is Record<string, unknown> {
-  return value != null && typeof value === 'object' && !Array.isArray(value)
-}
-
 const PROCESS_INSTANCE_ENTITY_ID = 'agent_orchestrator:process_instance'
 
 /**
@@ -148,7 +145,7 @@ export function mapCaseRow(row: CaseRow): CaseFact {
     tokens: toNumber(row.tokens) ?? 0,
     subjectValueMinor: toNumber(row.subject_value_minor),
     currency: row.currency,
-    facets: isFacetRecord(row.subject_facets) ? row.subject_facets : null,
+    facets: readSubjectFacets(row.subject_facets),
     proposals: row.proposals ?? 0,
     approvedByHuman: row.approved_human ?? 0,
     autoApproved: row.auto_approved ?? 0,

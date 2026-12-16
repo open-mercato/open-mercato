@@ -1,28 +1,41 @@
 /** @jest-environment node */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { buildEncryptionMapBackfillSql } from '@open-mercato/shared/lib/encryption/migration-backfill'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { defaultEncryptionMaps } from '../encryption'
 import { Migration20261216180000_process_instance_subject_facets_encryption as FacetsMapMigration } from '../migrations/Migration20261216180000_process_instance_subject_facets_encryption'
 
-const decryptEntityPayload = jest.fn()
+const encryptionServiceRef: { current: TenantDataEncryptionService | null } = { current: null }
 
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
-  resolveTenantEncryptionService: () => ({ getReadDeks: async () => [], decryptEntityPayload }),
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/customFieldValues'),
+  resolveTenantEncryptionService: () => encryptionServiceRef.current,
 }))
 
 import { loadCaseFactsByDefinition } from '../lib/processes/kpis/snapshotService'
 
-const ENVELOPE = 'enc:v1:'
-const scope = { tenantId: 't-1', organizationId: 'o-1' }
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
 const now = new Date('2026-12-10T12:00:00.000Z')
+const DAY = 24 * 60 * 60 * 1000
+const bounds = { previousFrom: new Date(now.getTime() - 60 * DAY), from: new Date(now.getTime() - 30 * DAY), to: now }
+const DEK: TenantDek = { tenantId: TENANT_ID, key: Buffer.alloc(32, 7).toString('base64'), fetchedAt: Date.now() }
 
-function seal(value: unknown): string {
-  return `${ENVELOPE}${Buffer.from(JSON.stringify(value)).toString('base64')}`
-}
-
-function open(value: unknown): unknown {
-  if (typeof value !== 'string' || !value.startsWith(ENVELOPE)) return value
-  return JSON.parse(Buffer.from(value.slice(ENVELOPE.length), 'base64').toString('utf8'))
+function buildEncryptionService(): TenantDataEncryptionService {
+  const execute = async (sql: string, params: unknown[]) => {
+    const entityId = /entity_id = \?/.test(sql) ? params[0] : null
+    return defaultEncryptionMaps
+      .filter((map) => entityId === null || map.entityId === entityId)
+      .map((map) => ({ entity_id: map.entityId, tenant_id: null, organization_id: null, fields_json: map.fields }))
+  }
+  const kms: KmsService = {
+    isHealthy: () => true,
+    getTenantDek: async () => DEK,
+    createTenantDek: async () => DEK,
+  }
+  return new TenantDataEncryptionService({ execute } as never, { kms, isolatedKeyCache: true })
 }
 
 function caseRow(rank: number, partial: Record<string, unknown>): Record<string, unknown> {
@@ -61,20 +74,16 @@ function caseRow(rank: number, partial: Record<string, unknown>): Record<string,
   }
 }
 
+function fakeEm(rows: Array<Record<string, unknown>>): EntityManager {
+  return { getConnection: () => ({ execute: jest.fn(async () => rows) }) } as unknown as EntityManager
+}
+
 const previousEncryptionFlag = process.env.TENANT_DATA_ENCRYPTION
 
 describe('process_instances.subject_facets encryption', () => {
   beforeEach(() => {
-    process.env.TENANT_DATA_ENCRYPTION = 'yes'
-    decryptEntityPayload.mockReset()
-    decryptEntityPayload.mockImplementation(async (_entityId: string, payload: Record<string, unknown>) =>
-      Object.fromEntries(Object.entries(payload).map(([key, value]) => [key, open(value)])),
-    )
-  })
-
-  afterAll(() => {
-    if (previousEncryptionFlag === undefined) delete process.env.TENANT_DATA_ENCRYPTION
-    else process.env.TENANT_DATA_ENCRYPTION = previousEncryptionFlag
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    encryptionServiceRef.current = buildEncryptionService()
   })
 
   it('declares subject_facets as an encrypted process_instance field', () => {
@@ -98,50 +107,38 @@ describe('process_instances.subject_facets encryption', () => {
     expect(addSql).not.toHaveBeenCalled()
   })
 
-  it('decrypts sealed facets and titles read by the KPI case-facts query, and keeps legacy plaintext rows', async () => {
-    const rows = [
-      caseRow(1, {
-        subject_facets: seal({ subjectParty: 'Acme Ltd', slaDueAt: '2026-12-11T00:00:00.000Z' }),
-        subject_title: seal('High-value case'),
-      }),
-      caseRow(2, { subject_facets: { subjectParty: 'Legacy Co' }, subject_title: 'Plain title' }),
-    ]
-    const execute = jest.fn(async () => rows)
-    const em = { getConnection: () => ({ execute }) } as unknown as EntityManager
+  it('stores facets as ciphertext and the KPI case-facts read decrypts them; legacy plaintext rows still read', async () => {
+    const service = encryptionServiceRef.current as TenantDataEncryptionService
+    const facets = { subjectParty: 'Acme Ltd', ownerLabel: 'Adjudication Agent', slaDueAt: '2026-12-11T00:00:00.000Z' }
+    const sealed = await service.encryptEntityPayload(
+      'agent_orchestrator:process_instance',
+      { subject_facets: facets, subject_title: 'High-value case — Acme Ltd' },
+      TENANT_ID,
+      ORG_ID,
+    )
+    expect(typeof sealed.subject_facets).toBe('string')
+    expect(String(sealed.subject_facets)).not.toContain('Acme')
+    expect(String(sealed.subject_title)).not.toContain('Acme')
 
-    const facts = await loadCaseFactsByDefinition(em, scope, ['def-1'], {
-      previousFrom: new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000),
-      from: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000),
-      to: now,
-    })
+    const facts = await loadCaseFactsByDefinition(
+      fakeEm([
+        caseRow(1, { subject_facets: sealed.subject_facets, subject_title: sealed.subject_title }),
+        caseRow(2, { subject_facets: { subjectParty: 'Legacy Co' }, subject_title: 'Plain title' }),
+      ]),
+      scope,
+      ['def-1'],
+      bounds,
+    )
 
     const current = facts.get('def-1')?.current.facts ?? []
-    expect(current.map((fact) => fact.facets)).toEqual([
-      { subjectParty: 'Legacy Co' },
-      { subjectParty: 'Acme Ltd', slaDueAt: '2026-12-11T00:00:00.000Z' },
-    ])
-    expect(current.map((fact) => fact.subjectTitle)).toEqual(['Plain title', 'High-value case'])
-    expect(decryptEntityPayload).toHaveBeenCalledTimes(2)
-    expect(decryptEntityPayload).toHaveBeenCalledWith(
-      'agent_orchestrator:process_instance',
-      expect.objectContaining({ subject_facets: expect.any(String) }),
-      't-1',
-      'o-1',
-    )
+    expect(current.map((fact) => fact.facets)).toEqual([{ subjectParty: 'Legacy Co' }, facets])
+    expect(current.map((fact) => fact.subjectTitle)).toEqual(['Plain title', 'High-value case — Acme Ltd'])
   })
 
   it('leaves rows untouched when tenant data encryption is off', async () => {
-    process.env.TENANT_DATA_ENCRYPTION = 'no'
-    const rows = [caseRow(1, { subject_facets: { subjectParty: 'Plain' } })]
-    const em = { getConnection: () => ({ execute: jest.fn(async () => rows) }) } as unknown as EntityManager
-
-    const facts = await loadCaseFactsByDefinition(em, scope, ['def-1'], {
-      previousFrom: new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000),
-      from: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000),
-      to: now,
-    })
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const facts = await loadCaseFactsByDefinition(fakeEm([caseRow(1, { subject_facets: { subjectParty: 'Plain' } })]), scope, ['def-1'], bounds)
 
     expect(facts.get('def-1')?.current.facts[0]?.facets).toEqual({ subjectParty: 'Plain' })
-    expect(decryptEntityPayload).not.toHaveBeenCalled()
   })
 })
