@@ -38,7 +38,7 @@ Route production deployment/go-live/security-readiness to `architecture` + `.ai/
 
 ## Three-Axis Context Assembler
 
-Select all matches on all axes.
+CrudForm section policy: `umes` → `extension-branches` → `form-sections.ts`. Hide/default/mask only: `umes`.
 
 `debugging` is additive. A scalar-ID/snapshot fix to persisted records or commands linked to an installed record MUST use `module-data` + `umes` and load `om-data-model-design` + `om-system-extension`.
 
@@ -64,7 +64,7 @@ Existing installed form/table fields, filters, row/bulk actions without app pers
 | `ai-workflow` | Agent/tool/MCP/orchestrator/durable workflow | `.ai/guides/ai-workflows.md` + facts; schedules/queues/workers/retries/progress alone are `module-data` |
 | `debugging` | Bug/security/drift/runtime inconsistency | `.ai/guides/testing-debugging.md` + affected areas |
 
-API/command/record/status/event/UI changes/guards = `umes`; app persistence = `module-data`; installed guard without app persistence = `umes` only, so do not load contracts; read-only behavior/auth/dependents/customization = `framework-context` (alone: no extensions guide; report `installed-version`). Facts do not. Providers are published, never `packages/*`.
+API/command/record/status/event/UI changes/guards = `umes`; app persistence = `module-data`; installed guard without app persistence = `umes` only, so do not load contracts; read-only behavior/auth/dependents/customization = `framework-context` (alone: no extensions guide; report `installed-version`). Providers are published, never `packages/*`.
 
 ### Axis 2 — Work Units
 
@@ -111,8 +111,7 @@ Read `.agents/skills/<id>/SKILL.md` AND any `.ai/skills/<id>/SKILL.md` override.
 - Load matched guides once; only needed references/facts.
 - Budget order: guide > skill > references; only subject-matched references.
 - `spec-pr` reads template via spec-delivery.
-- Inspect app call sites before bounded `framework-context`.
-- Additive page/form/table/conflict UI skips it.
+- Inspect app call sites before bounded `framework-context`. Skip it for additive page/form/table/conflict UI.
 - Never bulk-read guide, skill, fact, or source trees.
 
 ## Module-Specific Facts

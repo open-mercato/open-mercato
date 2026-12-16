@@ -319,6 +319,7 @@ type DealSnapshot = {
     expectedCloseAt: Date | string | null
     ownerUserId: string | null
     source: string | null
+    dealType?: string | null
     closureOutcome: string | null
     lossReasonId: string | null
     lossNotes: string | null
@@ -394,6 +395,7 @@ async function loadDealSnapshot(em: EntityManager, id: string): Promise<DealSnap
       expectedCloseAt: deal.expectedCloseAt ?? null,
       ownerUserId: deal.ownerUserId ?? null,
       source: deal.source ?? null,
+      dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
       lossReasonId: deal.lossReasonId ?? null,
       lossNotes: deal.lossNotes ?? null,
@@ -640,6 +642,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           expectedCloseAt: parsed.expectedCloseAt ?? null,
           ownerUserId: parsed.ownerUserId ?? null,
           source: parsed.source ?? null,
+          dealType: parsed.dealType ?? null,
           closureOutcome: parsed.closureOutcome ?? null,
           lossReasonId: parsed.lossReasonId ?? null,
           lossNotes: parsed.lossNotes ?? null,
@@ -723,6 +726,18 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     await em.nativeDelete(CustomerDealCompanyLink, { deal })
     em.remove(deal)
     await em.flush()
+    await emitCrudUndoSideEffects({
+      dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+      action: 'deleted',
+      entity: deal,
+      identifiers: {
+        id: deal.id,
+        organizationId: deal.organizationId,
+        tenantId: deal.tenantId,
+      },
+      indexer: dealCrudIndexer,
+      events: dealCrudEvents,
+    })
   },
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<DealSnapshot>(logEntry)
@@ -753,6 +768,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
         expectedCloseAt: after.deal.expectedCloseAt,
         ownerUserId: after.deal.ownerUserId,
         source: after.deal.source,
+        dealType: after.deal.dealType ?? null,
         closureOutcome: after.deal.closureOutcome,
         lossReasonId: after.deal.lossReasonId,
         lossNotes: after.deal.lossNotes,
@@ -934,6 +950,7 @@ const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
           if (parsed.expectedCloseAt !== undefined) record.expectedCloseAt = parsed.expectedCloseAt ?? null
           if (parsed.ownerUserId !== undefined) record.ownerUserId = parsed.ownerUserId ?? null
           if (parsed.source !== undefined) record.source = parsed.source ?? null
+          if (parsed.dealType !== undefined) record.dealType = parsed.dealType ?? null
           if (parsed.closureOutcome !== undefined) record.closureOutcome = parsed.closureOutcome ?? null
           // Derive the outcome only when the status spelling alone drives the closure —
           // the same condition that triggers the terminal-stage move below — so an
@@ -1086,6 +1103,7 @@ const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
         expectedCloseAt: coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt'),
         ownerUserId: before.deal.ownerUserId,
         source: before.deal.source,
+        dealType: before.deal.dealType ?? null,
         closureOutcome: before.deal.closureOutcome,
         lossReasonId: before.deal.lossReasonId,
         lossNotes: before.deal.lossNotes,
@@ -1115,6 +1133,7 @@ const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
         deal.expectedCloseAt = coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt')
         deal.ownerUserId = before.deal.ownerUserId
         deal.source = before.deal.source
+        if (before.deal.dealType !== undefined) deal.dealType = before.deal.dealType ?? null
         deal.closureOutcome = before.deal.closureOutcome
         deal.lossReasonId = before.deal.lossReasonId
         deal.lossNotes = before.deal.lossNotes
@@ -1259,6 +1278,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           expectedCloseAt: coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt'),
           ownerUserId: before.deal.ownerUserId,
           source: before.deal.source,
+          dealType: before.deal.dealType ?? null,
           closureOutcome: before.deal.closureOutcome,
           lossReasonId: before.deal.lossReasonId,
           lossNotes: before.deal.lossNotes,

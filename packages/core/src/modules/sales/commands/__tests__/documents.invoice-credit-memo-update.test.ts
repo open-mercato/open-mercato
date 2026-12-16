@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import type { z } from 'zod'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -123,6 +123,11 @@ function makeHarness(entity: SalesInvoice | SalesCreditMemo) {
   const flush = jest.fn(async () => undefined)
   const entityManager = {
     findOneOrFail,
+    findOne: jest.fn(async () => entity),
+    find: jest.fn(async () => []),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
     flush,
     fork: jest.fn(),
   }
@@ -150,6 +155,7 @@ function makeHarness(entity: SalesInvoice | SalesCreditMemo) {
   return {
     ctx,
     container,
+    entityManager,
     findOneOrFail,
     flush,
     markOrmEntityChange,
@@ -402,7 +408,7 @@ describe('invoice and credit memo header updates', () => {
     const creditMemo = makeCreditMemo()
     const originalIssueDate = creditMemo.issueDate
     const originalMetadata = creditMemo.metadata
-    const { ctx, container, findOneOrFail, flush, markOrmEntityChange } = makeHarness(creditMemo)
+    const { ctx, container, entityManager, flush, markOrmEntityChange } = makeHarness(creditMemo)
     const handler = getCreditMemoUpdateHandler()
 
     const result = await handler.execute({
@@ -419,12 +425,17 @@ describe('invoice and credit memo header updates', () => {
 
     expect(handler.id).toBe('sales.credit_memos.update')
     expect(result).toStrictEqual({ creditMemoId: CREDIT_MEMO_ID })
-    expect(findOneOrFail).toHaveBeenCalledWith(SalesCreditMemo, {
+    const where = {
       id: CREDIT_MEMO_ID,
       organizationId: ORGANIZATION_ID,
       tenantId: TENANT_ID,
       deletedAt: null,
+    }
+    expect(entityManager.findOne).toHaveBeenNthCalledWith(1, SalesCreditMemo, where, {
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      refresh: true,
     })
+    expect(entityManager.findOne).toHaveBeenNthCalledWith(2, SalesCreditMemo, where, { refresh: true })
     expect(creditMemo).toMatchObject({
       creditMemoNumber: 'CM-UPDATED',
       reason: 'Corrected amount',
@@ -438,7 +449,15 @@ describe('invoice and credit memo header updates', () => {
       metadata: originalMetadata,
     })
     expectNoDiffObjects(creditMemo, creditMemoHeaderKeys)
-    expect(flush).toHaveBeenCalledTimes(1)
+    expect(flush).toHaveBeenCalledTimes(2)
+    const [lock, refresh] = entityManager.findOne.mock.invocationCallOrder
+    const [writeFlush, snapshotFlush] = flush.mock.invocationCallOrder
+    expect(entityManager.begin.mock.invocationCallOrder[0]).toBeLessThan(lock)
+    expect(lock).toBeLessThan(writeFlush)
+    expect(writeFlush).toBeLessThan(refresh)
+    expect(refresh).toBeLessThan(snapshotFlush)
+    expect(snapshotFlush).toBeLessThan(entityManager.commit.mock.invocationCallOrder[0])
+    expect(entityManager.commit.mock.invocationCallOrder[0]).toBeLessThan(markOrmEntityChange.mock.invocationCallOrder[0])
     expect(markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
       action: 'updated',
       entity: creditMemo,

@@ -31,7 +31,7 @@ export const integrationMeta = {
  * Receive ASN line and complete putaway from backend queues.
  */
 test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
-  test('receives an ASN line and completes putaway from backend pages', async ({ page, request }) => {
+  test('receives an ASN line and completes putaway from backend pages', async ({ page, request }, testInfo) => {
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -191,10 +191,70 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       await expect(putawayDialog).toBeVisible()
       await expect(putawayDialog.getByTestId('complete-putaway-qty')).toHaveValue('5')
 
+      const targetInput = putawayDialog.getByPlaceholder('Select destination location')
+      await putawayDialog.getByTestId('complete-putaway-qty').fill('3')
+      await targetInput.click()
+      await expect(page.getByRole('option', { name: binCode, exact: true })).toBeVisible()
+      const staleQuery = `obsolete-${suffix}`
+      const isStaleSearch = (url: URL) =>
+        url.pathname === '/api/wms/locations' && url.searchParams.get('search') === staleQuery
+      let releaseStaleSearch: () => void = () => {}
+      const staleSearchPending = new Promise<void>((resolve) => { releaseStaleSearch = resolve })
+      await page.route(isStaleSearch, async (route) => {
+        await staleSearchPending
+        await route.fulfill({ status: 500, json: { error: 'Obsolete lookup unavailable' } })
+      })
+      try {
+        await Promise.all([
+          page.waitForRequest((request) => isStaleSearch(new URL(request.url()))),
+          targetInput.fill(staleQuery),
+        ])
+        await targetInput.fill(binCode.slice(0, -1))
+        const staleResponse = page.waitForResponse((response) => isStaleSearch(new URL(response.url())))
+        releaseStaleSearch()
+        await staleResponse
+        await expect(page.getByRole('option', { name: binCode, exact: true })).toBeVisible()
+        await expect(targetInput).toBeEnabled()
+        await expect(putawayDialog.getByRole('alert')).toHaveCount(0)
+      } finally {
+        releaseStaleSearch()
+        await page.unroute(isStaleSearch)
+      }
+
+      const isDestinationSearch = (url: URL) =>
+        url.pathname === '/api/wms/locations'
+        && url.searchParams.get('warehouseId') === warehouseId
+        && url.searchParams.get('search') === binCode
+      await page.route(isDestinationSearch, (route) => route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Lookup unavailable' }),
+      }))
+      await Promise.all([
+        page.waitForResponse((response) => isDestinationSearch(new URL(response.url())) && response.status() === 500),
+        targetInput.fill(binCode),
+      ])
+      await expect(targetInput).toBeDisabled()
+      await expect(putawayDialog.getByRole('alert')).toContainText('Could not load destination locations')
+      await expect(page.getByRole('status').filter({ hasText: 'No matches found' })).toHaveCount(0)
+      const errorScreenshot = testInfo.outputPath('destination-lookup-error.png')
+      await page.screenshot({ path: errorScreenshot, fullPage: true })
+      await testInfo.attach('Destination lookup error', { path: errorScreenshot, contentType: 'image/png' })
+      await page.unroute(isDestinationSearch)
+      await putawayDialog.getByRole('button', { name: 'Retry locations', exact: true }).click()
+      await expect(targetInput).toBeEnabled()
+      await expect(putawayDialog.getByRole('alert')).toBeHidden()
+      await expect(targetInput).toHaveValue(binCode)
+      await expect(putawayDialog.getByTestId('complete-putaway-qty')).toHaveValue('3')
+      const recoveredScreenshot = testInfo.outputPath('destination-lookup-recovered.png')
+      await page.screenshot({ path: recoveredScreenshot, fullPage: true })
+      await testInfo.attach('Destination lookup recovered', { path: recoveredScreenshot, contentType: 'image/png' })
+      await putawayDialog.getByTestId('complete-putaway-qty').fill('5')
+
       await selectLocationComboboxOption(
         page,
         putawayDialog,
-        'Select destination bin',
+        'Select destination location',
         binCode,
       )
 

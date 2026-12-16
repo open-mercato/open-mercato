@@ -10,6 +10,8 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
 
 const logger = createLogger('customers')
 
@@ -20,6 +22,7 @@ export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'address-types',
   'activity-types',
   'deal-statuses',
+  DEAL_TYPE_ROUTE_KIND,
   'pipeline-stages',
   'job-titles',
   'industries',
@@ -51,6 +54,7 @@ const KIND_MAP: Record<BuiltinDictionaryRouteKind, DictionaryEntityKind> = {
   'address-types': 'address_type',
   'activity-types': 'activity_type',
   'deal-statuses': 'deal_status',
+  [DEAL_TYPE_ROUTE_KIND]: DEAL_TYPE_KIND,
   'pipeline-stages': 'pipeline_stage',
   'job-titles': 'job_title',
   industries: 'industry',
@@ -69,6 +73,7 @@ export type DictionaryRouteContext = {
   translate: (key: string, fallback?: string) => string
   em: EntityManager
   organizationId: string | null
+  allOrganizationsSelected?: boolean
   tenantId: string
   readableOrganizationIds: string[]
   cache?: CacheStrategy
@@ -83,6 +88,36 @@ export function resolveDictionaryActorId(
   if (auth && typeof auth.userId === 'string' && auth.userId.trim().length > 0) return auth.userId
   if (auth && typeof auth.keyId === 'string' && auth.keyId.trim().length > 0) return auth.keyId
   return 'system'
+}
+
+export function isAllOrganizationsScope(
+  scope: { selectedId?: string | null; selectionRejected?: boolean } | null | undefined,
+): boolean {
+  return !scope?.selectedId && scope?.selectionRejected !== true
+}
+
+export function requireDictionaryOrganizationId(
+  context: Pick<DictionaryRouteContext, 'organizationId' | 'allOrganizationsSelected' | 'translate'>,
+  mappedKind: string,
+): string {
+  if (!context.organizationId || (mappedKind === DEAL_TYPE_KIND && context.allOrganizationsSelected)) {
+    throw new CrudHttpError(400, {
+      error: context.translate('customers.errors.organization_required', 'Organization context is required'),
+      code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
+    })
+  }
+  return context.organizationId
+}
+
+export function requireDictionaryWriteOrganizationId(
+  context: Pick<DictionaryRouteContext, 'organizationId' | 'allOrganizationsSelected' | 'translate'>,
+  routeKind?: string,
+): string {
+  if (routeKind === DEAL_TYPE_ROUTE_KIND) return requireDictionaryOrganizationId(context, DEAL_TYPE_KIND)
+  if (context.organizationId) return context.organizationId
+  throw new CrudHttpError(400, {
+    error: context.translate('customers.errors.organization_required', 'Organization context is required'),
+  })
 }
 
 export function mapDictionaryKind(kind: string | undefined) {
@@ -187,6 +222,7 @@ export async function resolveDictionaryRouteContext(
     translate,
     em,
     organizationId,
+    allOrganizationsSelected: isAllOrganizationsScope(scope),
     tenantId,
     readableOrganizationIds: Array.from(readableOrganizationIds),
     cache,
