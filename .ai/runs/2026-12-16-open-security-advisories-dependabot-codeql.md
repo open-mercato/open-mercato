@@ -74,8 +74,8 @@ Resolve all open GitHub Dependabot alerts (#625, #626, #627, #629), open CodeQL 
 
 ### Phase 3: WMS inventory balance scoping and Data Exit archive storage isolation
 
-- [ ] 3.1 Scope WMS inventory balance lookups, locks, and variant checks (GHSA-vcgm-vwq6-v4ff)
-- [ ] 3.2 Isolate Enterprise Data Exit archive storage to shared partition (GHSA-7w58-wpvm-24pw)
+- [x] 3.1 Scope WMS inventory balance lookups, locks, and variant checks (GHSA-vcgm-vwq6-v4ff) — ebfafe4565
+- [x] 3.2 Isolate Enterprise Data Exit archive storage to shared partition (GHSA-7w58-wpvm-24pw) — faa8177c71
 
 ### Phase 4: Encrypted demo account deactivation and already-landed advisory audit
 
