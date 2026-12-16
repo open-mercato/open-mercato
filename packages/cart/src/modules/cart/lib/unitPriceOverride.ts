@@ -83,13 +83,7 @@ export function applyUnitPriceOverrideSnapshot(line: CartLine, override: StoredU
 }
 
 /** The `salesCalculationService` unit-price inputs: exact decimal strings, never `Number()`. */
-export function unitPriceOverrideTotalsInput(override: StoredUnitPriceOverride, taxRate: string | null): {
-  unitPriceNet: null
-  unitPriceGross: null
-  unitPriceNetExact: string | null
-  unitPriceGrossExact: string | null
-  taxRate: number | null
-} {
+export function unitPriceOverrideTotalsInput(override: StoredUnitPriceOverride, taxRate: string | null) {
   return {
     unitPriceNet: null,
     unitPriceGross: null,
