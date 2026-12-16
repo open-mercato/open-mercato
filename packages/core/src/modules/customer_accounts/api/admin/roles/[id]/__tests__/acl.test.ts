@@ -16,6 +16,7 @@ const foreignOrganizationId = '22222222-2222-4222-8222-222222222223'
 const userId = '33333333-3333-4333-8333-333333333333'
 const roleId = '44444444-4444-4444-8444-444444444444'
 const aclRowId = '55555555-5555-4555-8555-555555555555'
+const selectedOrganizationId = '22222222-2222-4222-8222-222222222224'
 
 const CURRENT_VERSION = '2026-06-18T08:42:20.999Z'
 const STALE_VERSION = '2026-06-18T08:42:18.123Z'
@@ -54,6 +55,7 @@ const container = {
 
 const validateMutationMock = jest.fn(async () => null as unknown)
 const afterMutationSuccessMock = jest.fn(async () => undefined)
+const mockResolveOrganizationScope = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -68,7 +70,9 @@ jest.mock('@open-mercato/core/modules/customer_accounts/data/entities', () => ({
   CustomerRoleAcl: CustomerRoleAclStub,
 }))
 
-jest.mock('@open-mercato/core/modules/auth/services/rbacService', () => ({ RbacService: class {} }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (args: unknown) => mockResolveOrganizationScope(args),
+}))
 jest.mock('@open-mercato/core/modules/customer_accounts/services/customerRbacService', () => ({ CustomerRbacService: class {} }))
 
 import { PUT } from '../acl'
@@ -87,6 +91,7 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.OM_OPTIMISTIC_LOCK = 'all'
+    mockResolveOrganizationScope.mockResolvedValue({ selectedId: organizationId, tenantId })
     em.findOne.mockImplementation(async (entity: unknown) => {
       if (entity === CustomerRoleStub) {
         return { id: roleId, tenantId, updatedAt: new Date(CURRENT_VERSION), name: 'Buyer' }
@@ -139,15 +144,37 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
 
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       CustomerRoleAclStub,
-      { id: aclRowId },
+      { id: aclRowId, tenantId },
       expect.objectContaining({ featuresJson: ['portal.orders.view'] }),
     )
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       CustomerRoleStub,
-      { id: roleId },
+      { id: roleId, tenantId, organizationId },
       expect.objectContaining({ updatedAt: expect.any(Date) }),
     )
     expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId)
+  })
+
+  it('uses the selected organization for the manage check, role lookup and mutation guard', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
+    const scope = { tenantId, organizationId: selectedOrganizationId }
+    const response = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
+
+    expect(response.status).toBe(200)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(userId, ['customer_accounts.roles.manage'], scope)
+    expect(em.findOne).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope, deletedAt: null })
+    expect(validateMutationMock).toHaveBeenCalledWith(expect.objectContaining(scope))
+    expect(em.nativeUpdate).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope }, expect.anything())
+  })
+
+  it('stops before loading or mutating the role when the selected organization lacks the manage grant', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
+    rbacService.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    expect((await PUT(makeRequest([], CURRENT_VERSION), { params: { id: roleId } })).status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(validateMutationMock).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
   })
 
   it('succeeds without a version header (strictly additive — plain API consumers keep working)', async () => {

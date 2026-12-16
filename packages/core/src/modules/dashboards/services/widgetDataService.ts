@@ -230,6 +230,28 @@ export type WidgetDataResponse = {
 export type WidgetDataScope = {
   tenantId: string
   organizationIds?: string[]
+  /** The tenant's configured first day of the week for week presets; unset keeps Monday. */
+  weekStartsOn?: 0 | 1 | 2 | 3 | 4 | 5 | 6
+  actorUserId?: string
+  cachePartitionKey?: string
+}
+
+export function buildWidgetDataCachePartitionKey(input: {
+  actorUserId?: string | null
+  userFeatures?: readonly string[] | null
+  isSuperAdmin?: boolean | null
+}): string {
+  const normalizedFeatures = Array.isArray(input.userFeatures)
+    ? [...new Set(input.userFeatures)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    : []
+  return createHash('sha256')
+    .update(JSON.stringify({
+      actorUserId: input.actorUserId ?? null,
+      isSuperAdmin: Boolean(input.isSuperAdmin),
+      userFeatures: normalizedFeatures,
+    }))
+    .digest('hex')
+    .slice(0, 16)
 }
 
 export type WidgetDataServiceOptions = {
@@ -304,8 +326,15 @@ export class WidgetDataService {
 
   private buildCacheKey(request: WidgetDataRequest): string {
     const hash = createHash('sha256')
-    hash.update(JSON.stringify({ request, scope: this.scope }))
-    return `widget-data:v3:${hash.digest('hex').slice(0, 16)}`
+    const cacheScope = {
+      tenantId: this.scope.tenantId,
+      organizationIds: this.scope.organizationIds,
+      actorUserId: this.scope.actorUserId ?? null,
+      cachePartitionKey: this.scope.cachePartitionKey ?? null,
+      weekStartsOn: this.scope.weekStartsOn,
+    }
+    hash.update(JSON.stringify({ request, scope: cacheScope }))
+    return `widget-data:v4:${hash.digest('hex').slice(0, 16)}`
   }
 
   private getCacheTags(entityType: string): string[] {
@@ -341,7 +370,7 @@ export class WidgetDataService {
     let comparisonRange: { start: Date; end: Date } | undefined
 
     if (request.dateRange) {
-      dateRangeResolved = resolveDateRange(request.dateRange.preset, now)
+      dateRangeResolved = resolveDateRange(request.dateRange.preset, now, { weekStartsOn: this.scope.weekStartsOn })
       if (request.comparison) {
         comparisonRange = getPreviousPeriod(dateRangeResolved, request.dateRange.preset)
       }
@@ -591,6 +620,7 @@ export class WidgetDataService {
       entityType: request.entityType,
       metric: request.metric,
       groupBy: request.groupBy,
+      weekStartsOn: this.scope.weekStartsOn,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
       authorizationPredicate: request.authorizationPredicate,

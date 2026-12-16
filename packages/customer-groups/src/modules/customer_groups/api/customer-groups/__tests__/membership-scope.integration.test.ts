@@ -7,6 +7,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { CustomerGroup, CustomerGroupMembership, CustomerGroupTerms, bindAuthorizedMembershipUpdate } from '../../../data/entities'
 import { countGroupMembershipsOutsideScope } from '../../../lib/customerScope'
 import { lockCustomerGroup } from '../../../lib/groupLock'
+import { createCustomerGroupsPrivacyHandler } from '../../../lib/privacy'
 import { cascadeGroupDelete } from '../crud'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -55,6 +56,42 @@ describeWithPostgres('customer group membership scope on PostgreSQL', () => {
     await em.flush()
     return group
   }
+
+  it('accounts for nullable-organization staff assignments without deleting customer memberships', async () => {
+    const em = orm.em.fork()
+    const group = await createGroup(em)
+    const otherGroup = await createGroup(em)
+    const subject = { kind: 'auth:user', id: randomUUID() }
+    const scope = { tenantId: group.tenantId, organizationId: randomUUID() }
+    const lookup = { identifiers: [{ kind: 'user_id', value: subject.id }] }
+    const request = { scope, subject, lookup }
+    const customerId = randomUUID()
+    const membership = em.create(CustomerGroupMembership, {
+      tenantId: scope.tenantId, organizationId: null, groupId: group.id, customerId, assignedByUserId: subject.id,
+    })
+    em.create(CustomerGroupMembership, {
+      tenantId: scope.tenantId, organizationId: randomUUID(), groupId: group.id, customerId: randomUUID(), assignedByUserId: subject.id,
+    })
+    em.create(CustomerGroupMembership, {
+      tenantId: otherGroup.tenantId, organizationId: null, groupId: otherGroup.id, customerId: randomUUID(), assignedByUserId: subject.id,
+    })
+    await em.flush()
+
+    const handler = createCustomerGroupsPrivacyHandler(em.fork())
+    await expect(handler.findSubjects!(scope, lookup)).resolves.toEqual([subject])
+    await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })).resolves.toMatchObject({
+      deleted: 0,
+      blockers: [{ count: 1, reason: 'referential_integrity', requiresRootRef: subject }],
+    })
+    await expect(handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete', fallbackToAnonymize: true })).resolves.toMatchObject({
+      deleted: 0,
+      blockers: [],
+      retained: [{ count: 1, disposition: 'retained_personal_data', requiresRootRef: subject }],
+    })
+    await expect(em.fork().findOneOrFail(CustomerGroupMembership, { id: membership.id })).resolves.toMatchObject({
+      customerId, organizationId: null, assignedByUserId: subject.id,
+    })
+  })
 
   it('holds the target group lock through the membership write transaction', async () => {
     const writer = orm.em.fork()

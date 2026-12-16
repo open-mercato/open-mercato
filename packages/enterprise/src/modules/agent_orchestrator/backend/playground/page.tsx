@@ -23,6 +23,7 @@ import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { SectionHeader, CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ProposeOnlyNotice } from '../../components/ProposeOnlyNotice'
@@ -124,10 +125,14 @@ function connectionsFromHealth(result: HealthResponse | null): Omit<Extract<Conn
 
 function ConnectionBadges() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const requestSeqRef = React.useRef(0)
   const [state, setState] = React.useState<ConnectionsState>({ mode: 'loading' })
 
   const load = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     const call = await apiCall<HealthResponse>('/api/ai_assistant/health', undefined, { fallback: null })
+    if (seq !== requestSeqRef.current) return
     if (!call.ok) {
       // 401/403 → the caller cannot read health at all; hide instead of guessing.
       if (call.status === 401 || call.status === 403) {
@@ -150,7 +155,10 @@ function ConnectionBadges() {
 
   React.useEffect(() => {
     void load()
-  }, [load])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   if (state.mode === 'hidden') return null
   if (state.mode === 'loading') {
@@ -231,6 +239,8 @@ function ConnectionBadges() {
 export default function AgentPlaygroundPage() {
   const t = useT()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const { payload: chromePayload } = useBackendChrome()
   // The automation CTAs are hidden, not disabled, for a runner who cannot author
   // one — a dead button teaches nothing.
@@ -249,11 +259,31 @@ export default function AgentPlaygroundPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setAgents([])
+      setAgentId('')
+      setInput('{\n  \n}')
+      setModelSettings(EMPTY_PLAYGROUND_CALL_SETTINGS)
+      setRunning(false)
+      setResult(null)
+      setRunId(null)
+      setProposalId(null)
+      setToolPanel({ mode: 'idle' })
+      setError(null)
+      setGuardrailBlock(null)
+    }
     async function load() {
       const call = await apiCall<AgentsResponse>('/api/agent_orchestrator/agents', undefined, {
         fallback: { items: [] },
       })
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        setAgentId('')
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result!.items : []
       const mapped = items
         .map((item) => mapAgent(item as Record<string, unknown>))
@@ -265,13 +295,15 @@ export default function AgentPlaygroundPage() {
         setAgentId(requested)
       } else if (firstInvocable) {
         setAgentId(firstInvocable.id)
+      } else {
+        setAgentId('')
       }
     }
     load()
     return () => {
       cancelled = true
     }
-  }, [searchParams])
+  }, [searchParams, scopeVersion])
 
   const selectedAgent = React.useMemo(
     () => agents.find((agent) => agent.id === agentId) ?? null,
@@ -304,6 +336,7 @@ export default function AgentPlaygroundPage() {
       setError(t('agent_orchestrator.playground.modelSettings.invalid'))
       return
     }
+    const runScope = lastScopeVersionRef.current
     setError(null)
     setGuardrailBlock(null)
     setRunning(true)
@@ -323,6 +356,7 @@ export default function AgentPlaygroundPage() {
         },
         { fallback: null },
       )
+      if (runScope !== lastScopeVersionRef.current) return
       if (!call.ok || !call.result) {
         // A guardrail block is a policy verdict with a typed reason — surface
         // it as its own alert, never the generic run-failed message (§3.6).
@@ -343,9 +377,10 @@ export default function AgentPlaygroundPage() {
       setRunId(typeof data.runId === 'string' ? data.runId : null)
       setProposalId(typeof data.proposalId === 'string' ? data.proposalId : null)
     } catch (err) {
+      if (runScope !== lastScopeVersionRef.current) return
       setError(err instanceof Error ? err.message : t('agent_orchestrator.playground.error'))
     } finally {
-      setRunning(false)
+      if (runScope === lastScopeVersionRef.current) setRunning(false)
     }
   }, [agentId, input, modelSettings, selectedAgent, t])
 
@@ -354,7 +389,10 @@ export default function AgentPlaygroundPage() {
   // `agents.run`; a 403 (or any failure) degrades to the declared-tools list
   // under a "Declared tools" heading — never the false "Tools used" framing.
   React.useEffect(() => {
-    if (!runId) return
+    if (!runId) {
+      setToolPanel({ mode: 'idle' })
+      return
+    }
     let cancelled = false
     async function loadToolCalls(id: string) {
       setToolPanel({ mode: 'loading' })

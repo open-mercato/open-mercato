@@ -43,6 +43,8 @@ export function buildReservationIdempotencyKey(input: {
   warehouseId: string
   quantity: number
   priorReservationCount?: number
+  lotId?: string | null
+  serialNumber?: string | null
 }): string {
   const segments = [
     'reservation',
@@ -55,5 +57,9 @@ export function buildReservationIdempotencyKey(input: {
   if (typeof input.priorReservationCount === 'number') {
     segments.push(String(input.priorReservationCount))
   }
-  return segments.join('|')
+  const key = segments.join('|')
+  const lotId = normalizeSegment(input.lotId).toLowerCase()
+  const serialNumber = normalizeSegment(input.serialNumber)
+  if (!lotId && !serialNumber) return key
+  return `${key}|target:${JSON.stringify([lotId, serialNumber])}`
 }

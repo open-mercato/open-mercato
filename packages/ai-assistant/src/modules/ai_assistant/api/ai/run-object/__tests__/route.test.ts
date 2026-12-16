@@ -701,6 +701,7 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
         correlationId: 'corr-123',
         callSettings: { temperature: 0.2 },
         timeoutMs: 120000,
+        signal: expect.any(AbortSignal),
       })
     })
 

@@ -1,5 +1,7 @@
 # Output Integrity Guardrails
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Owner:** Patryk Lewczuk · **Created:** 2026-10-21
 > **Module:** `agent_orchestrator` (`packages/enterprise/src/modules/agent_orchestrator/`) · **Touches (additive):** `@open-mercato/shared` (reference-resolver contract type only)
 > **Extends:** [`next/2026-06-19-agent-runtime-guardrails.md`](./next/2026-06-19-agent-runtime-guardrails.md) (P1 schema/tool-scope, P3 injection, P4 grounding implemented) and its design notes [`gap-08`](./next/gap-analysis/gap-08-guard-prompt-injection.md), [`gap-09`](./next/gap-analysis/gap-09-guard-grounding.md). Moderation/PII (guardrails P2) is NOT in scope and stays with that spec.

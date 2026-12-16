@@ -45,6 +45,7 @@ test.describe('TC-PORTAL-004: portal user deletion guards', () => {
 
       const role = await createCustomerRoleFixture(request, adminToken, {
         features: ['portal.users.manage'],
+        customerAssignable: true,
       })
       roleId = role.id
 

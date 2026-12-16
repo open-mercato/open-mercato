@@ -155,7 +155,7 @@ describe('DealOwnerSelect seed survives the roster fetch', () => {
       />,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Change$/ }))
     fireEvent.change(getInput(container), { target: { value: 'gra' } })
     await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalled())
 
@@ -176,7 +176,7 @@ describe('DealOwnerSelect seed survives the roster fetch', () => {
       />,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Change$/ }))
     fireEvent.change(getInput(container), { target: { value: 'ada' } })
     await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalled())
 
@@ -239,7 +239,7 @@ describe('DealOwnerSelect identity reporting (#6857)', () => {
     )
 
     // A preset owner starts on the collapsed summary (#5109); the search box comes back on Change.
-    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Change$/ }))
     fireEvent.change(getInput(container), { target: { value: 'ale' } })
     await waitFor(() => expect(screen.getByText('Alex Chen')).toBeTruthy())
 
@@ -272,7 +272,7 @@ describe('DealOwnerSelect identity reporting (#6857)', () => {
     // With a value set, LookupSelect searches immediately with an empty query — the unfiltered
     // fetch that teaches the picker the roster, exactly as on page load. A preset owner starts
     // on its collapsed summary (#5109), so the list is opened through Change.
-    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Change$/ }))
     await waitFor(() => expect(screen.getByText('Priya Nair')).toBeTruthy())
 
     // Reproduce the reset: LookupSelect stops searching when there is no value and no query,
@@ -288,7 +288,7 @@ describe('DealOwnerSelect identity reporting (#6857)', () => {
 
     // The whole roster must still be offered, not just the seeded owner. The re-adopted
     // value lands on the collapsed summary again, so the list is reopened through Change.
-    const change = await screen.findByRole('button', { name: 'Change' })
+    const change = await screen.findByRole('button', { name: /Change$/ })
     fireEvent.click(change)
     await waitFor(() => expect(screen.getByText('Alex Chen')).toBeTruthy())
     expect(screen.getByText('Priya Nair')).toBeTruthy()

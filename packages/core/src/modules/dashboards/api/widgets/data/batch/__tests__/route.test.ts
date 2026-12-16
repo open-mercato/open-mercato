@@ -45,7 +45,9 @@ jest.mock('../../../../../services/widgetDataService', () => ({
 }))
 
 import { POST } from '../route'
+import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import {
+  buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
@@ -210,11 +212,73 @@ describe('widget data batch route error mapping', () => {
     expect(response.status).toBe(200)
     expect(createWidgetDataService).toHaveBeenCalledWith(
       em,
-      { tenantId, organizationIds: [] },
+      {
+        tenantId,
+        organizationIds: [],
+        actorUserId: userId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: userId,
+          userFeatures: [],
+          isSuperAdmin: undefined,
+        }),
+      },
       analyticsRegistry,
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
     )
+  })
+
+  test('passes actor identity and policy partition key into batch WidgetDataService and isolates mixed interceptor outcomes (#10337)', async () => {
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view', 'sales.orders.view'])
+    const permittedPredicate = { sql: 'owner_id = ?', params: [userId] }
+    mockBeforeInterceptors
+      .mockImplementationOnce(async ({ request }) => ({
+        ok: true,
+        request,
+        metadataByInterceptor: { scope: { [ANALYTICS_WIDGET_SCOPE_FILTER]: permittedPredicate } },
+      }))
+      .mockResolvedValueOnce({ ok: false, statusCode: 403, body: {} })
+      .mockImplementationOnce(async ({ request }) => ({
+        ok: true,
+        request,
+      }))
+    fetchWidgetData
+      .mockResolvedValueOnce({ value: 42, data: [], metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 } })
+      .mockResolvedValueOnce({ value: 99, data: [], metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 } })
+
+    const response = await POST(buildRequest(['scoped-ok', 'denied', 'open-ok']))
+    const results = await readResults(response)
+
+    expect(response.status).toBe(200)
+    expect(createWidgetDataService).toHaveBeenCalledWith(
+      em,
+      expect.objectContaining({
+        tenantId,
+        organizationIds: [organizationId],
+        actorUserId: userId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: userId,
+          userFeatures: ['analytics.view', 'sales.orders.view'],
+          isSuperAdmin: undefined,
+        }),
+      }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.objectContaining({ isActive: false }),
+    )
+    expect(fetchWidgetData).toHaveBeenCalledTimes(2)
+    expect(fetchWidgetData).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      authorizationPredicate: { sql: '(owner_id = ?)', params: [userId] },
+    }))
+    expect(results).toEqual([
+      expect.objectContaining({ id: 'scoped-ok', ok: true, data: expect.objectContaining({ value: 42 }) }),
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      expect.objectContaining({ id: 'open-ok', ok: true, data: expect.objectContaining({ value: 99 }) }),
+    ])
   })
 })

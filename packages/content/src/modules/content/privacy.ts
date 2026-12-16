@@ -1,5 +1,8 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
+/**
+ * Legal and content page module; owns tenant legal policy tables but no subject personal data.
+ */
 export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [],
   exemptTables: {

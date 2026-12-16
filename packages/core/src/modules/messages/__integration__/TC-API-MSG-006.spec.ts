@@ -9,10 +9,12 @@ test.describe('TC-API-MSG-006: Thread-Aware Forward Preview And Body Precedence'
     let thirdMessageId: string | null = null;
     let legacyForwardId: string | null = null;
     let forwardedMessageId: string | null = null;
+    let replyAuthorToken: string | null = null;
     let adminToken: string | null = null;
 
     try {
       adminToken = await getAuthToken(request, 'admin');
+      replyAuthorToken = await getAuthToken(request, 'superadmin');
       const employeeToken = await getAuthToken(request, 'employee');
       const adminUserId = decodeJwtSubject(adminToken);
       const employeeUserId = decodeJwtSubject(employeeToken);
@@ -29,7 +31,7 @@ test.describe('TC-API-MSG-006: Thread-Aware Forward Preview And Body Precedence'
       const rootResponse = await apiRequest(request, 'POST', '/api/messages', {
         token: adminToken,
         data: {
-          recipients: [{ userId: employeeUserId, type: 'to' }],
+          recipients: [{ userId: decodeJwtSubject(replyAuthorToken), type: 'to' }],
           subject: rootSubject,
           body: bodyOne,
           sendViaEmail: false,
@@ -41,7 +43,7 @@ test.describe('TC-API-MSG-006: Thread-Aware Forward Preview And Body Precedence'
       rootMessageId = rootPayload.id as string;
 
       const secondResponse = await apiRequest(request, 'POST', `/api/messages/${rootMessageId}/reply`, {
-        token: employeeToken,
+        token: replyAuthorToken,
         data: {
           body: bodyTwo,
           sendViaEmail: false,
@@ -65,7 +67,7 @@ test.describe('TC-API-MSG-006: Thread-Aware Forward Preview And Body Precedence'
       thirdMessageId = thirdPayload.id as string;
 
       await uploadAttachmentToMessage(request, adminToken, rootMessageId, { fileName: rootAttachmentName });
-      await uploadAttachmentToMessage(request, adminToken, secondMessageId, { fileName: middleAttachmentName });
+      await uploadAttachmentToMessage(request, replyAuthorToken, secondMessageId, { fileName: middleAttachmentName });
       await uploadAttachmentToMessage(request, adminToken, thirdMessageId, { fileName: futureAttachmentName });
 
       const legacyForwardResponse = await apiRequest(request, 'POST', `/api/messages/${secondMessageId}/forward`, {
@@ -155,7 +157,7 @@ test.describe('TC-API-MSG-006: Thread-Aware Forward Preview And Body Precedence'
       await deleteMessageIfExists(request, adminToken, forwardedMessageId);
       await deleteMessageIfExists(request, adminToken, legacyForwardId);
       await deleteMessageIfExists(request, adminToken, thirdMessageId);
-      await deleteMessageIfExists(request, adminToken, secondMessageId);
+      await deleteMessageIfExists(request, replyAuthorToken, secondMessageId);
       await deleteMessageIfExists(request, adminToken, rootMessageId);
     }
   });

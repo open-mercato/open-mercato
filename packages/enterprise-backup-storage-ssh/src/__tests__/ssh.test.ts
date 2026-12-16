@@ -253,6 +253,22 @@ describe('@open-mercato/enterprise-backup-storage-ssh', () => {
     expect(fp1).toBe(fp2)
   })
 
+  it('resolves the canonical descriptor without reading SSH custody files or opening a session', () => {
+    const settings = {
+      host: 'Backup.Internal',
+      port: 2222,
+      username: 'om',
+      remoteDir: '/archive/',
+      privateKeyFile: '/unused/test-private-key',
+      knownHostsFile: '/unused/test-known-hosts',
+    }
+    const openSession = jest.fn()
+    const { descriptor } = createSshDriverFromSessionFactory(settings, openSession)
+    expect(sshBackupStorageDriver.resolveStaticDescriptor!(settings)).toEqual(descriptor)
+    expect(descriptor.fingerprint).toBe(computeSshFingerprint(settings))
+    expect(openSession).not.toHaveBeenCalled()
+  })
+
   describeBackupStorageDriverContract('ssh (local SFTP adapter)', async () => {
     const remoteRoot = await mkdtemp(join(tmpdir(), 'om-ssh-remote-'))
     await chmod(remoteRoot, 0o700)
