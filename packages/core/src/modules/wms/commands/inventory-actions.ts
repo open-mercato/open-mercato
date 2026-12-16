@@ -77,21 +77,10 @@ import {
 } from '../lib/inventoryPolicy'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
-<<<<<<< HEAD
   buildMovementIdempotencyKey,
   buildReservationIdempotencyKey,
 } from '../lib/inventoryIdempotency'
-=======
-  balanceHasEligibleLot,
-  extractReservationMetadata,
-  findReservationBucketBalance,
-  requireReservation,
-  WmsReservationService,
-  type AllocationBucket,
-} from '../lib/wmsReservationService'
-import { buildMovementIdempotencyKey } from '../lib/inventoryIdempotency'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
 import {
   ensureOrganizationScope,
   ensureTenantScope,

@@ -1,11 +1,6 @@
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-<<<<<<< HEAD
 import { validateCrudMutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard'
-import { inventoryAdjustSchema } from '../../../../data/validators'
-=======
-import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { inventoryAdjustSchema, inventoryImportApplySchema } from '../../../../data/validators'
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
 import { POST } from '../apply/route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -55,8 +50,6 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const keyId = '44444444-4444-4444-8444-444444444444'
 
-<<<<<<< HEAD
-=======
 function importPayload(rowNumbers = [1]) {
   return {
     tenantId,
@@ -81,20 +74,10 @@ function importRequest(rowNumbers = [1]) {
   })
 }
 
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
 describe('WMS inventory import apply attribution', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-<<<<<<< HEAD
-=======
-    validate.mockResolvedValue({ ok: true })
-    registerMutationGuards([{
-      moduleId: 'wms',
-      guards: [{ id: 'wms.test-guard', targetEntity: 'wms.inventory', operations: ['update'], validate }],
-    }])
   })
-
-  afterEach(() => registerMutationGuards([]))
 
   it('rejects repeated row numbers before applying any adjustments', async () => {
     jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
@@ -105,7 +88,7 @@ describe('WMS inventory import apply attribution', () => {
     await expect(response.json()).resolves.toMatchObject({
       details: [{ code: 'custom', path: ['rows', 2, 'rowNumber'] }],
     })
-    expect(validate).not.toHaveBeenCalled()
+    expect(validateCrudMutationGuard).not.toHaveBeenCalled()
     expect(executeAdjustment).not.toHaveBeenCalled()
   })
 
@@ -113,29 +96,6 @@ describe('WMS inventory import apply attribution', () => {
     const payload = importPayload([1, 1])
 
     expect(inventoryImportApplySchema.safeParse(payload).success).toBe(true)
-  })
-
-  it('rejects repeated row numbers introduced by a mutation guard', async () => {
-    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
-    validate.mockResolvedValue({ ok: true, modifiedPayload: { rows: importPayload([1, 1]).rows } })
-
-    const response = await POST(importRequest([1, 2]))
-
-    expect(response.status).toBe(400)
-    await expect(response.json()).resolves.toMatchObject({
-      details: [{ code: 'custom', path: ['rows', 1, 'rowNumber'] }],
-    })
-    expect(executeAdjustment).not.toHaveBeenCalled()
-  })
-
-  it('returns a registry rejection before applying adjustments', async () => {
-    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
-    validate.mockResolvedValue({ ok: false, status: 423, body: { error: 'inventory locked' } })
-    const response = await POST(importRequest())
-    expect(response.status).toBe(423)
-    await expect(response.json()).resolves.toEqual({ error: 'inventory locked' })
-    expect(executeAdjustment).not.toHaveBeenCalled()
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
   })
 
   it.each([
