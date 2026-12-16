@@ -105,6 +105,7 @@ export default function OtelExportSettingsPage() {
   const [testOutcome, setTestOutcome] = React.useState<TestOutcome | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [canWrite, setCanWrite] = React.useState<boolean | null>(null)
+  const [canWriteContent, setCanWriteContent] = React.useState<boolean | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: CONTEXT_ID,
   })
@@ -114,7 +115,7 @@ export default function OtelExportSettingsPage() {
   const canTestSpan = hasFeature(granted, 'agent_orchestrator.agents.manage')
   const lacksTenantWideAuthority = canTestSpan && canWrite === false
   const canManage = canTestSpan && !lacksTenantWideAuthority
-  const canViewContent = hasFeature(granted, 'agent_orchestrator.trace.view_content')
+  const canViewContent = hasFeature(granted, 'agent_orchestrator.trace.view_content') && canWriteContent !== false
 
   const applyResponse = React.useCallback((value: unknown): boolean => {
     const parsed = parseOtelExportSettingsResponse(value)
@@ -128,6 +129,8 @@ export default function OtelExportSettingsPage() {
     setIntegration(parsed.integration)
     setUpdatedAt(parsed.updatedAt)
     setCanWrite(readCanWrite(value))
+    const contentFlag = (value as { canWriteContent?: unknown }).canWriteContent
+    setCanWriteContent(typeof contentFlag === 'boolean' ? contentFlag : null)
     return true
   }, [])
 

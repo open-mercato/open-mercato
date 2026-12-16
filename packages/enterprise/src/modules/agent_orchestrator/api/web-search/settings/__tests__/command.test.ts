@@ -136,6 +136,47 @@ describe('agent_orchestrator.webSearchSettings.update', () => {
     expect(storedKey()).toBe(SECRET)
   })
 
+  it('redoes an undone save from the redacted redo input without touching the stored key', async () => {
+    const { container, storedValue, storedKey } = makeFixture()
+    await runSave(container, { softDeadlineMs: 3000, adapterOptions: { fixture: { apiKey: SECRET } } })
+    const { ctx, input, log, logEntry } = await runSave(container, {
+      softDeadlineMs: 4500,
+      adapterOptions: { fixture: { apiKey: SECRET_PLACEHOLDER, timeoutMs: 900 } },
+    })
+    await updateWebSearchSettingsCommand.undo!({ input, ctx, logEntry })
+    expect(storedValue()).toMatchObject({ softDeadlineMs: 3000 })
+
+    const redoInput = log?.redoInput as UpdateWebSearchSettingsCommandInput
+    await updateWebSearchSettingsCommand.authorizeReplay!({ operation: 'redo', input: redoInput, ctx, logEntry })
+    await updateWebSearchSettingsCommand.execute(redoInput, ctx)
+
+    expect(storedValue()).toMatchObject({ softDeadlineMs: 4500 })
+    expect((storedValue()?.adapterOptions as Record<string, Record<string, unknown>>).fixture.timeoutMs).toBe(900)
+    expect(JSON.stringify(storedValue())).not.toContain(SECRET_PLACEHOLDER)
+    expect(storedKey()).toBe(SECRET)
+  })
+
+  it('pins the write key before the row lock only when the save seals a credential', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    try {
+      const { container } = makeFixture()
+      const service = container.resolve('tenantEncryptionService') as Record<string, unknown>
+      const pin = jest.fn(async (_keyId: string, run: () => Promise<unknown>) => run())
+      service.runWithPinnedWriteDek = pin
+      await runSave(container, { softDeadlineMs: 3000 })
+      expect(pin).not.toHaveBeenCalled()
+      await runSave(container, { adapterOptions: { fixture: { apiKey: SECRET } } })
+      expect(pin).toHaveBeenCalledTimes(1)
+      expect(pin.mock.calls[0][0]).toBe(TENANT)
+      await runSave(container, { softDeadlineMs: 3500 })
+      expect(pin).toHaveBeenCalledTimes(2)
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
+  })
+
   it('refuses to undo a save that replaced a credential, before any write', async () => {
     const { container, storedKey } = makeFixture()
     await runSave(container, { adapterOptions: { fixture: { apiKey: SECRET } } })

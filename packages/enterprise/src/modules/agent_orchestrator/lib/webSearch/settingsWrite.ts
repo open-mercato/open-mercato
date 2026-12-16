@@ -13,7 +13,7 @@ import type { StoredWebSearchSettingsPatch } from './policy'
 import { resolveWebSearchSettingsFromStored } from './policy'
 import { adapterSecretFields, encryptAdapterSecrets, type AdapterSecretFields } from './secretStorage'
 
-const CREDENTIAL_FIELD_NAME = /key|secret|token|password|credential/i
+const CREDENTIAL_FIELD_WORD = /(^|_)(api_?key|key|token|secret|password|passwd|credential)s?(_|$)/
 
 export function loadWebSearchRegistry(container: AwilixContainer) {
   try {
@@ -39,7 +39,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function isSecretField(fields: AdapterSecretFields, adapterId: string, name: string): boolean {
   if ((fields[adapterId] ?? []).some((field) => field.secret === true && field.name === name)) return true
-  return CREDENTIAL_FIELD_NAME.test(name)
+  return CREDENTIAL_FIELD_WORD.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase())
 }
 
 /**

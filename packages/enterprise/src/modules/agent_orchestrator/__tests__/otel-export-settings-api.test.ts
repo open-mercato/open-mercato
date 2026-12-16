@@ -434,6 +434,7 @@ describe('GET /otel-export/settings', () => {
       health: { lastSuccessAt: null, lastErrorAt: null, lastErrorCode: null },
       integration: { configured: false, enabled: false },
       canWrite: true,
+      canWriteContent: true,
     })
   })
 
@@ -445,7 +446,9 @@ describe('GET /otel-export/settings', () => {
     const response = await GET(new Request('http://localhost/x'))
 
     expect(response.status).toBe(200)
-    expect((await response.json()).canWrite).toBe(false)
+    const body = await response.json()
+    expect(body.canWrite).toBe(false)
+    expect(body.canWriteContent).toBe(false)
   })
 
   test('never returns the endpoint, headers or trace link template', async () => {

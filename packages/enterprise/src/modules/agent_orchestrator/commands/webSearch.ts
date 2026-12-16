@@ -20,7 +20,11 @@ import {
   isStoredDocument,
   storedSettingsSchema,
 } from '../lib/webSearch/policy'
-import { adapterSecretFields } from '../lib/webSearch/secretStorage'
+import {
+  adapterOptionsCarrySecret,
+  adapterSecretFields,
+  runWithAdapterSecretWritePin,
+} from '../lib/webSearch/secretStorage'
 import {
   mergeWebSearchSettingsPatch,
   redactWebSearchPatch,
@@ -93,7 +97,10 @@ function assertTenantMatchesActor(ctx: CommandRuntimeContext, tenantId: string):
   }
 }
 
-async function readInstanceDocument(container: AwilixContainer): Promise<Record<string, unknown> | null> {
+async function readStoredDocument(
+  container: AwilixContainer,
+  tenantId: string | null,
+): Promise<Record<string, unknown> | null> {
   const service = container.resolve('moduleConfigService') as {
     getScopedRecordFresh(
       moduleId: string,
@@ -101,7 +108,7 @@ async function readInstanceDocument(container: AwilixContainer): Promise<Record<
       scope?: { tenantId?: string | null },
     ): Promise<{ value: unknown } | null>
   }
-  const record = await service.getScopedRecordFresh(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId: null })
+  const record = await service.getScopedRecordFresh(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId })
   return record && isStoredDocument(record.value) ? record.value : null
 }
 
@@ -138,7 +145,15 @@ export const updateWebSearchSettingsCommand: CommandHandler<
     let encrypted = true
     let credentialsChanged = false
     let written: unknown = null
-    const saved = await writeTenantConfigAtomically({
+    const fields = adapterSecretFields(ctx.container)
+    const tenantHint = await readStoredDocument(ctx.container, input.tenantId)
+    let instanceDocument: Record<string, unknown> | null | undefined = tenantHint
+      ? undefined
+      : await readStoredDocument(ctx.container, null)
+    const sealsCredentials =
+      adapterOptionsCarrySecret(input.patch.adapterOptions, fields) ||
+      adapterOptionsCarrySecret((tenantHint ?? instanceDocument)?.adapterOptions, fields)
+    const write = () => writeTenantConfigAtomically({
       container: ctx.container,
       moduleId: WEB_SEARCH_CONFIG_MODULE,
       name: WEB_SEARCH_CONFIG_NAME,
@@ -150,7 +165,11 @@ export const updateWebSearchSettingsCommand: CommandHandler<
         const merged = await mergeWebSearchSettingsPatch({
           container: ctx.container,
           tenantId: input.tenantId,
-          stored: tenantDocument ?? (await readInstanceDocument(ctx.container)),
+          stored:
+            tenantDocument ??
+            (instanceDocument === undefined
+              ? (instanceDocument = await readStoredDocument(ctx.container, null))
+              : instanceDocument),
           source: tenantDocument ? 'tenant' : 'instance',
           patch: input.patch,
         })
@@ -160,13 +179,15 @@ export const updateWebSearchSettingsCommand: CommandHandler<
         return merged.value
       },
     })
+    const saved = sealsCredentials
+      ? await runWithAdapterSecretWritePin(ctx.container, input.tenantId, write)
+      : await write()
     if (!encrypted) {
       logger.warn('Tenant data encryption is unavailable; web-search adapter credentials are stored in plaintext', {
         tenantId: input.tenantId,
       })
     }
     await invalidateWebSearchHealthCache(ctx.container, input.tenantId)
-    const fields = adapterSecretFields(ctx.container)
     const result = attachTenantConfigBeforeSnapshot(
       { updatedAt: saved.updatedAt, encrypted },
       redactWebSearchSecrets(saved.before, fields),

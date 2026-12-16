@@ -706,7 +706,7 @@ export default function WebSearchSettingsPage() {
       />
 
       <PageBody>
-        {readOnly ? <TenantWideReadOnlyNotice className="mb-4" /> : null}
+        {readOnly && canProbe ? <TenantWideReadOnlyNotice className="mb-4" /> : null}
         <Card>
           <CardHeader>
             <CardTitle>{t('agent_orchestrator.settings.webSearch.adapters', 'Adapters')}</CardTitle>

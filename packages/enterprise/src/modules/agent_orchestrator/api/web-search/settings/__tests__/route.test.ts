@@ -84,6 +84,8 @@ jest.mock('../../../../lib/webSearch/healthCache', () => ({
 }))
 jest.mock('../../../../lib/webSearch/secretStorage', () => ({
   adapterSecretFields: () => ({}),
+  adapterOptionsCarrySecret: () => false,
+  runWithAdapterSecretWritePin: (_container: unknown, _tenantId: string, run: () => Promise<unknown>) => run(),
   canEncryptSecrets: async () => true,
   describeSecretsWithoutKey: () => 'refused',
   encryptAdapterSecrets: (...args: Parameters<typeof mockEncrypt>) => mockEncrypt(...args),

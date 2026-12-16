@@ -42,7 +42,8 @@ import { agentOrchestratorTag } from '../../openapi'
  * configured, never the endpoint URL, the headers or the template itself.
  * The caller organization's export integration is reduced to whether it is
  * configured and enabled.
- * `canWrite` tells the page whether to offer the form. Writing needs
+ * `canWrite` tells the page whether to offer the form and `canWriteContent`
+ * whether it may offer content export. Writing needs
  * `agents.manage` (plus `trace.view_content` to ask for content export) in every
  * organization of the tenant, because the export carries every organization's
  * traces; an admin limited to some organizations gets 403. It goes through an undoable command whose `updatedAt` is the
@@ -97,7 +98,18 @@ export async function GET(req: Request) {
   const health = await readHealth(container, tenantId, organizationId)
   const integration = await readIntegration(container, tenantId, organizationId)
   const canWrite = await hasOtelExportTenantWideFeatures(container, auth, tenantId, OTEL_EXPORT_WRITE_FEATURES)
-  return NextResponse.json({ settings, source, updatedAt, deployment: deploymentView(), health, integration, canWrite })
+  const canWriteContent =
+    canWrite && (await hasOtelExportTenantWideFeatures(container, auth, tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES))
+  return NextResponse.json({
+    settings,
+    source,
+    updatedAt,
+    deployment: deploymentView(),
+    health,
+    integration,
+    canWrite,
+    canWriteContent,
+  })
 }
 
 export async function PUT(req: Request) {
@@ -205,6 +217,7 @@ const settingsResponseSchema = z.object({
     enabled: z.boolean(),
   }),
   canWrite: z.boolean().optional(),
+  canWriteContent: z.boolean().optional(),
 })
 
 const conflictSchema = z.object({
