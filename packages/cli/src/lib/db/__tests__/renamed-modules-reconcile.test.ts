@@ -1,5 +1,8 @@
 import type { RenamedModuleManifest } from '@open-mercato/shared/lib/modules/renamed-modules'
 import {
+  FEATURE_STORES,
+  escapeLikePattern,
+  featurePatterns,
   migrationTableName,
   reconcileRenamedModules,
   rewriteRoleFeaturesLedger,
@@ -21,7 +24,7 @@ type Scenario = {
   movableConfigs?: number
   conflictingConfigs?: number
   ledgerRows?: { id: string; value_json: unknown }[]
-  roleAclRows?: { id: string; features: unknown }[]
+  featureRows?: Record<string, { id: string; features: unknown }[]>
   failOn?: RegExp
 }
 
@@ -39,7 +42,8 @@ function createClient(scenario: Scenario): { client: ReconcileClient; statements
         return respond([{ movable: scenario.movableConfigs ?? 0, conflicting: scenario.conflictingConfigs ?? 0 }])
       }
       if (sql.startsWith('select id, value_json')) return respond(scenario.ledgerRows ?? [])
-      if (sql.startsWith('select id, "features_json"') && sql.includes('"role_acls"')) return respond(scenario.roleAclRows ?? [])
+      const featureTable = /^select id, "[a-z_]+" as "features" from "([a-z_]+)"/.exec(sql)?.[1]
+      if (featureTable) return respond(scenario.featureRows?.[featureTable] ?? [])
       return respond([])
     },
   }
@@ -115,13 +119,42 @@ describe('module rename reconcile', () => {
     const { client, statements } = createClient({
       relations: ['module_configs', 'role_acls'],
       ledgerRows: [{ id: 'ledger-1', value_json: { rename_fixture_legacy: { admin: ['rename_fixture_legacy.*'] } } }],
-      roleAclRows: [{ id: 'acl-1', features: ['customers.view', 'rename_fixture_legacy.settings.manage'] }],
+      featureRows: { role_acls: [{ id: 'acl-1', features: ['customers.view', 'rename_fixture_legacy.settings.manage'] }] },
     })
     const [report] = await reconcileRenamedModules(client, { enabledModuleIds: ['rename_fixture_items'], manifest: fixture })
     expect(report.roleFeatureLedgerRows).toBe(1)
     expect(report.featureRows).toEqual({ 'role_acls.features_json': 1 })
-    expect(statements).toContain('update "module_configs" set value_json = $2::json where id = $1')
-    expect(statements).toContain('update "role_acls" set "features_json" = $2::json where id = $1')
+    expect(statements).toContain('update "module_configs" set value_json = $2::jsonb where id = $1')
+    expect(statements).toContain('update "role_acls" set "features_json" = $2::jsonb where id = $1')
+  })
+
+  it('rewrites agent delegation grant scopes', async () => {
+    const { client, statements } = createClient({
+      relations: ['agent_delegation_grants'],
+      featureRows: { agent_delegation_grants: [{ id: 'grant-1', features: ['rename_fixture_legacy.view', 'customers.view'] }] },
+    })
+    const [report] = await reconcileRenamedModules(client, { enabledModuleIds: ['rename_fixture_items'], manifest: fixture })
+    expect(report.featureRows).toEqual({ 'agent_delegation_grants.scopes': 1 })
+    expect(statements).toContain('update "agent_delegation_grants" set "scopes" = $2::jsonb where id = $1')
+  })
+
+  it('covers every known feature-ID column', () => {
+    expect(FEATURE_STORES.map((store) => `${store.table}.${store.column}`)).toEqual([
+      'role_acls.features_json',
+      'user_acls.features_json',
+      'customer_role_acls.features_json',
+      'customer_user_acls.features_json',
+      'workflow_definitions.granted_features',
+      'agent_delegation_grants.scopes',
+      'inbox_proposal_actions.required_feature',
+      'scheduled_jobs.require_feature',
+    ])
+  })
+
+  it('escapes LIKE wildcards in legacy module ids', () => {
+    expect(escapeLikePattern('rename_fixture_legacy')).toBe('rename\\_fixture\\_legacy')
+    expect(escapeLikePattern('a%b\\c')).toBe('a\\%b\\\\c')
+    expect(featurePatterns(fixture)).toEqual(['rename\\_fixture\\_legacy', 'rename\\_fixture\\_legacy.%'])
   })
 
   it('rolls back everything when a step fails', async () => {

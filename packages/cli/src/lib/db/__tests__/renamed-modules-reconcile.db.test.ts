@@ -30,7 +30,7 @@ describeWithDatabase('module rename reconcile against PostgreSQL', () => {
     await client.query(`create table "${LEGACY_TABLE}" (id serial primary key, name varchar(255), executed_at timestamptz default current_timestamp)`)
     await client.query(`insert into "${LEGACY_TABLE}" (name) values ('Migration20261123144618_rename_fixture_legacy')`)
     await client.query(
-      'create table "module_configs" (id uuid primary key default gen_random_uuid(), module_id text not null, name text not null, value_json json, organization_id uuid, tenant_id uuid)',
+      'create table "module_configs" (id uuid primary key default gen_random_uuid(), module_id text not null, name text not null, value_json jsonb, organization_id uuid, tenant_id uuid)',
     )
     await client.query(
       `insert into "module_configs" (module_id, name, value_json, tenant_id) values
@@ -38,7 +38,7 @@ describeWithDatabase('module rename reconcile against PostgreSQL', () => {
         ('auth', 'default_role_features_applied', '{"rename_fixture_legacy":{"admin":["rename_fixture_legacy.*"]}}', $1)`,
       [TENANT_ID],
     )
-    await client.query('create table "role_acls" (id uuid primary key default gen_random_uuid(), features_json json)')
+    await client.query('create table "role_acls" (id uuid primary key default gen_random_uuid(), features_json jsonb)')
     await client.query(`insert into "role_acls" (features_json) values ('["customers.view","rename_fixture_legacy.settings.manage"]')`)
   }
 
@@ -75,10 +75,10 @@ describeWithDatabase('module rename reconcile against PostgreSQL', () => {
     const executed = await client.query(`select name from "${CURRENT_TABLE}"`)
     expect(executed.rows).toEqual([{ name: 'Migration20261123144618_rename_fixture_legacy' }])
     expect(afterFirst.configs).toEqual([
-      { module_id: 'auth', name: 'default_role_features_applied', value: '{"rename_fixture_items":{"admin":["rename_fixture_items.*"]}}' },
-      { module_id: 'rename_fixture_items', name: 'settings', value: '{"account":"700"}' },
+      { module_id: 'auth', name: 'default_role_features_applied', value: '{"rename_fixture_items": {"admin": ["rename_fixture_items.*"]}}' },
+      { module_id: 'rename_fixture_items', name: 'settings', value: '{"account": "700"}' },
     ])
-    expect(afterFirst.acls).toEqual([{ features: '["customers.view","rename_fixture_items.settings.manage"]' }])
+    expect(afterFirst.acls).toEqual([{ features: '["customers.view", "rename_fixture_items.settings.manage"]' }])
 
     const [second] = await reconcileRenamedModules(reconcileClient(), options)
     expect(second.migrationTable).toBe('current')

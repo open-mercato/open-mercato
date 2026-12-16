@@ -10,7 +10,7 @@ Module IDs are FROZEN contract prefixes (`BACKWARD_COMPATIBILITY.md` §1, §5, �
 
 ## Problem Statement
 
-`packages/cli/src/lib/db/commands.ts` derives the migration bookkeeping table from the module ID (`mikro_orm_migrations_<id>`). After a rename the new table does not exist, MikroORM creates it empty and re-runs the module's first migration, which fails on `CREATE TABLE`. The same ID is the key of `module_configs.module_id`, of the `auth/default_role_features_applied` ledger (renamed modules would look new and get their default role features granted again) and the prefix of every feature ID stored in `role_acls`, `user_acls`, `customer_role_acls`, `customer_user_acls`, `workflow_definitions.granted_features`, `inbox_proposal_actions.required_feature` and `scheduled_jobs.require_feature`. Apps also activate modules by ID in `src/modules.ts`.
+`packages/cli/src/lib/db/commands.ts` derives the migration bookkeeping table from the module ID (`mikro_orm_migrations_<id>`). After a rename the new table does not exist, MikroORM creates it empty and re-runs the module's first migration, which fails on `CREATE TABLE`. The same ID is the key of `module_configs.module_id`, of the `auth/default_role_features_applied` ledger (renamed modules would look new and get their default role features granted again) and the prefix of every feature ID stored in `role_acls`, `user_acls`, `customer_role_acls`, `customer_user_acls`, `workflow_definitions.granted_features`, `agent_delegation_grants.scopes` (enterprise), `inbox_proposal_actions.required_feature` and `scheduled_jobs.require_feature`. Apps also activate modules by ID in `src/modules.ts`.
 
 ## Proposed Solution
 
@@ -32,7 +32,7 @@ Reconcile order, inside `begin … commit` and `pg_advisory_xact_lock(hashtext('
 | Migration table | legacy absent | nothing |
 | `module_configs` | row with legacy `module_id` and no row for the new ID with the same `name` and `tenant_id` | `UPDATE … SET module_id = to`; conflicting rows stay and are reported |
 | Role feature ledger | `module_configs` row `auth/default_role_features_applied` | move the legacy key under the new ID, map and merge feature lists |
-| Stored feature IDs | tables listed in `FEATURE_STORES` that exist | map matching array elements or scalar values |
+| Stored feature IDs | tables listed in `FEATURE_STORES` that exist | map matching array elements or scalar values; LIKE wildcards in the legacy ID are escaped |
 
 Any error rolls the whole transaction back and `db migrate` fails before migrating a module, so a rerun starts from the original state. `reconcileRenamedModules` also accepts `dryRun`, which reports counts and rolls back.
 
@@ -75,3 +75,4 @@ No API or UI path changes. Unit tests: manifest validation and feature mapping (
 ## Changelog
 
 - 2026-12-16: Spec created with the mechanism (shared manifest, activation redirect, pre-migration reconcile, greenfield cleanup) and an empty manifest.
+- 2026-12-16: Added `agent_delegation_grants.scopes` to the feature stores, `jsonb` writes for the ACL and config columns, escaped LIKE patterns.

@@ -16,15 +16,16 @@ export type FeatureStore = {
   table: string
   column: string
   shape: 'array' | 'scalar'
-  cast: 'json' | 'jsonb' | 'text'
+  cast: 'jsonb' | 'text'
 }
 
 export const FEATURE_STORES: readonly FeatureStore[] = Object.freeze([
-  { table: 'role_acls', column: 'features_json', shape: 'array', cast: 'json' },
-  { table: 'user_acls', column: 'features_json', shape: 'array', cast: 'json' },
-  { table: 'customer_role_acls', column: 'features_json', shape: 'array', cast: 'json' },
-  { table: 'customer_user_acls', column: 'features_json', shape: 'array', cast: 'json' },
+  { table: 'role_acls', column: 'features_json', shape: 'array', cast: 'jsonb' },
+  { table: 'user_acls', column: 'features_json', shape: 'array', cast: 'jsonb' },
+  { table: 'customer_role_acls', column: 'features_json', shape: 'array', cast: 'jsonb' },
+  { table: 'customer_user_acls', column: 'features_json', shape: 'array', cast: 'jsonb' },
   { table: 'workflow_definitions', column: 'granted_features', shape: 'array', cast: 'jsonb' },
+  { table: 'agent_delegation_grants', column: 'scopes', shape: 'array', cast: 'jsonb' },
   { table: 'inbox_proposal_actions', column: 'required_feature', shape: 'scalar', cast: 'text' },
   { table: 'scheduled_jobs', column: 'require_feature', shape: 'scalar', cast: 'text' },
 ])
@@ -183,13 +184,20 @@ async function reconcileRoleFeatureLedger(
     if (!next) continue
     updated += 1
     if (dryRun) continue
-    await client.query('update "module_configs" set value_json = $2::json where id = $1', [row.id, JSON.stringify(next)])
+    await client.query('update "module_configs" set value_json = $2::jsonb where id = $1', [row.id, JSON.stringify(next)])
   }
   return updated
 }
 
-function featurePatterns(manifest: RenamedModuleManifest): string[] {
-  return manifest.flatMap((rename) => [rename.from, `${rename.from}.%`])
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`)
+}
+
+export function featurePatterns(manifest: RenamedModuleManifest): string[] {
+  return manifest.flatMap((rename) => {
+    const escaped = escapeLikePattern(rename.from)
+    return [escaped, `${escaped}.%`]
+  })
 }
 
 async function reconcileFeatureStore(
