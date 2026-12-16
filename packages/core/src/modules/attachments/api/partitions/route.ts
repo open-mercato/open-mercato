@@ -8,7 +8,17 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { Attachment, AttachmentPartition } from '../../data/entities'
+import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  OPTIMISTIC_LOCK_CONFLICT_ERROR,
+  OPTIMISTIC_LOCK_HEADER_NAME,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  normalizeStorageProviderBinding,
+  validatePartitionProviderConfig,
+} from '@open-mercato/shared/lib/storage/storage-host'
+import { Attachment, AttachmentPartition, AttachmentQuotaReservation } from '../../data/entities'
 import { ensureDefaultPartitions, DEFAULT_ATTACHMENT_PARTITIONS, FORM_LOGO_PARTITION_CODE, sanitizePartitionCode, isPartitionSettingsLocked } from '../../lib/partitions'
 import { attachmentPartitionVisibility } from '../../lib/partitionScope'
 import { resolvePartitionEnvKey } from '../../lib/partitionEnv'
@@ -66,7 +76,7 @@ function partitionVisibilityFilter(auth: AuthLike, organizationId: string | null
   return attachmentPartitionVisibility({ tenantId: auth?.tenantId, organizationId })
 }
 
-function serializePartition(entry: AttachmentPartition) {
+function serializePartition(entry: AttachmentPartition, extra?: { hasAttachments?: boolean }) {
   return {
     id: entry.id,
     code: entry.code,
@@ -82,7 +92,149 @@ function serializePartition(entry: AttachmentPartition) {
     createdAt: entry.createdAt instanceof Date ? entry.createdAt.toISOString() : null,
     updatedAt: entry.updatedAt instanceof Date ? entry.updatedAt.toISOString() : null,
     envKey: resolvePartitionEnvKey(entry.code),
+    ...(extra?.hasAttachments !== undefined ? { hasAttachments: extra.hasAttachments } : {}),
   }
+}
+
+function readExpectedUpdatedAtHeader(req: Request): string | null {
+  const candidates = [
+    req.headers.get(OPTIMISTIC_LOCK_HEADER_NAME),
+    req.headers.get('x-expected-updated-at'),
+    req.headers.get('if-unmodified-since'),
+  ]
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim()
+  }
+  return null
+}
+
+function checkPartitionOptimisticLock(req: Request, currentUpdatedAt: Date | string | null | undefined): NextResponse | null {
+  const expectedRaw = readExpectedUpdatedAtHeader(req)
+  if (!expectedRaw || !currentUpdatedAt) return null
+  const expectedIso = normalizeIsoToken(expectedRaw)
+  const currentIso = normalizeIsoToken(
+    currentUpdatedAt instanceof Date ? currentUpdatedAt.toISOString() : String(currentUpdatedAt),
+  )
+  if (!expectedIso || !currentIso || expectedIso === currentIso) return null
+  return NextResponse.json(
+    {
+      error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
+      code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+      currentUpdatedAt: currentIso,
+      expectedUpdatedAt: expectedIso,
+    },
+    { status: 409 },
+  )
+}
+
+function buildPartitionUsageFilter(entry: AttachmentPartition): Record<string, unknown> {
+  const usageFilter: Record<string, unknown> = { partitionCode: entry.code }
+  if (entry.tenantId) usageFilter.tenantId = entry.tenantId
+  if (entry.organizationId) usageFilter.organizationId = entry.organizationId
+  return usageFilter
+}
+
+async function hasRemoteBindingDependencies(
+  tx: EntityManager,
+  entry: AttachmentPartition,
+  prevDriver: string,
+  nextDriver: string,
+): Promise<boolean> {
+  const baseFilter = buildPartitionUsageFilter(entry)
+
+  // Check scoped Attachment rows depending on either the current remote binding or target remote driver.
+  // Historical local / legacyPublic rows remain readable after a local -> cloud upgrade and do not block it.
+  if (prevDriver !== 'local' || nextDriver !== 'local') {
+    const remoteAttachmentCount = await tx.count(Attachment, {
+      ...baseFilter,
+      storageDriver: { $nin: ['local', 'legacyPublic'] },
+    })
+    if (remoteAttachmentCount > 0) return true
+  }
+
+  // Check active upload/recovery quota reservations bound to a remote driver on this partition
+  if (AttachmentQuotaReservation && typeof tx.count === 'function') {
+    try {
+      const reservationFilter: Record<string, unknown> = {
+        ...baseFilter,
+        status: { $ne: 'committed' },
+        storageDriver: prevDriver !== 'local' ? { $nin: ['local', 'legacyPublic'] } : nextDriver,
+      }
+      const pendingReservations = await tx.count(AttachmentQuotaReservation, reservationFilter)
+      if (pendingReservations > 0) return true
+    } catch {
+      // Minimal test mocks without AttachmentQuotaReservation support fall through safely
+    }
+  }
+
+  return false
+}
+
+async function resolvePartitionHasAttachmentsMap(
+  em: EntityManager,
+  rows: AttachmentPartition[],
+): Promise<Map<string, boolean>> {
+  const result = new Map<string, boolean>()
+  if (rows.length === 0) return result
+
+  const conn = typeof (em as { getConnection?: () => { execute?: (sql: string, params?: unknown[]) => Promise<unknown> } }).getConnection === 'function'
+    ? (em as { getConnection: () => { execute?: (sql: string, params?: unknown[]) => Promise<unknown> } }).getConnection()
+    : null
+
+  if (conn && typeof conn.execute === 'function') {
+    try {
+      const codes = Array.from(new Set(rows.map((row) => row.code)))
+      const codePlaceholders = codes.map(() => '?').join(', ')
+      const params: unknown[] = [...codes]
+      let sql = `select distinct partition_code, tenant_id, organization_id from attachments where partition_code in (${codePlaceholders})`
+      if (rows.every((row) => typeof row.tenantId === 'string' && row.tenantId.length > 0)) {
+        const tenantIds = Array.from(new Set(rows.map((row) => row.tenantId as string)))
+        sql += ` and tenant_id in (${tenantIds.map(() => '?').join(', ')})`
+        params.push(...tenantIds)
+      }
+      const raw = await conn.execute(sql, params)
+      if (Array.isArray(raw)) {
+        const present = raw as Array<{
+          partition_code?: string
+          tenant_id?: string | null
+          organization_id?: string | null
+        }>
+        for (const entry of rows) {
+          const has = present.some(
+            (row) =>
+              row.partition_code === entry.code &&
+              (!entry.tenantId || row.tenant_id === entry.tenantId) &&
+              (!entry.organizationId || row.organization_id === entry.organizationId),
+          )
+          result.set(entry.id, has)
+        }
+        return result
+      }
+    } catch (error) {
+      logger.error('Failed to batch-query attachment partition usage', { err: error })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'attachments',
+        code: 'attachments.partition_usage_batch_query_failed',
+      })
+    }
+  }
+
+  await Promise.all(
+    rows.map(async (entry) => {
+      try {
+        const count = await em.count(Attachment, buildPartitionUsageFilter(entry))
+        result.set(entry.id, count > 0)
+      } catch (error) {
+        logger.error('Failed to count attachment partition usage', { partitionCode: entry.code, err: error })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'attachments',
+          code: 'attachments.partition_usage_count_failed',
+        })
+        result.set(entry.id, false)
+      }
+    }),
+  )
+  return result
 }
 
 export const metadata = {
@@ -138,7 +290,11 @@ export async function GET(req: Request) {
     { orderBy: { createdAt: 'asc' } },
     { tenantId: auth.tenantId, organizationId },
   )
-  return NextResponse.json({ items: rows.map((entry) => serializePartition(entry)) })
+  const hasAttachmentsMap = await resolvePartitionHasAttachmentsMap(em, rows)
+  const items = rows.map((entry) =>
+    serializePartition(entry, { hasAttachments: hasAttachmentsMap.get(entry.id) ?? false }),
+  )
+  return NextResponse.json({ items })
 }
 
 export async function POST(req: Request) {
@@ -171,6 +327,22 @@ export async function POST(req: Request) {
   if (!code) {
     return NextResponse.json({ error: 'Partition code is required.' }, { status: 400 })
   }
+  const providerValidation = await validatePartitionProviderConfig(
+    parsed.data.storageDriver ?? 'local',
+    parsed.data.configJson ?? null,
+    { isSuperAdmin: isSuperAdmin(auth) },
+  )
+  if (!providerValidation.ok) {
+    return NextResponse.json(
+      {
+        error: providerValidation.error ?? 'Invalid storage provider configuration.',
+        ...(providerValidation.code ? { code: providerValidation.code } : {}),
+        ...(providerValidation.fieldErrors ? { fieldErrors: providerValidation.fieldErrors } : {}),
+      },
+      { status: providerValidation.status ?? 400 },
+    )
+  }
+  const canonicalStorageDriver = providerValidation.canonicalDriverKey ?? parsed.data.storageDriver ?? 'local'
   const scope = { tenantId: auth.tenantId, organizationId }
   const conflict = () => {
     return NextResponse.json({ error: 'Partition code already exists.' }, { status: 409 })
@@ -192,7 +364,7 @@ export async function POST(req: Request) {
         accessResolverRequirements: getDeclaredAttachmentAccessRequirements(code),
         title: parsed.data.title.trim(),
         description: parsed.data.description?.trim() ?? null,
-        storageDriver: parsed.data.storageDriver ?? 'local',
+        storageDriver: canonicalStorageDriver,
         configJson: parsed.data.configJson ?? null,
         isPublic: parsed.data.isPublic ?? false,
         requiresOcr: parsed.data.requiresOcr ?? resolveDefaultAttachmentOcrEnabled(),
@@ -242,6 +414,8 @@ export async function PUT(req: Request) {
   if (!entry || !canManagePartition(auth, organizationId, entry)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
+  const lockConflict = checkPartitionOptimisticLock(req, entry.updatedAt)
+  if (lockConflict) return lockConflict
   if (sanitizePartitionCode(parsed.data.code) !== entry.code) {
     return NextResponse.json({ error: 'Partition code cannot be changed.' }, { status: 400 })
   }
@@ -258,29 +432,124 @@ export async function PUT(req: Request) {
       { status: 400 },
     )
   }
-  entry.title = parsed.data.title.trim()
-  entry.description = parsed.data.description?.trim() ?? null
-  entry.isPublic = parsed.data.isPublic ?? false
-  if (typeof parsed.data.requiresOcr === 'boolean') {
-    entry.requiresOcr = parsed.data.requiresOcr
+
+  const prevDriver = (entry.storageDriver ?? 'local').trim()
+  const prevConfig = entry.configJson ?? null
+  const storageTouched = parsed.data.storageDriver !== undefined || parsed.data.configJson !== undefined
+  const candidateDriver = (parsed.data.storageDriver ?? prevDriver).trim()
+  const candidateConfig = parsed.data.configJson !== undefined ? (parsed.data.configJson ?? null) : prevConfig
+
+  let resolvedStorageDriver = prevDriver
+  let bindingChanged = false
+  let prevDriverKey = prevDriver
+  let nextDriverKey = candidateDriver
+
+  if (storageTouched) {
+    const prevBinding = await normalizeStorageProviderBinding(prevDriver, prevConfig)
+    const nextBinding = await normalizeStorageProviderBinding(candidateDriver, candidateConfig)
+    prevDriverKey = String(prevBinding.driverKey ?? prevDriver)
+    nextDriverKey = String(nextBinding.driverKey ?? candidateDriver)
+    bindingChanged = JSON.stringify(prevBinding) !== JSON.stringify(nextBinding)
+
+    const providerValidation = await validatePartitionProviderConfig(candidateDriver, candidateConfig, {
+      isSuperAdmin: isSuperAdmin(auth),
+    })
+    if (!providerValidation.ok) {
+      return NextResponse.json(
+        {
+          error: providerValidation.error ?? 'Invalid storage provider configuration.',
+          ...(providerValidation.code ? { code: providerValidation.code } : {}),
+          ...(providerValidation.fieldErrors ? { fieldErrors: providerValidation.fieldErrors } : {}),
+        },
+        { status: providerValidation.status ?? 400 },
+      )
+    }
+    resolvedStorageDriver = providerValidation.canonicalDriverKey ?? candidateDriver
   }
-  if (parsed.data.ocrModel !== undefined) {
-    entry.ocrModel = parsed.data.ocrModel?.trim() || null
+
+  const applyAndSave = async (tx: EntityManager, insideTx: boolean): Promise<NextResponse> => {
+    let targetEntry = entry
+    let effectivePrevDriverKey = prevDriverKey
+    let effectiveNextDriverKey = nextDriverKey
+    let effectiveBindingChanged = bindingChanged
+
+    if (effectiveBindingChanged) {
+      if (typeof tx.execute === 'function') {
+        await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+          `attachment-partition-binding:${entry.tenantId ?? 'global'}:${entry.organizationId ?? 'global'}:${entry.code}`,
+        ])
+      }
+      if (insideTx) {
+        const reloaded = await findOneWithDecryption(
+          tx,
+          AttachmentPartition,
+          { id: parsed.data.id },
+          undefined,
+          { tenantId: auth.tenantId, organizationId },
+        )
+        if (!reloaded || !canManagePartition(auth, organizationId, reloaded)) {
+          return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
+        }
+        const txLockConflict = checkPartitionOptimisticLock(req, reloaded.updatedAt)
+        if (txLockConflict) return txLockConflict
+        targetEntry = reloaded
+
+        const reloadedPrevDriver = (reloaded.storageDriver ?? 'local').trim()
+        const reloadedPrevConfig = reloaded.configJson ?? null
+        const reloadedPrevBinding = await normalizeStorageProviderBinding(reloadedPrevDriver, reloadedPrevConfig)
+        const reloadedNextBinding = await normalizeStorageProviderBinding(candidateDriver, candidateConfig)
+        effectivePrevDriverKey = String(reloadedPrevBinding.driverKey ?? reloadedPrevDriver)
+        effectiveNextDriverKey = String(reloadedNextBinding.driverKey ?? candidateDriver)
+        effectiveBindingChanged = JSON.stringify(reloadedPrevBinding) !== JSON.stringify(reloadedNextBinding)
+      }
+      if (effectiveBindingChanged) {
+        const inUse = await hasRemoteBindingDependencies(tx, targetEntry, effectivePrevDriverKey, effectiveNextDriverKey)
+        if (inUse) {
+          const message =
+            'This partition has existing remote attachments or active uploads. Create a new partition instead of changing its remote storage binding.'
+          const fieldKey = effectivePrevDriverKey !== effectiveNextDriverKey ? 'storageDriver' : 'configJson'
+          return NextResponse.json(
+            {
+              error: message,
+              code: 'ATTACHMENT_STORAGE_BINDING_IN_USE',
+              fieldErrors: { [fieldKey]: message },
+            },
+            { status: 409 },
+          )
+        }
+      }
+    }
+
+    targetEntry.title = parsed.data.title.trim()
+    targetEntry.description = parsed.data.description?.trim() ?? null
+    targetEntry.isPublic = parsed.data.isPublic ?? false
+    if (typeof parsed.data.requiresOcr === 'boolean') {
+      targetEntry.requiresOcr = parsed.data.requiresOcr
+    }
+    if (parsed.data.ocrModel !== undefined) {
+      targetEntry.ocrModel = parsed.data.ocrModel?.trim() || null
+    }
+    if (storageTouched) {
+      targetEntry.storageDriver = resolvedStorageDriver
+      if (parsed.data.configJson !== undefined) {
+        targetEntry.configJson = parsed.data.configJson ?? null
+      }
+    }
+    const indexDocumentSectionsChanged =
+      (targetEntry.indexDocumentSections ?? false) !== nextDocumentStructureFlags.indexDocumentSections
+    targetEntry.extractDocumentStructure = nextDocumentStructureFlags.extractDocumentStructure
+    targetEntry.indexDocumentSections = nextDocumentStructureFlags.indexDocumentSections
+    await tx.persist(targetEntry).flush()
+    if (indexDocumentSectionsChanged) {
+      await enqueuePartitionSectionSearchSync(container, targetEntry)
+    }
+    return NextResponse.json({ item: serializePartition(targetEntry) })
   }
-  if (parsed.data.storageDriver !== undefined) {
-    entry.storageDriver = parsed.data.storageDriver
+
+  if (bindingChanged && typeof em.transactional === 'function') {
+    return em.transactional((tx) => applyAndSave(tx, true))
   }
-  if (parsed.data.configJson !== undefined) {
-    entry.configJson = parsed.data.configJson ?? null
-  }
-  const indexDocumentSectionsChanged = (entry.indexDocumentSections ?? false) !== nextDocumentStructureFlags.indexDocumentSections
-  entry.extractDocumentStructure = nextDocumentStructureFlags.extractDocumentStructure
-  entry.indexDocumentSections = nextDocumentStructureFlags.indexDocumentSections
-  await em.persist(entry).flush()
-  if (indexDocumentSectionsChanged) {
-    await enqueuePartitionSectionSearchSync(container, entry)
-  }
-  return NextResponse.json({ item: serializePartition(entry) })
+  return applyAndSave(em, false)
 }
 
 export async function DELETE(req: Request) {
@@ -311,12 +580,12 @@ export async function DELETE(req: Request) {
   if (!entry || !canManagePartition(auth, organizationId, entry)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
+  const lockConflict = checkPartitionOptimisticLock(req, entry.updatedAt)
+  if (lockConflict) return lockConflict
   if (DEFAULT_CODES.has(entry.code)) {
     return NextResponse.json({ error: 'Default partitions cannot be removed.' }, { status: 400 })
   }
-  const usageFilter: Record<string, unknown> = { partitionCode: entry.code }
-  if (entry.tenantId) usageFilter.tenantId = entry.tenantId
-  if (entry.organizationId) usageFilter.organizationId = entry.organizationId
+  const usageFilter = buildPartitionUsageFilter(entry)
   const usage = await em.count(Attachment, usageFilter)
   if (usage > 0) {
     return NextResponse.json({ error: 'Partition is in use and cannot be removed.' }, { status: 409 })

@@ -22,6 +22,7 @@
 // The audit log still captures the full before/after via `buildLog`, so any
 // reversing counter-action is fully traceable.
 // =============================================================================
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -247,6 +248,12 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+function assertLocationAcceptsStock(location: WarehouseLocation) {
+  if (!location.isActive) {
+    throw new CrudHttpError(422, { error: 'inactive_location' })
+  }
+}
+
 async function loadEffectiveProfileForVariant(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -395,7 +402,7 @@ async function emitLowStockEventIfNeeded(
     state: lowStock.state,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  })
+  }, organizationEventScope(scope))
 }
 
 async function emitLowStockEventSafely(
@@ -622,7 +629,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         quantity: toNumericString(result.quantity),
         tenantId: result.tenantId,
         organizationId: result.organizationId,
-      }).catch(() => undefined)
+      }, organizationEventScope(result)).catch(() => undefined)
       void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
@@ -676,7 +683,7 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       quantity: result.quantity,
       tenantId: result.tenantId,
       organizationId: result.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(result)).catch(() => undefined)
     void emitLowStockEventSafely(
       resolveEm(ctx),
       ctx,
@@ -784,7 +791,7 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
       quantity: result.quantity,
       tenantId: result.tenantId,
       organizationId: result.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(result)).catch(() => undefined)
     return { reservationId: result.reservationId, allocationState: result.allocationState }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -887,6 +894,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -941,7 +949,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           quantity: toNumericString(result.quantity),
           tenantId: result.tenantId,
           organizationId: result.organizationId,
-        }).catch(() => undefined)
+        }, organizationEventScope(result)).catch(() => undefined)
         void emitLowStockEventSafely(
           resolveEm(ctx),
           ctx,
@@ -1072,6 +1080,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(location)
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1131,7 +1140,7 @@ export async function emitInventoryReceiveSideEffects(
     quantity: toNumericString(result.quantity),
     tenantId: result.tenantId,
     organizationId: result.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(result)).catch(() => undefined)
   void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
@@ -1273,6 +1282,7 @@ export async function applyInventoryMoveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(targetLocation)
   // Persist movement before mutating balances so unique-constraint replay cannot
   // leave skewed source/target on-hand and still report a fresh write.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1339,7 +1349,7 @@ export async function emitInventoryMoveSideEffects(
     quantity: toNumericString(result.quantity),
     tenantId: result.tenantId,
     organizationId: result.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(result)).catch(() => undefined)
   void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
@@ -1488,6 +1498,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
@@ -1547,7 +1558,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           adjustmentDelta: result.adjustmentDelta,
           tenantId: result.tenantId,
           organizationId: result.organizationId,
-        }).catch(() => undefined)
+        }, organizationEventScope(result)).catch(() => undefined)
         void emitLowStockEventSafely(
           resolveEm(ctx),
           ctx,

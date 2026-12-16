@@ -1439,6 +1439,45 @@ export default async function handle(): Promise<void> {}
     expect(output).toContain('createLazyModuleWorker(() => import("@open-mercato/core/modules/data_sync/workers/sync-import")')
   })
 
+  it('emits runtime resolveConcurrency for standalone dist/modules workers with env-driven concurrency', async () => {
+    touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', 'workflows', 'workers', 'workflow-invoke-agent.worker.js'),
+      [
+        'const DEFAULT_CONCURRENCY = 5',
+        'const envConcurrency = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY',
+        'export const metadata = {',
+        "  queue: 'workflow-invoke-agent',",
+        "  id: 'workflows:workflow-invoke-agent',",
+        '  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,',
+        '}',
+        'export default async function handler() {}',
+      ].join('\n') + '\n',
+    )
+
+    const resolver = createStandaloneMockResolver(tmpDir, [
+      { id: 'workflows', from: '@open-mercato/core' },
+    ])
+    const previousEnv = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+    process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY = 'not-a-number'
+    try {
+      const result = await generateModuleRegistryCli({ resolver, quiet: true })
+
+      expect(result.errors).toEqual([])
+      const outputPath = path.join(tmpDir, '.mercato', 'generated', 'modules.cli.generated.ts')
+      const output = fs.readFileSync(outputPath, 'utf8')
+      expect(output).toContain('createLazyModuleWorkerConcurrencyResolver')
+      expect(output).toContain('queue: "workflow-invoke-agent"')
+      expect(output).toContain('concurrency: 1')
+      expect(output).not.toContain('concurrency: NaN')
+      expect(output).toContain(
+        'resolveConcurrency: createLazyModuleWorkerConcurrencyResolver(() => import("@open-mercato/core/modules/workflows/workers/workflow-invoke-agent.worker"))',
+      )
+    } finally {
+      if (previousEnv === undefined) delete process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+      else process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY = previousEnv
+    }
+  })
+
   it('discovers CLI metadata and ACL from standalone dist/modules output', async () => {
     touchFile(
       path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', 'configs', 'index.js'),

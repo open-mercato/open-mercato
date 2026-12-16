@@ -245,6 +245,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     expect(emitWmsEvent).toHaveBeenCalledWith(
       'wms.inventory.adjusted',
       expect.objectContaining({ movementId: results[0].rows[0].movementId }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   }, CASE_TIMEOUT_MS)
 
@@ -280,6 +281,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     expect(retry.summary).toEqual({ applied: 2, skipped: 0, failed: 0 })
     expect(emitWmsEvent).toHaveBeenNthCalledWith(
       1, 'wms.inventory.adjusted', expect.objectContaining({ movementId: retry.rows[0].movementId }),
+      { tenantId: TENANT, organizationId: ORG },
     )
     expect(emitWmsEvent).toHaveBeenCalledTimes(2)
     expect(publishCrudChanges).toHaveBeenCalledTimes(2)

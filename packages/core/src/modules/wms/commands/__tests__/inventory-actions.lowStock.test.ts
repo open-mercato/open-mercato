@@ -196,6 +196,7 @@ describe('wms inventory low stock event profile resolution', () => {
           tenantId: TENANT,
           organizationId: ORG,
         }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
@@ -289,6 +290,7 @@ describe('wms inventory low stock event profile resolution', () => {
           availableQuantity: '2',
           state: 'below_safety_stock',
         }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
@@ -334,6 +336,7 @@ describe('wms inventory low stock event profile resolution', () => {
       [
         'wms.inventory.low_stock',
         expect.objectContaining({ catalogVariantId: VARIANT_ID, availableQuantity: '2', organizationId: ORG }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
