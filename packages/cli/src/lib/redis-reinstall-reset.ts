@@ -11,35 +11,37 @@ export type ReinstallRedisResetResult =
   | { kind: 'prefix-cleared'; prefix: string; deletedKeys: number }
 
 const DEFAULT_RATE_LIMIT_KEY_PREFIX = 'rl'
+const DEFAULT_DOCUMENTS_COLLAB_ROOT = 'open-mercato:documents:collab'
+const MAINTENANCE_ROOT = 'om:maintenance'
+
+function trimRoot(value: string): string {
+  return value.trim().replace(/^:+|:+$/g, '')
+}
 
 function reinstallRoots(
   env: Record<string, string | undefined>,
 ): string[] {
-  const roots = new Set<string>([
-    'bull',
-    'cache',
-    'tag',
-  ])
+  const roots = new Set<string>(['bull', 'cache', 'tag', MAINTENANCE_ROOT])
 
   const rawRateLimitPrefix = env.RATE_LIMIT_KEY_PREFIX
   const rateLimitPrefix = rawRateLimitPrefix === undefined
     ? DEFAULT_RATE_LIMIT_KEY_PREFIX
-    : rawRateLimitPrefix.trim().replace(/:+$/, '')
-  if (rateLimitPrefix.length > 0) {
-    roots.add(rateLimitPrefix)
-  }
+    : trimRoot(rawRateLimitPrefix)
+  if (rateLimitPrefix.length > 0) roots.add(rateLimitPrefix)
 
-  const collabPrefix = env.DOCUMENTS_COLLAB_REDIS_PREFIX?.trim().replace(/:+$/, '')
-  if (collabPrefix) roots.add(collabPrefix)
+  const collabPrefix = trimRoot(env.DOCUMENTS_COLLAB_REDIS_PREFIX ?? '')
+  roots.add(collabPrefix || DEFAULT_DOCUMENTS_COLLAB_ROOT)
 
-  return Array.from(roots).filter((root) => !root.includes(':'))
+  return Array.from(roots)
 }
 
 /**
  * Without REDIS_KEY_PREFIX the whole database is flushed. On shared Redis,
- * only direct <prefix>:<root>:<leaf> keys are removed. A longer path could
- * belong to a child deployment named <prefix>:<root> with an arbitrary
- * subsystem root, even when it looks like a local queue key. On Redis
+ * every key under <prefix>:<root>: is removed for each subsystem root this
+ * deployment writes (queues, cache, tags, rate limiting, documents
+ * collaboration, maintenance store). REDIS_KEY_PREFIX rejects the reserved
+ * roots in every segment, so no other deployment's prefix can start with
+ * <prefix>:bull, <prefix>:cache, <prefix>:tag or <prefix>:rl. On Redis
  * Cluster the SCAN covers the node the client is connected to only.
  */
 export async function resetRedisForReinstall(
@@ -62,7 +64,6 @@ export async function resetRedisForReinstall(
       cursor = nextCursor
       const uniqueBatch = batch.filter((key) => {
         if (!key.startsWith(ownedPrefix) || seenKeys.has(key)) return false
-        if (key.includes(':', ownedPrefix.length)) return false
         seenKeys.add(key)
         return true
       })
