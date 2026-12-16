@@ -1,5 +1,6 @@
 import {
   companyCreateSchema,
+  companyMergeValuesSchema,
   companyRelationshipTypeListSchema,
   companyUpdateSchema,
   dealCreateSchema,
@@ -66,5 +67,22 @@ describe('company relationship types', () => {
     const input = { ...scope, relationshipType: null }
     expect(personCreateSchema.parse({ ...input, firstName: 'Alex', lastName: 'Example' })).not.toHaveProperty('relationshipType')
     expect(dealCreateSchema.parse({ ...input, title: 'Example deal' })).not.toHaveProperty('relationshipType')
+  })
+})
+
+describe('companyMergeValuesSchema relationship types', () => {
+  const base = {
+    displayName: 'Acme', description: null, ownerUserId: null, primaryEmail: null, primaryPhone: null, status: null,
+    lifecycleStage: null, source: null, temperature: null, renewalQuarter: null, isActive: true, nextInteraction: null,
+    legalName: null, brandName: null, domain: null, websiteUrl: null, industry: null, sizeBucket: null, annualRevenue: null,
+    taxId: null, bankName: null, bankAccountMasked: null, paymentTerms: null, preferredCurrency: null,
+  }
+  it('requires and normalizes the relationship type list', () => {
+    expect(companyMergeValuesSchema.safeParse(base).success).toBe(false)
+    const parsed = companyMergeValuesSchema.parse({ ...base, relationshipType: [' Customer ', 'customer'] })
+    expect(parsed.relationshipType).toHaveLength(1)
+  })
+  it('does not accept the parent company id', () => {
+    expect(companyMergeValuesSchema.safeParse({ ...base, relationshipType: [], parentCompanyId: null }).success).toBe(false)
   })
 })

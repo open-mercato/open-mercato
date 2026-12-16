@@ -1,4 +1,6 @@
 export const features = [
+  { id: 'customers.people.merge', title: 'Merge people', module: 'customers', dependsOn: ['customers.people.manage'] },
+  { id: 'customers.companies.merge', title: 'Merge companies', module: 'customers', dependsOn: ['customers.companies.manage'] },
   { id: 'customers.people.view', title: 'View people', module: 'customers' },
   {
     id: 'customers.people.manage',

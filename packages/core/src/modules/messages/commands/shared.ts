@@ -1,4 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { collectMessageCustomerReferences, lockCustomerReferences } from '../lib/customerReferenceGuard'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -6,6 +8,7 @@ import { Message, MessageObject, MessageRecipient, type MessageActionData, type 
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../lib/messageSourceEntityTypes'
 import { isAttachmentsModuleAvailable } from '../lib/optionalModules'
+import { collectMessageDealIds, lockLiveMessageDealReferences, lockMessageDealReferences } from '../lib/dealReferenceGuard'
 import {
   deleteMessageAttachmentRows,
   enqueueMessageAttachmentSectionCleanup,
@@ -207,6 +210,14 @@ export async function restoreMessageAggregateSnapshot(
       ? (await import('@open-mercato/core/modules/attachments/data/entities')).Attachment
       : null
     const scope = { tenantId: snapshot.message.tenantId, organizationId: snapshot.message.organizationId }
+    const customerObjectsBefore = await em.find(MessageObject, { messageId: snapshot.message.id }, { refresh: true })
+    const referenceKey = (objects: typeof customerObjectsBefore) => JSON.stringify(collectMessageCustomerReferences(objects).sort((left, right) => left.recordId.localeCompare(right.recordId)))
+    const expectedCustomerKey = referenceKey(customerObjectsBefore)
+    await lockCustomerReferences(em, collectMessageCustomerReferences([...customerObjectsBefore, ...snapshot.objects]), scope)
+    const customerObjectsAfter = await em.find(MessageObject, { messageId: snapshot.message.id }, { refresh: true })
+    if (referenceKey(customerObjectsAfter) !== expectedCustomerKey) throw new CrudHttpError(409, { error: 'messages.errors.customerReferenceChanged' })
+    const snapshotDealIds = collectMessageDealIds(snapshot.objects)
+    await lockMessageDealReferences(em, snapshotDealIds, scope)
     const where = { id: snapshot.message.id, ...scope }
     const existingMessage = snapshot.message.isDraft
       ? await findOneWithDecryption(em, Message, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
@@ -216,6 +227,12 @@ export async function restoreMessageAggregateSnapshot(
     }
     const existingRecipients = await em.find(MessageRecipient, { messageId: snapshot.message.id })
     const existingObjects = await em.find(MessageObject, { messageId: snapshot.message.id })
+    const existingDealIds = new Set(collectMessageDealIds(existingObjects))
+    await lockLiveMessageDealReferences(
+      em,
+      snapshotDealIds.filter((dealId) => !existingDealIds.has(dealId)),
+      scope,
+    )
     const attachmentsToRelink = AttachmentEntity && snapshot.attachmentIds.length > 0
       ? await em.find(AttachmentEntity, {
           id: { $in: snapshot.attachmentIds },

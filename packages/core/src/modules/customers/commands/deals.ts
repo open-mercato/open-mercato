@@ -1,3 +1,4 @@
+import { assertDealReferencesHeld, lockCustomerReferences, lockDealCustomerReferences } from '../lib/customerReferenceLocks'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -74,6 +75,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { mergeDealsCommand } from './deal-merge'
 
 const logger = createLogger('customers')
 
@@ -317,6 +319,7 @@ async function deleteDealStageTransitions(em: EntityManager, deal: CustomerDeal)
 
 function removeDeal(em: EntityManager, deal: CustomerDeal): Promise<void> {
   return withAtomicFlush(em, [async () => {
+    await lockDealCustomerReferences(em, deal, deal.id)
     await deleteDealStageTransitions(em, deal)
     await em.nativeDelete(CustomerDealPersonLink, { deal })
     await em.nativeDelete(CustomerDealCompanyLink, { deal })
@@ -526,6 +529,7 @@ async function lockDealForLinkUpdate(em: EntityManager, deal: CustomerDeal): Pro
     scope,
   )
   if (!lockedDeal) throw notFound()
+  await assertDealReferencesHeld(em, scope, deal.id)
 }
 
 async function syncDealPeople(
@@ -674,6 +678,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     const de = ctx.container.resolve<DataEngine>('dataEngine')
     await withAtomicFlush(em, [
       async () => {
+        await lockCustomerReferences(em, parsed, [...(parsed.personIds ?? []), ...(parsed.companyIds ?? [])])
         stageSnapshot = parsed.pipelineStageId
           ? await loadPipelineStageSnapshot(em, parsed.pipelineStageId, parsed.tenantId, parsed.organizationId)
           : null
@@ -846,6 +851,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     }
     const restoredDeal = deal
     await withAtomicFlush(em, [
+      () => lockDealCustomerReferences(em, restoredDeal, restoredDeal.id, [...after.people, ...after.companies]),
       async () => {
         if (!isNewDeal) await lockDealForLinkUpdate(em, restoredDeal)
         await syncDealPeople(em, restoredDeal, after.people, after.primaryPersonEntityId)
@@ -953,6 +959,7 @@ const updateDealCommand = {
       }),
       phases: [
         async () => {
+          await lockDealCustomerReferences(em, record, record.id, [...(parsed.personIds ?? []), ...(parsed.companyIds ?? []), parsed.primaryPersonEntityId])
           let reopenPipelineId: string | null = null
           if (reopen) {
             const { translate } = await resolveTranslations()
@@ -1259,7 +1266,8 @@ const updateDealCommand = {
       !!(revertedStageSnapshot?.label ?? before.deal.pipelineStage ?? existingTransition?.stageLabel)
 
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        await lockDealCustomerReferences(em, deal, deal.id, [...before.people, ...before.companies])
         deal.title = before.deal.title
         deal.description = before.deal.description
         deal.status = before.deal.status
@@ -1413,6 +1421,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const resetValues = buildCustomFieldResetMap(before.custom, undefined)
       let deal!: CustomerDeal
       await withAtomicFlush(em, [
+        () => lockDealCustomerReferences(em, { tenantId, organizationId }, id, [...before.people, ...before.companies]),
         async () => {
           const existing = await findOneWithDecryption(em, CustomerDeal, { id, tenantId, organizationId })
           if (existing) {
@@ -1479,3 +1488,4 @@ registerCommand(createDealCommand)
 registerCommand(updateDealCommand)
 registerCommand(reopenDealCommand)
 registerCommand(deleteDealCommand)
+registerCommand(mergeDealsCommand)

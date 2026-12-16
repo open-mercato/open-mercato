@@ -42,8 +42,17 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     // `customers.email.share_conversation` (owner-scoped: it only ever lets you
     // share your OWN conversation, so the existing `customers.*` admin wildcard
     // grants no escalation).
-    expect(facts.events).toHaveLength(51)
-    expect(facts.aclFeatures).toHaveLength(23)
+    //
+    // 52 since Deal merge added `customers.deal.merged` (lifecycle event emitted
+    // after two duplicate Deals are merged into a survivor; see
+    // .ai/specs/2026-11-24-deal-merge.md).
+    //
+    // 54 events and 25 ACL features since manual person/company merge added
+    // `customers.person.merged` and `customers.company.merged` plus the
+    // `customers.people.merge` and `customers.companies.merge` features; see
+    // .ai/specs/2026-12-01-crm-company-person-merge.md.
+    expect(facts.events).toHaveLength(54)
+    expect(facts.aclFeatures).toHaveLength(25)
     expect(facts.aclFeatures).toContain('sales.reopen')
     // `customers:customer_entity` and `customers:customer_interaction` are policy-only
     // (`enabled: false`) entries added for #11831 search field policies.

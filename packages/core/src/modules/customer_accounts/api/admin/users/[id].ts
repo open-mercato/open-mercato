@@ -1,3 +1,5 @@
+import { lockPortalCustomerReferences } from '../../../lib/customer-reference-lock'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -207,11 +209,18 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
   if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
 
-  await em.nativeUpdate(CustomerUser, {
-    id: user.id,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  }, updates)
+  await em.transactional(async (transactionEm) => {
+    await lockPortalCustomerReferences(transactionEm, user, [user.personEntityId, user.customerEntityId, personEntityId, customerEntityId])
+    const changed = await transactionEm.nativeUpdate(CustomerUser, {
+      id: user.id,
+      tenantId: user.tenantId,
+      organizationId: user.organizationId,
+      personEntityId: user.personEntityId ?? null,
+      customerEntityId: user.customerEntityId ?? null,
+      deletedAt: null,
+    }, updates)
+    if (changed !== 1) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+  })
 
   let rolesChanged = false
   if (parsed.data.roleIds !== undefined) {

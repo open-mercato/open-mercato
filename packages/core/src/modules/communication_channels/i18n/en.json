@@ -13,6 +13,7 @@
   "communication_channels.columns.provider": "Provider",
   "communication_channels.columns.status": "Status",
   "communication_channels.columns.type": "Type",
+  "communication_channels.customerMerge.participantLabel": "Conversations",
   "communication_channels.detail.capabilities": "Capabilities",
   "communication_channels.detail.health": "Delivery health (last 24h)",
   "communication_channels.detail.loading": "Loading channel...",

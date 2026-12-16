@@ -109,6 +109,7 @@
   "warranty_claims.create.summary.sla": "SLA 시계는 클레임이 제출될 때 시작됩니다.",
   "warranty_claims.create.summary.title": "클레임 요약",
   "warranty_claims.create.title": "새 클레임",
+  "warranty_claims.customerMerge.participantLabel": "보증 청구",
   "warranty_claims.customerTab.title": "클레임",
   "warranty_claims.dashboard.widgets.claimsQueue.description": "미해결 보증 클레임, SLA 위험, 기한 초과 건수를 클레임 데스크 바로가기와 함께 표시합니다.",
   "warranty_claims.dashboard.widgets.claimsQueue.title": "보증 클레임 대기열",

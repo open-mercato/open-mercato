@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock('../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import {
   CustomerRole,
   CustomerUser,
@@ -12,7 +16,7 @@ const mockEmFindOne = jest.fn()
 const mockEmCreate = jest.fn()
 const mockEmPersist = jest.fn()
 const mockEmFlush = jest.fn()
-const mockEmNativeUpdate = jest.fn()
+const mockEmNativeUpdate = jest.fn(async () => 1)
 const mockEmNativeDelete = jest.fn()
 const mockInvalidateUserCache = jest.fn()
 const mockSoftDelete = jest.fn()
@@ -27,6 +31,7 @@ const mockEm: Record<string, unknown> = {
   persist: mockEmPersist,
   flush: mockEmFlush,
   nativeUpdate: mockEmNativeUpdate,
+  transactional: async (callback: (transactionEm: unknown) => Promise<unknown>) => callback(mockEm),
   nativeDelete: mockEmNativeDelete,
 }
 

@@ -2,6 +2,14 @@ jest.mock('../../lib/companyHierarchy', () => ({
   ...jest.requireActual('../../lib/companyHierarchy'),
   lockCompanyHierarchy: jest.fn(async () => undefined),
 }))
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+  lockDealCustomerReferences: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -744,6 +752,7 @@ describe('customers commands undo custom fields', () => {
             entity,
             dealId: deal.id,
             interactionType: 'call',
+            updatedAt: new Date('2024-02-01'),
             title: 'After',
             body: 'After body',
             status: 'done',
@@ -766,6 +775,7 @@ describe('customers commands undo custom fields', () => {
       create: jest.fn((_ctor, data) => data),
       persist: jest.fn(() => {}),
       flush: jest.fn(async () => {}),
+      execute: jest.fn(async () => [{ deal_id: deal.id, linked_entities: null }]),
       transactional: jest.fn(async (fn: any) => fn(em)),
       begin: jest.fn().mockResolvedValue(undefined),
       commit: jest.fn().mockResolvedValue(undefined),

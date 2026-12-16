@@ -1,5 +1,6 @@
 {
   "customer_groups.audit.creditAccount.update": "Kreditkonto aktualisieren",
+  "customer_groups.customerMerge.participantLabel": "Kundengruppenmitgliedschaften",
   "customer_groups.errors.adoptConflict": "Eine andere Änderung hat die Kundengruppen während der Übernahme verändert. Laden Sie neu und versuchen Sie es erneut.",
   "customer_groups.errors.codeDuplicate": "Eine Kundengruppe mit diesem Code existiert bereits.",
   "customer_groups.errors.creditAccountCustomerNotFound": "Der ausgewählte Kunde existiert in dieser Organisation nicht.",

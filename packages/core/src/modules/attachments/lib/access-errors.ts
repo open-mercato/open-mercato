@@ -4,7 +4,7 @@ import type { AttachmentAccessDecision } from './access-types'
 
 export async function attachmentAccessErrorBody(status: number): Promise<{ error: string }> {
   const { t } = await resolveTranslations()
-  const key = status === 401 ? 'unauthorized' : status === 404 ? 'notFound' : status === 504 ? 'timeout' : 'forbidden'
+  const key = status === 401 ? 'unauthorized' : status === 404 ? 'notFound' : status === 409 ? 'conflict' : status === 504 ? 'timeout' : 'forbidden'
   return { error: t(`attachments.access.${key}`) }
 }
 

@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock('../../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
@@ -18,9 +22,10 @@ const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockFindMetadata = jest.fn()
 
-const mockEm = {
+const mockEm: Record<string, unknown> & { nativeUpdate: jest.Mock } = {
+  transactional: async (callback: (transactionEm: unknown) => Promise<unknown>) => callback(mockEm),
   getMetadata: () => ({ find: mockFindMetadata }),
-  nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _updates: Record<string, unknown>) => undefined),
+  nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _updates: Record<string, unknown>) => 1),
   nativeDelete: jest.fn(async () => undefined),
   create: jest.fn(() => ({})),
   persist: jest.fn().mockReturnThis(),
@@ -164,7 +169,7 @@ describe('customer_accounts admin user CRM links', () => {
     expect(mockCustomerUserService.updateProfile).toHaveBeenCalledWith(user, { displayName: 'Buyer' })
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
       CustomerUser,
-      { id: USER_ID, tenantId: TENANT_ID, organizationId: user.organizationId },
+      { id: USER_ID, tenantId: TENANT_ID, organizationId: user.organizationId, personEntityId: user.personEntityId ?? null, customerEntityId: user.customerEntityId ?? null, deletedAt: null },
       { updatedAt: expect.any(Date) },
     )
   })
@@ -188,7 +193,7 @@ describe('customer_accounts admin user CRM links', () => {
     expect(res.status).toBe(200)
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
       CustomerUser,
-      { id: USER_ID, tenantId: TENANT_ID, organizationId: user.organizationId },
+      { id: USER_ID, tenantId: TENANT_ID, organizationId: user.organizationId, personEntityId: user.personEntityId ?? null, customerEntityId: user.customerEntityId ?? null, deletedAt: null },
       { ...unlinked, updatedAt: expect.any(Date) },
     )
   })

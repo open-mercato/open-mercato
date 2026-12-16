@@ -109,6 +109,7 @@
   "warranty_claims.create.summary.sla": "Die SLA-Uhr startet, sobald der Claim eingereicht wird.",
   "warranty_claims.create.summary.title": "Claim-Zusammenfassung",
   "warranty_claims.create.title": "Neuer Claim",
+  "warranty_claims.customerMerge.participantLabel": "Garantieansprüche",
   "warranty_claims.customerTab.title": "Reklamationen",
   "warranty_claims.dashboard.widgets.claimsQueue.description": "Offene Warranty-Claims, SLA-Risiko und überfällige Zähler mit Schnelllinks zum Claims-Desk.",
   "warranty_claims.dashboard.widgets.claimsQueue.title": "Warranty-Claims-Warteschlange",

@@ -1,3 +1,4 @@
+import { lockCatalogPriceCustomers, lockCatalogPriceWrite, writeCatalogPrices } from '../lib/customer-price-lock'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -245,7 +246,7 @@ function applyPriceSnapshot(em: EntityManager, record: CatalogProductPrice, snap
   record.startsAt = snapshot.startsAt ? new Date(snapshot.startsAt) : null
   record.endsAt = snapshot.endsAt ? new Date(snapshot.endsAt) : null
   record.createdAt = new Date(snapshot.createdAt)
-  record.updatedAt = new Date(snapshot.updatedAt)
+  record.updatedAt = new Date()
 }
 
 function priceSeedFromSnapshot(snapshot: PriceSnapshot): Record<string, unknown> {
@@ -274,7 +275,7 @@ function priceSeedFromSnapshot(snapshot: PriceSnapshot): Record<string, unknown>
     startsAt: snapshot.startsAt ? new Date(snapshot.startsAt) : null,
     endsAt: snapshot.endsAt ? new Date(snapshot.endsAt) : null,
     createdAt: new Date(snapshot.createdAt),
-    updatedAt: new Date(snapshot.updatedAt),
+    updatedAt: new Date(),
   }
 }
 
@@ -380,113 +381,118 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     const { parsed: parsedInput, custom } = parseWithCustomFields(priceCreateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, PRICE_EXACT_AMOUNT_FIELDS)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const actorScope = commandActorScope(ctx)
-    let variant: CatalogProductVariant | null = null
-    let product: CatalogProduct | null = null
-    if (parsed.variantId) {
-      variant = await requireVariant(em, parsed.variantId, actorScope)
-      product =
-        typeof variant.product === 'string'
-          ? await requireProduct(em, variant.product, {
-              tenantId: variant.tenantId,
-              organizationId: variant.organizationId,
-            })
-          : variant.product
-    }
-    if (parsed.productId) {
-      const explicitProduct = await requireProduct(em, parsed.productId, actorScope)
-      if (product && explicitProduct.id !== product.id) {
-        throw new CrudHttpError(400, { error: 'Variant does not belong to the provided product.' })
+    const record = await writeCatalogPrices(em, async () => {
+      const actorScope = commandActorScope(ctx)
+      let variant: CatalogProductVariant | null = null
+      let product: CatalogProduct | null = null
+      if (parsed.variantId) {
+        variant = await requireVariant(em, parsed.variantId, actorScope)
+        product =
+          typeof variant.product === 'string'
+            ? await requireProduct(em, variant.product, {
+                tenantId: variant.tenantId,
+                organizationId: variant.organizationId,
+              })
+            : variant.product
       }
-      product = explicitProduct
-    }
-    if (!variant && !product) {
-      throw new CrudHttpError(400, { error: 'Provide either a variantId or productId for pricing.' })
-    }
-    const scopeSource = variant ?? product!
-    ensureTenantScope(ctx, scopeSource.tenantId)
-    ensureOrganizationScope(ctx, scopeSource.organizationId)
-    const scopeSourceScope = {
-      tenantId: scopeSource.tenantId,
-      organizationId: scopeSource.organizationId,
-    }
-
-    const priceKind = await requirePriceKind(em, parsed.priceKindId, scopeSourceScope)
-    ensureSameTenant(priceKind, scopeSource.tenantId)
-
-    let offer: CatalogOffer | null = null
-    if (parsed.offerId) {
-      offer = await requireOffer(em, parsed.offerId, scopeSourceScope)
-      ensureSameScope(offer, scopeSource.organizationId, scopeSource.tenantId)
-      const offerProduct =
-        typeof offer.product === 'string'
-          ? await requireProduct(em, offer.product, {
-              tenantId: offer.tenantId,
-              organizationId: offer.organizationId,
-            })
-          : offer.product
-      if (product && offerProduct.id !== product.id) {
-        throw new CrudHttpError(400, { error: 'Offer does not belong to the selected product.' })
+      if (parsed.productId) {
+        const explicitProduct = await requireProduct(em, parsed.productId, actorScope)
+        if (product && explicitProduct.id !== product.id) {
+          throw new CrudHttpError(400, { error: 'Variant does not belong to the provided product.' })
+        }
+        product = explicitProduct
       }
-      product = offerProduct
-    }
-    const productEntity = product
-    const channelId = parsed.channelId ?? (offer ? offer.channelId : null)
-    const amountInput = resolveAmountInputFromParsed(parsed)
-    let unitPriceNetValue = resolveExactDecimal(parsed.unitPriceNetExact, parsed.unitPriceNet)
-    let unitPriceGrossValue = resolveExactDecimal(parsed.unitPriceGrossExact, parsed.unitPriceGross)
-    let taxRateValue = toNumericString(parsed.taxRate)
-    let taxAmountValue: string | null = null
-    if (amountInput) {
-      const calculation = await calculatePriceUnitAmounts(ctx.container, {
-        amount: amountInput.amount,
-        amountExact: amountInput.amountExact,
-        amountDecimalPlaces: await resolveCurrencyAmountDecimalPlaces(ctx.container, {
-          code: parsed.currencyCode,
-          tenantId: scopeSource.tenantId,
+      if (!variant && !product) {
+        throw new CrudHttpError(400, { error: 'Provide either a variantId or productId for pricing.' })
+      }
+      const scopeSource = variant ?? product!
+      ensureTenantScope(ctx, scopeSource.tenantId)
+      ensureOrganizationScope(ctx, scopeSource.organizationId)
+      const scopeSourceScope = {
+        tenantId: scopeSource.tenantId,
+        organizationId: scopeSource.organizationId,
+      }
+
+      await lockCatalogPriceCustomers(em, [{ ...scopeSourceScope, customerId: parsed.customerId }])
+
+      const priceKind = await requirePriceKind(em, parsed.priceKindId, scopeSourceScope)
+      ensureSameTenant(priceKind, scopeSource.tenantId)
+
+      let offer: CatalogOffer | null = null
+      if (parsed.offerId) {
+        offer = await requireOffer(em, parsed.offerId, scopeSourceScope)
+        ensureSameScope(offer, scopeSource.organizationId, scopeSource.tenantId)
+        const offerProduct =
+          typeof offer.product === 'string'
+            ? await requireProduct(em, offer.product, {
+                tenantId: offer.tenantId,
+                organizationId: offer.organizationId,
+              })
+            : offer.product
+        if (product && offerProduct.id !== product.id) {
+          throw new CrudHttpError(400, { error: 'Offer does not belong to the selected product.' })
+        }
+        product = offerProduct
+      }
+      const productEntity = product
+      const channelId = parsed.channelId ?? (offer ? offer.channelId : null)
+      const amountInput = resolveAmountInputFromParsed(parsed)
+      let unitPriceNetValue = resolveExactDecimal(parsed.unitPriceNetExact, parsed.unitPriceNet)
+      let unitPriceGrossValue = resolveExactDecimal(parsed.unitPriceGrossExact, parsed.unitPriceGross)
+      let taxRateValue = toNumericString(parsed.taxRate)
+      let taxAmountValue: string | null = null
+      if (amountInput) {
+        const calculation = await calculatePriceUnitAmounts(ctx.container, {
+          amount: amountInput.amount,
+          amountExact: amountInput.amountExact,
+          amountDecimalPlaces: await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+            code: parsed.currencyCode,
+            tenantId: scopeSource.tenantId,
+            organizationId: scopeSource.organizationId,
+          }),
+          mode: amountInput.mode,
           organizationId: scopeSource.organizationId,
-        }),
-        mode: amountInput.mode,
+          tenantId: scopeSource.tenantId,
+          taxRateId: parsed.taxRateId ?? null,
+          taxRate: parsed.taxRate ?? null,
+        })
+        unitPriceNetValue = exactTaxAmount(calculation.netAmountExact, calculation.netAmount)
+        unitPriceGrossValue = exactTaxAmount(calculation.grossAmountExact, calculation.grossAmount)
+        taxAmountValue = exactTaxAmount(calculation.taxAmountExact, calculation.taxAmount)
+        taxRateValue = toNumericString(calculation.taxRate)
+      }
+
+      const now = new Date()
+      const record = em.create(CatalogProductPrice, {
         organizationId: scopeSource.organizationId,
         tenantId: scopeSource.tenantId,
-        taxRateId: parsed.taxRateId ?? null,
-        taxRate: parsed.taxRate ?? null,
+        variant,
+        product: productEntity ?? undefined,
+        offer: offer ?? undefined,
+        priceKind,
+        currencyCode: parsed.currencyCode,
+        kind: priceKind.code,
+        minQuantity: parsed.minQuantity ?? 1,
+        maxQuantity: parsed.maxQuantity ?? null,
+        unitPriceNet: unitPriceNetValue,
+        unitPriceGross: unitPriceGrossValue,
+        taxRate: taxRateValue,
+        taxAmount: taxAmountValue,
+        channelId,
+        userId: parsed.userId ?? null,
+        userGroupId: parsed.userGroupId ?? null,
+        customerId: parsed.customerId ?? null,
+        customerGroupId: parsed.customerGroupId ?? null,
+        metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
+        startsAt: parsed.startsAt ?? null,
+        endsAt: parsed.endsAt ?? null,
+        createdAt: now,
+        updatedAt: now,
       })
-      unitPriceNetValue = exactTaxAmount(calculation.netAmountExact, calculation.netAmount)
-      unitPriceGrossValue = exactTaxAmount(calculation.grossAmountExact, calculation.grossAmount)
-      taxAmountValue = exactTaxAmount(calculation.taxAmountExact, calculation.taxAmount)
-      taxRateValue = toNumericString(calculation.taxRate)
-    }
-
-    const now = new Date()
-    const record = em.create(CatalogProductPrice, {
-      organizationId: scopeSource.organizationId,
-      tenantId: scopeSource.tenantId,
-      variant,
-      product: productEntity ?? undefined,
-      offer: offer ?? undefined,
-      priceKind,
-      currencyCode: parsed.currencyCode,
-      kind: priceKind.code,
-      minQuantity: parsed.minQuantity ?? 1,
-      maxQuantity: parsed.maxQuantity ?? null,
-      unitPriceNet: unitPriceNetValue,
-      unitPriceGross: unitPriceGrossValue,
-      taxRate: taxRateValue,
-      taxAmount: taxAmountValue,
-      channelId,
-      userId: parsed.userId ?? null,
-      userGroupId: parsed.userGroupId ?? null,
-      customerId: parsed.customerId ?? null,
-      customerGroupId: parsed.customerGroupId ?? null,
-      metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
-      startsAt: parsed.startsAt ?? null,
-      endsAt: parsed.endsAt ?? null,
-      createdAt: now,
-      updatedAt: now,
+      em.persist(record)
+      await em.flush()
+      return record
     })
-    em.persist(record)
-    await em.flush()
     await setCustomFieldsIfAny({
       dataEngine: ctx.container.resolve('dataEngine'),
       entityId: E.catalog.catalog_product_price,
@@ -539,12 +545,17 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductPrice, { id: after.id })
+    const record = await writeCatalogPrices(em, async () => {
+      await lockCatalogPriceWrite(em, { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId })
+      const record = await em.findOne(CatalogProductPrice, { id: after.id })
+      if (!record) return null
+      ensureTenantScope(ctx, record.tenantId)
+      ensureOrganizationScope(ctx, record.organizationId)
+      em.remove(record)
+      await em.flush()
+      return record
+    })
     if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    em.remove(record)
-    await em.flush()
     await capturePriceHistoryEntry(em, after, 'undo', {
       metadata: { undoneCommand: 'catalog.prices.create' },
       cache: resolveOmnibusCache(ctx.container),
@@ -574,6 +585,14 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     entityClass: CatalogProductPrice,
     getSnapshotId: (snapshot) => snapshot.id,
     seedFromSnapshot: priceSeedFromSnapshot,
+    transaction: true,
+    findRow: async ({ em, ctx, id, snapshot }) => {
+      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureOrganizationScope(ctx, snapshot.organizationId)
+      const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+      await lockCatalogPriceWrite(em, { id, ...scope }, [{ ...scope, customerId: snapshot.customerId }])
+      return findOneWithDecryption(em, CatalogProductPrice, { id, ...scope }, { refresh: true }, scope)
+    },
     buildResult: (entity) => ({ priceId: entity.id }),
     events: priceCrudEvents,
     indexer: priceCrudIndexer,
@@ -612,236 +631,240 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
     const { parsed: parsedInput, custom } = parseWithCustomFields(priceUpdateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, PRICE_EXACT_AMOUNT_FIELDS)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(
-      em,
-      CatalogProductPrice,
-      { id: parsed.id, ...commandScopeWhere(ctx) },
-      { populate: ['priceKind', 'product'] },
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog price not found' })
-    const recordScope = { tenantId: record.tenantId, organizationId: record.organizationId }
-    const currentVariantRef = record.variant
-    let targetVariant: CatalogProductVariant | null = null
-    if (typeof currentVariantRef === 'string') {
-      targetVariant = await requireVariant(em, currentVariantRef, recordScope)
-    } else if (currentVariantRef) {
-      targetVariant = currentVariantRef
-    }
-    const currentProductRef = record.product ?? (targetVariant ? targetVariant.product : null)
-    let targetProduct: CatalogProduct | null = null
-    if (typeof currentProductRef === 'string') {
-      targetProduct = await requireProduct(em, currentProductRef, recordScope)
-    } else if (currentProductRef) {
-      targetProduct = currentProductRef
-    }
-    const recordHistoryInput = priceHistoryInputFromRecord(record)
-    const historyBefore = {
-      ...recordHistoryInput,
-      productId: recordHistoryInput.productId ?? targetProduct?.id ?? null,
-    }
+    const { record, historyBefore, targetPriceKind } = await writeCatalogPrices(em, async () => {
+      const record = await findOneWithDecryption(
+        em,
+        CatalogProductPrice,
+        { id: parsed.id, ...commandScopeWhere(ctx) },
+        { populate: ['priceKind', 'product'] },
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      )
+      if (!record) throw new CrudHttpError(404, { error: 'Catalog price not found' })
+      const recordScope = { tenantId: record.tenantId, organizationId: record.organizationId }
+      await lockCatalogPriceWrite(em, { id: parsed.id, ...recordScope }, [{ ...recordScope, customerId: parsed.customerId }])
+      const currentVariantRef = record.variant
+      let targetVariant: CatalogProductVariant | null = null
+      if (typeof currentVariantRef === 'string') {
+        targetVariant = await requireVariant(em, currentVariantRef, recordScope)
+      } else if (currentVariantRef) {
+        targetVariant = currentVariantRef
+      }
+      const currentProductRef = record.product ?? (targetVariant ? targetVariant.product : null)
+      let targetProduct: CatalogProduct | null = null
+      if (typeof currentProductRef === 'string') {
+        targetProduct = await requireProduct(em, currentProductRef, recordScope)
+      } else if (currentProductRef) {
+        targetProduct = currentProductRef
+      }
+      const recordHistoryInput = priceHistoryInputFromRecord(record)
+      const historyBefore = {
+        ...recordHistoryInput,
+        productId: recordHistoryInput.productId ?? targetProduct?.id ?? null,
+      }
 
-    if (parsed.variantId !== undefined) {
-      if (!parsed.variantId) {
-        targetVariant = null
-      } else {
-        targetVariant = await requireVariant(em, parsed.variantId, recordScope)
+      if (parsed.variantId !== undefined) {
+        if (!parsed.variantId) {
+          targetVariant = null
+        } else {
+          targetVariant = await requireVariant(em, parsed.variantId, recordScope)
+          targetProduct =
+            typeof targetVariant.product === 'string'
+              ? await requireProduct(em, targetVariant.product, recordScope)
+              : targetVariant.product
+        }
+      }
+
+      if (targetVariant && (targetVariant as CatalogProductVariant | null)?.product === undefined) {
+        targetVariant = await requireVariant(em, targetVariant.id, recordScope)
+      }
+
+      if (parsed.productId !== undefined) {
+        if (!parsed.productId) {
+          targetProduct = null
+        } else {
+          const explicitProduct = await requireProduct(em, parsed.productId, recordScope)
+          if (targetVariant) {
+            const variantProductId =
+              typeof targetVariant.product === 'string'
+                ? targetVariant.product
+                : targetVariant.product.id
+            if (variantProductId !== explicitProduct.id) {
+              throw new CrudHttpError(400, { error: 'Variant does not belong to the provided product.' })
+            }
+          }
+          targetProduct = explicitProduct
+        }
+      }
+
+      if (!targetVariant && !targetProduct) {
+        throw new CrudHttpError(400, { error: 'Price must remain associated with a product or variant.' })
+      }
+      if (!targetProduct && targetVariant) {
         targetProduct =
           typeof targetVariant.product === 'string'
             ? await requireProduct(em, targetVariant.product, recordScope)
             : targetVariant.product
       }
-    }
+      if (!targetProduct) {
+        throw new CrudHttpError(400, { error: 'Unable to resolve product for price.' })
+      }
 
-    if (targetVariant && (targetVariant as CatalogProductVariant | null)?.product === undefined) {
-      targetVariant = await requireVariant(em, targetVariant.id, recordScope)
-    }
-
-    if (parsed.productId !== undefined) {
-      if (!parsed.productId) {
-        targetProduct = null
-      } else {
-        const explicitProduct = await requireProduct(em, parsed.productId, recordScope)
-        if (targetVariant) {
-          const variantProductId =
-            typeof targetVariant.product === 'string'
-              ? targetVariant.product
-              : targetVariant.product.id
-          if (variantProductId !== explicitProduct.id) {
-            throw new CrudHttpError(400, { error: 'Variant does not belong to the provided product.' })
+      let targetOffer: CatalogOffer | null = null
+      if (record.offer) {
+        targetOffer =
+          typeof record.offer === 'string'
+            ? await requireOffer(em, record.offer, recordScope)
+            : record.offer
+      }
+      if (parsed.offerId !== undefined) {
+        if (!parsed.offerId) {
+          targetOffer = null
+        } else {
+          const explicitOffer = await requireOffer(em, parsed.offerId, recordScope)
+          ensureSameScope(explicitOffer, targetProduct.organizationId, targetProduct.tenantId)
+          const offerProductId =
+            typeof explicitOffer.product === 'string'
+              ? explicitOffer.product
+              : explicitOffer.product.id
+          if (offerProductId !== targetProduct.id) {
+            throw new CrudHttpError(400, { error: 'Offer does not belong to the selected product.' })
           }
+          targetOffer = explicitOffer
         }
-        targetProduct = explicitProduct
       }
-    }
 
-    if (!targetVariant && !targetProduct) {
-      throw new CrudHttpError(400, { error: 'Price must remain associated with a product or variant.' })
-    }
-    if (!targetProduct && targetVariant) {
-      targetProduct =
-        typeof targetVariant.product === 'string'
-          ? await requireProduct(em, targetVariant.product, recordScope)
-          : targetVariant.product
-    }
-    if (!targetProduct) {
-      throw new CrudHttpError(400, { error: 'Unable to resolve product for price.' })
-    }
+      ensureTenantScope(ctx, targetProduct.tenantId)
+      ensureOrganizationScope(ctx, targetProduct.organizationId)
 
-    let targetOffer: CatalogOffer | null = null
-    if (record.offer) {
-      targetOffer =
-        typeof record.offer === 'string'
-          ? await requireOffer(em, record.offer, recordScope)
-          : record.offer
-    }
-    if (parsed.offerId !== undefined) {
-      if (!parsed.offerId) {
-        targetOffer = null
-      } else {
-        const explicitOffer = await requireOffer(em, parsed.offerId, recordScope)
-        ensureSameScope(explicitOffer, targetProduct.organizationId, targetProduct.tenantId)
-        const offerProductId =
-          typeof explicitOffer.product === 'string'
-            ? explicitOffer.product
-            : explicitOffer.product.id
-        if (offerProductId !== targetProduct.id) {
-          throw new CrudHttpError(400, { error: 'Offer does not belong to the selected product.' })
+      let targetPriceKind: CatalogPriceKind | null = null
+      if (record.priceKind) {
+        targetPriceKind =
+          typeof record.priceKind === 'string'
+            ? await requirePriceKind(em, record.priceKind, recordScope)
+            : record.priceKind
+      }
+      if (parsed.priceKindId !== undefined) {
+        if (!parsed.priceKindId) {
+          throw new CrudHttpError(400, { error: 'Price kind is required.' })
         }
-        targetOffer = explicitOffer
+        targetPriceKind = await requirePriceKind(em, parsed.priceKindId, recordScope)
       }
-    }
-
-    ensureTenantScope(ctx, targetProduct.tenantId)
-    ensureOrganizationScope(ctx, targetProduct.organizationId)
-
-    let targetPriceKind: CatalogPriceKind | null = null
-    if (record.priceKind) {
-      targetPriceKind =
-        typeof record.priceKind === 'string'
-          ? await requirePriceKind(em, record.priceKind, recordScope)
-          : record.priceKind
-    }
-    if (parsed.priceKindId !== undefined) {
-      if (!parsed.priceKindId) {
+      if (!targetPriceKind) {
         throw new CrudHttpError(400, { error: 'Price kind is required.' })
       }
-      targetPriceKind = await requirePriceKind(em, parsed.priceKindId, recordScope)
-    }
-    if (!targetPriceKind) {
-      throw new CrudHttpError(400, { error: 'Price kind is required.' })
-    }
-    ensureSameTenant(targetPriceKind, targetProduct.tenantId)
+      ensureSameTenant(targetPriceKind, targetProduct.tenantId)
 
-    const hasStartsAtInput = Object.prototype.hasOwnProperty.call(parsed, 'startsAt')
-    const hasEndsAtInput = Object.prototype.hasOwnProperty.call(parsed, 'endsAt')
-    if (hasStartsAtInput || hasEndsAtInput) {
-      const effectiveStartsAt = hasStartsAtInput ? parsed.startsAt ?? null : record.startsAt ?? null
-      const effectiveEndsAt = hasEndsAtInput ? parsed.endsAt ?? null : record.endsAt ?? null
-      if (effectiveStartsAt && effectiveEndsAt && effectiveEndsAt < effectiveStartsAt) {
-        await throwPriceValidityWindowError()
+      const hasStartsAtInput = Object.prototype.hasOwnProperty.call(parsed, 'startsAt')
+      const hasEndsAtInput = Object.prototype.hasOwnProperty.call(parsed, 'endsAt')
+      if (hasStartsAtInput || hasEndsAtInput) {
+        const effectiveStartsAt = hasStartsAtInput ? parsed.startsAt ?? null : record.startsAt ?? null
+        const effectiveEndsAt = hasEndsAtInput ? parsed.endsAt ?? null : record.endsAt ?? null
+        if (effectiveStartsAt && effectiveEndsAt && effectiveEndsAt < effectiveStartsAt) {
+          await throwPriceValidityWindowError()
+        }
       }
-    }
 
-    const hasMinQuantityInput = Object.prototype.hasOwnProperty.call(parsed, 'minQuantity')
-    const hasMaxQuantityInput = Object.prototype.hasOwnProperty.call(parsed, 'maxQuantity')
-    if (hasMinQuantityInput || hasMaxQuantityInput) {
-      const effectiveMinQuantity = hasMinQuantityInput ? parsed.minQuantity ?? 1 : record.minQuantity ?? 1
-      const effectiveMaxQuantity = hasMaxQuantityInput ? parsed.maxQuantity ?? null : record.maxQuantity ?? null
-      if (
-        effectiveMinQuantity != null &&
-        effectiveMaxQuantity != null &&
-        effectiveMaxQuantity < effectiveMinQuantity
-      ) {
-        await throwPriceQuantityRangeError()
+      const hasMinQuantityInput = Object.prototype.hasOwnProperty.call(parsed, 'minQuantity')
+      const hasMaxQuantityInput = Object.prototype.hasOwnProperty.call(parsed, 'maxQuantity')
+      if (hasMinQuantityInput || hasMaxQuantityInput) {
+        const effectiveMinQuantity = hasMinQuantityInput ? parsed.minQuantity ?? 1 : record.minQuantity ?? 1
+        const effectiveMaxQuantity = hasMaxQuantityInput ? parsed.maxQuantity ?? null : record.maxQuantity ?? null
+        if (
+          effectiveMinQuantity != null &&
+          effectiveMaxQuantity != null &&
+          effectiveMaxQuantity < effectiveMinQuantity
+        ) {
+          await throwPriceQuantityRangeError()
+        }
       }
-    }
 
-    const amountInput = resolveAmountInputForUpdate(parsed, record)
-    const hasNetInput = Object.prototype.hasOwnProperty.call(parsed, 'unitPriceNet')
-    const hasGrossInput = Object.prototype.hasOwnProperty.call(parsed, 'unitPriceGross')
-    const hasTaxRateInput = Object.prototype.hasOwnProperty.call(parsed, 'taxRate')
-    const hasTaxRateIdInput = Object.prototype.hasOwnProperty.call(parsed, 'taxRateId')
-    let taxCalculationResult: Awaited<ReturnType<TaxCalculationService['calculateUnitAmounts']>> | null = null
-    let calculationBase = amountInput
-    if (!calculationBase && (hasTaxRateInput || hasTaxRateIdInput)) {
-      calculationBase = resolveAmountInputFromRecord(record)
-    }
-    if (calculationBase) {
-      const taxRateIdForCalculation = hasTaxRateIdInput ? parsed.taxRateId ?? null : undefined
-      const taxRateForCalculation = hasTaxRateInput
-        ? parsed.taxRate ?? null
-        : taxRateIdForCalculation === null
-          ? null
-          : record.taxRate ?? null
-      taxCalculationResult = await calculatePriceUnitAmounts(ctx.container, {
-        amount: calculationBase.amount,
-        amountExact: calculationBase.amountExact,
-        amountDecimalPlaces: await resolveCurrencyAmountDecimalPlaces(ctx.container, {
-          code: parsed.currencyCode ?? record.currencyCode,
-          tenantId: targetProduct.tenantId,
+      const amountInput = resolveAmountInputForUpdate(parsed, record)
+      const hasNetInput = Object.prototype.hasOwnProperty.call(parsed, 'unitPriceNet')
+      const hasGrossInput = Object.prototype.hasOwnProperty.call(parsed, 'unitPriceGross')
+      const hasTaxRateInput = Object.prototype.hasOwnProperty.call(parsed, 'taxRate')
+      const hasTaxRateIdInput = Object.prototype.hasOwnProperty.call(parsed, 'taxRateId')
+      let taxCalculationResult: Awaited<ReturnType<TaxCalculationService['calculateUnitAmounts']>> | null = null
+      let calculationBase = amountInput
+      if (!calculationBase && (hasTaxRateInput || hasTaxRateIdInput)) {
+        calculationBase = resolveAmountInputFromRecord(record)
+      }
+      if (calculationBase) {
+        const taxRateIdForCalculation = hasTaxRateIdInput ? parsed.taxRateId ?? null : undefined
+        const taxRateForCalculation = hasTaxRateInput
+          ? parsed.taxRate ?? null
+          : taxRateIdForCalculation === null
+            ? null
+            : record.taxRate ?? null
+        taxCalculationResult = await calculatePriceUnitAmounts(ctx.container, {
+          amount: calculationBase.amount,
+          amountExact: calculationBase.amountExact,
+          amountDecimalPlaces: await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+            code: parsed.currencyCode ?? record.currencyCode,
+            tenantId: targetProduct.tenantId,
+            organizationId: targetProduct.organizationId,
+          }),
+          mode: calculationBase.mode,
           organizationId: targetProduct.organizationId,
-        }),
-        mode: calculationBase.mode,
-        organizationId: targetProduct.organizationId,
-        tenantId: targetProduct.tenantId,
-        taxRateId: taxRateIdForCalculation,
-        taxRate: taxRateForCalculation,
-      })
-    }
-
-    record.variant = targetVariant
-    record.product = targetProduct
-    record.offer = targetOffer
-    record.organizationId = targetProduct.organizationId
-    record.tenantId = targetProduct.tenantId
-    record.priceKind = targetPriceKind
-    record.kind = targetPriceKind.code
-
-    if (parsed.currencyCode !== undefined) record.currencyCode = parsed.currencyCode
-    if (parsed.minQuantity !== undefined) record.minQuantity = parsed.minQuantity ?? 1
-    if (parsed.maxQuantity !== undefined) record.maxQuantity = parsed.maxQuantity ?? null
-    if (taxCalculationResult) {
-      record.unitPriceNet = exactTaxAmount(taxCalculationResult.netAmountExact, taxCalculationResult.netAmount)
-      record.unitPriceGross = exactTaxAmount(taxCalculationResult.grossAmountExact, taxCalculationResult.grossAmount)
-      record.taxRate = toNumericString(taxCalculationResult.taxRate)
-      record.taxAmount = exactTaxAmount(taxCalculationResult.taxAmountExact, taxCalculationResult.taxAmount)
-    } else {
-      if (hasNetInput) {
-        record.unitPriceNet = resolveExactDecimal(parsed.unitPriceNetExact, parsed.unitPriceNet)
+          tenantId: targetProduct.tenantId,
+          taxRateId: taxRateIdForCalculation,
+          taxRate: taxRateForCalculation,
+        })
       }
-      if (hasGrossInput) {
-        record.unitPriceGross = resolveExactDecimal(parsed.unitPriceGrossExact, parsed.unitPriceGross)
-      }
-      if (hasTaxRateInput) {
-        record.taxRate = toNumericString(parsed.taxRate)
-        if (parsed.taxRate == null) {
+
+      record.variant = targetVariant
+      record.product = targetProduct
+      record.offer = targetOffer
+      record.organizationId = targetProduct.organizationId
+      record.tenantId = targetProduct.tenantId
+      record.priceKind = targetPriceKind
+      record.kind = targetPriceKind.code
+
+      if (parsed.currencyCode !== undefined) record.currencyCode = parsed.currencyCode
+      if (parsed.minQuantity !== undefined) record.minQuantity = parsed.minQuantity ?? 1
+      if (parsed.maxQuantity !== undefined) record.maxQuantity = parsed.maxQuantity ?? null
+      if (taxCalculationResult) {
+        record.unitPriceNet = exactTaxAmount(taxCalculationResult.netAmountExact, taxCalculationResult.netAmount)
+        record.unitPriceGross = exactTaxAmount(taxCalculationResult.grossAmountExact, taxCalculationResult.grossAmount)
+        record.taxRate = toNumericString(taxCalculationResult.taxRate)
+        record.taxAmount = exactTaxAmount(taxCalculationResult.taxAmountExact, taxCalculationResult.taxAmount)
+      } else {
+        if (hasNetInput) {
+          record.unitPriceNet = resolveExactDecimal(parsed.unitPriceNetExact, parsed.unitPriceNet)
+        }
+        if (hasGrossInput) {
+          record.unitPriceGross = resolveExactDecimal(parsed.unitPriceGrossExact, parsed.unitPriceGross)
+        }
+        if (hasTaxRateInput) {
+          record.taxRate = toNumericString(parsed.taxRate)
+          if (parsed.taxRate == null) {
+            record.taxAmount = null
+          }
+        } else if (hasTaxRateIdInput && parsed.taxRateId === null) {
+          record.taxRate = null
           record.taxAmount = null
         }
-      } else if (hasTaxRateIdInput && parsed.taxRateId === null) {
-        record.taxRate = null
-        record.taxAmount = null
       }
-    }
-    if (parsed.channelId !== undefined) {
-      record.channelId = parsed.channelId ?? null
-    } else if (parsed.offerId !== undefined && targetOffer) {
-      record.channelId = targetOffer.channelId
-    }
-    if (parsed.userId !== undefined) record.userId = parsed.userId ?? null
-    if (parsed.userGroupId !== undefined) record.userGroupId = parsed.userGroupId ?? null
-    if (parsed.customerId !== undefined) record.customerId = parsed.customerId ?? null
-    if (parsed.customerGroupId !== undefined) record.customerGroupId = parsed.customerGroupId ?? null
-    if (parsed.metadata !== undefined) {
-      record.metadata = parsed.metadata ? cloneJson(parsed.metadata) : null
-    }
-    if (Object.prototype.hasOwnProperty.call(parsed, 'startsAt')) {
-      record.startsAt = parsed.startsAt ?? null
-    }
-    if (Object.prototype.hasOwnProperty.call(parsed, 'endsAt')) {
-      record.endsAt = parsed.endsAt ?? null
-    }
-    await em.flush()
+      if (parsed.channelId !== undefined) {
+        record.channelId = parsed.channelId ?? null
+      } else if (parsed.offerId !== undefined && targetOffer) {
+        record.channelId = targetOffer.channelId
+      }
+      if (parsed.userId !== undefined) record.userId = parsed.userId ?? null
+      if (parsed.userGroupId !== undefined) record.userGroupId = parsed.userGroupId ?? null
+      if (parsed.customerId !== undefined) record.customerId = parsed.customerId ?? null
+      if (parsed.customerGroupId !== undefined) record.customerGroupId = parsed.customerGroupId ?? null
+      if (parsed.metadata !== undefined) {
+        record.metadata = parsed.metadata ? cloneJson(parsed.metadata) : null
+      }
+      if (Object.prototype.hasOwnProperty.call(parsed, 'startsAt')) {
+        record.startsAt = parsed.startsAt ?? null
+      }
+      if (Object.prototype.hasOwnProperty.call(parsed, 'endsAt')) {
+        record.endsAt = parsed.endsAt ?? null
+      }
+      await em.flush()
+      return { record, historyBefore, targetPriceKind }
+    })
     if (custom && Object.keys(custom).length) {
       await setCustomFieldsIfAny({
         dataEngine: ctx.container.resolve('dataEngine'),
@@ -911,42 +934,48 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
     if (!before) return
     const after = payload?.after
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductPrice, { id: before.id })
-    if (!record) {
-      const { variant, product, offer } = await resolveSnapshotAssociations(em, before)
-      record = em.create(CatalogProductPrice, {
-        id: before.id,
-        variant,
-        product,
-        offer,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        currencyCode: before.currencyCode,
-        priceKind: em.getReference(CatalogPriceKind, before.priceKindId),
-        kind: before.priceKindCode || before.kind,
-        minQuantity: before.minQuantity,
-        maxQuantity: before.maxQuantity ?? null,
-        unitPriceNet: before.unitPriceNet ?? null,
-        unitPriceGross: before.unitPriceGross ?? null,
-        taxRate: before.taxRate ?? null,
-        taxAmount: before.taxAmount ?? null,
-        channelId: before.channelId ?? null,
-        userId: before.userId ?? null,
-        userGroupId: before.userGroupId ?? null,
-        customerId: before.customerId ?? null,
-        customerGroupId: before.customerGroupId ?? null,
-        metadata: before.metadata ? cloneJson(before.metadata) : null,
-        startsAt: before.startsAt ? new Date(before.startsAt) : null,
-        endsAt: before.endsAt ? new Date(before.endsAt) : null,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    }
-    ensureTenantScope(ctx, before.tenantId)
-    ensureOrganizationScope(ctx, before.organizationId)
-    applyPriceSnapshot(em, record, before)
-    await em.flush()
+    const record = await writeCatalogPrices(em, async () => {
+      ensureTenantScope(ctx, before.tenantId)
+      ensureOrganizationScope(ctx, before.organizationId)
+      await lockCatalogPriceWrite(em, { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId }, [before])
+      let record = await em.findOne(CatalogProductPrice, { id: before.id })
+      if (!record) {
+        const { variant, product, offer } = await resolveSnapshotAssociations(em, before)
+        record = em.create(CatalogProductPrice, {
+          id: before.id,
+          variant,
+          product,
+          offer,
+          organizationId: before.organizationId,
+          tenantId: before.tenantId,
+          currencyCode: before.currencyCode,
+          priceKind: em.getReference(CatalogPriceKind, before.priceKindId),
+          kind: before.priceKindCode || before.kind,
+          minQuantity: before.minQuantity,
+          maxQuantity: before.maxQuantity ?? null,
+          unitPriceNet: before.unitPriceNet ?? null,
+          unitPriceGross: before.unitPriceGross ?? null,
+          taxRate: before.taxRate ?? null,
+          taxAmount: before.taxAmount ?? null,
+          channelId: before.channelId ?? null,
+          userId: before.userId ?? null,
+          userGroupId: before.userGroupId ?? null,
+          customerId: before.customerId ?? null,
+          customerGroupId: before.customerGroupId ?? null,
+          metadata: before.metadata ? cloneJson(before.metadata) : null,
+          startsAt: before.startsAt ? new Date(before.startsAt) : null,
+          endsAt: before.endsAt ? new Date(before.endsAt) : null,
+          createdAt: new Date(before.createdAt),
+          updatedAt: new Date(),
+        })
+        em.persist(record)
+      }
+      ensureTenantScope(ctx, before.tenantId)
+      ensureOrganizationScope(ctx, before.organizationId)
+      applyPriceSnapshot(em, record, before)
+      await em.flush()
+      return record
+    })
     await capturePriceHistoryEntry(em, before, 'undo', {
       announce: before.omnibusAnnounced,
       metadata: { undoneCommand: 'catalog.prices.update' },
@@ -989,18 +1018,22 @@ const deletePriceCommand: CommandHandler<
   async execute(input, ctx) {
     const id = requireId(input, 'Price id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(em, CatalogProductPrice, { id, ...commandScopeWhere(ctx) })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog price not found' })
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    const { product } = await resolvePriceRecordAssociations(em, record)
+    const { record, snapshot, deletedPrice } = await writeCatalogPrices(em, async () => {
+      await lockCatalogPriceWrite(em, { id, ...commandScopeWhere(ctx) })
+      const record = await findOneWithDecryption(em, CatalogProductPrice, { id, ...commandScopeWhere(ctx) })
+      if (!record) throw new CrudHttpError(404, { error: 'Catalog price not found' })
+      ensureTenantScope(ctx, record.tenantId)
+      ensureOrganizationScope(ctx, record.organizationId)
+      const { product } = await resolvePriceRecordAssociations(em, record)
 
-    const baseEm = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadPriceSnapshot(baseEm, id)
+      const baseEm = (ctx.container.resolve('em') as EntityManager)
+      const snapshot = await loadPriceSnapshot(baseEm, id)
 
-    const deletedPrice = snapshot ?? priceHistoryInputFromRecord(record)
-    em.remove(record)
-    await em.flush()
+      const deletedPrice = snapshot ?? priceHistoryInputFromRecord(record)
+      em.remove(record)
+      await em.flush()
+      return { record, snapshot, deletedPrice }
+    })
     await capturePriceHistoryEntry(em, deletedPrice, 'delete', { cache: resolveOmnibusCache(ctx.container) })
     if (snapshot?.custom && Object.keys(snapshot.custom).length) {
       const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
@@ -1053,42 +1086,48 @@ const deletePriceCommand: CommandHandler<
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductPrice, { id: before.id })
-    if (!record) {
-      const { variant, product, offer } = await resolveSnapshotAssociations(em, before)
-      record = em.create(CatalogProductPrice, {
-        id: before.id,
-        variant,
-        product,
-        offer,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        currencyCode: before.currencyCode,
-        priceKind: em.getReference(CatalogPriceKind, before.priceKindId),
-        kind: before.priceKindCode || before.kind,
-        minQuantity: before.minQuantity,
-        maxQuantity: before.maxQuantity ?? null,
-        unitPriceNet: before.unitPriceNet ?? null,
-        unitPriceGross: before.unitPriceGross ?? null,
-        taxRate: before.taxRate ?? null,
-        taxAmount: before.taxAmount ?? null,
-        channelId: before.channelId ?? null,
-        userId: before.userId ?? null,
-        userGroupId: before.userGroupId ?? null,
-        customerId: before.customerId ?? null,
-        customerGroupId: before.customerGroupId ?? null,
-        metadata: before.metadata ? cloneJson(before.metadata) : null,
-        startsAt: before.startsAt ? new Date(before.startsAt) : null,
-        endsAt: before.endsAt ? new Date(before.endsAt) : null,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    }
-    ensureTenantScope(ctx, before.tenantId)
-    ensureOrganizationScope(ctx, before.organizationId)
-    applyPriceSnapshot(em, record, before)
-    await em.flush()
+    const record = await writeCatalogPrices(em, async () => {
+      ensureTenantScope(ctx, before.tenantId)
+      ensureOrganizationScope(ctx, before.organizationId)
+      await lockCatalogPriceWrite(em, { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId }, [before])
+      let record = await em.findOne(CatalogProductPrice, { id: before.id })
+      if (!record) {
+        const { variant, product, offer } = await resolveSnapshotAssociations(em, before)
+        record = em.create(CatalogProductPrice, {
+          id: before.id,
+          variant,
+          product,
+          offer,
+          organizationId: before.organizationId,
+          tenantId: before.tenantId,
+          currencyCode: before.currencyCode,
+          priceKind: em.getReference(CatalogPriceKind, before.priceKindId),
+          kind: before.priceKindCode || before.kind,
+          minQuantity: before.minQuantity,
+          maxQuantity: before.maxQuantity ?? null,
+          unitPriceNet: before.unitPriceNet ?? null,
+          unitPriceGross: before.unitPriceGross ?? null,
+          taxRate: before.taxRate ?? null,
+          taxAmount: before.taxAmount ?? null,
+          channelId: before.channelId ?? null,
+          userId: before.userId ?? null,
+          userGroupId: before.userGroupId ?? null,
+          customerId: before.customerId ?? null,
+          customerGroupId: before.customerGroupId ?? null,
+          metadata: before.metadata ? cloneJson(before.metadata) : null,
+          startsAt: before.startsAt ? new Date(before.startsAt) : null,
+          endsAt: before.endsAt ? new Date(before.endsAt) : null,
+          createdAt: new Date(before.createdAt),
+          updatedAt: new Date(),
+        })
+        em.persist(record)
+      }
+      ensureTenantScope(ctx, before.tenantId)
+      ensureOrganizationScope(ctx, before.organizationId)
+      applyPriceSnapshot(em, record, before)
+      await em.flush()
+      return record
+    })
     await capturePriceHistoryEntry(em, before, 'undo', {
       announce: before.omnibusAnnounced,
       metadata: { undoneCommand: 'catalog.prices.delete' },

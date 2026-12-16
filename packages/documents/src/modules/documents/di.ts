@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { registerDocumentCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
@@ -15,8 +16,12 @@ import {
   DocumentVersion,
   DocumentWatcher,
 } from './data/entities'
+import { registerDocumentDealMergeParticipant } from './lib/deal-merge-participant'
 import { createDocumentsPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
+
+registerDocumentDealMergeParticipant()
+registerDocumentCustomerMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({

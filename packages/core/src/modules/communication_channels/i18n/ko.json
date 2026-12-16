@@ -13,6 +13,7 @@
   "communication_channels.columns.provider": "제공업체",
   "communication_channels.columns.status": "상태",
   "communication_channels.columns.type": "유형",
+  "communication_channels.customerMerge.participantLabel": "대화",
   "communication_channels.detail.capabilities": "기능",
   "communication_channels.detail.health": "전달 상태 (지난 24시간)",
   "communication_channels.detail.loading": "채널을 불러오는 중...",

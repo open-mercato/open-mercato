@@ -1,3 +1,4 @@
+import { customerReferenceIds, lockCustomerReferences, lockCustomerReferenceRecord } from '../lib/customerReferenceLocks'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -38,18 +39,27 @@ import {
   requireTimelineParentEntity,
   extractUndoPayload,
   emitQueryIndexUpsertEvents,
-  requireDealInScope,
+  interactionDealReferenceIds,
+  linkedDealIds,
+  lockInteractionDealReferenceIds,
+  lockInteractionDealReferences,
   resolveParentResourceKind,
+  validateInteractionDealReferences,
   type CustomerEntityScope,
 } from './shared'
+import { recordLockedInteractionBefore, resolveLockedInteractionBefore } from '../lib/interactionLockedSnapshots'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceRecordGoneIsConflict, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { badRequest, conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import {
+  buildOptimisticLockConflictBody,
+  enforceRecordGoneIsConflict,
+  enforceCommandOptimisticLockWithGuards,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { recomputeNextInteraction } from '../lib/interactionProjection'
@@ -217,6 +227,138 @@ async function ensureInteractionMutationAccess(
   }
 }
 
+async function lockInteractionCustomerReferences(
+  em: EntityManager,
+  interaction: CustomerInteraction,
+  additionalIds: Array<string | null | undefined>,
+  verifyVersion = true,
+): Promise<void> {
+  const parentId = interactionParentId(interaction.entity)
+  if (parentId) {
+    await lockCustomerReferenceRecord(
+      em,
+      'customer_interactions',
+      { id: interaction.id, tenantId: interaction.tenantId, organizationId: interaction.organizationId, updatedAt: interaction.updatedAt, entity: parentId },
+      additionalIds,
+      verifyVersion,
+    )
+    return
+  }
+  await lockCustomerReferences(em, interaction, additionalIds)
+}
+
+async function findInteractionAfterReferenceLocks(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  id: string,
+  additionalIds: Array<string | null | undefined>,
+  restored?: Pick<InteractionSnapshot['interaction'], 'dealId' | 'linkedEntities'>,
+): Promise<CustomerInteraction | null> {
+  const lookup = buildCustomerCommandLookup({ id }, ctx)
+  const preRead = await findOneWithDecryption(em, CustomerInteraction, lookup.where, { populate: ['entity'] }, lookup.scope)
+  if (!preRead) return null
+  await lockInteractionCustomerReferences(em, preRead, [...additionalIds, ...customerReferenceIds(preRead.linkedEntities)])
+  const wasParentless = !interactionParentId(preRead.entity)
+  const preReadVersion = new Date(preRead.updatedAt).getTime()
+  const scope = { tenantId: preRead.tenantId, organizationId: preRead.organizationId }
+  const dealIds = new Set([
+    ...interactionDealReferenceIds(preRead),
+    ...(restored ? interactionDealReferenceIds(restored) : []),
+  ])
+  await lockInteractionDealReferenceIds(em, { ...scope, dealId: null, linkedEntities: [...dealIds].map((dealId) => ({ type: 'deal', id: dealId })) })
+  const locked = await findInteractionForWrite(em, ctx, { id })
+  const changed = locked && (
+    (wasParentless && interactionParentId(locked.entity))
+    || new Date(locked.updatedAt).getTime() !== preReadVersion
+  )
+  if (changed) {
+    const { translate } = await resolveTranslations()
+    throw conflict(translate('customers.errors.record_changed', 'This record changed in the meantime. Refresh and try again.'))
+  }
+  return locked
+}
+
+async function lockInteractionVersion(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  interaction: Pick<CustomerInteraction, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<Date | string | null> {
+  const rows = await em.execute<Array<{ updated_at: Date | string | null }>>(
+    'select updated_at from customer_interactions where id = ? and tenant_id = ? and organization_id = ? and deleted_at is null for update',
+    [interaction.id, interaction.tenantId, interaction.organizationId],
+  )
+  const row = Array.isArray(rows) && rows.length ? rows[0] : null
+  if (!row) {
+    enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: interaction.id, request: ctx.request ?? null })
+    throw notFound('Interaction not found')
+  }
+  await enforceCommandOptimisticLockWithGuards(ctx.container, {
+    resourceKind: 'customers.interaction',
+    resourceId: interaction.id,
+    current: row.updated_at,
+    request: ctx.request ?? null,
+  })
+  return row.updated_at
+}
+
+function interactionVersionTime(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null
+  const time = (value instanceof Date ? value : new Date(value)).getTime()
+  return Number.isNaN(time) ? null : time
+}
+
+function isSameInteractionVersion(left: Date | string | null | undefined, right: Date | string | null | undefined): boolean {
+  return interactionVersionTime(left) === interactionVersionTime(right)
+}
+
+type LockedInteractionWrite = {
+  interaction: CustomerInteraction
+  refreshed: boolean
+  lockedVersion: Date | string | null
+  before: InteractionSnapshot | null
+}
+
+async function lockInteractionForWrite(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  interaction: CustomerInteraction,
+): Promise<LockedInteractionWrite> {
+  await lockInteractionCustomerReferences(em, interaction, customerReferenceIds(interaction.linkedEntities), false)
+  const lockedVersion = await lockInteractionVersion(ctx, em, interaction)
+  const refreshed = !isSameInteractionVersion(interaction.updatedAt, lockedVersion)
+  const current = await findInteractionForWrite(em, ctx, { id: interaction.id, deletedAt: null })
+  if (!current) throw notFound('Interaction not found')
+  if (refreshed) await ensureInteractionMutationAccess(ctx, em, current)
+  const before = await loadInteractionSnapshot(em, current.id)
+  return { interaction: current, refreshed, lockedVersion, before }
+}
+
+function versionIso(value: Date | string | null | undefined): string {
+  if (value instanceof Date) return value.toISOString()
+  return value ?? ''
+}
+
+async function validateDealReferencesUnderRowLock(
+  em: EntityManager,
+  locked: LockedInteractionWrite,
+  preReadVersion: Date | string | null | undefined,
+  heldDealIds: string[],
+  next: { dealId?: string | null; linkedEntities?: unknown },
+): Promise<void> {
+  const held = new Set(heldDealIds)
+  const storedChipIds = new Set(linkedDealIds(locked.interaction.linkedEntities))
+  const unheld = interactionDealReferenceIds(next).filter((id) => !held.has(id) && !storedChipIds.has(id))
+  if (unheld.length) {
+    throw new CrudHttpError(409, buildOptimisticLockConflictBody(versionIso(locked.lockedVersion), versionIso(preReadVersion)))
+  }
+  await validateInteractionDealReferences(em, {
+    ...next,
+    interactionId: locked.interaction.id,
+    tenantId: locked.interaction.tenantId,
+    organizationId: locked.interaction.organizationId,
+  })
+}
+
 async function ensureInteractionPrivacyChangeAccess(
   ctx: CommandRuntimeContext,
   interaction: CustomerInteraction,
@@ -266,6 +408,31 @@ async function ensureInteractionRestoreAccess(
   }
 }
 
+function lockRestoredInteractionDealReferences(
+  em: EntityManager,
+  restored: InteractionSnapshot['interaction'],
+  locksHeld: boolean,
+): Promise<void> {
+  const reference = locksHeld ? validateInteractionDealReferences : lockInteractionDealReferences
+  return reference(em, {
+    dealId: restored.dealId,
+    linkedEntities: restored.linkedEntities,
+    interactionId: restored.id,
+    tenantId: restored.tenantId,
+    organizationId: restored.organizationId,
+    restore: true,
+  })
+}
+
+function findInteractionUnlocked(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  where: { id: string; deletedAt?: null },
+): Promise<CustomerInteraction | null> {
+  const lookup = buildCustomerCommandLookup(where, ctx)
+  return findOneWithDecryption(em, CustomerInteraction, lookup.where, undefined, lookup.scope)
+}
+
 function findInteractionForWrite(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -281,7 +448,7 @@ function findInteractionForWrite(
 
 async function prepareInteractionSnapshot(id: string, ctx: CommandRuntimeContext) {
   const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  const snapshot = await loadInteractionSnapshot(em, id, ctx, Boolean(ctx.transactionalEm))
+  const snapshot = await loadInteractionSnapshot(em, id, ctx)
   return snapshot ? { before: snapshot } : {}
 }
 
@@ -699,6 +866,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
       ensureTenantScope(ctx, scope.tenantId)
       ensureOrganizationScope(ctx, scope.organizationId)
+      await lockCustomerReferences(trx, scope, [parsed.entityId, ...customerReferenceIds(parsed.linkedEntities)])
       const entity = parsed.entityId ? await requireTimelineParentEntity(trx, parsed.entityId, scope) : null
       if (!entity) await requireInteractionOrganization(trx, scope)
 
@@ -718,9 +886,12 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           ? defaultAuthor
           : null
 
-      if (parsed.dealId) {
-        await requireDealInScope(trx, parsed.dealId, scope.tenantId, scope.organizationId)
-      }
+      await lockInteractionDealReferences(trx, {
+        dealId: parsed.dealId,
+        linkedEntities: parsed.linkedEntities ?? undefined,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
 
       const enforceSelectableType = requestsSelectableTypeEnforcement(rawInput)
       const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
@@ -835,7 +1006,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     if (!interactionId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const record = await findInteractionForWrite(trx, ctx, { id: interactionId })
+      const record = await findInteractionAfterReferenceLocks(trx, ctx, interactionId, [])
       if (!record) return null
       await ensureInteractionMutationAccess(ctx, trx, record)
       const entityId = interactionParentId(record.entity)
@@ -861,9 +1032,14 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projection } = await runInTransaction(em, async (trx) => {
-      let interaction = await findInteractionForWrite(trx, ctx, { id: after.interaction.id })
+      ensureTenantScope(ctx, after.interaction.tenantId)
+      ensureOrganizationScope(ctx, after.interaction.organizationId)
+      const restoredReferenceIds = [after.interaction.entityId, ...customerReferenceIds(after.interaction.linkedEntities)]
+      let interaction = await findInteractionAfterReferenceLocks(trx, ctx, after.interaction.id, restoredReferenceIds, after.interaction)
       await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
+      if (!interaction) await lockCustomerReferences(trx, after.interaction, restoredReferenceIds)
       const entity = await resolveRestoredInteractionParent(trx, after.interaction, interaction)
+      await lockRestoredInteractionDealReferences(trx, after.interaction, Boolean(interaction))
       if (!interaction) {
         interaction = buildInteractionGraph(trx, {
           id: after.interaction.id,
@@ -985,15 +1161,15 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     const { parsed, custom: rawCustom } = parseWithCustomFields(interactionUpdateSchema, rawInput)
     const custom = await mergeInteractionPhoneNumber(parsed.phoneNumber, rawCustom)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-    const { interaction, projections } = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: parsed.id, deletedAt: null })
-      if (!interaction) {
+    const { interaction, projections, before } = await runInTransaction(em, async (trx) => {
+      const loaded = await findInteractionUnlocked(trx, ctx, { id: parsed.id, deletedAt: null })
+      if (!loaded) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
       }
-      ensureTenantScope(ctx, interaction.tenantId)
-      ensureOrganizationScope(ctx, interaction.organizationId)
-      await ensureInteractionMutationAccess(ctx, trx, interaction)
+      ensureTenantScope(ctx, loaded.tenantId)
+      ensureOrganizationScope(ctx, loaded.organizationId)
+      await ensureInteractionMutationAccess(ctx, trx, loaded)
 
       // Concurrent-edit guard for command-driven callers (e.g. the legacy
       // /api/customers/todos route, which bypasses the makeCrudRoute lock guard):
@@ -1002,107 +1178,129 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       // no-op when no expected-version header is present.
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: 'customers.interaction',
-        resourceId: interaction.id,
-        current: interaction.updatedAt,
+        resourceId: loaded.id,
+        current: loaded.updatedAt,
         request: ctx.request ?? null,
       })
 
-      await ensureInteractionPrivacyChangeAccess(ctx, interaction, parsed)
-      await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
+      const planUpdate = async (interaction: CustomerInteraction) => {
+        await ensureInteractionPrivacyChangeAccess(ctx, interaction, parsed)
+        await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
 
-      const nextType = parsed.interactionType ?? interaction.interactionType
-      const changingType = nextType !== interaction.interactionType
-      const enforceSelectableType = requestsSelectableTypeEnforcement(rawInput)
-      const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
-        ctx, trx, interaction.tenantId, interaction.organizationId, nextType, !changingType, enforceSelectableType,
-      )
-      const currentCoreValues = {
-        durationMinutes: interaction.durationMinutes,
-        timezone: interaction.timezone ?? null,
-        allDay: interaction.allDay,
-        recurrenceRule: interaction.recurrenceRule,
-        recurrenceEnd: interaction.recurrenceEnd,
-        location: interaction.location,
-        participants: interaction.participants,
-        priority: interaction.priority,
-        linkedEntities: interaction.linkedEntities,
-      }
-      const typeChangeFields = changingType && enforceSelectableType ? omitHiddenCoreClears(behavior, parsed) : parsed
-      const coreValues = { ...currentCoreValues, ...typeChangeFields }
-      const inapplicableCore = findInapplicableCoreFields(behavior, changingType ? coreValues : parsed)
-      const confirmsDiscard = parsed.confirmDiscardInapplicableValues === true
-      const currentCustom = changingType && (enforceSelectableType || confirmsDiscard)
-        ? await loadCustomFieldSnapshot(trx, {
-          entityId: INTERACTION_ENTITY_ID,
-          recordId: interaction.id,
-          tenantId: interaction.tenantId,
-          organizationId: interaction.organizationId,
-        })
-        : {}
-      const customValues = changingType ? { ...currentCustom, ...custom } : custom
-      const customKeys = Object.keys(customValues).length
-        ? await loadApplicableCustomFieldKeys(trx, interaction.tenantId, organizationIds, behavior)
-        : null
-      const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(customValues, customKeys) : []
-      if (!changingType && enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length)) {
-        const { translate } = await resolveTranslations()
-        throw inapplicableFieldError(
-          [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
-          translate('customers.calendar.activityTypes.errors.fieldNotApplicable', 'Field is not applicable to this activity type'),
+        const nextType = parsed.interactionType ?? interaction.interactionType
+        const changingType = nextType !== interaction.interactionType
+        const enforceSelectableType = requestsSelectableTypeEnforcement(rawInput)
+        const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
+          ctx, trx, interaction.tenantId, interaction.organizationId, nextType, !changingType, enforceSelectableType,
         )
-      }
-      if (changingType && enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length) && !confirmsDiscard) {
-        const { translate } = await resolveTranslations()
-        throw new CrudHttpError(409, {
-          error: translate('customers.calendar.activityTypes.errors.changeConfirmationRequired', 'Changing type will clear existing values'),
-          code: 'calendar_type_change_confirmation_required',
-          fields: [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
-        })
-      }
-      // The type-change 409 is scoped to the selectable-type opt-in, and stored
-      // values are cleared only on an explicit `confirmDiscardInapplicableValues`.
-      // A legacy caller (the schedule dialog, the deal composer, the kanban quick
-      // actions, a direct API client) sends a partial payload and does not handle
-      // the 409, so judging it on the merged stored row rejected switches it has
-      // always been able to make — e.g. a Task carrying a priority becoming a
-      // Meeting. Those callers keep the pre-catalog behavior exactly: the fields
-      // they sent are written and nothing stored is cleared, even when the new
-      // type cannot display it.
-      const discardsInapplicableValues = changingType && confirmsDiscard
-      const clearedCore = discardsInapplicableValues
-        ? clearInapplicableCoreFields(behavior, coreValues)
-        : {}
-      const clearedCustom = discardsInapplicableValues
-        ? Object.fromEntries(inapplicableCustom.map((key) => [key, Array.isArray(customValues[key]) ? [] : null]))
-        : {}
-      // Narrowing a same-type edit (ignoring explicit clears of hidden core fields,
-      // dropping custom fields outside the type's fieldsets) is part of the opt-in
-      // contract too: a legacy caller's write is accepted as sent.
-      const sameTypeFields = changingType
-        ? typeChangeFields
-        : preserveHiddenCoreValuesOnSameTypeEdit(behavior, currentCoreValues, parsed, {
-          ignoreHiddenClears: enforceSelectableType,
-        })
-      const sameTypeCustom = changingType || !customKeys || !enforceSelectableType
-        ? custom
-        : Object.fromEntries(Object.entries(custom).filter(([key]) =>
-          !customKeys.defined.has(key.toLowerCase()) || customKeys.allowed.has(key.toLowerCase())))
-
-      const previousEntityId = interactionParentId(interaction.entity)
-      const entityId = parsed.entityId === undefined ? previousEntityId : parsed.entityId?.toLowerCase() ?? null
-      if (!entityId && (nextType === 'email' || interaction.interactionType === 'email')) {
-        await requireEmailInteractionParent('email', entityId)
-      }
-      const nextEntity = entityId !== previousEntityId && entityId
-        ? await requireTimelineParentEntity(trx, entityId, interaction)
-        : null
-
-      if (parsed.dealId !== undefined) {
-        if (parsed.dealId) {
-          await requireDealInScope(trx, parsed.dealId, interaction.tenantId, interaction.organizationId)
+        const currentCoreValues = {
+          durationMinutes: interaction.durationMinutes,
+          timezone: interaction.timezone ?? null,
+          allDay: interaction.allDay,
+          recurrenceRule: interaction.recurrenceRule,
+          recurrenceEnd: interaction.recurrenceEnd,
+          location: interaction.location,
+          participants: interaction.participants,
+          priority: interaction.priority,
+          linkedEntities: interaction.linkedEntities,
         }
-        interaction.dealId = parsed.dealId ?? null
+        const typeChangeFields = changingType && enforceSelectableType ? omitHiddenCoreClears(behavior, parsed) : parsed
+        const coreValues = { ...currentCoreValues, ...typeChangeFields }
+        const inapplicableCore = findInapplicableCoreFields(behavior, changingType ? coreValues : parsed)
+        const confirmsDiscard = parsed.confirmDiscardInapplicableValues === true
+        const currentCustom = changingType && (enforceSelectableType || confirmsDiscard)
+          ? await loadCustomFieldSnapshot(trx, {
+            entityId: INTERACTION_ENTITY_ID,
+            recordId: interaction.id,
+            tenantId: interaction.tenantId,
+            organizationId: interaction.organizationId,
+          })
+          : {}
+        const customValues = changingType ? { ...currentCustom, ...custom } : custom
+        const customKeys = Object.keys(customValues).length
+          ? await loadApplicableCustomFieldKeys(trx, interaction.tenantId, organizationIds, behavior)
+          : null
+        const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(customValues, customKeys) : []
+        if (!changingType && enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length)) {
+          const { translate } = await resolveTranslations()
+          throw inapplicableFieldError(
+            [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
+            translate('customers.calendar.activityTypes.errors.fieldNotApplicable', 'Field is not applicable to this activity type'),
+          )
+        }
+        if (changingType && enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length) && !confirmsDiscard) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(409, {
+            error: translate('customers.calendar.activityTypes.errors.changeConfirmationRequired', 'Changing type will clear existing values'),
+            code: 'calendar_type_change_confirmation_required',
+            fields: [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
+          })
+        }
+        // The type-change 409 is scoped to the selectable-type opt-in, and stored
+        // values are cleared only on an explicit `confirmDiscardInapplicableValues`.
+        // A legacy caller (the schedule dialog, the deal composer, the kanban quick
+        // actions, a direct API client) sends a partial payload and does not handle
+        // the 409, so judging it on the merged stored row rejected switches it has
+        // always been able to make — e.g. a Task carrying a priority becoming a
+        // Meeting. Those callers keep the pre-catalog behavior exactly: the fields
+        // they sent are written and nothing stored is cleared, even when the new
+        // type cannot display it.
+        const discardsInapplicableValues = changingType && confirmsDiscard
+        const clearedCore = discardsInapplicableValues
+          ? clearInapplicableCoreFields(behavior, coreValues)
+          : {}
+        const clearedCustom = discardsInapplicableValues
+          ? Object.fromEntries(inapplicableCustom.map((key) => [key, Array.isArray(customValues[key]) ? [] : null]))
+          : {}
+        // Narrowing a same-type edit (ignoring explicit clears of hidden core fields,
+        // dropping custom fields outside the type's fieldsets) is part of the opt-in
+        // contract too: a legacy caller's write is accepted as sent.
+        const sameTypeFields = changingType
+          ? typeChangeFields
+          : preserveHiddenCoreValuesOnSameTypeEdit(behavior, currentCoreValues, parsed, {
+            ignoreHiddenClears: enforceSelectableType,
+          })
+        const sameTypeCustom = changingType || !customKeys || !enforceSelectableType
+          ? custom
+          : Object.fromEntries(Object.entries(custom).filter(([key]) =>
+            !customKeys.defined.has(key.toLowerCase()) || customKeys.allowed.has(key.toLowerCase())))
+
+        // Re-link to a different person/company (#5938) or unlink to an internal activity (#10405).
+        // Resolved before any scalar mutation below so the lookup never lands between a mutation
+        // and `trx.flush()` (packages/core/AGENTS.md → Entity Update Safety).
+        const previousEntityId = interactionParentId(interaction.entity)
+        const entityId = parsed.entityId === undefined ? previousEntityId : parsed.entityId?.toLowerCase() ?? null
+        if (!entityId && (nextType === 'email' || interaction.interactionType === 'email')) {
+          await requireEmailInteractionParent('email', entityId)
+        }
+        const nextEntity = entityId !== previousEntityId && entityId
+          ? await requireTimelineParentEntity(trx, entityId, interaction)
+          : null
+
+        const nextLinkedEntities = 'linkedEntities' in clearedCore
+          ? clearedCore.linkedEntities
+          : sameTypeFields.linkedEntities
+        return { clearedCore, clearedCustom, sameTypeFields, sameTypeCustom, previousEntityId, entityId, nextEntity, nextLinkedEntities }
       }
+
+      await lockInteractionCustomerReferences(trx, loaded, [parsed.entityId, ...customerReferenceIds(loaded.linkedEntities), ...customerReferenceIds(parsed.linkedEntities)], false)
+      const preReadVersion = loaded.updatedAt ?? null
+      const prePlan = await planUpdate(loaded)
+      const heldDealIds = await lockInteractionDealReferenceIds(trx, {
+        dealId: parsed.dealId,
+        linkedEntities: prePlan.nextLinkedEntities,
+        tenantId: loaded.tenantId,
+        organizationId: loaded.organizationId,
+      })
+      const locked = await lockInteractionForWrite(ctx, trx, loaded)
+      const interaction = locked.interaction
+      const plan = locked.refreshed ? await planUpdate(interaction) : prePlan
+      await validateDealReferencesUnderRowLock(trx, locked, preReadVersion, heldDealIds, {
+        dealId: parsed.dealId,
+        linkedEntities: plan.nextLinkedEntities,
+      })
+      const { clearedCore, clearedCustom, sameTypeFields, sameTypeCustom, previousEntityId, entityId, nextEntity } = plan
+      if (parsed.dealId !== undefined) interaction.dealId = parsed.dealId ?? null
       if (entityId !== previousEntityId) interaction.entity = nextEntity
       if (parsed.interactionType !== undefined) interaction.interactionType = parsed.interactionType
       if (parsed.title !== undefined) interaction.title = parsed.title ?? null
@@ -1159,7 +1357,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         previousEntityId,
       ], interaction)
 
-      return { interaction, projections }
+      return { interaction, projections, before: locked.before }
     }, ctx.beforeTransactionalWrite, rawInput)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -1184,15 +1382,15 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       })
     }
 
-    return { interactionId: interaction.id }
+    return recordLockedInteractionBefore({ interactionId: interaction.id }, before)
   },
   captureAfter: async (_input, result, ctx) => {
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return await loadInteractionSnapshot(em, result.interactionId)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as InteractionSnapshot | undefined
+    const before = resolveLockedInteractionBefore(result, snapshots.before) as InteractionSnapshot | undefined
     if (!before) return null
     const afterSnapshot = snapshots.after as InteractionSnapshot | undefined
     return {
@@ -1219,9 +1417,14 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
-      let interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
+      ensureTenantScope(ctx, before.interaction.tenantId)
+      ensureOrganizationScope(ctx, before.interaction.organizationId)
+      const restoredReferenceIds = [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)]
+      let interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, restoredReferenceIds, before.interaction)
       await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
+      if (!interaction) await lockCustomerReferences(trx, before.interaction, restoredReferenceIds)
       const entity = await resolveRestoredInteractionParent(trx, before.interaction, interaction)
+      await lockRestoredInteractionDealReferences(trx, before.interaction, Boolean(interaction))
       const previousEntityId = interactionParentId(interaction?.entity)
 
       if (!interaction) {
@@ -1350,22 +1553,17 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
   async execute(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-    const { interaction, entityId, projection } = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: parsed.id, deletedAt: null })
-      if (!interaction) {
+    const { interaction, entityId, projection, before } = await runInTransaction(em, async (trx) => {
+      const loaded = await findInteractionUnlocked(trx, ctx, { id: parsed.id, deletedAt: null })
+      if (!loaded) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
       }
-      ensureTenantScope(ctx, interaction.tenantId)
-      ensureOrganizationScope(ctx, interaction.organizationId)
-      await ensureInteractionMutationAccess(ctx, trx, interaction)
+      ensureTenantScope(ctx, loaded.tenantId)
+      ensureOrganizationScope(ctx, loaded.organizationId)
+      await ensureInteractionMutationAccess(ctx, trx, loaded)
 
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'customers.interaction',
-        resourceId: interaction.id,
-        current: interaction.updatedAt,
-        request: ctx.request ?? null,
-      })
+      const { interaction, before } = await lockInteractionForWrite(ctx, trx, loaded)
 
       interaction.status = INTERACTION_STATUS_COMPLETED
       interaction.occurredAt = parsed.occurredAt ?? new Date()
@@ -1373,7 +1571,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
 
       const entityId = interactionParentId(interaction.entity)
       const projection = await refreshInteractionProjection(trx, entityId, interaction)
-      return { interaction, entityId, projection }
+      return { interaction, entityId, projection, before }
     }, ctx.beforeTransactionalWrite, rawInput)
 
     const identifiers = {
@@ -1402,15 +1600,15 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
     }, identifiers)
     await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
 
-    return { interactionId: interaction.id }
+    return recordLockedInteractionBefore({ interactionId: interaction.id }, before)
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return await loadInteractionSnapshot(em, result.interactionId)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as InteractionSnapshot | undefined
+    const before = resolveLockedInteractionBefore(result, snapshots.before) as InteractionSnapshot | undefined
     if (!before) return null
     const afterSnapshot = snapshots.after as InteractionSnapshot | undefined
     return {
@@ -1437,7 +1635,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
+      const interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, [])
       if (!interaction) return null
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 
@@ -1488,29 +1686,24 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
   async execute(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-    const { interaction, entityId, projection } = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: parsed.id, deletedAt: null })
-      if (!interaction) {
+    const { interaction, entityId, projection, before } = await runInTransaction(em, async (trx) => {
+      const loaded = await findInteractionUnlocked(trx, ctx, { id: parsed.id, deletedAt: null })
+      if (!loaded) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
       }
-      ensureTenantScope(ctx, interaction.tenantId)
-      ensureOrganizationScope(ctx, interaction.organizationId)
-      await ensureInteractionMutationAccess(ctx, trx, interaction)
+      ensureTenantScope(ctx, loaded.tenantId)
+      ensureOrganizationScope(ctx, loaded.organizationId)
+      await ensureInteractionMutationAccess(ctx, trx, loaded)
 
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'customers.interaction',
-        resourceId: interaction.id,
-        current: interaction.updatedAt,
-        request: ctx.request ?? null,
-      })
+      const { interaction, before } = await lockInteractionForWrite(ctx, trx, loaded)
 
       interaction.status = INTERACTION_STATUS_CANCELED
       await trx.flush()
 
       const entityId = interactionParentId(interaction.entity)
       const projection = await refreshInteractionProjection(trx, entityId, interaction)
-      return { interaction, entityId, projection }
+      return { interaction, entityId, projection, before }
     }, ctx.beforeTransactionalWrite, rawInput)
 
     const identifiers = {
@@ -1538,15 +1731,15 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
     }, identifiers)
     await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
 
-    return { interactionId: interaction.id }
+    return recordLockedInteractionBefore({ interactionId: interaction.id }, before)
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return await loadInteractionSnapshot(em, result.interactionId)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as InteractionSnapshot | undefined
+    const before = resolveLockedInteractionBefore(result, snapshots.before) as InteractionSnapshot | undefined
     if (!before) return null
     const afterSnapshot = snapshots.after as InteractionSnapshot | undefined
     return {
@@ -1573,7 +1766,7 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const result = await runInTransaction(em, async (trx) => {
-      const interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
+      const interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, [])
       if (!interaction) return null
       await ensureInteractionMutationAccess(ctx, trx, interaction)
 
@@ -1624,29 +1817,24 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
     async execute(input, ctx) {
       const id = requireId(input, 'Interaction id required')
       const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-      const { interaction, projection } = await runInTransaction(em, async (trx) => {
-        const interaction = await findInteractionForWrite(trx, ctx, { id, deletedAt: null })
-        if (!interaction) {
+      const { interaction, projection, before } = await runInTransaction(em, async (trx) => {
+        const loaded = await findInteractionUnlocked(trx, ctx, { id, deletedAt: null })
+        if (!loaded) {
           enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: id, request: ctx.request ?? null })
           throw notFound('Interaction not found')
         }
-        ensureTenantScope(ctx, interaction.tenantId)
-        ensureOrganizationScope(ctx, interaction.organizationId)
-        await ensureInteractionMutationAccess(ctx, trx, interaction)
+        ensureTenantScope(ctx, loaded.tenantId)
+        ensureOrganizationScope(ctx, loaded.organizationId)
+        await ensureInteractionMutationAccess(ctx, trx, loaded)
 
-        await enforceCommandOptimisticLockWithGuards(ctx.container, {
-          resourceKind: 'customers.interaction',
-          resourceId: interaction.id,
-          current: interaction.updatedAt,
-          request: ctx.request ?? null,
-        })
+        const { interaction, before } = await lockInteractionForWrite(ctx, trx, loaded)
 
         const entityId = interactionParentId(interaction.entity)
         interaction.deletedAt = new Date()
         await trx.flush()
 
         const projection = await refreshInteractionProjection(trx, entityId, interaction)
-        return { interaction, projection }
+        return { interaction, projection, before }
       }, ctx.beforeTransactionalWrite, input)
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -1668,10 +1856,10 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
         organizationId: interaction.organizationId,
         tenantId: interaction.tenantId,
       })
-      return { interactionId: interaction.id }
+      return recordLockedInteractionBefore({ interactionId: interaction.id }, before)
     },
-    buildLog: async ({ snapshots }) => {
-      const before = snapshots.before as InteractionSnapshot | undefined
+    buildLog: async ({ result, snapshots }) => {
+      const before = resolveLockedInteractionBefore(result, snapshots.before) as InteractionSnapshot | undefined
       if (!before) return null
       const { translate } = await resolveTranslations()
       return {
@@ -1696,9 +1884,14 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const { interaction, projection } = await runInTransaction(em, async (trx) => {
-        let interaction = await findInteractionForWrite(trx, ctx, { id: before.interaction.id })
+        ensureTenantScope(ctx, before.interaction.tenantId)
+        ensureOrganizationScope(ctx, before.interaction.organizationId)
+        const restoredReferenceIds = [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)]
+        let interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, restoredReferenceIds, before.interaction)
         await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
+        if (!interaction) await lockCustomerReferences(trx, before.interaction, restoredReferenceIds)
         const entity = await resolveRestoredInteractionParent(trx, before.interaction, interaction)
+        await lockRestoredInteractionDealReferences(trx, before.interaction, Boolean(interaction))
         if (!interaction) {
           interaction = trx.create(CustomerInteraction, {
             id: before.interaction.id,

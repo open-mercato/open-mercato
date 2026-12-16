@@ -1,4 +1,5 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { registerWarrantyCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -20,6 +21,8 @@ import {
 type AppCradle = AppContainer['cradle'] & {
   em: EntityManager
 }
+
+registerWarrantyCustomerMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({
