@@ -4,6 +4,8 @@ import {
   loadRegisteredMutationRuntime,
 } from './helpers/registeredMutationFixtures'
 
+export const integrationMeta = { dependsOnModules: ['catalog'] }
+
 type Runtime = Awaited<ReturnType<typeof loadRegisteredMutationRuntime>>
 type Fixture = Awaited<ReturnType<typeof createRegisteredMutationFixture>>
 
