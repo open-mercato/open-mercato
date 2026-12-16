@@ -208,11 +208,12 @@ Contributions to every other package and app in this repository are welcome — 
 
 Only core-team members (the `ALLOWED_LOGINS` list in
 `scripts/ci/enterprise-contribution-guard.ts`) can add new files under
-`packages/core/src/modules/`. Fixes to existing core files are welcome, but new
-functionality from other contributors belongs in its own npm workspace package under
-`packages/` (for example `packages/<your-package>/src/modules/<your_module>/`, modeled on
-[`packages/cart`](packages/cart)). The `Core Modules Contribution Guard` check enforces
-this and comments on the PR with what to change.
+`packages/core/src/modules/`. Fixes to existing core files are welcome, including new
+tests, migrations, migration snapshots and locale files they need, but new functionality
+from other contributors belongs in its own npm workspace package under `packages/` (for
+example `packages/<your-package>/src/modules/<your_module>/`, modeled on
+[`packages/cart`](packages/cart)). The `Enterprise Contribution Guard` check enforces this
+too and explains what to change in its job summary.
 
 ### Package Previews
 

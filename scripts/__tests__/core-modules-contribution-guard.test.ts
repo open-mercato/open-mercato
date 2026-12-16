@@ -2,20 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  COMMENT_AUTHOR_LOGIN,
-  COMMENT_MARKER,
+  ALLOWED_LOGINS,
   buildGithubDeps,
-  evaluate,
-  formatCommentMarkdown,
-  formatResolvedCommentMarkdown,
+  evaluateCoreModules as evaluate,
+  formatCoreModulesSummaryMarkdown,
+  formatSummaryMarkdown,
   isNewCoreModuleFile,
-  syncComment,
-  type CommentDeps,
-  type CoreEvaluateResult,
+  type CommitInfo,
   type FileChange,
-  type IssueComment,
-} from '../ci/core-modules-contribution-guard.ts'
-import { ALLOWED_LOGINS, type CommitInfo, type PrAuthor } from '../ci/enterprise-contribution-guard.ts'
+  type PrAuthor,
+} from '../ci/enterprise-contribution-guard.ts'
 
 const added = (filename: string): FileChange => ({ filename, status: 'added', previousFilename: null })
 const modified = (filename: string): FileChange => ({ filename, status: 'modified', previousFilename: null })
@@ -112,13 +108,13 @@ test('ignores files added by a commit but not added in the final PR diff', async
   assert.deepEqual(result.violations, [])
 })
 
-test('formatCommentMarkdown has the marker, blocked files, why and what to do', () => {
-  const body = formatCommentMarkdown({
+test('core modules summary names blocked files, why and what to do, distinct from the enterprise summary', () => {
+  const body = formatCoreModulesSummaryMarkdown({
     addedFiles: [NEW_FILE],
     prAuthorViolation: '@octocat',
     violations: [{ sha: 'abcdef1234', identity: '@octocat', files: [NEW_FILE] }],
   })
-  assert.ok(body.startsWith(COMMENT_MARKER))
+  assert.ok(body.startsWith('## Core Modules Contribution Guard'))
   assert.match(body, /### What was blocked\n\n- `packages\/core\/src\/modules\/loyalty\/index.ts`/)
   assert.match(body, /opened by @octocat, who is not on the core team/)
   assert.match(body, /abcdef1 by @octocat/)
@@ -126,58 +122,54 @@ test('formatCommentMarkdown has the marker, blocked files, why and what to do', 
   assert.match(body, /### What to do instead/)
   assert.match(body, /packages\/<your-package>\//)
   assert.match(body, /tree\/main\/packages\/cart/)
+  assert.ok(formatSummaryMarkdown([], '@octocat').startsWith('## Enterprise Contribution Guard'))
 })
 
-function fakeCommentDeps(initial: IssueComment[]) {
-  const calls: string[] = []
-  const comments = [...initial]
-  const deps: CommentDeps = {
-    listComments: async () => comments,
-    createComment: async (body) => {
-      calls.push('create')
-      comments.push({ id: 99, body, authorLogin: COMMENT_AUTHOR_LOGIN })
-    },
-    updateComment: async (id, body) => {
-      calls.push(`update:${id}`)
-      const target = comments.find((c) => c.id === id)
-      if (target) target.body = body
-    },
+test('does not block a bug fix to an existing module that adds a regression test, migration, snapshot and locale file', async () => {
+  const files = [
+    modified('packages/core/src/modules/customers/commands/people.ts'),
+    added('packages/core/src/modules/customers/__tests__/people-regression.test.ts'),
+    added('packages/core/src/modules/customers/commands/people.spec.tsx'),
+    added('packages/core/src/modules/customers/__integration__/TC-CRM-999.spec.ts'),
+    added('packages/core/src/modules/customers/migrations/Migration20261216120000_customers.ts'),
+    added('packages/core/src/modules/customers/migrations/.snapshot-open-mercato.json'),
+    added('packages/core/src/modules/customers/i18n/es.json'),
+  ]
+  const result = await evaluate(fakeDeps({ files, commits: [external], commitFiles: { abcdef1234: files } }))
+  assert.deepEqual(result, { addedFiles: [], prAuthorViolation: null, violations: [] })
+})
+
+test('still blocks new non-supporting files next to supporting ones', async () => {
+  const result = await evaluate(fakeDeps({
+    files: [added('packages/core/src/modules/customers/__tests__/a.test.ts'), added('packages/core/src/modules/customers/lib/helper.ts'), added('packages/core/src/modules/customers/migrations/seed.ts')],
+    commits: [],
+    commitFiles: {},
+  }))
+  assert.deepEqual(result.addedFiles, ['packages/core/src/modules/customers/lib/helper.ts', 'packages/core/src/modules/customers/migrations/seed.ts'])
+})
+
+test('escapes attacker-controlled paths and emails in the summary', async () => {
+  const evil = 'packages/core/src/modules/x/a` @everyone [x](https://evil)\n### Pwned`.ts'
+  const result = await evaluate(fakeDeps({
+    files: [added(evil)],
+    commits: [{ sha: 'abcdef1234', authorLogin: null, authorType: null, authorEmail: '`@pkarw` <x@y>' }],
+    commitFiles: { abcdef1234: [added(evil)] },
+  }))
+  assert.equal(result.violations[0].identity, '`@pkarw <x@y>`')
+  const body = formatCoreModulesSummaryMarkdown(result)
+  assert.ok(body.includes('- `packages/core/src/modules/x/a @everyone [x](https://evil) ### Pwned.ts`'))
+  assert.doesNotMatch(body, /^### Pwned/m)
+  for (const line of body.split('\n').filter((l) => l.includes('@everyone') || l.includes('@pkarw'))) {
+    assert.match(line, /^- (abcdef1 by )?`[^`]*`/)
   }
-  return { deps, calls, comments }
-}
-
-const violating: CoreEvaluateResult = { addedFiles: [NEW_FILE], prAuthorViolation: '@octocat', violations: [] }
-const clean: CoreEvaluateResult = { addedFiles: [], prAuthorViolation: null, violations: [] }
-
-test('syncComment creates once, then is idempotent across re-runs', async () => {
-  const { deps, calls } = fakeCommentDeps([])
-  assert.equal(await syncComment(violating, deps), 'created')
-  assert.equal(await syncComment(violating, deps), 'unchanged')
-  assert.deepEqual(calls, ['create'])
 })
 
-test('syncComment updates the existing comment when the violation changes', async () => {
-  const { deps, calls } = fakeCommentDeps([{ id: 5, body: `${COMMENT_MARKER}\nold`, authorLogin: COMMENT_AUTHOR_LOGIN }])
-  assert.equal(await syncComment(violating, deps), 'updated')
-  assert.deepEqual(calls, ['update:5'])
-})
-
-test('syncComment marks the comment resolved once fixed, and never posts on clean PRs', async () => {
-  const { deps, calls, comments } = fakeCommentDeps([{ id: 5, body: `${COMMENT_MARKER}\nold`, authorLogin: COMMENT_AUTHOR_LOGIN }])
-  assert.equal(await syncComment(clean, deps), 'resolved')
-  assert.equal(comments[0].body, formatResolvedCommentMarkdown())
-  assert.equal(await syncComment(clean, deps), 'unchanged')
-  assert.deepEqual(calls, ['update:5'])
-
-  const empty = fakeCommentDeps([])
-  assert.equal(await syncComment(clean, empty.deps), 'none')
-  assert.deepEqual(empty.calls, [])
-})
-
-test('syncComment ignores marker comments not written by github-actions', async () => {
-  const { deps, calls } = fakeCommentDeps([{ id: 7, body: `${COMMENT_MARKER} spoofed`, authorLogin: 'octocat' }])
-  assert.equal(await syncComment(violating, deps), 'created')
-  assert.deepEqual(calls, ['create'])
+test('treats unlinked-email commits as the core-team opener\'s, but flags them on outside PRs', async () => {
+  const unlinked: CommitInfo = { sha: 'a1', authorLogin: null, authorType: null, authorEmail: 'dev@laptop.local' }
+  const core = await evaluate(fakeDeps({ prAuthor: { login: 'pkarw', type: 'User' }, files: [added(NEW_FILE)], commits: [unlinked], commitFiles: { a1: [added(NEW_FILE)] } }))
+  assert.deepEqual(core.violations, [])
+  const outside = await evaluate(fakeDeps({ files: [added(NEW_FILE)], commits: [unlinked], commitFiles: { a1: [added(NEW_FILE)] } }))
+  assert.equal(outside.violations.length, 1)
 })
 
 test('buildGithubDeps keeps file status and fails closed on truncated lists', async () => {
@@ -195,5 +187,6 @@ test('buildGithubDeps keeps file status and fails closed on truncated lists', as
       : [{ filename: NEW_FILE, status: 'added' }],
   })
   assert.deepEqual(await ok.listFileChanges(), [added(NEW_FILE)])
+  assert.deepEqual(await ok.listFiles(), [NEW_FILE])
   assert.deepEqual(await ok.getCommitFileChanges('a1'), [{ filename: NEW_FILE, status: 'renamed', previousFilename: 'packages/cart/a.ts' }])
 })
