@@ -1,6 +1,13 @@
 import crypto from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { cookies } from 'next/headers'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
+import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE, SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import {
   DATA_EXIT_SUBJECT_SERVICE_DI_KEY,
   DataExitSubjectError,
@@ -12,6 +19,16 @@ import { PrivacyRequest, PrivacyRequestAction, PrivacyRequestEvent } from '../da
 import { resolveScopedOrganizations } from '../lib/access'
 import { matchesConfirmationPhrase } from '../lib/phrases'
 import { createPrivacyRequestService } from '../lib/requestService'
+import { GET as listPrivacyRequests } from '../api/requests/route'
+import PrivacyRequestsInboxPage from '../backend/config/privacy/requests/page'
+
+jest.mock('next/headers', () => ({ cookies: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({ getStaffAuthForServerRender: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({ getRequestScopeContainer: jest.fn() }))
+jest.mock('../backend/config/privacy/requests/components/PrivacyRequestInboxClient', () => ({
+  PrivacyRequestInboxClient: () => null,
+}))
 
 jest.mock('../events', () => ({
   emitPrivacyEvent: jest.fn(async () => {}),
@@ -104,9 +121,9 @@ function createInMemoryEm() {
       const list = tables.get(EntityClass) ?? []
       return list.filter((row) => matchesWhere(row, where))
     }),
-    findAndCount: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>) => {
+    findAndCount: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>, options: { limit: number; offset: number }) => {
       const list = (tables.get(EntityClass) ?? []).filter((row) => matchesWhere(row, where))
-      return [list, list.length]
+      return [list.slice(options.offset, options.offset + options.limit), list.length]
     }),
   }
   return em as unknown as EntityManager & { tables: Map<unknown, Array<Record<string, unknown>>> }
@@ -141,6 +158,8 @@ describe('PrivacyRequestService', () => {
   function makeHarness(overrides: {
     subjectService?: Partial<DataExitSubjectService> | null
     actorFeatures?: string[]
+    organizations?: string[] | null
+    superAdmin?: boolean
   } = {}) {
     const em = createInMemoryEm()
     const runsByOrigin = new Map<string, DataExitSubjectRunSummary>()
@@ -223,11 +242,14 @@ describe('PrivacyRequestService', () => {
         : ({ ...defaultSubjectService, ...(overrides.subjectService ?? {}) } as DataExitSubjectService)
 
     const rbacService = {
-      loadAcl: jest.fn(async () => ({
-        isSuperAdmin: false,
+      loadAcl: jest.fn(async (_userId: string, _scope: { tenantId: string | null; organizationId: string | null }) => ({
+        isSuperAdmin: overrides.superAdmin ?? false,
         features: overrides.actorFeatures ?? [...staffActor.features],
-        organizations: [orgId],
+        organizations: overrides.organizations === undefined ? [orgId] : overrides.organizations,
       })),
+      ...(overrides.superAdmin ? {
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: true })),
+      } : {}),
     }
 
     const container = {
@@ -236,6 +258,7 @@ describe('PrivacyRequestService', () => {
       resolve: (key: string, opts?: { allowUnregistered?: boolean }) => {
         if (key === DATA_EXIT_SUBJECT_SERVICE_DI_KEY && subjectService) return subjectService
         if (key === 'rbacService') return rbacService
+        if (key === 'em') return em
         if (opts?.allowUnregistered) return undefined
         const err = new Error(`Could not resolve '${key}'`)
         err.name = 'AwilixResolutionError'
@@ -244,8 +267,150 @@ describe('PrivacyRequestService', () => {
     } as unknown as AwilixContainer
 
     const service = createPrivacyRequestService({ container, em })
-    return { em, service, subjectService, runsById, runsByOrigin, rbacService }
+    return { em, service, subjectService, runsById, runsByOrigin, rbacService, container }
   }
+
+  describe('staff inbox scope through the page and list route', () => {
+    const otherOrgId = '00000000-0000-4000-8000-000000000003'
+    const otherTenantId = '00000000-0000-4000-8000-000000000004'
+    const otherTenantOrgId = '00000000-0000-4000-8000-000000000005'
+    const first = 'PRV-AAAA-1111-2222'
+    const second = 'PRV-AAAA-3333-4444'
+    const otherOrgReceipt = 'PRV-BBBB-1111-2222'
+    const otherTenantReceipt = 'PRV-CCCC-1111-2222'
+
+    function setup(auth: NonNullable<AuthContext>, organizations: string[] | null = null) {
+      const { em, service, container } = makeHarness({ organizations, superAdmin: auth.isSuperAdmin === true })
+      em.tables.set(Organization, [
+        { id: orgId, tenant: tenantId, deletedAt: null },
+        { id: otherOrgId, tenant: tenantId, deletedAt: null },
+        { id: otherTenantOrgId, tenant: otherTenantId, deletedAt: null },
+      ])
+      const now = new Date('2026-12-10T10:00:00Z')
+      em.tables.set(PrivacyRequest, [
+        { id: first, receipt: first, tenantId, organizationId: orgId },
+        { id: otherOrgReceipt, receipt: otherOrgReceipt, tenantId, organizationId: otherOrgId },
+        { id: otherTenantReceipt, receipt: otherTenantReceipt, tenantId: otherTenantId, organizationId: otherTenantOrgId },
+        { id: second, receipt: second, tenantId, organizationId: orgId },
+      ].map((row) => ({
+        ...row,
+        deletedAt: null,
+        state: 'received',
+        receivedAt: now,
+        reviewTargetAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })))
+      const inboxContainer = {
+        resolve: (key: string) => key === 'privacyRequestService' ? service : container.resolve(key),
+      } as AwilixContainer
+      jest.mocked(getRequestScopeContainer).mockReturnValue(inboxContainer)
+      jest.mocked(getStaffAuthForServerRender).mockResolvedValue(auth)
+      jest.mocked(getAuthFromRequest).mockResolvedValue(auth)
+      return { rbacService: container.resolve('rbacService') as ReturnType<typeof makeHarness>['rbacService'] }
+    }
+
+    function selectOrganization(selection: string) {
+      jest.mocked(cookies).mockResolvedValue({
+        get: (name: string) => name === SELECTED_ORGANIZATION_COOKIE ? { name, value: selection } : undefined,
+      } as Awaited<ReturnType<typeof cookies>>)
+    }
+
+    function list(selection: string, query = '') {
+      return listPrivacyRequests(new Request(`https://app.example.com/api/privacy/requests?${query}`, {
+        headers: { cookie: `${SELECTED_ORGANIZATION_COOKIE}=${selection}` },
+      }))
+    }
+
+    it('uses the selected organization for initial staff rendering, receipt search, and later pages', async () => {
+      setup({ sub: staffUserId, tenantId, orgId: otherOrgId }, [orgId, otherOrgId])
+      selectOrganization(otherOrgId)
+      const previous = await PrivacyRequestsInboxPage()
+      selectOrganization(orgId)
+      const page = await PrivacyRequestsInboxPage({ searchParams: { pageSize: '1' } })
+      expect(page.key).not.toBe(previous.key)
+      expect(page.props).toMatchObject({
+        initialItems: [{ receipt: first }],
+        initialTotal: 2,
+        scopeLabel: 'organization',
+      })
+
+      const next = await list(orgId, 'page=2&pageSize=1&receipt=PRV-AAAA')
+      expect(next.status).toBe(200)
+      expect(await next.json()).toMatchObject({ page: 2, items: [{ receipt: second }], total: 2, totalPages: 2 })
+      const search = await list(orgId, `receipt=${otherOrgReceipt}`)
+      expect(search.status).toBe(200)
+      expect(await search.json()).toMatchObject({ items: [], total: 0 })
+    })
+
+    it('checks intake permission in the selected organization instead of the home organization', async () => {
+      const { rbacService } = setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId])
+      rbacService.loadAcl.mockImplementation(async (_userId, scope) => ({
+        isSuperAdmin: false,
+        features: scope.organizationId === orgId
+          ? ['privacy.requests.view', 'privacy.requests.intake']
+          : ['privacy.requests.view'],
+        organizations: [orgId, otherOrgId],
+      }))
+      selectOrganization(otherOrgId)
+      const selectedPage = await PrivacyRequestsInboxPage()
+      expect(selectedPage.props.canIntake).toBe(false)
+      selectOrganization(orgId)
+      const homePage = await PrivacyRequestsInboxPage()
+      expect(homePage.props.canIntake).toBe(true)
+    })
+
+    it('keeps a superadmin all-organizations view inside the selected tenant', async () => {
+      setup({ sub: staffUserId, tenantId: otherTenantId, orgId: null, isSuperAdmin: true })
+      selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      const page = await PrivacyRequestsInboxPage()
+      expect(page.props).toMatchObject({
+        initialItems: [{ receipt: otherTenantReceipt }],
+        initialTotal: 1,
+        scopeLabel: 'tenant',
+      })
+      const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ total: 1, items: [{ receipt: otherTenantReceipt }] })
+    })
+
+    it('honors an explicitly filtered, authorized organization and denies one outside the staff ACL', async () => {
+      const auth = { sub: staffUserId, tenantId, orgId }
+      setup(auth, [orgId, otherOrgId])
+      const response = await list(orgId, `organizationId=${otherOrgId}`)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ total: 1, items: [{ receipt: otherOrgReceipt }] })
+
+      setup(auth, [orgId])
+      const denied = await list(orgId, `organizationId=${otherOrgId}`)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toMatchObject({ code: 'scope_forbidden' })
+    })
+
+    it('limits all-organizations mode to the staff ACL and tenant on initial render and refresh', async () => {
+      setup({ sub: staffUserId, tenantId, orgId }, [orgId])
+      selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      const page = await PrivacyRequestsInboxPage()
+      expect(page.props.initialTotal).toBe(2)
+      expect(page.props.initialItems).toMatchObject([{ receipt: first }, { receipt: second }])
+      const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ total: 2, items: [{ receipt: first }, { receipt: second }] })
+      const foreign = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherTenantReceipt}`)
+      expect(await foreign.json()).toMatchObject({ total: 0, items: [] })
+      const denied = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `organizationId=${otherOrgId}`)
+      expect(denied.status).toBe(403)
+    })
+
+    it('does not query beyond a superadmin session without a tenant', async () => {
+      setup({ sub: staffUserId, tenantId: null, orgId: null, isSuperAdmin: true })
+      const page = await PrivacyRequestsInboxPage()
+      expect(page.props).toMatchObject({ initialItems: [], initialTotal: 0 })
+      const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ code: 'scope_forbidden' })
+    })
+  })
 
   it.each(['staff_api', 'mcp'] as const)('redacts labels in %s intake and legacy projections', async (source) => {
     const { em, service } = makeHarness()

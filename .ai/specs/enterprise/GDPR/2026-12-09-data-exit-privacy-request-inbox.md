@@ -225,6 +225,11 @@ Reviewed root, Enterprise, core customer accounts, UI and AI Assistant agent gui
 
 ## Changelog
 
+### 2026-12-16
+
+- Inbox list and intake use the active organization and effective tenant. All-organizations reads remain restricted by the staff ACL and tenant; explicit filters narrow permitted scope.
+- Extend TC-PRIVACY-003 with all-organizations, denied explicit filters, and scope-event refresh coverage. Capture request costs for selected and all-organizations reads. Live execution and measured SQL counts remain required evidence before approval.
+
 ### 2026-12-12
 
 - Serialize request mutations and runner reconciliation with a shared PostgreSQL request lock and monotonic versions. Verification requires a scoped match from the module that owns the subject.
