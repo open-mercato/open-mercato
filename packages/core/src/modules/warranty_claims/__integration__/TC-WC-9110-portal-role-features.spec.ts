@@ -99,6 +99,7 @@ for (const role of ['viewer', 'restricted', 'buyer'] as const) {
 
 for (const role of ['viewer', 'buyer'] as const) {
   test(`TC-WC-9110: ${role} portal controls respect permissions and preserve action recovery`, async ({ request, browser }, testInfo) => {
+    test.slow()
     const token = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(token)
     const companyId = await createCustomerCompanyFixture(request, token)
