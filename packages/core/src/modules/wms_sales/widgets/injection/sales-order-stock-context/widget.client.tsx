@@ -239,7 +239,7 @@ export default function SalesOrderStockContextWidget(
   }, [assignedWarehouseId, assignedWarehouseName, scopedAssignmentPath])
 
   const loadWarehouseSuggestions = React.useCallback(
-    (query: string) => loadWarehouseOptions(query, organizationId),
+    (query?: string) => loadWarehouseOptions(query, organizationId),
     [organizationId],
   )
 
