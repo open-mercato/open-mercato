@@ -81,8 +81,8 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
   const suppliedEmail = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL')
   const suppliedPassword = argValue('--password') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD')
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
-  const fallbackEmail = isProduction ? undefined : readEnvValue(env, 'OM_INIT_DEV_FALLBACK_EMAIL')
-  const email = suppliedEmail ?? fallbackEmail ?? DEFAULT_SUPERADMIN_EMAIL
+  const developmentEnv = isProduction ? {} : env
+  const email = suppliedEmail ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
   const skipPolicyArg = args.find((arg) =>
     arg === '--skip-password-policy' || arg.startsWith('--skip-password-policy=') ||
     arg === '--allow-weak-password' || arg.startsWith('--allow-weak-password='),
@@ -101,7 +101,7 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
     }
   }
   const isDemoOwner = !isProduction && suppliedEmail === undefined && suppliedPassword === undefined
-  const password = suppliedPassword ?? readEnvValue(env, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
+  const password = suppliedPassword ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
   return { email, password, skipPasswordPolicy, isDemoOwner }
 }
 
