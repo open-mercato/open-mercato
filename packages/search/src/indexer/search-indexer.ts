@@ -1143,10 +1143,17 @@ export class SearchIndexer {
 
     const clearIndex = params.recreateIndex !== false
     const organizationScoped = typeof params.organizationId === 'string' && params.organizationId.trim().length > 0
+    let purgeEachEntity = clearIndex && organizationScoped
     if (clearIndex && !organizationScoped) {
-      await fulltext.recreateIndex(params.tenantId)
+      if (!fulltext.capabilities || fulltext.capabilities.supportsRecreateIndex) {
+        await fulltext.recreateIndex(params.tenantId)
+      } else if (fulltext.capabilities.supportsClearIndex) {
+        await fulltext.clearIndex(params.tenantId)
+      } else {
+        purgeEachEntity = true
+      }
     }
-    if (clearIndex && organizationScoped && !canScopedPurge(fulltext)) {
+    if (purgeEachEntity && !canScopedPurge(fulltext)) {
       result.success = false
       result.errors.push({ entityId: 'all' as EntityId, error: scopedPurgeUnsupportedError(fulltext) })
       return result
@@ -1160,7 +1167,7 @@ export class SearchIndexer {
         entityId,
         tenantId: params.tenantId,
         organizationId: params.organizationId,
-        recreateIndex: clearIndex && organizationScoped,
+        recreateIndex: purgeEachEntity,
         onProgress: params.onProgress,
         useQueue: params.useQueue,
         run: params.run,

@@ -1,5 +1,7 @@
 # Calendar Sync Hub + Google Calendar Provider
 
+> Proposed pre-merge amendment for #12649 — [Calendar Hub provider setup](2026-12-15-calendar-hub-provider-setup.md) supersedes the Channels entry point below if accepted. Shared OAuth remains in place.
+
 | Field | Value |
 |-------|-------|
 | **Status** | Draft (rev 3.39) — platform machinery reused instead of duplicated (queue jobs replace the hub retry table; push lifecycle, schedules, backoff, integrations, progress and notifications from the platform); rev 3.38 — pkarw re-review of `c349c4df` (Google in-slice pagination, deferred-expansion sweep completion) addressed; cancel/restore rule reviewed to no Blocker/Major (remaining Minors in Open Items C1–C5); not yet pushed to PR #10009 |

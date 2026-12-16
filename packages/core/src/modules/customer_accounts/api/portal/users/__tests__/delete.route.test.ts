@@ -15,7 +15,7 @@ const mockFindWithDecryption = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockSoftDelete = jest.fn(async () => undefined)
 const mockRevokeAllUserSessions = jest.fn(async () => undefined)
-const mockEmitCustomerAccountsEvent = jest.fn(async () => undefined)
+const mockEmitCustomerAccountsEvent = jest.fn().mockResolvedValue(undefined)
 
 const em = {
   findOne: jest.fn(),
@@ -144,6 +144,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.user.deleted',
       expect.objectContaining({ id: targetUserId, tenantId, organizationId }),
+      { tenantId, organizationId },
     )
   })
 

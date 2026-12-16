@@ -23,8 +23,10 @@ export type ProposalView = {
   /** Guardrail verdict checks attached at proposal creation (`guard_results`). */
   guardResults: GuardCheckView[]
   disposition: string
-  dispositionBy: string | null
-  /** Server-resolved display name of the `dispositionBy` user; null for a rule marker or when unresolved. */
+  dispositionByUserId: string | null
+  /** The rule that disposed the proposal (e.g. `threshold`); null for a human verdict. */
+  dispositionRule: string | null
+  /** Server-resolved display name of the `dispositionByUserId` user; null for a rule verdict or when unresolved. */
   dispositionByName: string | null
   dispositionReason: string | null
   /** Which envelope option the verdict ran; null while pending or on a reject. */
@@ -126,17 +128,35 @@ export type RunView = {
   reasoningTokens?: number | null
   currency: string | null
   agentVersion: string | null
-  humanConfirmedAt: string | null
   /** Forensic completion timestamp (stamped once, flag-proof); null = running or legacy-unbackfilled. */
   completedAt: string | null
   /** Operator triage flag timestamp; null = unflagged. */
   flaggedAt: string | null
-  contextRouting: unknown
   /** FK id → workflows process instance (drives "Open process"). */
   workflowInstanceId: string | null
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
   rerunOfRunId?: string | null
+  /** Non-PII human review acknowledgement summary (when reviewed). */
+  review?: RunReviewSummaryView | null
 } & RunFactsView
+
+export type RunReviewDispositionView = 'acknowledged' | 'escalated' | 'false_positive'
+
+export type RunReviewSummaryView = {
+  disposition: RunReviewDispositionView
+  reviewedByUserId: string
+  reviewedAt: string
+}
+
+export type RunReviewDetailView = {
+  id: string
+  agentRunId: string
+  disposition: RunReviewDispositionView
+  note: string | null
+  reviewedByUserId: string
+  reviewedByName: string | null
+  reviewedAt: string
+}
 
 /** Run-level facts promoted onto `agent_runs` columns (invoker, principal, entry point, capture, integrity). */
 export type RunFactsView = {
@@ -274,6 +294,8 @@ export type RunDetailView = {
   goldenCase: GoldenCaseView | null
   /** The exported OTel trace and its tracing-backend link; null when export or the link is not configured. */
   otel: RunOtelLinkView | null
+  /** Persisted human review acknowledgement for this run, or null when unreviewed. */
+  review: RunReviewDetailView | null
 }
 
 export type AgentRuntime = 'native' | 'opencode' | 'external'
@@ -561,7 +583,8 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     rationale: extractRationale(item.payload),
     guardResults: mapGuardResults(item.guard_results ?? item.guardResults),
     disposition: asString(item.disposition) ?? 'pending',
-    dispositionBy: asString(item.disposition_by) ?? asString(item.dispositionBy),
+    dispositionByUserId: asString(item.disposition_by_user_id) ?? asString(item.dispositionByUserId),
+    dispositionRule: asString(item.disposition_rule) ?? asString(item.dispositionRule),
     dispositionByName: asString(item.disposition_by_name) ?? asString(item.dispositionByName),
     dispositionReason: asString(item.disposition_reason) ?? asString(item.dispositionReason),
     selectedOptionId: asString(item.selected_option_id) ?? asString(item.selectedOptionId),
@@ -655,12 +678,11 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     reasoningTokens: mapUsageReasoningTokens(item.usage_detail) ?? mapUsageReasoningTokens(item.usageDetail),
     currency: asString(item.currency),
     agentVersion: asString(item.agent_version) ?? asString(item.agentVersion),
-    humanConfirmedAt: asString(item.human_confirmed_at) ?? asString(item.humanConfirmedAt),
     completedAt: asString(item.completed_at) ?? asString(item.completedAt),
     flaggedAt: asString(item.flagged_at) ?? asString(item.flaggedAt),
-    contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
+    review: mapRunReviewSummary(item.review),
     invokerKind: asString(item.invoker_kind) ?? asString(item.invokerKind),
     invokerUserId: asString(item.invoker_user_id) ?? asString(item.invokerUserId),
     invokerApiKeyId: asString(item.invoker_api_key_id) ?? asString(item.invokerApiKeyId),
@@ -674,6 +696,48 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     definitionHash: asString(item.definition_hash) ?? asString(item.definitionHash),
     captureLevel: asString(item.capture_level) ?? asString(item.captureLevel),
     integrityOutcome: asString(item.integrity_outcome) ?? asString(item.integrityOutcome),
+  }
+}
+
+const RUN_REVIEW_DISPOSITIONS: readonly RunReviewDispositionView[] = [
+  'acknowledged',
+  'escalated',
+  'false_positive',
+]
+
+function asRunReviewDisposition(value: unknown): RunReviewDispositionView | null {
+  return typeof value === 'string'
+    ? (RUN_REVIEW_DISPOSITIONS.find((candidate) => candidate === value) ?? null)
+    : null
+}
+
+export function mapRunReviewSummary(value: unknown): RunReviewSummaryView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const disposition = asRunReviewDisposition(record.disposition)
+  const reviewedByUserId = asString(record.reviewedByUserId) ?? asString(record.reviewed_by)
+  const reviewedAt = asString(record.reviewedAt) ?? asString(record.reviewed_at)
+  if (!disposition || !reviewedByUserId || !reviewedAt) return null
+  return { disposition, reviewedByUserId, reviewedAt }
+}
+
+export function mapRunReviewDetail(value: unknown): RunReviewDetailView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const id = asString(record.id)
+  const agentRunId = asString(record.agentRunId) ?? asString(record.agent_run_id)
+  const disposition = asRunReviewDisposition(record.disposition)
+  const reviewedByUserId = asString(record.reviewedByUserId) ?? asString(record.reviewed_by)
+  const reviewedAt = asString(record.reviewedAt) ?? asString(record.reviewed_at)
+  if (!id || !agentRunId || !disposition || !reviewedByUserId || !reviewedAt) return null
+  return {
+    id,
+    agentRunId,
+    disposition,
+    note: asString(record.note),
+    reviewedByUserId,
+    reviewedByName: asString(record.reviewedByName) ?? asString(record.reviewed_by_name),
+    reviewedAt,
   }
 }
 
@@ -843,6 +907,7 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
     manifestUserNames: mapUserNames(payload.manifestUserNames),
     goldenCase,
     otel: mapRunOtelLink(payload.otel),
+    review: mapRunReviewDetail(payload.review),
   }
 }
 

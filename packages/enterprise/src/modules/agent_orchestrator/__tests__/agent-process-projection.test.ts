@@ -7,6 +7,7 @@ jest.mock('../events', () => ({
 
 import {
   deriveProcessStatus,
+  readSubjectStatusFlag,
   recomputeProcessInstance,
   recomputeFromEvent,
   recordMilestoneReached,
@@ -151,7 +152,8 @@ describe('deriveProcessStatus — precedence table (first match wins)', () => {
   const base = {
     terminal: null,
     subjectFraud: null,
-    subjectFacets: null,
+    docsRequested: false,
+    questionOpen: false,
     pendingProposalCount: 0,
     dispositions: [] as string[],
     latestDisposition: null as string | null,
@@ -168,21 +170,19 @@ describe('deriveProcessStatus — precedence table (first match wins)', () => {
     ).toBe('fraud_hold')
   })
 
-  it('facet-driven docs_requested / question_open when pending', () => {
-    expect(
-      deriveProcessStatus({
-        ...base,
-        pendingProposalCount: 1,
-        subjectFacets: { docsRequested: true },
-      }),
-    ).toBe('docs_requested')
-    expect(
-      deriveProcessStatus({
-        ...base,
-        pendingProposalCount: 1,
-        subjectFacets: { questionOpen: true },
-      }),
-    ).toBe('question_open')
+  it('column-driven docs_requested / question_open when pending', () => {
+    expect(deriveProcessStatus({ ...base, pendingProposalCount: 1, docsRequested: true })).toBe('docs_requested')
+    expect(deriveProcessStatus({ ...base, pendingProposalCount: 1, questionOpen: true })).toBe('question_open')
+    expect(deriveProcessStatus({ ...base, pendingProposalCount: 0, docsRequested: true })).toBe('running')
+  })
+
+  it('reads a subject status flag from its typed field, then facets, else leaves the column alone', () => {
+    expect(readSubjectStatusFlag({ docsRequested: true }, 'docsRequested')).toBe(true)
+    expect(readSubjectStatusFlag({ docsRequested: false, facets: { docsRequested: true } }, 'docsRequested')).toBe(false)
+    expect(readSubjectStatusFlag({ facets: { questionOpen: true } }, 'questionOpen')).toBe(true)
+    expect(readSubjectStatusFlag({ facets: { ownerLabel: 'x' } }, 'questionOpen')).toBe(false)
+    expect(readSubjectStatusFlag({ subjectType: 'Motor' }, 'questionOpen')).toBeNull()
+    expect(readSubjectStatusFlag(null, 'docsRequested')).toBeNull()
   })
 
   it('pending proposal → waiting_on_you', () => {
@@ -303,6 +303,31 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(row.subjectCurrency).toBe('EUR')
     expect(row.costMinor).toBe(120)
     expect(row.currency).toBe('USD')
+  })
+
+  it('stamps docs_requested / question_open on typed columns and keeps them out of subject_facets', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor)
+    seedProposal(storeFor)
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: { subjectType: 'Motor', facets: { docsRequested: true, ownerLabel: 'Adjudication Agent' } },
+    })
+    const [row] = storeFor(ProcessInstance)
+    expect(row).toMatchObject({
+      docsRequested: true,
+      questionOpen: false,
+      status: 'docs_requested',
+      subjectFacets: { ownerLabel: 'Adjudication Agent' },
+    })
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(row).toMatchObject({ docsRequested: true, status: 'docs_requested' })
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: { subjectType: 'Motor', docsRequested: false, questionOpen: true },
+    })
+    expect(row).toMatchObject({ docsRequested: false, questionOpen: true, status: 'question_open' })
   })
 
   it('replaying the same event is a no-op on row count and aggregates', async () => {
