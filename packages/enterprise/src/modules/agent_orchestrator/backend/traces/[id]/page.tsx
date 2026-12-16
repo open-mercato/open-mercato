@@ -15,7 +15,7 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -566,6 +566,13 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     'agent_orchestrator.run.review_acknowledged',
     (event) => {
       if (event.payload?.agentRunId === runId) coalescedDetailReload()
+    },
+    [runId],
+  )
+  useAppEvent(
+    BRIDGE_RECONNECTED_EVENT_ID,
+    () => {
+      coalescedDetailReload()
     },
     [runId],
   )

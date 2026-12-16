@@ -24,6 +24,7 @@ import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import {
   parseEffectiveOrganizationHeader,
   type EffectiveOrganizationResolution,
@@ -573,7 +574,7 @@ export async function resolveOrganizationScopeForRequest({
     if (memoized) return memoized
   }
 
-  const resolveScope = async (): Promise<OrganizationScope> => {
+  const resolveScope = (): Promise<OrganizationScope> => runOnPrimary(async (): Promise<OrganizationScope> => {
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
@@ -608,7 +609,7 @@ export async function resolveOrganizationScopeForRequest({
     }
 
     return baseScope
-  }
+  })
 
   if (requestMemo && cacheKey) {
     const pending = resolveScope()
@@ -758,24 +759,26 @@ export async function resolveFeatureScopedOrganizationIds({
   /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
   legacyFeatureSets?: readonly (readonly string[])[]
 }): Promise<string[] | null> {
-  const restrictedAccess = []
-  for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
-    const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
-    if (access.unrestricted) return null
-    restrictedAccess.push(access)
-  }
-  const organizations = await em.find(Organization, {
-    tenant: tenantId,
-    deletedAt: null,
-    ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
-  }, { fields: ['id', 'ancestorIds'] })
-  const candidates = organizations.map((organization) => ({
-    id: String(organization.id),
-    ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-  }))
-  const candidateIds = new Set(candidates.map(({ id }) => id))
-  const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
-  return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+  return runOnPrimary(async () => {
+    const restrictedAccess = []
+    for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
+      const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
+      if (access.unrestricted) return null
+      restrictedAccess.push(access)
+    }
+    const organizations = await em.find(Organization, {
+      tenant: tenantId,
+      deletedAt: null,
+      ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
+    }, { fields: ['id', 'ancestorIds'] })
+    const candidates = organizations.map((organization) => ({
+      id: String(organization.id),
+      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+    }))
+    const candidateIds = new Set(candidates.map(({ id }) => id))
+    const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
+    return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+  })
 }
 
 export async function resolveFeatureCheckContext({

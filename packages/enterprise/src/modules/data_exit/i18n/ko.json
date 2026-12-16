@@ -214,6 +214,7 @@
   "data_exit.errors.tenant_required": "먼저 테넌트를 선택하세요.",
   "data_exit.errors.unauthorized": "계속하려면 로그인하세요.",
   "data_exit.errors.unknown_identifier_kind": "활성화된 모듈 중 이 식별자 유형을 지원하는 모듈이 없습니다.",
+  "data_exit.errors.unknown_subject_kind": "활성화된 모듈 중 이 대상 유형을 지원하는 모듈이 없습니다.",
   "data_exit.errors.validation_failed": "강조 표시된 필드를 확인하세요.",
   "data_exit.export.cli.conflictingModes": "--preview 또는 --apply 중 하나를 사용하세요.",
   "data_exit.export.cli.missingActor": "--apply에는 --actor <userUuid>가 필요합니다.",
