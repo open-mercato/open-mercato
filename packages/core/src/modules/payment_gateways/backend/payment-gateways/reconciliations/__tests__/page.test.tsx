@@ -6,6 +6,7 @@ import ReconciliationsPage from '../page'
 const mockApi = jest.fn()
 const mockCreate = jest.fn()
 const mockHeaders = jest.fn()
+const mockReportTelemetryError = jest.fn()
 const mockTranslate = (key: string) => key
 type Row = { id: string }
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
@@ -16,6 +17,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: (...args: unknown[]) => mockCreate(...args) }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>, PageHeader: () => null,
@@ -71,6 +76,22 @@ it('surfaces a worklist failure rather than displaying an empty successful resul
   mockListAndAccess({ ok: false, result: null })
   render(<ReconciliationsPage />)
   expect(await screen.findByText('payment_gateways.reconciliation.loadError')).toBeTruthy()
+})
+
+it('reports rejected browser requests through the shared client reporter', async () => {
+  const requestError = new Error('[internal] Browser request failed')
+  mockApi.mockRejectedValue(requestError)
+  render(<ReconciliationsPage />)
+
+  expect(await screen.findByText('payment_gateways.reconciliation.loadError')).toBeTruthy()
+  expect(mockReportTelemetryError).toHaveBeenCalledWith(
+    requestError,
+    { module: 'payment_gateways', code: 'payment_gateways.reconciliation_list_failed' },
+  )
+  expect(mockReportTelemetryError).toHaveBeenCalledWith(
+    requestError,
+    { module: 'payment_gateways', code: 'payment_gateways.reconciliation_feature_check_failed' },
+  )
 })
 
 it('shows resolved evidence without offering another mutation', async () => {

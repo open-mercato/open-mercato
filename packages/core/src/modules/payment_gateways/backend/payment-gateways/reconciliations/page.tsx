@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef } from '@tanstack/react-table/legacy'
@@ -66,7 +66,7 @@ export default function ReconciliationsPage() {
       } catch (err) {
         if (cancelled) return
         setCanResolve(false)
-        getTelemetryRuntime()?.reportError(err, { module: 'payment_gateways', code: 'payment_gateways.reconciliation_feature_check_failed' })
+        reportTelemetryError(err, { module: 'payment_gateways', code: 'payment_gateways.reconciliation_feature_check_failed' })
       }
     }
     void checkRefundAccess()
@@ -100,7 +100,7 @@ export default function ReconciliationsPage() {
       if (sequence !== loadSequence.current) return
       setError(true)
       setRows([])
-      getTelemetryRuntime()?.reportError(loadErr, { module: 'payment_gateways', code: 'payment_gateways.reconciliation_list_failed' })
+      reportTelemetryError(loadErr, { module: 'payment_gateways', code: 'payment_gateways.reconciliation_list_failed' })
     } finally {
       if (sequence === loadSequence.current) setLoading(false)
     }
