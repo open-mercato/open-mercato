@@ -37,6 +37,7 @@ import {
   InventoryMovement,
   InventoryReservation,
   Warehouse,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import type {
@@ -106,6 +107,14 @@ export type ReleaseInTransactionResult = {
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
   alreadyReleased?: boolean
+}
+
+export type ReleaseInTransactionOptions = {
+  /**
+   * Source types the caller may not release. The public `wms.inventory.release` command passes
+   * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
+   */
+  rejectSourceTypes?: InventoryReservationSourceType[]
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -651,10 +660,14 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationReleaseInput,
+    options?: ReleaseInTransactionOptions,
   ): Promise<ReleaseInTransactionResult> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       // Checked inside the PESSIMISTIC_WRITE lock requireReservation just took: once the row is
       // no longer active its balances were already decremented by whichever caller won, so a
       // repeated or concurrent release changes nothing here.

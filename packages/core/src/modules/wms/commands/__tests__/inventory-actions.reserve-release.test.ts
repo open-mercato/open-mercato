@@ -47,6 +47,7 @@ const USER_ID = '99999999-9999-4999-8999-999999999999'
 const ORDER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const RESERVATION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const BALANCE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const CHECKOUT_SESSION_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 
 function createEm() {
   const em = {
@@ -387,6 +388,37 @@ describe('wms inventory reserve command', () => {
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('rejects sourceType "checkout" with 400 and writes nothing (A16)', async () => {
+    const em = createEm()
+    const reserveSpy = jest.spyOn(wmsReservationService, 'reserveInTransaction')
+    const { emitWmsEvent } = jest.requireMock('../../events') as { emitWmsEvent: jest.Mock }
+    const { emitCrudSideEffects } = jest.requireMock('@open-mercato/shared/lib/commands/helpers') as {
+      emitCrudSideEffects: jest.Mock
+    }
+    emitWmsEvent.mockClear()
+    emitCrudSideEffects.mockClear()
+
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    try {
+      await expect(
+        handler!.execute!(makeReserveInput({ sourceType: 'checkout', sourceId: CHECKOUT_SESSION_ID }), createCtx(em)),
+      ).rejects.toMatchObject({
+        status: 400,
+        body: { error: 'checkout_reservation_is_system_only' },
+      } satisfies Partial<CrudHttpError>)
+
+      expect(reserveSpy).not.toHaveBeenCalled()
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    } finally {
+      reserveSpy.mockRestore()
+    }
+  })
 })
 
 describe('wms inventory allocate command', () => {
@@ -510,6 +542,70 @@ describe('wms inventory allocate command', () => {
     expect(reservation.metadata).toMatchObject({ allocationState: 'reserved' })
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('rejects allocating a "checkout"-sourced reservation with 400 and leaves the balance and the row unchanged', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ sourceType: 'checkout', sourceId: 'checkout-session-1' })
+    const originalMetadata = JSON.parse(JSON.stringify(reservation.metadata))
+    const balance = makeBalance({ quantityReserved: '5', quantityAllocated: '0' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.allocate')
+    await expect(
+      handler!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'checkout_reservation_is_system_only' },
+    } satisfies Partial<CrudHttpError>)
+
+    expect(reservation.status).toBe('active')
+    expect(reservation.metadata).toEqual(originalMetadata)
+    expect(balance.quantityReserved).toBe('5')
+    expect(balance.quantityAllocated).toBe('0')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('answers 400, not 409, when allocating a released "checkout"-sourced reservation', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ sourceType: 'checkout', sourceId: 'checkout-session-1', status: 'released' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryReservation) return reservation
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.allocate')
+    await expect(
+      handler!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'checkout_reservation_is_system_only' },
+    } satisfies Partial<CrudHttpError>)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
 })
 
 describe('wms inventory release command', () => {
@@ -586,6 +682,79 @@ describe('wms inventory release command', () => {
     } satisfies Partial<CrudHttpError>)
 
     expect(balance.quantityReserved).toBe('5')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects releasing a "checkout"-sourced reservation with 400 and leaves it untouched', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ sourceType: 'checkout', sourceId: 'checkout-session-1' })
+    const balance = makeBalance({ quantityReserved: '5' })
+    const { emitWmsEvent } = jest.requireMock('../../events') as { emitWmsEvent: jest.Mock }
+    emitWmsEvent.mockClear()
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    await expect(
+      handler!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          reason: 'manual_release',
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'checkout_reservation_is_system_only' },
+    } satisfies Partial<CrudHttpError>)
+
+    expect(reservation.status).toBe('active')
+    expect(Number(balance.quantityReserved)).toBe(5)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(emitWmsEvent).not.toHaveBeenCalled()
+  })
+
+  it('answers 400, not 409, when releasing an already released "checkout"-sourced reservation', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ sourceType: 'checkout', sourceId: 'checkout-session-1', status: 'released' })
+    const balance = makeBalance({ quantityReserved: '0' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    await expect(
+      handler!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          reason: 'manual_release',
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'checkout_reservation_is_system_only' },
+    } satisfies Partial<CrudHttpError>)
+
+    expect(reservation.status).toBe('released')
+    expect(balance.quantityReserved).toBe('0')
     expect(em.flush).not.toHaveBeenCalled()
   })
 
