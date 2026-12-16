@@ -425,6 +425,34 @@ describe('delivery_discount and unrecognized types', () => {
     expect(effect.basis).toBe('gross')
   })
 
+  it('rounds the gross discount half-up at the currency minor unit', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '15', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('9.99') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-1.50')
+    expect(effect.amountNet).toBe('-1.50')
+  })
+
+  it('clamps a percentage above 100 to the delivery cost', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '150', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('8.00') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-8.00')
+  })
+
+  it('matches the delivery cost currency case-insensitively against the evaluation currency', () => {
+    const ctx = context({ currency: 'usd', deliveryMethodCode: 'standard', deliveryCost: money('20.00') })
+    const effect = resolveEffects([percentage()], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-2.00')
+  })
+
+  it('resolves a zero discount for a free delivery charge', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('0.00') })
+    const effect = resolveEffects([percentage()], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(Number(effect.amountGross)).toBe(0)
+    expect(effect.amountNet).toBe(effect.amountGross)
+  })
+
   it('returns no effect when the delivery cost is in another currency than the evaluation', () => {
     const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('20.00', 'EUR') })
     expect(resolveEffects([percentage()], ctx, 'promo-1')).toEqual([])
