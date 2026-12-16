@@ -77,5 +77,5 @@ Consolidate 12 validated older `open-mercato-maintenance[bot]` Commerce & WMS bu
 
 ### Phase 3: WMS & WMS Sales Order Warehouse Assignment + Full Validation
 
-- [ ] 3.1 Port #11077 and #11991 wms and wms_sales scoped sales order warehouse assignments
+- [x] 3.1 Port #11077 and #11991 wms and wms_sales scoped sales order warehouse assignments — 01658f1d72
 - [ ] 3.2 Run full validation gate and review pass
