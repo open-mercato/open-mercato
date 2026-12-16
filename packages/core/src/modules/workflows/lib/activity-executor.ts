@@ -82,6 +82,8 @@ import { resolveAgentReview, toAgentDispositionReview } from './agent-review'
 import type { AgentDispositionReview } from './agent-disposition-task'
 
 export { isPrivateUrl } from '@open-mercato/shared/lib/network'
+import { isEmailDeliveryConfigured } from '@open-mercato/shared/lib/email/config'
+import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
@@ -940,10 +942,12 @@ async function executeActivityByType(
 /**
  * SEND_EMAIL activity handler
  *
- * Sends via the DI-registered emailService when available; without one it
- * reports an honest stub result ({ sent: false, simulated: true, reason: 'no-email-service' }).
- * A real send() failure propagates so the activity retry loop handles it.
- * When a timeout AbortSignal is provided it is forwarded on the send payload and
+ * Sends via the DI-registered emailService when available, else through the instance's system
+ * email transport (`sendEmail`, the path notifications use) in the instance's tenant scope.
+ * When neither can deliver it reports an honest stub result
+ * ({ sent: false, simulated: true, reason }) instead of claiming success.
+ * A real send failure propagates so the activity retry loop handles it.
+ * When a timeout AbortSignal is provided it is forwarded on the emailService payload and
  * the await is raced against abort (#5148).
  */
 export async function executeSendEmail(
@@ -952,7 +956,7 @@ export async function executeSendEmail(
   container: AwilixContainer,
   signal?: AbortSignal
 ): Promise<any> {
-  const { to, subject, template, templateData, body } = config
+  const { to, subject, template, templateData, body, bodyFormat } = config
 
   if (!to || !subject) {
     throw new Error('SEND_EMAIL requires "to" and "subject" fields')
@@ -978,6 +982,7 @@ export async function executeSendEmail(
           template,
           templateData,
           body,
+          ...(bodyFormat === undefined ? {} : { bodyFormat }),
           signal,
         })
       ),
@@ -987,8 +992,41 @@ export async function executeSendEmail(
     return { sent: true, to, subject, via: 'emailService' }
   }
 
-  logger.warn('SEND_EMAIL has no registered email service; email was not sent', { component: 'SEND_EMAIL', subject })
-  return { sent: false, simulated: true, to, subject, via: 'console', reason: 'no-email-service' }
+  if (!isEmailDeliveryConfigured()) {
+    logger.warn('SEND_EMAIL has no registered email service; email was not sent', { component: 'SEND_EMAIL', subject })
+    return { sent: false, simulated: true, to, subject, via: 'console', reason: 'no-email-service' }
+  }
+
+  const content = typeof body === 'string' || body == null ? body : JSON.stringify(body)
+  if (!content) {
+    logger.warn('SEND_EMAIL has no body, and templates need a registered emailService; email was not sent', {
+      component: 'SEND_EMAIL',
+      subject,
+      template,
+    })
+    return { sent: false, simulated: true, to, subject, via: 'console', reason: 'no-email-body' }
+  }
+
+  // Lenient interpolation leaves an unresolved `{{...}}` token in place and a single-token value
+  // keeps its original type, so either can reach this point as a "recipient".
+  if (typeof to !== 'string' || !to.includes('@')) {
+    throw new Error('SEND_EMAIL "to" did not resolve to an email address')
+  }
+
+  // Plain text unless the author opts into HTML: the body carries interpolated context values, and
+  // sniffing for tags would let one of them turn a text email into markup.
+  await raceAbortable(
+    sendEmail({
+      to,
+      subject: String(subject),
+      ...(bodyFormat === 'html' ? { html: content } : { text: content }),
+      tenantId: context.workflowInstance.tenantId,
+      organizationId: context.workflowInstance.organizationId,
+    }),
+    signal
+  )
+  throwIfAborted(signal)
+  return { sent: true, to, subject, via: 'system-email' }
 }
 
 /**
