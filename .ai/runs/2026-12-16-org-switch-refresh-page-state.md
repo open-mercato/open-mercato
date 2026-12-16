@@ -79,11 +79,11 @@ Decisions agreed with the requester (analysis report, 2026-12-16):
 
 ### Phase 2: Unsaved-work guards
 
-- [ ] 2.1 Switchers await organization-switch guards
-- [ ] 2.2 CrudForm dirty-form switch guard
-- [ ] 2.3 Shared client bulk-operation runner with stop support
-- [ ] 2.4 Shell guard for running bulk operations
-- [ ] 2.5 Warranty claims bulk loop on the shared runner
+- [x] 2.1 Switchers await organization-switch guards — 543ac1d0216
+- [x] 2.2 CrudForm dirty-form switch guard — 16b02abeb85
+- [x] 2.3 Shared client bulk-operation runner with stop support — 6aec4a27217
+- [x] 2.4 Shell guard for running bulk operations — fc5e741e9e6
+- [x] 2.5 Warranty claims bulk loop on the shared runner — a76c517f7da
 
 ### Phase 3: Rules, spec, integration coverage
 
