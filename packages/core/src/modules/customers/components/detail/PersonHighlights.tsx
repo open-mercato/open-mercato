@@ -58,6 +58,7 @@ export type PersonHighlightsProps = {
   onCompanySave: (companyId: string | null) => Promise<void>
   utilityActions?: React.ReactNode
   createdByUserId?: string | null
+  createdByName?: string | null
 }
 
 type CompanyInfo = { id: string; name: string }
@@ -76,6 +77,7 @@ export function PersonHighlights({
   onCompanySave,
   utilityActions,
   createdByUserId,
+  createdByName,
 }: PersonHighlightsProps) {
   const router = useRouter()
   const t = useT()
@@ -426,7 +428,7 @@ export function PersonHighlights({
           onSave={onNextInteractionSave}
           activateOnClick
         />
-        <CreatedByFact createdByUserId={createdByUserId} variant="highlight" />
+        <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} variant="highlight" />
       </div>
     </div>
   )
