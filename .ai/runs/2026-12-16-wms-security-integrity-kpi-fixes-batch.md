@@ -70,8 +70,8 @@ Run the full `validation.commands` gate, run `om-auto-review-pr --autofix` and `
 
 ### Phase 3: KPI Accuracy & Balance Export UI Fixes
 
-- [ ] 3.1 Integrate #12708, #11814, and #11481 (reconciled low-stock and reorder-critical KPI calculations)
-- [ ] 3.2 Integrate #12717 (full balance CSV export on location, SKU, and lot detail pages)
+- [x] 3.1 Integrate #12708, #11814, and #11481 (reconciled low-stock and reorder-critical KPI calculations) — 3ca3a2f410
+- [x] 3.2 Integrate #12717 (full balance CSV export on location, SKU, and lot detail pages) — 5c370a10eb
 
 ### Phase 4: Validation, Review, QA & CI
 
