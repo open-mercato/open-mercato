@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type React from 'react'
 
 export type MfaMethodRecord = {
@@ -27,6 +28,7 @@ export type MfaProviderWebAuthnOverride = {
 
 export type MfaProviderRuntimeContext = {
   request?: Request
+  commandContext?: Pick<CommandRuntimeContext, 'auth' | 'container'>
   audience?: MfaProviderAudience
   webauthn?: MfaProviderWebAuthnOverride
 }
