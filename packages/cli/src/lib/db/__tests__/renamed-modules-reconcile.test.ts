@@ -170,19 +170,6 @@ describe('module rename reconcile', () => {
     expect(statements).not.toContain('commit')
   })
 
-  it('rolls back in dry-run mode without writing', async () => {
-    const { client, statements } = createClient({ relations: [LEGACY_TABLE, 'module_configs'], movableConfigs: 3 })
-    const [report] = await reconcileRenamedModules(client, {
-      enabledModuleIds: ['rename_fixture_items'],
-      manifest: fixture,
-      dryRun: true,
-    })
-    expect(report.migrationTable).toBe('renamed')
-    expect(report.moduleConfigsMoved).toBe(3)
-    expect(statements.some((sql) => sql.startsWith('alter') || sql.startsWith('update') || sql.startsWith('insert'))).toBe(false)
-    expect(statements[statements.length - 1]).toBe('rollback')
-  })
-
   it('derives migration table names like the migrator', () => {
     expect(migrationTableName('rename_fixture_legacy')).toBe(LEGACY_TABLE)
   })

@@ -48,7 +48,6 @@ export type ReconcileReport = {
 export type ReconcileOptions = {
   enabledModuleIds: readonly string[]
   manifest?: RenamedModuleManifest
-  dryRun?: boolean
   log?: (message: string) => void
   warn?: (message: string) => void
 }
@@ -78,7 +77,6 @@ async function reconcileMigrationTable(
   client: ReconcileClient,
   rename: RenamedModule,
   report: ReconcileReport,
-  dryRun: boolean,
 ): Promise<void> {
   const legacy = migrationTableName(rename.from)
   const current = migrationTableName(rename.to)
@@ -90,7 +88,6 @@ async function reconcileMigrationTable(
   }
   if (!currentExists) {
     report.migrationTable = 'renamed'
-    if (dryRun) return
     await client.query(`alter table ${identifier(legacy)} rename to ${identifier(current)}`)
     if (await relationExists(client, `${legacy}_id_seq`)) {
       if (!(await relationExists(client, `${current}_id_seq`))) {
@@ -104,7 +101,7 @@ async function reconcileMigrationTable(
     `select count(*)::int as "count" from ${identifier(legacy)} legacy where not exists (select 1 from ${identifier(current)} current_rows where current_rows.name = legacy.name)`,
   )
   report.migrationRowsCopied = Number(missing.rows[0]?.count ?? 0)
-  if (dryRun || report.migrationRowsCopied === 0) return
+  if (report.migrationRowsCopied === 0) return
   await client.query(
     `insert into ${identifier(current)} (name, executed_at) select legacy.name, legacy.executed_at from ${identifier(legacy)} legacy where not exists (select 1 from ${identifier(current)} current_rows where current_rows.name = legacy.name) order by legacy.id`,
   )
@@ -114,7 +111,6 @@ async function reconcileModuleConfigs(
   client: ReconcileClient,
   rename: RenamedModule,
   report: ReconcileReport,
-  dryRun: boolean,
 ): Promise<void> {
   if (!(await relationExists(client, 'module_configs'))) return
   const conflictPredicate =
@@ -125,7 +121,7 @@ async function reconcileModuleConfigs(
   )
   report.moduleConfigsMoved = Number(counts.rows[0]?.movable ?? 0)
   report.moduleConfigsConflicting = Number(counts.rows[0]?.conflicting ?? 0)
-  if (dryRun || report.moduleConfigsMoved === 0) return
+  if (report.moduleConfigsMoved === 0) return
   await client.query(
     `update "module_configs" legacy set module_id = $2 where legacy.module_id = $1 and not ${conflictPredicate}`,
     [rename.from, rename.to],
@@ -171,7 +167,6 @@ export function rewriteRoleFeaturesLedger(value: unknown, manifest: RenamedModul
 async function reconcileRoleFeatureLedger(
   client: ReconcileClient,
   manifest: RenamedModuleManifest,
-  dryRun: boolean,
 ): Promise<number> {
   if (!(await relationExists(client, 'module_configs'))) return 0
   const rows = await client.query(
@@ -183,7 +178,6 @@ async function reconcileRoleFeatureLedger(
     const next = rewriteRoleFeaturesLedger(row.value_json, manifest)
     if (!next) continue
     updated += 1
-    if (dryRun) continue
     await client.query('update "module_configs" set value_json = $2::jsonb where id = $1', [row.id, JSON.stringify(next)])
   }
   return updated
@@ -204,7 +198,6 @@ async function reconcileFeatureStore(
   client: ReconcileClient,
   store: FeatureStore,
   manifest: RenamedModuleManifest,
-  dryRun: boolean,
 ): Promise<number> {
   if (!(await relationExists(client, store.table))) return 0
   const table = identifier(store.table)
@@ -222,7 +215,7 @@ async function reconcileFeatureStore(
       const next = mapRenamedFeatureId(feature, manifest)
       if (next === feature) continue
       updated += 1
-      if (!dryRun) await client.query(`update ${table} set ${column} = $2 where id = $1`, [row.id, next])
+      await client.query(`update ${table} set ${column} = $2 where id = $1`, [row.id, next])
     }
     return updated
   }
@@ -237,9 +230,7 @@ async function reconcileFeatureStore(
     const next = mapRenamedFeatureList(features, manifest)
     if (next.join('\u0000') === features.join('\u0000')) continue
     updated += 1
-    if (!dryRun) {
-      await client.query(`update ${table} set ${column} = $2::${store.cast} where id = $1`, [row.id, JSON.stringify(next)])
-    }
+    await client.query(`update ${table} set ${column} = $2::${store.cast} where id = $1`, [row.id, JSON.stringify(next)])
   }
   return updated
 }
@@ -248,7 +239,6 @@ export async function reconcileRenamedModules(client: ReconcileClient, options: 
   const manifest = options.manifest ?? RENAMED_MODULES
   const renames = selectApplicableRenames(options.enabledModuleIds, manifest)
   if (renames.length === 0) return []
-  const dryRun = options.dryRun === true
   const reports: ReconcileReport[] = []
   await client.query('begin')
   try {
@@ -264,21 +254,21 @@ export async function reconcileRenamedModules(client: ReconcileClient, options: 
         roleFeatureLedgerRows: 0,
         featureRows: {},
       }
-      await reconcileMigrationTable(client, rename, report, dryRun)
-      await reconcileModuleConfigs(client, rename, report, dryRun)
+      await reconcileMigrationTable(client, rename, report)
+      await reconcileModuleConfigs(client, rename, report)
       reports.push(report)
     }
-    const ledgerRows = await reconcileRoleFeatureLedger(client, renames, dryRun)
+    const ledgerRows = await reconcileRoleFeatureLedger(client, renames)
     const featureRows: Record<string, number> = {}
     for (const store of FEATURE_STORES) {
-      const count = await reconcileFeatureStore(client, store, renames, dryRun)
+      const count = await reconcileFeatureStore(client, store, renames)
       if (count > 0) featureRows[`${store.table}.${store.column}`] = count
     }
     for (const report of reports) {
       report.roleFeatureLedgerRows = ledgerRows
       report.featureRows = featureRows
     }
-    await client.query(dryRun ? 'rollback' : 'commit')
+    await client.query('commit')
   } catch (error) {
     await client.query('rollback')
     throw error
@@ -295,7 +285,7 @@ export async function reconcileRenamedModules(client: ReconcileClient, options: 
       )
     }
     options.log?.(
-      `[module-rename] ${report.from} -> ${report.to}${dryRun ? ' (dry run)' : ''}: migration table ${report.migrationTable}, ${report.moduleConfigsMoved} module_configs row(s), ${report.roleFeatureLedgerRows} role feature ledger row(s), feature rows ${JSON.stringify(report.featureRows)}`,
+      `[module-rename] ${report.from} -> ${report.to}: migration table ${report.migrationTable}, ${report.moduleConfigsMoved} module_configs row(s), ${report.roleFeatureLedgerRows} role feature ledger row(s), feature rows ${JSON.stringify(report.featureRows)}`,
     )
   }
   return reports

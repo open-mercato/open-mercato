@@ -34,7 +34,7 @@ Reconcile order, inside `begin … commit` and `pg_advisory_xact_lock(hashtext('
 | Role feature ledger | `module_configs` row `auth/default_role_features_applied` | move the legacy key under the new ID, map and merge feature lists |
 | Stored feature IDs | tables listed in `FEATURE_STORES` that exist | map matching array elements or scalar values; LIKE wildcards in the legacy ID are escaped |
 
-Any error rolls the whole transaction back and `db migrate` fails before migrating a module, so a rerun starts from the original state. `reconcileRenamedModules` also accepts `dryRun`, which reports counts and rolls back.
+Any error rolls the whole transaction back and `db migrate` fails before migrating a module, so a rerun starts from the original state.
 
 ## Data Models
 
@@ -53,7 +53,7 @@ No HTTP API changes. New shared exports: `RenamedModule`, `RenamedModuleManifest
 
 ## Integration Coverage
 
-No API or UI path changes. Unit tests: manifest validation and feature mapping (`packages/shared/src/lib/modules/__tests__/renamed-modules.test.ts`), activation redirect (`packages/cli/src/lib/__tests__/renamed-modules.test.ts`), reconcile statement order, idempotence, conflicts, rollback and dry run with a fixture module `rename_fixture_legacy → rename_fixture_items` (`packages/cli/src/lib/db/__tests__/renamed-modules-reconcile.test.ts`). A PostgreSQL test (`renamed-modules-reconcile.db.test.ts`, enabled by `OM_MODULE_RENAME_TEST_DATABASE_URL`) seeds legacy state in an isolated schema and checks the first run, a no-op second run, the both-tables case and a failure half-way.
+No API or UI path changes. Unit tests: manifest validation and feature mapping (`packages/shared/src/lib/modules/__tests__/renamed-modules.test.ts`), activation redirect (`packages/cli/src/lib/__tests__/renamed-modules.test.ts`), reconcile statement order, idempotence, conflicts and rollback with a fixture module `rename_fixture_legacy → rename_fixture_items` (`packages/cli/src/lib/db/__tests__/renamed-modules-reconcile.test.ts`). A PostgreSQL test (`renamed-modules-reconcile.db.test.ts`, enabled by `OM_MODULE_RENAME_TEST_DATABASE_URL`) seeds legacy state in an isolated schema and checks the first run, a no-op second run, the both-tables case and a failure half-way.
 
 ## Risks & Impact Review
 
@@ -76,3 +76,4 @@ No API or UI path changes. Unit tests: manifest validation and feature mapping (
 
 - 2026-12-16: Spec created with the mechanism (shared manifest, activation redirect, pre-migration reconcile, greenfield cleanup) and an empty manifest.
 - 2026-12-16: Added `agent_delegation_grants.scopes` to the feature stores, `jsonb` writes for the ACL and config columns, escaped LIKE patterns.
+- 2026-12-16: Removed the unused `dryRun` option; `db migrate` is the only caller.
