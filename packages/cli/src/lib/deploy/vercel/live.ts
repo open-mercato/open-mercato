@@ -11,7 +11,7 @@ import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './qu
 import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
 import { fingerprintVercelSource } from './production-stage'
 import { verifyDeploymentHealth } from './health'
-import { neonProvisioning } from './neon-provisioning'
+import { neonProvisioning, pullProvisionedPreview } from './neon-provisioning'
 import { ensureFirstProduction } from './first-production'
 import { prepareVercelBuildProfile } from './build-profile'
 import { resolveNeonDatabasePair, runVercelPreviewRelease } from './release'
@@ -249,7 +249,7 @@ export async function runVercelPreview(options: Options, dependencies = {
   const scratch = await mkdtemp(join(tmpdir(), 'mercato-vercel-'))
   const app = join(scratch, 'app')
   const control = join(scratch, 'provider')
-  const vc = (args: string[], input?: string) => dependencies.run('vercel', [...args, '--scope', scope], control, input)
+  const vc = (args: string[], input?: string, signal?: AbortSignal) => dependencies.run('vercel', [...args, '--scope', scope], control, input, signal)
   const projectPath = (orgId: string) => `/v9/projects?teamId=${encodeURIComponent(orgId)}&search=${encodeURIComponent(requested)}&limit=100`
   try {
     console.log('Preparing and type-checking the standalone Preview source…')
@@ -289,10 +289,10 @@ export async function runVercelPreview(options: Options, dependencies = {
 
     const inventory = async (target: string) => json(variablesSchema,
       await vc(['env', 'ls', '--environment', target, '--json']), 'environment inventory').envs
-    const pull = async (target: string) => {
+    const pull = async (target: string, signal?: AbortSignal) => {
       const path = join(scratch, `${target}.env`)
       try {
-        await vc(['env', 'pull', path, '--environment', target, '--yes'])
+        await vc(['env', 'pull', path, '--environment', target, '--yes'], undefined, signal)
         return parseEnv(await readFile(path, 'utf8'))
       } finally {
         await rm(path, { force: true })
@@ -316,7 +316,8 @@ export async function runVercelPreview(options: Options, dependencies = {
     let provisioning = await neon.pending()
     const listNeon = async () => json(z.object({ resources: z.array(resourceSchema) }),
       await vc(['integration', 'list', '--all', '--integration', 'neon', '--json']), 'Neon resource listing').resources
-    if (!databaseKeys.some((key) => keys.has(key))) {
+    const needsDatabase = !databaseKeys.some((key) => keys.has(key))
+    if (needsDatabase) {
       const resources = await listNeon()
       const matches = resources.filter((resource) => resource.name === neon.name)
       if (matches.length > 1 || resources.some((resource) => resource.projects?.includes(project.name))) {
@@ -357,7 +358,7 @@ export async function runVercelPreview(options: Options, dependencies = {
         throw new Error('Neon free Preview provisioning did not complete. Check the team’s Neon Marketplace installation, accept any pending terms at https://vercel.com/marketplace/neon, verify the resource and its Preview connection, then retry.')
       }
     }
-    const runtimeEnv = await pull('preview')
+    const runtimeEnv = needsDatabase ? await pullProvisionedPreview(signal => pull('preview', signal)) : await pull('preview')
     if (keys.has('CACHE_PROVIDER') && !runtimeEnv.CACHE_PROVIDER?.trim()) {
       throw new Error('The Preview release needs a readable CACHE_PROVIDER selection.')
     }

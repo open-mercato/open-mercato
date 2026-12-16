@@ -80,6 +80,23 @@ it('provisions free Neon on a previously deployed project and reuses stable secr
   expect(deps.release).not.toHaveBeenCalledWith(expect.objectContaining({ runtimeEnv: expect.objectContaining({ JWT_SECRET: '[SENSITIVE]' }) }))
 })
 
+it('continues a first deployment when Vercel initially omits the newly provisioned database bindings', async () => {
+  const { deps, opts } = setup(true)
+  const run = deps.run.getMockImplementation()!
+  let pulls = 0
+  deps.run.mockImplementation(async (command, args, cwd, input) => {
+    if (args[0] === 'env' && args[1] === 'pull' && ++pulls === 1) {
+      await writeFile(args[2], '')
+      return ''
+    }
+    return run(command, args, cwd, input)
+  })
+  await expect(runVercelPreview(opts, deps)).resolves.toMatchObject({ url })
+  expect(pulls).toBe(2)
+  expect(deps.run.mock.calls.filter(([, args]) => args.includes('free_v3'))).toHaveLength(1)
+  expect(deps.release).toHaveBeenCalledTimes(1)
+})
+
 it('requires explicit reconfirmation when the bound endpoint changes and updates the record only after health succeeds', async () => {
   const { deps, opts, bindings } = setup()
   await runVercelPreview(opts, deps)

@@ -15,7 +15,7 @@ export type VercelPreviewReleaseOptions = {
   runtimeEnv: Readonly<Record<string, string | undefined>>
 }
 
-function readNeonUrl(value: string) {
+export function readNeonUrl(value: string) {
   try {
     const url = new URL(value)
     if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.username || !url.password || url.hash

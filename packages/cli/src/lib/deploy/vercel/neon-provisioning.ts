@@ -1,7 +1,30 @@
 import { randomUUID } from 'node:crypto'
 import { link, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { ProjectLink } from './live'
+import { readNeonUrl } from './release'
+
+export async function pullProvisionedPreview(
+  pull: (signal: AbortSignal) => Promise<NodeJS.ProcessEnv>,
+  wait: (ms: number) => Promise<void> = sleep,
+) {
+  const signal = AbortSignal.timeout(90_000)
+  const delays = [1000, 2000, 4000, 8000, 15000, 30000]
+  for (let attempt = 0; ; attempt++) {
+    const env = await pull(signal)
+    const pooled = env.DATABASE_URL
+    const direct = env.DATABASE_URL_UNPOOLED ?? env.POSTGRES_URL_NON_POOLING
+    if (pooled !== undefined) readNeonUrl(pooled)
+    if (direct !== undefined) readNeonUrl(direct)
+    if (pooled && direct) return env
+    if (attempt === delays.length || signal.aborted) {
+      throw new Error('Vercel has not published both Preview Neon connection bindings. Retry this deployment after the integration finishes connecting.')
+    }
+    if (attempt === 0) console.log('Waiting for Vercel to publish the new Neon Preview bindings…')
+    await wait(delays[attempt])
+  }
+}
 
 export function neonProvisioning(cwd: string, project: ProjectLink) {
   const name = `mercato-preview-${project.projectId.toLowerCase().replace(/^prj_/, '')}`
