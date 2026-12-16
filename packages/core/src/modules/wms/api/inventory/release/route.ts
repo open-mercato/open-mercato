@@ -30,11 +30,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Release reservation',
-      description: 'Releases a previously reserved or allocated inventory reservation.',
+      description:
+        "Releases a previously reserved or allocated inventory reservation. Reservations with the system-only `checkout` source type belong to availability's checkout holds: this route refuses them with 400 `checkout_reservation_is_system_only`, whatever their status.",
       requestBody: { contentType: 'application/json', schema: inventoryReservationReleaseSchema },
       responses: [{ status: 200, description: 'Reservation released', schema: successSchema }],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed, or `checkout_reservation_is_system_only` when the reservation has the `checkout` source type', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Reservation not found', schema: errorSchema },
         { status: 409, description: 'Reservation is not active or releasing it would violate balance integrity', schema: errorSchema },
