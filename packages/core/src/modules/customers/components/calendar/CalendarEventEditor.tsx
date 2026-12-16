@@ -49,6 +49,7 @@ import { findStaffAvailabilityConflicts, formatStaffAvailabilityConflict } from 
 import { EventTypePanel } from './editor/EventTypePanel'
 import { eventTypeConfig, eventTypeOptions, isSelectableEventType, selectedEventType, useEventTypeCatalog } from './editor/useEventTypeCatalog'
 import type { ScopedCalendarEventType } from '../../lib/calendar/eventTypeResolver'
+import { extensionPoints } from '../../extension-points'
 
 export interface CalendarEventEditorProps {
   open: boolean
@@ -700,7 +701,7 @@ export function CalendarEventEditor({
               onSelectedTypeChange={setSelectedTypeKey}
             />
             {(selectedDefinition.behavior.baseKind === 'meeting' || selectedDefinition.behavior.baseKind === 'event') ? (
-              <InjectionSpot spotId="calendar:customers.editor" context={editorWidgetContext} disabled={saving} />
+              <InjectionSpot spotId={extensionPoints.hosts.calendarEditor.spotId} context={editorWidgetContext} disabled={saving} />
             ) : null}
           </>
         ),
