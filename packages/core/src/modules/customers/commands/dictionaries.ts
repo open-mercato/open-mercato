@@ -125,9 +125,9 @@ function buildDictionaryChanges(
 async function loadSnapshot(
   em: EntityManager,
   id: string,
-  scope: { tenantId: string | null; organizationId: string | null },
+  scope: { tenantId: string; organizationId: string },
 ): Promise<CustomerDictionaryEntrySnapshot | null> {
-  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, { id }, {}, scope)
+  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, { id, ...scope }, {}, scope)
   return entry ? toSnapshot(entry) : null
 }
 
@@ -374,7 +374,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       const entry = await findOneWithDecryption(
         em,
         CustomerDictionaryEntry,
-        { id: after.id },
+        { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
         {},
         { tenantId: after.tenantId, organizationId: after.organizationId },
       )
@@ -383,7 +383,11 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
         await invalidateCache(ctx, after)
         return
       }
-      await em.nativeDelete(CustomerDictionaryEntry, { id: after.id })
+      await em.nativeDelete(CustomerDictionaryEntry, {
+        id: after.id,
+        tenantId: after.tenantId,
+        organizationId: after.organizationId,
+      })
       await invalidateCache(ctx, after)
       return
     }
@@ -399,7 +403,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       let entry = await findOneWithDecryption(
         em,
         CustomerDictionaryEntry,
-        { id: before.id },
+        { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
         {},
         { tenantId: before.tenantId, organizationId: before.organizationId },
       )
@@ -436,7 +440,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     let entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: after.id },
+      { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
       {},
       { tenantId: after.tenantId, organizationId: after.organizationId },
     )
@@ -500,7 +504,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
     const entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: parsed.id },
+      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       {},
       {
         tenantId: parsed.tenantId,
@@ -663,7 +667,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
     let entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: before.id },
+      { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
       {},
       { tenantId: before.tenantId, organizationId: before.organizationId },
     )
@@ -711,7 +715,7 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
     const entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: parsed.id },
+      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       {},
       {
         tenantId: parsed.tenantId,
@@ -775,7 +779,7 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
     let entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: before.id },
+      { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
       {},
       { tenantId: before.tenantId, organizationId: before.organizationId },
     )

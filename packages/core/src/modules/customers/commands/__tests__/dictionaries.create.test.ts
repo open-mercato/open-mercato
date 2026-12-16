@@ -47,6 +47,7 @@ function setup(expectedVersion?: string) {
   const em = {
     create: jest.fn(() => row),
     persist: jest.fn(),
+    nativeDelete: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     fork: jest.fn(() => freshEm),
   }
@@ -86,6 +87,24 @@ describe('create activity type dictionary entry', () => {
     })
     expect(row.label).toBe('First edit')
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('limits creation snapshots and fallback undo deletion to the original tenant and organization', async () => {
+    const { ctx, em, row } = setup()
+    const result = { ...scope, entryId: row.id }
+    const after = { ...row, behavior: null }
+    find.mockResolvedValue(null)
+
+    await expect(command.captureAfter?.(input, result, ctx)).resolves.toBeNull()
+    await command.undo?.({
+      input,
+      ctx,
+      logEntry: { commandPayload: { undo: { after } } } as never,
+    })
+
+    expect(find).toHaveBeenNthCalledWith(1, em, CustomerDictionaryEntry, { id: row.id, ...scope }, {}, scope)
+    expect(find).toHaveBeenNthCalledWith(2, em, CustomerDictionaryEntry, { id: row.id, ...scope }, {}, scope)
+    expect(em.nativeDelete).toHaveBeenCalledWith(CustomerDictionaryEntry, { id: row.id, ...scope })
   })
 
   it('creates a local entry with no version when the scoped value is absent', async () => {
