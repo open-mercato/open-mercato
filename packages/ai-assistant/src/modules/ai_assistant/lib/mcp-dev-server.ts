@@ -28,9 +28,12 @@ import {
 } from './mcp-agent-tool-results'
 import { getApiKeyFromMcpJson } from './mcp-dev-key-resolution'
 import {
+  CORRELATION_ID_HEADER,
   EMPTY_MCP_AUDIT_IDENTITY,
   attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
   isMutationTool,
+  logTransportAuthRejection,
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
   resolveAuditActorUserId,
@@ -474,8 +477,18 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
@@ -483,6 +496,13 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
 
     // Validate against the configured API key (constant-time; see isMatchingApiKey)
     if (!isMatchingApiKey(apiKey, providedApiKey)) {
+      logTransportAuthRejection({
+        reason: 'invalid_or_expired',
+        keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Invalid API key' }))
       return

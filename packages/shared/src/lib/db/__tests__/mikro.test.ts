@@ -466,3 +466,157 @@ describe('instrumentPrimaryPool', () => {
     dispose()
   })
 })
+
+describe('getOrm globalThis sharing across duplicated module loads', () => {
+  const GLOBAL_ENTITIES_KEY = '__openMercatoOrmEntities__'
+  const GLOBAL_ORM_STATES_KEY = Symbol.for('@open-mercato/shared.ormStates')
+  const GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY = Symbol.for(
+    '@open-mercato/shared.primaryPoolInstrumentation',
+  )
+  const GLOBAL_RUNTIME_KEY = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+  const originalEntities = (globalThis as Record<string, unknown>)[GLOBAL_ENTITIES_KEY]
+  const originalDatabaseUrl = process.env.DATABASE_URL
+  const originalPoolMax = process.env.DB_POOL_MAX
+
+  const clearOrmGlobals = async () => {
+    const symbolStore = globalThis as unknown as Record<
+      symbol,
+      { entries?: Map<unknown, { dispose(): void }> } | undefined
+    >
+    const instrumentationStore = symbolStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
+    if (instrumentationStore?.entries instanceof Map) {
+      for (const entry of Array.from(instrumentationStore.entries.values())) {
+        entry.dispose()
+      }
+    }
+    delete symbolStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
+    delete symbolStore[GLOBAL_ORM_STATES_KEY]
+    delete symbolStore[GLOBAL_RUNTIME_KEY]
+
+    const {
+      resetTelemetryMetricCollectors,
+      resetTelemetryRuntime,
+    } = await import('../../telemetry/runtime')
+    resetTelemetryMetricCollectors()
+    resetTelemetryRuntime()
+  }
+
+  beforeEach(async () => {
+    jest.resetModules()
+    await clearOrmGlobals()
+    process.env.DATABASE_URL = 'postgresql://test@127.0.0.1:1/disposable'
+    process.env.DB_POOL_MAX = '20'
+  })
+
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    await clearOrmGlobals()
+    if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = originalDatabaseUrl
+    if (originalPoolMax === undefined) delete process.env.DB_POOL_MAX
+    else process.env.DB_POOL_MAX = originalPoolMax
+    if (typeof originalEntities === 'undefined') {
+      delete (globalThis as Record<string, unknown>)[GLOBAL_ENTITIES_KEY]
+    } else {
+      ;(globalThis as Record<string, unknown>)[GLOBAL_ENTITIES_KEY] = originalEntities
+    }
+  })
+
+  it('shares a single MikroORM instance and primary pool across duplicated module loads and reports om.db.pool.max = DB_POOL_MAX', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { MikroORM } = await import('@mikro-orm/core')
+    const { collectTelemetryMetrics, registerTelemetryRuntime } = await import('../../telemetry/runtime')
+
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordMetric: (point) => points.push(point),
+      recordHttpDuration: () => {},
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+
+    const createdPools: ObservablePool[] = []
+    const initSpy = jest.spyOn(MikroORM, 'init').mockImplementation(async (options) => {
+      const pool = Object.assign(new EventEmitter(), {
+        totalCount: 4,
+        idleCount: 1,
+        waitingCount: 0,
+        options: { max: (options.pool as { max?: number } | undefined)?.max ?? 20 },
+        ended: false,
+        end: jest.fn(async () => {}),
+        connect: jest.fn(() => Promise.resolve({ id: 'client' })),
+      }) as unknown as ObservablePool
+      createdPools.push(pool)
+      const driverOptions = options.driverOptions as { onPoolCreated(created: ObservablePool): void }
+      driverOptions.onPoolCreated(pool)
+      return {
+        em: {
+          getConnection: () => ({
+            getClient: () => {
+              driverOptions.onPoolCreated(pool)
+              return {}
+            },
+          }),
+        },
+        close: jest.fn(async () => {}),
+      } as unknown as Awaited<ReturnType<typeof MikroORM.init>>
+    })
+
+    const firstLoad = await import('../mikro')
+    firstLoad.registerOrmEntities([])
+    const firstOrm = await firstLoad.getOrm()
+
+    jest.resetModules()
+
+    const secondLoad = await import('../mikro')
+    const secondOrm = await secondLoad.getOrm()
+
+    expect(secondOrm).toBe(firstOrm)
+    expect(firstOrm.close).not.toHaveBeenCalled()
+    expect(initSpy).toHaveBeenCalledTimes(1)
+    expect(createdPools).toHaveLength(1)
+
+    collectTelemetryMetrics()
+
+    const maxMetric = points.find((point) => point.name === 'om.db.pool.max')
+    expect(maxMetric).toEqual({
+      kind: 'gauge',
+      name: 'om.db.pool.max',
+      value: 20,
+      labels: { pool: 'primary' },
+      unit: '{connection}',
+    })
+  })
+
+  it('deduplicates concurrent getOrm initialization across duplicated module loads', async () => {
+    const { MikroORM } = await import('@mikro-orm/core')
+    let finishInit!: (orm: Awaited<ReturnType<typeof MikroORM.init>>) => void
+    const initPromise = new Promise<Awaited<ReturnType<typeof MikroORM.init>>>((resolve) => {
+      finishInit = resolve
+    })
+    const initSpy = jest.spyOn(MikroORM, 'init').mockImplementation(() => initPromise)
+    const stubbedOrm = {
+      em: { getConnection: () => ({ getClient: () => ({}) }) },
+      close: jest.fn(async () => {}),
+    } as unknown as Awaited<ReturnType<typeof MikroORM.init>>
+
+    const firstLoad = await import('../mikro')
+    firstLoad.registerOrmEntities([])
+    const firstPending = firstLoad.getOrm()
+
+    jest.resetModules()
+
+    const secondLoad = await import('../mikro')
+    const secondPending = secondLoad.getOrm()
+
+    expect(initSpy).toHaveBeenCalledTimes(1)
+    finishInit(stubbedOrm)
+
+    const [firstOrm, secondOrm] = await Promise.all([firstPending, secondPending])
+    expect(firstOrm).toBe(stubbedOrm)
+    expect(secondOrm).toBe(stubbedOrm)
+  })
+})

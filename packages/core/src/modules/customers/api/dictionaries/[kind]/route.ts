@@ -5,7 +5,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandExecuteResult } from '@open-mercato/shared/lib/commands/types'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { CustomerDictionaryEntry } from '../../../data/entities'
-import { mapDictionaryKind, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../context'
+import { mapDictionaryKind, requireDictionaryOrganizationId, requireDictionaryWriteOrganizationId, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../context'
 import { createDictionaryCacheKey, createDictionaryCacheTags, invalidateDictionaryCache, DICTIONARY_CACHE_TTL_MS } from '../cache'
 import { loadCustomerSettings } from '../../../commands/settings'
 import {
@@ -22,10 +22,11 @@ import {
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../lib/dictionaries'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
+import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
+import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 
@@ -42,7 +43,7 @@ const postSchema = z.object({
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
 })
 
-const querySchema = z.object({
+export const dictionaryQuerySchema = z.object({
   organizationId: z.string().uuid().optional(),
   labels: z.enum(['localized', 'base']).optional().describe(
     'Label projection. `localized` (default) resolves labels for the request locale; `base` returns the stored labels that management screens edit.',
@@ -55,16 +56,21 @@ export const metadata = {
 }
 
 export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
+  return readCustomerDictionary(req, ctx.params?.kind)
+}
+
+export async function readCustomerDictionary(req: Request, routeKind?: string) {
   try {
     const url = new URL(req.url)
-    const query = querySchema.parse({
+    const query = dictionaryQuerySchema.parse({
       organizationId: url.searchParams.get('organizationId') ?? undefined,
       labels: url.searchParams.get('labels') ?? undefined,
     })
-    const { translate, em, organizationId, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
+    const routeContext = await resolveDictionaryRouteContext(req, {
       selectedId: query.organizationId ?? undefined,
     })
-    const { kind, mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const { translate, em, readableOrganizationIds, tenantId, cache, container } = routeContext
+    const { kind, mappedKind } = mapDictionaryKind(routeKind)
     const localizeResponse = async (body: z.infer<typeof dictionaryCacheResponseSchema>) => {
       if (query.labels === 'base') return body
       const { resolveLocale } = getTranslationOverlayPlugin()
@@ -77,12 +83,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
         ),
       }
     }
-    if (!organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('customers.errors.organization_required', 'Organization context is required'),
-        code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
-      })
-    }
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
@@ -93,6 +94,13 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
         throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
       }
       scopedOrganizationIds = Array.from(new Set([organizationId, ...ancestors.slice().reverse()]))
+    }
+    if (mappedKind === DEAL_TYPE_KIND) {
+      const chain = await resolveDealTypeOrganizationChain(em, { tenantId, organizationId })
+      if (chain === null) {
+        throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
+      }
+      scopedOrganizationIds = chain
     }
     const canUseCache = Boolean(cache) && mappedKind !== 'person_company_role'
 
@@ -212,15 +220,13 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
 export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
   try {
     const context = await resolveDictionaryRouteContext(req)
-    if (!context.organizationId) {
-      throw new CrudHttpError(400, { error: context.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
+    const organizationId = requireDictionaryWriteOrganizationId(context, ctx.params?.kind)
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
     const body = postSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(context.auth)
     const guardResult = await validateCrudMutationGuard(context.container, {
       tenantId: context.tenantId,
-      organizationId: context.organizationId,
+      organizationId,
       userId: guardUserId,
       resourceKind: 'customers.dictionary_entry',
       resourceId: '',
@@ -237,7 +243,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       (await commandBus.execute('customers.dictionaryEntries.create', {
         input: {
           tenantId: context.tenantId,
-          organizationId: context.organizationId,
+          organizationId,
           kind: mappedKind,
           value: body.value,
           label: body.label,
@@ -247,7 +253,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
-    const entry = await findOneWithDecryption(context.em.fork(), CustomerDictionaryEntry, result.entryId, {}, { tenantId: context.tenantId, organizationId: context.organizationId })
+    const entry = await findOneWithDecryption(context.em.fork(), CustomerDictionaryEntry, result.entryId, {}, { tenantId: context.tenantId, organizationId })
     if (!entry) {
       throw new CrudHttpError(400, { error: context.translate('customers.errors.lookup_failed', 'Failed to save dictionary entry') })
     }
@@ -261,7 +267,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(context.container, {
         tenantId: context.tenantId,
-        organizationId: context.organizationId,
+        organizationId,
         userId: guardUserId,
         resourceKind: 'customers.dictionary_entry',
         resourceId: entry.id,
@@ -328,7 +334,7 @@ const dictionaryEntrySchema = z.object({
   updatedAt: z.date().or(z.string()).optional(),
 })
 
-const dictionaryListResponseSchema = z.object({
+export const dictionaryListResponseSchema = z.object({
   sortMode: z.string().optional(),
   items: z.array(dictionaryEntrySchema),
 })
@@ -348,8 +354,8 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List dictionary entries',
-      description: 'Returns dictionary entries for the requested kind within the currently selected organization. Labels are localized for the request locale unless `labels=base` is passed.',
-      query: querySchema,
+      description: 'Returns dictionary entries for the requested kind. Deal types include the selected organization and its ancestors, with the nearest entry taking precedence. Labels are localized for the request locale unless `labels=base` is passed.',
+      query: dictionaryQuerySchema,
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: dictionaryErrorSchema },

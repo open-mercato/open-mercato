@@ -98,6 +98,7 @@ const container = {
 
 type CapturedCrudOptions = {
   list: {
+    cacheScope: (query: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<string | null>
     buildFilters: (query: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<Record<string, unknown>>
   }
 }
@@ -183,6 +184,19 @@ describe('time-projects list route project access scoping', () => {
         assignedEndDate: null,
       },
     ]
+  })
+
+  it('changes the cache partition when project membership expires', async () => {
+    const list = capturedCrudOptions?.list
+    if (!list) throw new Error('[internal] crud options were not captured')
+    const initialScope = await list.cacheScope({}, ctxFor(listRequest()))
+    expect(initialScope).toBe(`projects:${memberProjectId}`)
+
+    projectMemberRows[0].assignedEndDate = '2000-01-01'
+
+    const nextScope = await list.cacheScope({}, ctxFor(listRequest()))
+    expect(nextScope).toBe('projects:none')
+    expect(await list.cacheScope({ mine: '1' }, ctxFor(listRequest({ mine: '1' })))).toBeNull()
   })
 
   describe('list narrowing', () => {

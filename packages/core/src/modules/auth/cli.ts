@@ -4,9 +4,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
 import { hash } from 'bcryptjs'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
-import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
 import { ensureRoles, setupInitialTenant, ensureDefaultRoleAcls, ensureCustomRoleAcls, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
@@ -784,11 +785,12 @@ const setPassword: ModuleCli = {
     if (!ensurePasswordPolicy(password)) return
 
     const { resolve } = await createRequestContainer()
-    const em = resolve('em') as any
-    const user = await findOneWithDecryption(
+    const em = resolve<EntityManager>('em')
+    const emailFilter = { $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] }
+    const user = await findOneWithDecryption<User>(
       em,
       User,
-      { $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] } as any,
+      { ...emailFilter, deletedAt: null },
       undefined,
       { tenantId: null, organizationId: null },
     )
@@ -798,8 +800,28 @@ const setPassword: ModuleCli = {
       return
     }
 
-    user.passwordHash = await hash(password, 10)
-    await em.persist(user).flush()
+    const passwordHash = await hash(password, 10)
+    const scope = { tenantId: user.tenantId ?? null, organizationId: user.organizationId ?? null }
+    const updated = await em.transactional(async (transaction) => {
+      const current = await findOneWithDecryption<User>(
+        transaction,
+        User,
+        { ...emailFilter, id: user.id, ...scope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!current) return false
+
+      current.passwordHash = passwordHash
+      await transaction.flush()
+      await transaction.nativeDelete(PasswordReset, { user: current.id, usedAt: null })
+      await transaction.nativeDelete(Session, { user: current.id })
+      return true
+    })
+    if (!updated) {
+      console.error(`User with email "${email}" not found`)
+      return
+    }
 
     console.log(`✅ Password updated successfully for user: ${email}`)
   },

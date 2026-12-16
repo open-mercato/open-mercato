@@ -92,7 +92,7 @@
     "react-is": "19.2.8",
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "tailwind-merge": "^3.6.0",
     "zod": "^4.6.6"
   },

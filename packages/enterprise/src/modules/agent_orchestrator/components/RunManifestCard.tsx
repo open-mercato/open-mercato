@@ -156,12 +156,21 @@ function buildRows(
     const deniedTools = toolAcl.denied_by_principal
     const deniedCount = Math.max(toolAcl.denied_count ?? deniedTools.length, deniedTools.length)
     const hiddenCount = deniedCount - deniedTools.length
+    const isFallbackToCaller = toolAcl.effective_mode === 'caller' || Boolean(toolAcl.fallback_reason)
     push(
       'agent_orchestrator.traces.detail.manifest.toolAcl',
       <span className="block min-w-0 space-y-1" data-testid="run-manifest-tool-acl">
         <span className="flex min-w-0 flex-wrap items-center gap-2">
-          <MonoValue>{toolAcl.mode}</MonoValue>
-          {deniedCount > 0 ? (
+          <MonoValue>
+            {isFallbackToCaller ? `${toolAcl.mode} → ${toolAcl.effective_mode ?? 'caller'}` : toolAcl.mode}
+          </MonoValue>
+          {isFallbackToCaller ? (
+            <StatusBadge variant="warning">
+              {toolAcl.fallback_reason === 'no_principal'
+                ? t('agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal')
+                : t('agent_orchestrator.traces.detail.manifest.toolAclFallback')}
+            </StatusBadge>
+          ) : deniedCount > 0 ? (
             <StatusBadge variant="warning">
               {t('agent_orchestrator.traces.detail.manifest.toolAclDenied', undefined, { count: deniedCount })}
             </StatusBadge>

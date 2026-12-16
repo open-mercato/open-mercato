@@ -2210,7 +2210,7 @@ describe('CRUD Factory', () => {
           commandId: 'example.todo.update',
           schema: z.object({ title: z.string() }),
           mapInput: ({ parsed }: any) => ({ body: parsed }),
-          response: () => ({ ok: true }),
+          response: ({ input }) => ({ ok: true, input }),
         },
       },
     })
@@ -2222,6 +2222,7 @@ describe('CRUD Factory', () => {
     }))
 
     expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, input: { body: { title: 'nested id shape' } } })
     expect(guardValidate).not.toHaveBeenCalled()
     expect(crudMutationGuardService.validateMutation).not.toHaveBeenCalled()
     expect(commandBus.execute).toHaveBeenCalledWith('example.todo.update', expect.anything())

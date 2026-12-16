@@ -119,6 +119,7 @@ function makeHarness() {
 
   const rbacService = {
     loadAcl: async () => ({ isSuperAdmin: false, features: ['agent_orchestrator.agents.run'] }),
+    getEffectiveFeatures: async () => ['agent_orchestrator.agents.run', 'attachments.view'],
   }
   const em = { fork: () => ({}) }
   // Shared cross-process correlation store — the runner opens a row, the fake

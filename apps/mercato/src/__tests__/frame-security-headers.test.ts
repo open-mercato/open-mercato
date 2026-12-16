@@ -87,4 +87,20 @@ describe.each(Object.entries(configFiles))('%s next.config frame headers', (_lab
     expect(findHeader(rules, '/api/attachments/file/:path*', 'Content-Security-Policy')).toBe("default-src 'none'; sandbox")
     expect(findHeader(rules, '/api/attachments/file/:path*', 'X-Frame-Options')).toBe('SAMEORIGIN')
   })
+
+  it.each([
+    '/api/forms/submissions/:submissionId/attachments/:attachmentId',
+    '/api/forms/public/submissions/:submissionId/attachments/:attachmentId',
+  ])('preserves the forms download sandbox after global headers for %s', async (source) => {
+    for (const phase of [PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER]) {
+      const rules = await loadHeaderRules(configFile, phase, 'production')
+
+      expect(findHeader(rules, source, 'Content-Security-Policy')).toBe("default-src 'none'; sandbox")
+      expect(findHeader(rules, source, 'X-Content-Type-Options')).toBe('nosniff')
+      expect(findHeader(rules, source, 'X-Frame-Options')).toBe('SAMEORIGIN')
+      expect(rules.findIndex((rule) => rule.source === source)).toBeGreaterThan(
+        rules.findIndex((rule) => rule.source === '/:path*'),
+      )
+    }
+  })
 })
