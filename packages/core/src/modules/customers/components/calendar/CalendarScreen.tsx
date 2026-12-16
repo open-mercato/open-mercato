@@ -184,7 +184,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const [anchor, setAnchor] = React.useState<Date>(() => new Date())
   const [agendaHorizonDays, setAgendaHorizonDays] = React.useState(DEFAULT_AGENDA_HORIZON_DAYS)
   const [preset, setPreset] = React.useState<CalendarRangePreset | null>('thisWeek')
-  const [viewStateHydrated, setViewStateHydrated] = React.useState(false)
+  const [hydratedStateKey, setHydratedStateKey] = React.useState<string | null>(null)
   const [tab, setTab] = React.useState<CalendarTab>('all')
   const [searchText, setSearchText] = React.useState('')
   const [debouncedSearch, setDebouncedSearch] = React.useState('')
@@ -200,6 +200,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
 
   // Hydrate persisted schedule filters / view state so navigating to Calendar Hub and back preserves filters.
   React.useEffect(() => {
+    const targetKey = calendarViewStateKey(currentUserId)
     const persisted = readPersistedCalendarViewState(currentUserId)
     if (persisted) {
       if (persisted.view) setView(persisted.view)
@@ -216,11 +217,12 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       setView('day')
       setPreset(null)
     }
-    setViewStateHydrated(true)
+    setHydratedStateKey(targetKey)
   }, [currentUserId])
 
   React.useEffect(() => {
-    if (!viewStateHydrated || typeof window === 'undefined') return
+    const targetKey = calendarViewStateKey(currentUserId)
+    if (hydratedStateKey !== targetKey || typeof window === 'undefined') return
     try {
       const payload: PersistedCalendarViewState = {
         view,
@@ -231,11 +233,11 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
         searchText,
         filters,
       }
-      window.sessionStorage.setItem(calendarViewStateKey(currentUserId), JSON.stringify(payload))
+      window.sessionStorage.setItem(targetKey, JSON.stringify(payload))
     } catch {
       // Ignore storage quota/private mode errors
     }
-  }, [viewStateHydrated, currentUserId, view, anchor, agendaHorizonDays, preset, tab, searchText, filters])
+  }, [hydratedStateKey, currentUserId, view, anchor, agendaHorizonDays, preset, tab, searchText, filters])
 
   const { widgets: itemSourceWidgets } = useInjectionWidgets(extensionPoints.hosts.calendarItemSources.spotId)
   const externalSources = React.useMemo(

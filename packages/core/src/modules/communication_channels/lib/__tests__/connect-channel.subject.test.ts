@@ -188,4 +188,37 @@ describe('createConnectedChannelRow — providerSubject reuse & reconnect bindin
 
     expect(persistCredentials).not.toHaveBeenCalled()
   })
+
+  it('refuses to overwrite a subject-bound row by display email when incoming exchange omits providerSubject', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: CHANNEL_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      externalIdentifier: 'alex@example.org',
+      channelState: { providerSubject: 'sub-alex-1' },
+    })
+
+    const persistCredentials = jest.fn(async () => 'cred-ref-never')
+    const em = createMockEm()
+
+    await expect(
+      createConnectedChannelRow({
+        em,
+        adapter,
+        providerKey: 'google_calendar',
+        displayName: 'Alex',
+        externalIdentifier: 'alex@example.org',
+        providerSubject: null,
+        credentialsRefId: null,
+        persistCredentials,
+        userId: USER_ID,
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      }),
+    ).rejects.toBeInstanceOf(ChannelSubjectMismatchError)
+
+    expect(persistCredentials).not.toHaveBeenCalled()
+  })
 })

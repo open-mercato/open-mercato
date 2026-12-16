@@ -137,6 +137,27 @@ describe('GET /api/calendar_sync/providers', () => {
     expect(body.items[0].availability).toBe('setup_required')
   })
 
+  it('returns an empty list on explicitly empty organization scope (deny-all, never falls back to auth.orgId)', async () => {
+    registerCalendarProviderAdapter(
+      new FakeCalendarProviderAdapter({ providerKey: 'google_calendar' }),
+    )
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      buildOAuthAuthorizeUrl: jest.fn(),
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: TENANT_ID,
+    })
+
+    const res = await GET(new Request('https://app.example.test/api/calendar_sync/providers'))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ items: [] })
+  })
+
   it('reports forbidden when caller lacks communication_channels.connect_user_channel', async () => {
     registerCalendarProviderAdapter(
       new FakeCalendarProviderAdapter({ providerKey: 'google_calendar' }),

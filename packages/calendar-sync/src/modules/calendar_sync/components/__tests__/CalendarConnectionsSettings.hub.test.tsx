@@ -43,6 +43,7 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 
 jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
   getCurrentOrganizationScopeVersion: () => 1,
+  subscribeOrganizationScopeChanged: () => () => {},
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({

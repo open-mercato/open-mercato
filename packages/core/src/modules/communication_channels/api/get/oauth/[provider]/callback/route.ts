@@ -13,8 +13,8 @@ import {
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
 import {
-  resolveActiveOrganizationIdFromRequest,
   resolveProviderRequiredConnectFeatures,
+  resolveValidatedOrganizationScopeForOAuth,
 } from '../../../../../lib/provider-policy'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
@@ -192,12 +192,28 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
 
   const returnUrl = normalizeOAuthReturnUrl(statePayload.returnUrl, DEFAULT_OAUTH_RETURN_URL)
 
-  // Detect organization switch between initiate and callback.
-  const currentOrgId = resolveActiveOrganizationIdFromRequest(req, auth as { orgId?: string | null })
+  // Exchange the code via the adapter.
+  const container = await createRequestContainer()
+
+  // Validate active organization scope and detect organization switch between initiate and callback.
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'organization_mismatch',
+      provider,
+    })
+  }
+  const currentOrgId = validatedOrgScope.organizationId
   const stateOrgId = statePayload.organizationId ?? null
+  const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
   if (
     (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
-    (adapter.channelType === 'calendar' && currentOrgId !== null && stateOrgId === null)
+    (!isOrgLessReconnect && adapter.channelType === 'calendar' && currentOrgId !== null && stateOrgId === null)
   ) {
     return redirectWithFlash(req, returnUrl, {
       type: 'error',
@@ -205,9 +221,6 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
-
-  // Exchange the code via the adapter.
-  const container = await createRequestContainer()
 
   // Single-use consume: reject a captured valid cookie replayed within the TTL.
   const resolved = (() => { try { return container.resolve('cache') } catch { return null } })()
@@ -253,7 +266,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     }
     const allowed = await rbac.userHasAllFeatures(auth.sub as string, requiredFeatures, {
       tenantId: statePayload.tenantId,
-      organizationId: statePayload.organizationId ?? null,
+      organizationId: statePayload.organizationId ?? currentOrgId ?? null,
     })
     if (!allowed) {
       return redirectWithFlash(req, returnUrl, {
@@ -276,7 +289,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // actionable code rather than attempting an exchange with empty credentials.
   const oauthClientCredentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: statePayload.tenantId,
-    organizationId: statePayload.organizationId ?? null,
+    organizationId: statePayload.organizationId ?? currentOrgId ?? null,
   }, {
     requireComplete: true,
     fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,

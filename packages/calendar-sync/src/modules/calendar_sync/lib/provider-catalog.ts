@@ -1,4 +1,6 @@
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/registry'
 import { resolveOAuthClientCredentials } from '@open-mercato/core/modules/communication_channels/lib/oauth-client-config'
 import { resolveProviderRequiredConnectFeatures } from '@open-mercato/core/modules/communication_channels/lib/provider-policy'
@@ -8,6 +10,8 @@ import {
   type CalendarProviderAvailability,
   type CalendarProviderCatalogItem,
 } from './provider'
+
+const logger = createLogger('calendar_sync').child({ component: 'provider-catalog' })
 
 type CredentialsServiceLike = Parameters<typeof resolveOAuthClientCredentials>[0]
 
@@ -41,18 +45,45 @@ function tryResolve<T>(container: ContainerLike, token: string): T | null {
 export async function isCalendarIntegrationEnabled(
   container: ContainerLike,
   providerKey: string,
-  scope: { tenantId: string; organizationId: string | null },
+  scope: { tenantId: string; organizationId: string | null; organizationIds?: string[] },
 ): Promise<boolean> {
   const integrationId = `channel_${providerKey}`
   const stateService = tryResolve<IntegrationStateServiceLike>(container, 'integrationStateService')
-  if (stateService && typeof stateService.isEnabled === 'function' && scope.organizationId) {
-    try {
-      return await stateService.isEnabled(integrationId, {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-      })
-    } catch {
-      return false
+  if (stateService && typeof stateService.isEnabled === 'function') {
+    if (scope.organizationId) {
+      try {
+        return await stateService.isEnabled(integrationId, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        })
+      } catch (err) {
+        logger.warn('Failed to resolve integration enabled state', { integrationId, err })
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'calendar_sync',
+          code: 'calendar_sync.provider_catalog.integration_state_failed',
+        })
+        return false
+      }
+    }
+    if (Array.isArray(scope.organizationIds) && scope.organizationIds.length > 0) {
+      try {
+        const checks = await Promise.all(
+          scope.organizationIds.map((orgId) =>
+            stateService.isEnabled(integrationId, {
+              tenantId: scope.tenantId,
+              organizationId: orgId,
+            }),
+          ),
+        )
+        return checks.some(Boolean)
+      } catch (err) {
+        logger.warn('Failed to resolve integration enabled state across organizations', { integrationId, err })
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'calendar_sync',
+          code: 'calendar_sync.provider_catalog.integration_state_failed',
+        })
+        return false
+      }
     }
   }
   const definition = getIntegration(integrationId)
@@ -68,7 +99,7 @@ export async function isCalendarIntegrationEnabled(
 export async function isCalendarProviderAvailable(
   container: ContainerLike,
   providerKey: string,
-  scope: { tenantId: string; organizationId: string | null },
+  scope: { tenantId: string; organizationId: string | null; organizationIds?: string[] },
 ): Promise<boolean> {
   const calendarAdapter = getCalendarProviderAdapter(providerKey)
   if (!calendarAdapter) return false
@@ -81,6 +112,7 @@ export type ListCalendarProviderCatalogParams = {
   container: ContainerLike
   tenantId: string
   organizationId: string | null
+  organizationIds?: string[]
   userId?: string | null
   checkUserConnectPermission?: boolean
 }
@@ -95,7 +127,7 @@ export type ListCalendarProviderCatalogParams = {
 export async function listCalendarProviderCatalog(
   params: ListCalendarProviderCatalogParams,
 ): Promise<CalendarProviderCatalogItem[]> {
-  const { container, tenantId, organizationId, userId, checkUserConnectPermission = true } = params
+  const { container, tenantId, organizationId, organizationIds, userId, checkUserConnectPermission = true } = params
   const credentialsService = tryResolve<CredentialsServiceLike>(container, 'integrationCredentialsService')
   const rbacService = checkUserConnectPermission && userId
     ? tryResolve<RbacServiceLike>(container, 'rbacService')
@@ -114,6 +146,7 @@ export async function listCalendarProviderCatalog(
     const enabled = await isCalendarIntegrationEnabled(container, providerKey, {
       tenantId,
       organizationId,
+      organizationIds,
     })
     if (!enabled) continue
 
@@ -135,7 +168,12 @@ export async function listCalendarProviderCatalog(
             tenantId,
             organizationId,
           })
-        } catch {
+        } catch (err) {
+          logger.warn('Failed to evaluate provider connect permissions', { providerKey, err })
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'calendar_sync',
+            code: 'calendar_sync.provider_catalog.rbac_check_failed',
+          })
           hasPermission = false
         }
       }
@@ -155,7 +193,12 @@ export async function listCalendarProviderCatalog(
           },
         )
         availability = credentials ? 'ready' : 'setup_required'
-      } catch {
+      } catch (err) {
+        logger.warn('Failed to resolve OAuth client credentials for provider catalog', { providerKey, err })
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'calendar_sync',
+          code: 'calendar_sync.provider_catalog.credentials_lookup_failed',
+        })
         availability = 'setup_required'
       }
     }

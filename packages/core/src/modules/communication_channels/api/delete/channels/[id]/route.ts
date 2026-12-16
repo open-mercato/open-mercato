@@ -6,8 +6,14 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CommunicationChannel } from '../../../../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel, channelOrgScopeWhere } from '../../../../lib/access-control'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../lib/access-control'
 import { getChannelAdapter } from '../../../../lib/adapter-registry-singleton'
 import { resolveProviderRequiredConnectFeatures } from '../../../../lib/provider-policy'
 import {
@@ -62,7 +68,12 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
+    return NextResponse.json({ error: 'Invalid organization scope' }, { status: 400 })
+  }
+  const orgFilter = resolveOrganizationScopeFilter(scope, auth)
+  const organizationId = scope.selectedId ?? orgFilter.rbacOrganizationId ?? null
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   const channel = await findOneWithDecryption(
@@ -71,7 +82,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     {
       id,
       tenantId: auth.tenantId as string,
-      ...channelOrgScopeWhere(organizationId),
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
@@ -81,11 +92,14 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
-  // Non-calendar channels retain exact organization match unless tenant-wide (userId == null).
+  // Non-calendar personal channels stay strictly within the caller's selected org scope
+  // when a specific organization is selected; tenant-wide (userId == null) and calendar channels
+  // are allowed across their permitted organization filter (including org-less calendar channels).
   if (
-    channelOrgId !== organizationId &&
+    channelOrgId === null &&
     (channel as { channelType?: string }).channelType !== 'calendar' &&
-    (channel as { userId?: string | null }).userId != null
+    (channel as { userId?: string | null }).userId != null &&
+    organizationId !== null
   ) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
@@ -95,20 +109,15 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: channelOrgId ?? organizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
     userFeatures = []
   }
 
-  const adapter = getChannelAdapter(channel.providerKey)
-  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(
-    adapter ?? { channelType: channel.channelType },
-  )
-  if (extraRequiredFeatures.length > 0 && !authorizeFeatures(extraRequiredFeatures, { grantedFeatures: userFeatures })) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  // Enforce ownership/shared-channel management FIRST so non-owned channel UUIDs always
+  // return a masked 404 instead of leaking channel type via 403 vs 404 divergence.
   try {
     assertCanManageChannel(
       { userId: (channel as { userId?: string | null }).userId },
@@ -121,6 +130,14 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
       return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
     }
     throw err
+  }
+
+  const adapter = getChannelAdapter(channel.providerKey)
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(
+    adapter ?? { channelType: channel.channelType },
+  )
+  if (extraRequiredFeatures.length > 0 && !authorizeFeatures(extraRequiredFeatures, { grantedFeatures: userFeatures })) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const guard = await validateRouteMutationGuard({
@@ -148,9 +165,9 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
       ctx: {
         container,
         auth: auth as never,
-        organizationScope: null,
-        selectedOrganizationId: organizationId,
-        organizationIds: organizationId ? [organizationId] : null,
+        organizationScope: scope,
+        selectedOrganizationId: channelOrgId ?? organizationId,
+        organizationIds: orgFilter.organizationIds ?? (channelOrgId ? [channelOrgId] : organizationId ? [organizationId] : null),
       },
     },
   )
@@ -172,8 +189,9 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 204, description: 'Channel deleted' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Missing provider-specific connect permission' },
         { status: 404, description: 'Channel not found or not owned by current user' },
       ],
     },

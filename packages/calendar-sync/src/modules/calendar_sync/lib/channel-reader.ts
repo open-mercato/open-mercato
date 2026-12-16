@@ -26,6 +26,7 @@ export type ChannelRowSnapshot = {
   isActive: boolean
   lifecycleGeneration: string
   channelState: Record<string, unknown> | null
+  updatedAt: Date | null
   deletedAt: Date | null
 }
 
@@ -43,6 +44,7 @@ function toSnapshot(row: CommunicationChannel): ChannelRowSnapshot {
     isActive: row.isActive,
     lifecycleGeneration: String(row.lifecycleGeneration ?? '0'),
     channelState: (row.channelState as Record<string, unknown> | null) ?? null,
+    updatedAt: row.updatedAt ?? null,
     deletedAt: row.deletedAt ?? null,
   }
 }

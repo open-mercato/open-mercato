@@ -6,7 +6,10 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
-import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import {
+  resolveProviderRequiredConnectFeatures,
+  resolveValidatedOrganizationScopeForOAuth,
+} from '../../../../../lib/provider-policy'
 
 export const metadata = {
   path: '/communication_channels/oauth/[provider]/status',
@@ -24,7 +27,7 @@ type RouteContext = {
   auth: AuthContext
 }
 
-export async function GET(_req: Request, context: RouteContext): Promise<Response> {
+export async function GET(req: Request, context: RouteContext): Promise<Response> {
   const { auth } = context
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -41,7 +44,15 @@ export async function GET(_req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
+  }
+  const scope = { tenantId: auth.tenantId, organizationId: validatedOrgScope.organizationId }
   const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
   const requiredFeatures = Array.from(
     new Set([...metadata.GET.requireFeatures, ...resolveProviderRequiredConnectFeatures(adapter)]),

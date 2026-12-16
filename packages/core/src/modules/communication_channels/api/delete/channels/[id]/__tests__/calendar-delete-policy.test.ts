@@ -3,6 +3,7 @@
 import { DELETE } from '../route'
 
 const mockGetAuthFromRequest = jest.fn()
+const mockResolveOrgScope = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockCommandExecute = jest.fn()
@@ -11,6 +12,10 @@ const mockGetChannelAdapter = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrgScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -45,6 +50,12 @@ describe('DELETE /api/communication_channels/channels/[id] — calendar permissi
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
     mockGetChannelAdapter.mockReturnValue({
       providerKey: 'google_calendar',
       channelType: 'calendar',
@@ -108,6 +119,72 @@ describe('DELETE /api/communication_channels/channels/[id] — calendar permissi
           channelId: CHANNEL_ID,
           userId: USER_ID,
           scope: { tenantId: TENANT_ID, organizationId: null },
+        }),
+      }),
+    )
+  })
+
+  it('masks another user calendar channel as 404 (not 403) when caller lacks calendar_sync.connect', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: '99999999-9999-4999-8999-999999999999',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+    })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel'],
+      organizations: [ORG_ID],
+    })
+
+    const res = await DELETE(
+      new Request(`https://app.example.test/api/communication_channels/channels/${CHANNEL_ID}`, {
+        method: 'DELETE',
+      }),
+      { params: { id: CHANNEL_ID } },
+    )
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  it('deletes owned calendar channel across non-home organization and All organizations scope', async () => {
+    const OTHER_ORG_ID = '55555555-5555-4555-8555-555555555555'
+    mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: null, isSuperAdmin: true })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+    })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    })
+
+    const res = await DELETE(
+      new Request(`https://app.example.test/api/communication_channels/channels/${CHANNEL_ID}`, {
+        method: 'DELETE',
+      }),
+      { params: { id: CHANNEL_ID } },
+    )
+    expect(res.status).toBe(204)
+    expect(mockCommandExecute).toHaveBeenCalledWith(
+      'communication_channels.channel.delete',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          channelId: CHANNEL_ID,
+          scope: { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
         }),
       }),
     )

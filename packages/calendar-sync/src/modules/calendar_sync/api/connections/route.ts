@@ -116,6 +116,7 @@ export async function GET(req: Request) {
         providerIcon: adapter?.icon ?? null,
         providerAvailable,
         accountIdentifier: channel?.externalIdentifier ?? null,
+        channelUpdatedAt: channel?.updatedAt?.toISOString?.() ?? null,
         externalCalendarId: conn.externalCalendarId,
         status: conn.status,
         shareEventDetails: conn.shareEventDetails,

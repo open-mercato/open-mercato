@@ -440,6 +440,8 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
         conferenceSolution: { key: { type: 'hangoutsMeet' } },
         entryPoints: [
           { entryPointType: 'video', uri: 'javascript:alert(1)' },
+          { entryPointType: 'video', uri: 'data:text/html,<script>alert(1)</script>' },
+          { entryPointType: 'video', uri: 'vbscript:msgbox(1)' },
           { entryPointType: 'video', uri: 'https://meet.google.com/valid-room-id' },
           { entryPointType: 'phone', uri: 'tel:+1-555-123-4567' },
         ],

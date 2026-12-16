@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { CalendarDays, Plus, RefreshCw, RotateCcw, Unplug } from 'lucide-react'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -54,6 +55,7 @@ type ConnectionItem = {
   providerIcon?: string | null
   providerAvailable?: boolean
   accountIdentifier?: string | null
+  channelUpdatedAt?: string | null
   externalCalendarId: string
   status: 'active' | 'paused' | 'error' | 'requires_reauth'
   shareEventDetails: boolean
@@ -77,6 +79,7 @@ type PendingSetupItem = {
   providerIcon?: string | null
   providerAvailable?: boolean
   accountIdentifier?: string | null
+  channelUpdatedAt?: string | null
   attempts: number
   lastAttemptAt: string | null
   lastError: string | null
@@ -93,6 +96,7 @@ type OrgRequiredItem = {
   providerIcon?: string | null
   providerAvailable?: boolean
   accountIdentifier?: string | null
+  channelUpdatedAt?: string | null
   externalCalendarId: string
   status: string
   lastError: string
@@ -102,7 +106,7 @@ type DisconnectTarget = {
   channelId: string
   providerLabel: string
   accountIdentity: string
-  updatedAt?: string | null
+  channelUpdatedAt?: string | null
 }
 
 type ConsentTarget = {
@@ -331,7 +335,11 @@ export function CalendarConnectionsSettings() {
   const [consentTarget, setConsentTarget] = React.useState<ConsentTarget | null>(null)
   const [disconnectTarget, setDisconnectTarget] = React.useState<DisconnectTarget | null>(null)
 
+  const scopeVersion = useOrganizationScopeVersion()
+  const isCurrent = React.useCallback(() => scopeVersion === getCurrentOrganizationScopeVersion(), [scopeVersion])
+
   const lastTriggerRef = React.useRef<HTMLElement | null>(null)
+  const transitioningToConsentRef = React.useRef(false)
   const oauthHandledRef = React.useRef<string | null>(null)
 
   const rememberTrigger = React.useCallback(() => {
@@ -341,11 +349,24 @@ export function CalendarConnectionsSettings() {
   }, [])
 
   const restoreTriggerFocus = React.useCallback((event: Event) => {
-    if (lastTriggerRef.current && typeof lastTriggerRef.current.focus === 'function') {
+    const trigger = lastTriggerRef.current
+    if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
       event.preventDefault()
-      lastTriggerRef.current.focus()
+      trigger.focus()
     }
   }, [])
+
+  const handlePickerCloseAutoFocus = React.useCallback(
+    (event: Event) => {
+      if (transitioningToConsentRef.current) {
+        transitioningToConsentRef.current = false
+        event.preventDefault()
+        return
+      }
+      restoreTriggerFocus(event)
+    },
+    [restoreTriggerFocus],
+  )
 
   const load = React.useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent === true
@@ -368,6 +389,7 @@ export function CalendarConnectionsSettings() {
           '/api/calendar_sync/providers',
         ),
       ])
+      if (!isCurrent()) return null
       const nextConnections = Array.isArray(connPayload.items) ? connPayload.items : []
       const nextSetups = Array.isArray(setupsPayload.setups) ? setupsPayload.setups : []
       const nextOrgRequired = Array.isArray(setupsPayload.organizationRequiredConnections)
@@ -383,22 +405,25 @@ export function CalendarConnectionsSettings() {
       setError(null)
       return { connections: nextConnections, setups: nextSetups, orgRequired: nextOrgRequired, providers: nextProviders }
     } catch {
+      if (!isCurrent()) return null
       if (!silent) {
         setError(t('calendar_sync.errors.loadConnectionsFailed', 'Failed to load calendar sync connections.'))
       }
       return null
     } finally {
-      if (silent) {
-        setRefreshing(false)
-      } else {
-        setLoading(false)
+      if (isCurrent()) {
+        if (silent) {
+          setRefreshing(false)
+        } else {
+          setLoading(false)
+        }
       }
     }
-  }, [t])
+  }, [isCurrent, t])
 
   React.useEffect(() => {
     void load()
-  }, [load])
+  }, [load, scopeVersion])
 
   // Handle OAuth callback query parameters without inferring success from the URL.
   const oauthParam = searchParams?.get(OAUTH_RESULT_QUERY_PARAM) ?? null
@@ -494,9 +519,10 @@ export function CalendarConnectionsSettings() {
   React.useEffect(() => {
     if (!pendingReturn) return
     const targetProvisioned = pendingReturn.channelId
-      ? connections.some((conn) => conn.channelId === pendingReturn.channelId) ||
-        orgRequired.some((conn) => conn.channelId === pendingReturn.channelId)
-      : connections.length > 0 && !hasSettingUpRow
+      ? connections.some(
+          (conn) => conn.channelId === pendingReturn.channelId && conn.status !== 'requires_reauth',
+        ) || orgRequired.some((conn) => conn.channelId === pendingReturn.channelId)
+      : connections.some((conn) => conn.status !== 'requires_reauth') && !hasSettingUpRow
 
     if (targetProvisioned) {
       setPendingReturn(null)
@@ -533,6 +559,12 @@ export function CalendarConnectionsSettings() {
     const timer = window.setTimeout(() => {
       if (Date.now() - pendingReturn.startedAt >= FINISHING_SETUP_MAX_POLL_MS) {
         setPendingReturn((current) => (current ? { ...current, timedOut: true } : null))
+        setStatusAnnouncement(
+          t(
+            'calendar_sync.hub.return.pollTimeout',
+            'Setup is still finishing. Select Refresh to check again.',
+          ),
+        )
         return
       }
       void load({ silent: true })
@@ -548,8 +580,20 @@ export function CalendarConnectionsSettings() {
   }, [providers, rememberTrigger])
 
   const openConsentForProvider = React.useCallback(
-    (provider: CalendarProviderCatalogItem, options?: { mode?: 'connect' | 'reconnect'; reconnectChannelId?: string | null; accountIdentifier?: string | null }) => {
-      rememberTrigger()
+    (
+      provider: CalendarProviderCatalogItem,
+      options?: {
+        mode?: 'connect' | 'reconnect'
+        reconnectChannelId?: string | null
+        accountIdentifier?: string | null
+        fromPicker?: boolean
+      },
+    ) => {
+      if (options?.fromPicker) {
+        transitioningToConsentRef.current = true
+      } else {
+        rememberTrigger()
+      }
       setProviderPickerOpen(false)
       setConsentTarget({
         provider,
@@ -725,7 +769,7 @@ export function CalendarConnectionsSettings() {
       const response = await runMutation({
         operation: () =>
           withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(disconnectTarget.updatedAt ?? null),
+            buildOptimisticLockHeader(disconnectTarget.channelUpdatedAt ?? null),
             () =>
               apiCall(
                 `/api/communication_channels/channels/${encodeURIComponent(disconnectTarget.channelId)}`,
@@ -785,7 +829,7 @@ export function CalendarConnectionsSettings() {
     (event: React.KeyboardEvent) => {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && selectedProvider) {
         event.preventDefault()
-        openConsentForProvider(selectedProvider, { mode: 'connect' })
+        openConsentForProvider(selectedProvider, { mode: 'connect', fromPicker: true })
       }
     },
     [openConsentForProvider, selectedProvider],
@@ -1057,6 +1101,7 @@ export function CalendarConnectionsSettings() {
                           channelId: setup.channelId,
                           providerLabel: productLabel,
                           accountIdentity: setup.accountIdentifier ?? productLabel,
+                          channelUpdatedAt: setup.channelUpdatedAt ?? null,
                         })
                       }}
                     >
@@ -1072,6 +1117,7 @@ export function CalendarConnectionsSettings() {
           {orgRequired.map((conn) => {
             const suiteLabel = t(conn.providerSuiteLabelKey ?? conn.providerLabelKey, conn.providerKey)
             const productLabel = t(conn.providerLabelKey, conn.providerKey)
+            const unavailable = conn.providerAvailable === false
             return (
               <Card key={conn.id} data-testid={`calendar-org-required-card-${conn.id}`}>
                 <CardHeader className="pb-3">
@@ -1083,31 +1129,40 @@ export function CalendarConnectionsSettings() {
                       </CardDescription>
                     </div>
                     <StatusBadge variant="warning">
-                      {t('calendar_sync.hub.status.organizationRequired', 'Organization required')}
+                      {unavailable
+                        ? t('calendar_sync.connections.status.unavailable', 'Unavailable')
+                        : t('calendar_sync.hub.status.organizationRequired', 'Organization required')}
                     </StatusBadge>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <Alert status="warning">
                     <AlertDescription>
-                      {t(
-                        'calendar_sync.connections.organizationRequiredGuidance',
-                        'Calendar "{calendar}" needs an organization. Set a home organization on your user profile, then retry setup.',
-                        { calendar: conn.externalCalendarId },
-                      )}
+                      {unavailable
+                        ? t(
+                            'calendar_sync.hub.provider.unavailableAccount',
+                            'This calendar provider is currently disabled or unavailable. Sync is paused until an administrator re-enables it.',
+                          )
+                        : t(
+                            'calendar_sync.connections.organizationRequiredGuidance',
+                            'Calendar "{calendar}" needs an organization. Set a home organization on your user profile, then retry setup.',
+                            { calendar: conn.externalCalendarId },
+                          )}
                     </AlertDescription>
                   </Alert>
                   <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={retryingChannelId === conn.channelId}
-                      onClick={() => void handleRetrySetup(conn.channelId)}
-                    >
-                      <RotateCcw className="size-3.5" aria-hidden />
-                      {t('calendar_sync.connections.retrySetup', 'Retry setup')}
-                    </Button>
+                    {!unavailable ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={retryingChannelId === conn.channelId}
+                        onClick={() => void handleRetrySetup(conn.channelId)}
+                      >
+                        <RotateCcw className="size-3.5" aria-hidden />
+                        {t('calendar_sync.connections.retrySetup', 'Retry setup')}
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       size="sm"
@@ -1119,6 +1174,7 @@ export function CalendarConnectionsSettings() {
                           channelId: conn.channelId,
                           providerLabel: productLabel,
                           accountIdentity: conn.accountIdentifier ?? conn.externalCalendarId,
+                          channelUpdatedAt: conn.channelUpdatedAt ?? null,
                         })
                       }}
                     >
@@ -1222,7 +1278,7 @@ export function CalendarConnectionsSettings() {
                             channelId: conn.channelId,
                             providerLabel: productLabel,
                             accountIdentity,
-                            updatedAt: conn.updatedAt,
+                            channelUpdatedAt: conn.channelUpdatedAt ?? null,
                           })
                         }}
                       >
@@ -1462,7 +1518,7 @@ export function CalendarConnectionsSettings() {
       <Dialog open={providerPickerOpen} onOpenChange={setProviderPickerOpen}>
         <DialogContent
           onKeyDown={handleProviderPickerKeyDown}
-          onCloseAutoFocus={restoreTriggerFocus}
+          onCloseAutoFocus={handlePickerCloseAutoFocus}
           data-testid="calendar-provider-picker-dialog"
         >
           <DialogHeader>
@@ -1522,7 +1578,7 @@ export function CalendarConnectionsSettings() {
               disabled={!selectedProvider}
               onClick={() => {
                 if (selectedProvider) {
-                  openConsentForProvider(selectedProvider, { mode: 'connect' })
+                  openConsentForProvider(selectedProvider, { mode: 'connect', fromPicker: true })
                 }
               }}
             >

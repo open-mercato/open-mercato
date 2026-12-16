@@ -5,6 +5,7 @@ import { ChannelSubjectMismatchError, ReconnectTargetInvalidError } from '../../
 import { GET } from '../route'
 
 const mockGetAuthFromRequest = jest.fn()
+const mockResolveOrgScope = jest.fn()
 const mockGetChannelAdapter = jest.fn()
 const mockExchangeOAuthCode = jest.fn()
 const mockResolveOAuthClientCredentials = jest.fn()
@@ -14,6 +15,10 @@ const mockContainerResolve = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrgScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -94,6 +99,17 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     jest.clearAllMocks()
     const cache = createMemoryCache()
     mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID })
+    mockResolveOrgScope.mockImplementation(async ({ request }: { request?: Request }) => {
+      const cookie = request?.headers?.get('cookie') ?? ''
+      const match = cookie.match(/om_selected_org=([^;]+)/)
+      const selectedId = match ? decodeURIComponent(match[1]) : ORG_ID
+      return {
+        selectedId,
+        filterIds: [selectedId],
+        allowedIds: [ORG_ID, OTHER_ORG_ID],
+        tenantId: TENANT_ID,
+      }
+    })
     mockGetChannelAdapter.mockReturnValue({
       providerKey: PROVIDER,
       channelType: 'calendar',
@@ -219,5 +235,51 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     expect(new URL(first.headers.get('location')!).searchParams.get('oauth')).toBe('connected')
     expect(new URL(second.headers.get('location')!).searchParams.get('code')).toBe('replay')
     expect(mockCreateConnectedChannelRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows reconnecting an org-less calendar channel while caller has an active organization', async () => {
+    mockCreateConnectedChannelRow.mockImplementationOnce(async ({ persistCredentials }) => ({
+      id: CHANNEL_ID,
+      providerKey: PROVIDER,
+      channelType: 'calendar',
+      userId: USER_ID,
+      organizationId: null,
+      credentialsRef: await persistCredentials({ channelId: CHANNEL_ID, organizationId: null }),
+    }))
+    const cookie = makeCookie({
+      state: 'orgless-reconnect',
+      organizationId: null,
+      reconnectChannelId: CHANNEL_ID,
+      expectedSubject: 'sub-alex-1',
+    })
+    const res = await GET(makeRequest('?code=abc&state=orgless-reconnect', cookie), {
+      params: { provider: PROVIDER },
+    })
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get('location')!)
+    expect(location.pathname).toBe(HUB_RETURN)
+    expect(location.searchParams.get('oauth')).toBe('connected')
+  })
+
+  it('rejects callback with organization_mismatch when om_selected_org is rejected by directory scope', async () => {
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+      selectionRejected: true,
+    })
+    const cookie = makeCookie({ state: 'rejected-org-state' })
+    const res = await GET(
+      makeRequest('?code=abc&state=rejected-org-state', cookie, `om_selected_org=${OTHER_ORG_ID}`),
+      { params: { provider: PROVIDER } },
+    )
+
+    expect(res.status).toBe(302)
+    const location = new URL(res.headers.get('location')!)
+    expect(location.pathname).toBe(HUB_RETURN)
+    expect(location.searchParams.get('code')).toBe('organization_mismatch')
+    expect(mockExchangeOAuthCode).not.toHaveBeenCalled()
   })
 })

@@ -1,9 +1,20 @@
-import { z } from 'zod'
+import type { AwilixContainer } from 'awilix'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import {
+  isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveOrganizationScopeFilter,
+  type OrganizationScopeFilter,
+} from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { ChannelAdapter } from './adapter'
 
 const CALENDAR_CONNECT_FEATURE = 'calendar_sync.connect'
-const SELECTED_ORG_COOKIE_NAME = 'om_selected_org'
-const uuidSchema = z.string().uuid()
 
 /**
  * Returns additional RBAC features (beyond `communication_channels.connect_user_channel`)
@@ -37,37 +48,93 @@ export function isCalendarOnlyChannelType(channelType: string | null | undefined
   return channelType === 'calendar'
 }
 
-function readCookieValue(cookieHeader: string, name: string): string | null {
-  if (!cookieHeader) return null
-  for (const segment of cookieHeader.split(';')) {
-    const trimmed = segment.trim()
-    if (trimmed.startsWith(`${name}=`)) {
-      try {
-        return decodeURIComponent(trimmed.slice(name.length + 1))
-      } catch {
-        return trimmed.slice(name.length + 1)
-      }
-    }
-  }
-  return null
+export type ValidatedOAuthOrganizationScope = {
+  organizationId: string | null
+  rejected: boolean
+  empty: boolean
+  scope: OrganizationScope
+  filter: OrganizationScopeFilter
 }
 
 /**
- * Resolves the caller's active organization id consistently across both OAuth
- * initiate and callback legs: honours a valid UUID `om_selected_org` cookie
- * (ignoring sentinel values such as `all`), falling back to `auth.orgId ?? null`.
+ * Resolves and validates the caller's active organization scope for OAuth
+ * initiate, callback, and status routes through the directory scope resolver
+ * (never trusting raw `om_selected_org` cookies).
  */
-export function resolveActiveOrganizationIdFromRequest(
-  req: Request,
-  auth: { orgId?: string | null } | null | undefined,
-): string | null {
-  const cookieHeader = req.headers.get('cookie') ?? ''
-  const rawSelected = readCookieValue(cookieHeader, SELECTED_ORG_COOKIE_NAME)?.trim()
-  if (rawSelected && uuidSchema.safeParse(rawSelected).success) {
-    return rawSelected
+export async function resolveValidatedOrganizationScopeForOAuth(params: {
+  container: AwilixContainer
+  auth: AuthContext
+  request: Request
+}): Promise<ValidatedOAuthOrganizationScope> {
+  const { container, auth, request } = params
+  // Guard partial DI stubs in isolated unit tests that register a mock `rbacService`
+  // without `loadAcl`: delegate with `rbacService -> null` so `resolveOrganizationScopeForRequest`
+  // uses its built-in fallback while still rejecting malformed `om_selected_org` values.
+  let scopeContainer = container
+  try {
+    const rbac = container.resolve<{ loadAcl?: unknown }>('rbacService')
+    if (rbac && typeof rbac.loadAcl !== 'function') {
+      scopeContainer = {
+        ...container,
+        resolve: ((token: string, opts?: unknown) =>
+          token === 'rbacService' ? null : container.resolve(token, opts as never)) as AwilixContainer['resolve'],
+      } as AwilixContainer
+    }
+  } catch {
+    // Missing rbacService is already handled by resolveOrganizationScopeForRequest.
   }
-  const authOrgId = typeof auth?.orgId === 'string' && auth.orgId.trim().length > 0
-    ? auth.orgId.trim()
-    : null
-  return authOrgId
+  const scope = await resolveOrganizationScopeForRequest({ container: scopeContainer, auth, request })
+  const filter = resolveOrganizationScopeFilter(scope, auth)
+
+  if (scope.selectionRejected || (scope.tenantId && auth?.tenantId && scope.tenantId !== auth.tenantId)) {
+    return {
+      organizationId: null,
+      rejected: true,
+      empty: false,
+      scope,
+      filter,
+    }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return {
+      organizationId: null,
+      rejected: false,
+      empty: true,
+      scope,
+      filter,
+    }
+  }
+
+  const candidate =
+    scope.selectedId ??
+    resolveActiveOrganizationId(auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown }) ??
+    null
+
+  if (candidate && scope.filterIds && !scope.filterIds.includes(candidate)) {
+    return {
+      organizationId: null,
+      rejected: true,
+      empty: false,
+      scope,
+      filter,
+    }
+  }
+  if (candidate && scope.allowedIds && !scope.allowedIds.includes(candidate)) {
+    return {
+      organizationId: null,
+      rejected: true,
+      empty: false,
+      scope,
+      filter,
+    }
+  }
+
+  return {
+    organizationId: candidate,
+    rejected: false,
+    empty: false,
+    scope,
+    filter,
+  }
 }

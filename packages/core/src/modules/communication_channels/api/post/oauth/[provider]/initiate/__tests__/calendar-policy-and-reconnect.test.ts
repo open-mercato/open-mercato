@@ -4,6 +4,7 @@ import { POST } from '../route'
 import { decryptOAuthState } from '../../../../../../lib/oauth-state'
 
 const mockGetAuthFromRequest = jest.fn()
+const mockResolveOrgScope = jest.fn()
 const mockResolveOAuthClientCredentials = jest.fn()
 const mockGetChannelAdapter = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
@@ -13,6 +14,10 @@ const mockBuildOAuthAuthorizeUrl = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrgScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -74,6 +79,12 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
       tenantId: TENANT_ID,
       orgId: ORG_ID,
     })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
     mockGetChannelAdapter.mockReturnValue({
       providerKey: 'google_calendar',
       channelType: 'calendar',
@@ -118,6 +129,29 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     const res = await POST(req, { params: { provider: 'google_calendar' } })
     expect(res.status).toBe(409)
     expect((await res.json()).code).toBe('provider_disabled')
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+  })
+
+  it('rejects forged or unauthorized om_selected_org cookie (selectionRejected) with 403 organization_mismatch', async () => {
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+      selectionRejected: true,
+    })
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `om_selected_org=${OTHER_ORG_ID}`,
+      },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync' }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('organization_mismatch')
     expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
   })
 

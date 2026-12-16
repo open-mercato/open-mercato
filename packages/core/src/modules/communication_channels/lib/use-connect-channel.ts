@@ -39,7 +39,12 @@ export function useConnectChannel(options: {
     try {
       const payload: Record<string, string> = { returnUrl }
       if (reconnectChannelId) payload.reconnectChannelId = reconnectChannelId
-      if (loginHint) payload.loginHint = loginHint
+      if (typeof loginHint === 'string') {
+        const trimmedHint = loginHint.trim()
+        if (trimmedHint.length > 0 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedHint)) {
+          payload.loginHint = trimmedHint
+        }
+      }
       const response = await runMutation({
         context: mutationContext,
         mutationPayload: { providerKey, ...(reconnectChannelId ? { reconnectChannelId } : {}) },

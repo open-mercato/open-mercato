@@ -9,12 +9,13 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { CommunicationChannel } from '../../../../../data/entities'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
 import {
-  resolveActiveOrganizationIdFromRequest,
   resolveProviderRequiredConnectFeatures,
+  resolveValidatedOrganizationScopeForOAuth,
 } from '../../../../../lib/provider-policy'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
@@ -137,7 +138,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
-  const activeOrganizationId = resolveActiveOrganizationIdFromRequest(req, auth as { orgId?: string | null })
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return NextResponse.json(
+      { error: 'Forbidden', code: 'organization_mismatch' },
+      { status: 403 },
+    )
+  }
+  const activeOrganizationId = validatedOrgScope.organizationId
 
   // Enforce provider-specific connect policy (for example `calendar_sync.connect`
   // for calendar providers) alongside the route's `connect_user_channel` gate.
@@ -168,29 +180,43 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
   }
 
-  // Reject disabled provider integrations when state service is available.
-  if (activeOrganizationId) {
-    const stateService = (() => {
-      try {
-        return container.resolve('integrationStateService') as IntegrationStateServiceLike
-      } catch {
-        return null
-      }
-    })()
-    if (stateService && typeof stateService.isEnabled === 'function') {
-      const enabled = await stateService.isEnabled(`channel_${provider}`, {
+  // Reject disabled provider integrations fail-closed when state service is available.
+  const stateService = (() => {
+    try {
+      return container.resolve('integrationStateService') as IntegrationStateServiceLike
+    } catch {
+      return null
+    }
+  })()
+  const integrationId = `channel_${provider}`
+  if (stateService && typeof stateService.isEnabled === 'function') {
+    let enabled: boolean
+    if (activeOrganizationId) {
+      enabled = await stateService.isEnabled(integrationId, {
         tenantId: auth.tenantId as string,
         organizationId: activeOrganizationId,
       })
-      if (!enabled) {
-        return NextResponse.json(
-          {
-            error: `${provider} integration is currently disabled.`,
-            code: 'provider_disabled',
-          },
-          { status: 409 },
-        )
-      }
+    } else if (validatedOrgScope.filter.organizationIds && validatedOrgScope.filter.organizationIds.length > 0) {
+      const checks = await Promise.all(
+        validatedOrgScope.filter.organizationIds.map((orgId) =>
+          stateService.isEnabled(integrationId, {
+            tenantId: auth.tenantId as string,
+            organizationId: orgId,
+          }),
+        ),
+      )
+      enabled = checks.some(Boolean)
+    } else {
+      enabled = getIntegration(integrationId)?.defaultState?.isEnabled !== false
+    }
+    if (!enabled) {
+      return NextResponse.json(
+        {
+          error: `${provider} integration is currently disabled.`,
+          code: 'provider_disabled',
+        },
+        { status: 409 },
+      )
     }
   }
 

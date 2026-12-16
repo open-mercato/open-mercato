@@ -290,8 +290,11 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
       if (!incomingProviderSubject || incomingProviderSubject !== storedSubject) {
         throw new ChannelSubjectMismatchError()
       }
-    } else if (target.externalIdentifier && effectiveExternalIdentifier) {
-      if (target.externalIdentifier.toLowerCase() !== effectiveExternalIdentifier.toLowerCase()) {
+    } else if (target.externalIdentifier) {
+      if (
+        !effectiveExternalIdentifier ||
+        target.externalIdentifier.toLowerCase() !== effectiveExternalIdentifier.toLowerCase()
+      ) {
         throw new ChannelSubjectMismatchError()
       }
     }
@@ -349,7 +352,7 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     const existing = await findOneWithDecryption(em, CommunicationChannel, dedupeFilter, undefined, dscope)
     if (existing) {
       const storedSubject = readStoredProviderSubject(existing.channelState)
-      if (storedSubject && incomingProviderSubject && storedSubject !== incomingProviderSubject) {
+      if (storedSubject && incomingProviderSubject !== storedSubject) {
         throw new ChannelSubjectMismatchError()
       }
       applyConnectionState(existing, await resolveCredentialsRef(existing.id, existing.organizationId ?? null))
