@@ -69,8 +69,8 @@ Resolve all open GitHub Dependabot alerts (#625, #626, #627, #629), open CodeQL 
 
 ### Phase 2: Shared exporters and MCP API interceptors
 
-- [ ] 2.1 Harden CSV formula neutralization for semicolon/tab/newline delimiters (GHSA-2mrw-6pr3-c2p6)
-- [ ] 2.2 Load API interceptors in CLI/MCP bootstrap and harden deserializeAdvancedFilter (GHSA-x54c-4fq6-q9rm)
+- [x] 2.1 Harden CSV formula neutralization for semicolon/tab/newline delimiters (GHSA-2mrw-6pr3-c2p6) — 495d933390
+- [x] 2.2 Load API interceptors in CLI/MCP bootstrap and harden deserializeAdvancedFilter (GHSA-x54c-4fq6-q9rm) — db9fd13ffc
 
 ### Phase 3: WMS inventory balance scoping and Data Exit archive storage isolation
 
