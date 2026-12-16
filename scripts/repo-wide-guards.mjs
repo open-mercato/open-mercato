@@ -53,6 +53,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
       },
       {
+        path: 'src/modules/catalog/__tests__/crud-review-fixes.test.ts',
+        scans: 'all package routes and commands for missing entity change marks on indexed CRUD mutations (#12554)',
+      },
+      {
         path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },

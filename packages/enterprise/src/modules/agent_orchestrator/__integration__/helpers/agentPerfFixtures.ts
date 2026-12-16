@@ -148,6 +148,44 @@ export async function insertAgentProposalFixtures(rows: AgentProposalSeed[]): Pr
   return ids
 }
 
+/** Promoted run-level columns a spec may stamp on a seeded run. */
+export type AgentRunColumnStamp = {
+  invokerKind?: string | null
+  invokerUserId?: string | null
+  entryPoint?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  definitionHash?: string | null
+  captureLevel?: string | null
+  integrityOutcome?: string | null
+  rawOutputKey?: string | null
+}
+
+const RUN_COLUMN_STAMP_COLUMNS: Record<keyof AgentRunColumnStamp, string> = {
+  invokerKind: 'invoker_kind',
+  invokerUserId: 'invoker_user_id',
+  entryPoint: 'entry_point',
+  channel: 'channel',
+  correlationId: 'correlation_id',
+  definitionHash: 'definition_hash',
+  captureLevel: 'capture_level',
+  integrityOutcome: 'integrity_outcome',
+  rawOutputKey: 'raw_output_key',
+}
+
+/** Stamps promoted run-level columns on a seeded run (only the keys given). */
+export async function stampAgentRunColumns(runId: string, stamp: AgentRunColumnStamp): Promise<void> {
+  const entries = (Object.keys(stamp) as Array<keyof AgentRunColumnStamp>).filter((key) => stamp[key] !== undefined)
+  if (entries.length === 0) return
+  const assignments = entries.map((key, index) => `${RUN_COLUMN_STAMP_COLUMNS[key]} = $${index + 2}`)
+  await withClient(async (client) => {
+    await client.query(`update agent_runs set ${assignments.join(', ')} where id = $1`, [
+      runId,
+      ...entries.map((key) => stamp[key]),
+    ])
+  })
+}
+
 /** Hard-deletes seeded agent_runs rows by id (best-effort cleanup). */
 export async function deleteAgentRunsByIds(ids: string[]): Promise<void> {
   if (ids.length === 0) return

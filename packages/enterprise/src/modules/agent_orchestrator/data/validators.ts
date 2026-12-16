@@ -265,6 +265,63 @@ export const runIdPrefixRange = uuidPrefixRange
 export const runSourceSchema = z.enum(['runtime', 'eval'])
 export type RunSource = z.infer<typeof runSourceSchema>
 
+/** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
+export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
+
+export const RUN_REVIEW_NOTE_MAX_LENGTH = 500
+export const LOW_CONFIDENCE_REVIEW_THRESHOLD = 0.5
+export const runReviewDispositionSchema = z.enum(['acknowledged', 'escalated', 'false_positive'])
+export type RunReviewDisposition = z.infer<typeof runReviewDispositionSchema>
+
+/**
+ * Whether a trace run belongs to the `needs-review` or `not-applicable` review
+ * queues and is eligible for human review acknowledgement. Running traces stay
+ * ineligible until they reach a terminal state.
+ */
+export function isRunReviewEligible(input: {
+  status?: string | null
+  evalPassed?: boolean | null
+  confidence?: number | null
+  integrityOutcome?: string | null
+}): boolean {
+  if (input.status === 'running') return false
+  if (input.integrityOutcome === 'needs_review' || input.integrityOutcome === 'not_applicable') return true
+  if (input.evalPassed === false) return true
+  if (
+    typeof input.confidence === 'number' &&
+    Number.isFinite(input.confidence) &&
+    input.confidence < LOW_CONFIDENCE_REVIEW_THRESHOLD
+  ) {
+    return true
+  }
+  return false
+}
+
+/** Body schema for POST /runs/:id/review — human review acknowledgement for Traces queues. */
+export const acknowledgeRunReviewSchema = z.object({
+  disposition: runReviewDispositionSchema.default('acknowledged'),
+  note: z
+    .string()
+    .trim()
+    .max(RUN_REVIEW_NOTE_MAX_LENGTH)
+    .nullable()
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : null)),
+})
+export type AcknowledgeRunReviewInput = z.infer<typeof acknowledgeRunReviewSchema>
+
+const optionalBooleanQueryParam = z.preprocess(
+  (value) => {
+    if (typeof value === 'boolean') return value
+    if (typeof value === 'string') {
+      const parsed = parseBooleanToken(value)
+      return parsed === null ? value : parsed
+    }
+    return value
+  },
+  z.boolean().optional(),
+)
+
 /** Query schema for GET /runs (list + ?id= detail). */
 export const runListQuerySchema = z
   .object({
@@ -282,10 +339,20 @@ export const runListQuerySchema = z
     agentType: agentTypeSchema.optional(),
     /** Only runs carrying the operator triage flag (`flagged_at` set). */
     flagged: z.coerce.boolean().optional(),
+    /** Include already-reviewed runs in the `needs-review` and `not-applicable` facets (default false). */
+    includeReviewed: optionalBooleanQueryParam,
     /** Only runs created strictly before this instant (ISO 8601) — the "previous run" lookup. */
     createdBefore: z.string().datetime({ offset: true }).optional(),
     /** Only runs that belong to this workflow / process instance. */
     workflowInstanceId: z.string().uuid().optional(),
+    /** The door the run came through (`agent_runs.entry_point`, e.g. `run_api`, `workflow`, `tool`). */
+    entryPoint: z.string().min(1).max(32).optional(),
+    /** Caller-supplied correlation id (`agent_runs.correlation_id`). */
+    correlationId: z.string().min(1).max(128).optional(),
+    /** The user that invoked the run (`agent_runs.invoker_user_id`). */
+    invokerUserId: z.string().uuid().optional(),
+    /** Run-level integrity outcome (`agent_runs.integrity_outcome`). */
+    integrityOutcome: runIntegrityOutcomeSchema.optional(),
     // Trace facets + window (trace-eval overlay).
     filter: runFilterFacet.optional(),
     window: runWindow.optional(),
@@ -1004,6 +1071,12 @@ export const guardrailCheckListQuerySchema = z
     phase: guardrailPhase.optional(),
     kind: guardrailKind.optional(),
     result: guardrailResult.optional(),
+    ruleId: z.string().min(1).max(100).optional(),
+    outcome: z.string().min(1).max(32).optional(),
+    holdsAutoApproval: z.preprocess(
+      (value) => (typeof value === 'string' ? (value.trim() === '' ? undefined : parseBooleanToken(value) ?? value) : value),
+      z.boolean().optional(),
+    ),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
