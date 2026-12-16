@@ -72,7 +72,14 @@ Pending-policy QA retains prior chrome while the actual new-scope response is he
 
 Supplementary documentation review/QA passes verify: (1) unchanged planning payload, source author/date/coauthors and source-SHA trailer; (2) all four pending requirements, both existing spec paths and open issue relationships; (3) Markdown parsing, active-versus-historical Progress separation, three-file scope, source-only behavior and whitespace. No third-party automation footer/action URL is copied. This file is the current Tracking plan; the November source checklist is pending historical intent.
 
+### Phase 5: Stabilize reported CI
+
+5.1 Carry the independently reviewed calendar assertion correction while retaining target-organization label and old-event isolation checks.
+5.2 Validate this port and publish current-head CI evidence; keep registry401/429 failures and pending hosted gates unwaived.
+
 ## Risks, limits and cleanup
+
+- CI follow-up: Calendar’s unchecked-view precondition can contradict URL-restored or retained Agenda state. The fix waits for actual target-organization data and then excludes the previous event. Docker registry401/429 failures are a separate unresolved prerequisite; no skip, retry, credential or workflow-policy change is included.
 
 Hosted product checks were draft-gated; fresh reported checks and native independent approval remain unwaived. Original source calendar Agenda/staff report-history failures are diagnosed history, not a current-head baseline waiver. Ready promotion is for review, not merge. No personal QA sign-off, old-approval transfer or base merge is supplied.
 
@@ -104,3 +111,8 @@ PR: #12889
 
 - [x] 4.1 Preserve the complete plan-only source with original authorship and pending feature checklist. — b68c6066fdddf7be9c4f7165fb4a418a2735d620
 - [x] 4.2 Verify the planning record in three documentation-review/QA passes and retain open issues. — c479faa10e4753809750de087fd5ea3f3473ff97
+
+### Phase 5: Stabilize reported CI
+
+- [ ] 5.1 Correct calendar scope assertions without requiring a transient view reset.
+- [ ] 5.2 Validate and publish current-head CI evidence without waiving infrastructure failures.
