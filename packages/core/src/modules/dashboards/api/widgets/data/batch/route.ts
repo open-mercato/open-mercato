@@ -29,6 +29,7 @@ import { widgetDataRequestSchema, widgetDataResponseSchema } from '../schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../../lib/optionalBaseCurrency'
+import { resolveWeekStartsOnScope } from '../../../../lib/weekStartsOnScope'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data-batch' })
 
@@ -120,6 +121,7 @@ export async function POST(req: Request) {
   })
 
   const cache = container.resolve<CacheStrategy>('cache')
+  const weekStartsOnScope = await resolveWeekStartsOnScope(container, tenantId)
   const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
   const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
   const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
@@ -129,7 +131,7 @@ export async function POST(req: Request) {
     if (!existing) {
       existing = createWidgetDataService(
         em,
-        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey },
+        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...weekStartsOnScope },
         analyticsRegistry,
         cache,
         baseCurrencyResolver,
