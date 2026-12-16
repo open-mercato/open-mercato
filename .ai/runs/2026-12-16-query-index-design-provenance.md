@@ -45,12 +45,12 @@ PR: #12869
 
 ### Phase 1: Preserve and reconcile
 
-- [x] 1.1 Publish this plan as an immediate draft PR.
-- [x] 1.2 Carry the original authored spec commit and reconcile it with current code, tests and docs.
+- [x] 1.1 Publish this plan as an immediate draft PR. — 79f335e61804db313dd4d18a5c571e44ade8f735
+- [x] 1.2 Carry the original authored spec commit and reconcile it with current code, tests and docs. — 18557c0a54b9bbf14b5687c83ced39a950a5c53a
 
 ### Phase 2: Review and documentary verification
 
-- [x] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries.
-- [x] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage.
-- [ ] 2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown.
+- [x] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries. — 5a339cd1a1a3af3edf4330d3c06b6134e173cf19
+- [x] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage. — fa0ba0673d0ade2607fc8a8f53f6e42e24fc02fe
+- [x] 2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown. — d0afd862d6 (full SHA and reports in external evidence)
 - [ ] 2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
