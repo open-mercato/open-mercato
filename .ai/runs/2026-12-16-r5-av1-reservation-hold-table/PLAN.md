@@ -15,8 +15,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | AvailabilityReservation entity, snapshot validators and privacy declaration | inline | done | 1f5ca79d02 |
-| 1 | 1.2 | availability_reservations migration, snapshot and real-Postgres migration suite | inline | done | pending |
-| 1 | 1.3 | 'checkout' wms reservation source type with a translated label | inline | todo | — |
+| 1 | 1.2 | availability_reservations migration, snapshot and real-Postgres migration suite | inline | done | 1ec12c1c29 |
+| 1 | 1.3 | 'checkout' wms reservation source type with a translated label | inline | done | pending |
 | 1 | 1.4 | System-only guard on wms reserve, release and allocate, with OpenAPI notes | inline | todo | — |
 | 1 | 1.5 | Inventory console hides allocate and release on 'checkout' rows | inline | todo | — |
 | 2 | 2.1 | Playwright TC-WMS-CHECKOUT-SOURCE-001 system-only source | inline | todo | — |
