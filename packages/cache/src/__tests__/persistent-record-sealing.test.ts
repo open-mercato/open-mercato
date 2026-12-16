@@ -192,4 +192,81 @@ describe('persistent cache record sealing', () => {
     await cache.close?.()
     await raw.close?.()
   })
+  it('keeps allowlisted global entries readable in write mode and reports other unscoped fills without keys', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { sealer } = createKeys()
+    const onSealingIssue = jest.fn()
+    const jsonFilePath = join(directory, 'cache.json')
+    const cache = createCacheService({
+      strategy: 'jsonfile',
+      jsonFilePath,
+      recordSealer: sealer,
+      onSealingIssue,
+      unsealedGlobalKeyPatterns: ['domain_routing:*'],
+    })
+    const routing = { tenantId, hostname: 'shop.example.invalid' }
+
+    await cache.set('domain_routing:resolve:shop.example.invalid', routing, { tags: ['domain_routing'] })
+    await expect(cache.get('domain_routing:resolve:shop.example.invalid')).resolves.toEqual(routing)
+    await expect(cache.has('domain_routing:resolve:shop.example.invalid')).resolves.toBe(true)
+    await expect(cache.keys('domain_routing:*')).resolves.toEqual(['domain_routing:resolve:shop.example.invalid'])
+    await cache.set('om:cmd-op:operation', response)
+    await expect(cache.get('om:cmd-op:operation')).resolves.toBeNull()
+    await runWithCacheTenant(tenantId, () => cache.set('domain_routing:resolve:tenant-scoped', routing))
+
+    expect(onSealingIssue).toHaveBeenCalledTimes(1)
+    expect(onSealingIssue).toHaveBeenCalledWith({ operation: 'seal', reason: 'unscoped', strategy: 'jsonfile' })
+    const stored = await readFile(jsonFilePath, 'utf8')
+    expect(stored).not.toContain(response.items[0].email)
+    expect(stored).toContain('domain_routing:resolve:shop.example.invalid')
+    expect(stored).not.toContain('domain_routing:resolve:tenant-scoped')
+    await expect(cache.deleteByTags(['domain_routing'])).resolves.toBe(1)
+    await expect(cache.get('domain_routing:resolve:shop.example.invalid')).resolves.toBeNull()
+    await cache.close?.()
+  })
+
+  it('reports skipped seals once per fill, sealer errors and unreadable records', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const onSealingIssue = jest.fn()
+    const failure = new Error('key source unavailable')
+    const recordSealer = {
+      seal: jest.fn(async () => null),
+      open: jest.fn(async () => null),
+    }
+    const cache = createCacheService({
+      strategy: 'jsonfile',
+      jsonFilePath: join(directory, 'cache.json'),
+      recordSealer,
+      onSealingIssue,
+    })
+    await runWithCacheTenant(tenantId, async () => {
+      await cache.set(logicalKey, response)
+      expect(onSealingIssue).toHaveBeenCalledTimes(1)
+      expect(onSealingIssue).toHaveBeenLastCalledWith({ operation: 'seal', reason: 'key_unavailable', strategy: 'jsonfile' })
+
+      recordSealer.seal.mockRejectedValueOnce(failure).mockResolvedValueOnce('opaque')
+      await cache.set(logicalKey, response)
+      expect(onSealingIssue).toHaveBeenLastCalledWith({ operation: 'seal', reason: 'error', strategy: 'jsonfile', error: failure })
+
+      recordSealer.seal.mockResolvedValue('opaque')
+      await cache.set(logicalKey, response)
+      await expect(cache.get(logicalKey)).resolves.toBeNull()
+      expect(onSealingIssue).toHaveBeenLastCalledWith({ operation: 'open', reason: 'unreadable', strategy: 'jsonfile' })
+    })
+    expect(JSON.stringify(onSealingIssue.mock.calls)).not.toContain(tenantId)
+    expect(JSON.stringify(onSealingIssue.mock.calls)).not.toContain(logicalKey)
+    await cache.close?.()
+  })
+
+  it('ignores a throwing sealing hook', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const cache = createCacheService({
+      strategy: 'jsonfile',
+      jsonFilePath: join(directory, 'cache.json'),
+      recordSealer: { seal: async () => null, open: async () => null },
+      onSealingIssue: () => { throw new Error('hook failed') },
+    })
+    await expect(runWithCacheTenant(tenantId, () => cache.set(logicalKey, response))).resolves.toBeUndefined()
+    await cache.close?.()
+  })
 })
