@@ -1,12 +1,6 @@
 /** @jest-environment node */
 import handle from '../workers/webhook-processor'
-import { claimWebhookProcessing } from '@open-mercato/core/modules/payment_gateways/lib/webhook-utils'
 import type { WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
-
-jest.mock('@open-mercato/core/modules/payment_gateways/lib/webhook-utils', () => ({
-  claimWebhookProcessing: jest.fn(async () => true),
-  releaseWebhookClaim: jest.fn(async () => {}),
-}))
 
 type WorkerJob = Parameters<typeof handle>[0]
 type WorkerCtx = Parameters<typeof handle>[1]
@@ -52,7 +46,6 @@ function makeJob(eventType: string, data: Record<string, unknown>): WorkerJob {
 describe('gateway_stripe webhook worker status resolution', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(claimWebhookProcessing as jest.Mock).mockResolvedValue(true)
     paymentGatewayService.findTransaction.mockResolvedValue({ id: 'txn_1', ...scope })
   })
 
@@ -68,7 +61,7 @@ describe('gateway_stripe webhook worker status resolution', () => {
         unifiedStatus: 'partially_refunded',
         providerStatus: 'charge.refunded',
         providerData: charge,
-        webhookEvent: { eventType: 'charge.refunded', idempotencyKey: 'evt_1', processed: true },
+        webhookEvent: { eventType: 'charge.refunded', idempotencyKey: 'evt_1', processed: true, claimProviderKey: 'stripe' },
       },
       scope,
     )
@@ -110,5 +103,30 @@ describe('gateway_stripe webhook worker status resolution', () => {
       transactionId: 'txn_1',
       unifiedStatus: 'unknown',
     })
+  })
+
+  it('skips a delivery the status update reports as already recorded', async () => {
+    paymentGatewayService.syncTransactionStatus.mockResolvedValueOnce({ duplicate: true })
+
+    await handle(makeJob('payment_intent.succeeded', { id: 'pi_123', status: 'succeeded' }), ctx)
+
+    expect(logInfo).toHaveBeenCalledWith('Duplicate Stripe webhook skipped', {
+      eventType: 'payment_intent.succeeded',
+      idempotencyKey: 'evt_1',
+      transactionId: 'txn_1',
+    })
+    expect(logInfo).not.toHaveBeenCalledWith('Stripe webhook processed', expect.anything())
+  })
+
+  it('rethrows a failed status update without a claim to release, so the job is retried', async () => {
+    const failure = new Error('[internal] status update outage')
+    paymentGatewayService.syncTransactionStatus.mockRejectedValueOnce(failure)
+
+    await expect(handle(makeJob('payment_intent.succeeded', { id: 'pi_123', status: 'succeeded' }), ctx)).rejects.toBe(failure)
+
+    expect(integrationLogService.write).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'gateway_stripe.webhook_processing_failed' }),
+      scope,
+    )
   })
 })

@@ -1,13 +1,7 @@
 /** @jest-environment node */
 import handle from '../workers/webhook-processor'
-import { claimWebhookProcessing } from '@open-mercato/core/modules/payment_gateways/lib/webhook-utils'
 import { resolveStripeWebhookStatus } from '../lib/status-map'
 import type { WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
-
-jest.mock('@open-mercato/core/modules/payment_gateways/lib/webhook-utils', () => ({
-  claimWebhookProcessing: jest.fn(async () => true),
-  releaseWebhookClaim: jest.fn(async () => {}),
-}))
 
 jest.mock('../lib/status-map', () => ({
   resolveStripeWebhookStatus: jest.fn(() => 'paid'),
@@ -63,7 +57,6 @@ function makeJob(payload: {
 describe('gateway_stripe webhook worker scope handling', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(claimWebhookProcessing as jest.Mock).mockResolvedValue(true)
     ;(resolveStripeWebhookStatus as jest.Mock).mockReturnValue('paid')
   })
 
