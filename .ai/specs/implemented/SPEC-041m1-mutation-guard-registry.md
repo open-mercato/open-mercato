@@ -265,3 +265,14 @@ export const guards: MutationGuard[] = [
 | **MODIFY** | `packages/shared/src/lib/crud/mutation-guard.ts` (add @deprecated) |
 | **MODIFY** | Generator scripts (discover `data/guards.ts`) |
 | **MODIFY** | Bootstrap registration (register guards) |
+
+### Workflow code overrides (2026-12-16, #11491)
+
+`PUT /api/workflows/definitions/code:<workflowId>` uses the registry-aware route
+wrapper with the logical `update` operation, including when it creates the first
+persisted override. Guard transformations are revalidated before writing, and
+post-success callbacks receive the persisted override ID after commit. Legacy DI
+guards remain bridged. Main already implements this policy; the release-line
+inline override path receives the same behavior without the unrelated command
+refactoring. Registry veto, invalid transformation, and create/update persistence
+regressions cover the release fix. No public contract or schema change.

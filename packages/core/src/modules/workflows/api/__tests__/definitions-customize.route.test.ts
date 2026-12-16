@@ -7,6 +7,8 @@
  */
 
 import { NextRequest } from 'next/server'
+import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { POST as customizeDefinition } from '../definitions/[id]/customize/route'
 import { POST as resetDefinitionToCode } from '../definitions/[id]/reset-to-code/route'
 import { PUT as updateDefinition } from '../definitions/[id]/route'
@@ -271,6 +273,62 @@ describe('Workflow Definition customize/reset event emissions', () => {
         }),
         expect.objectContaining({ tenantId, organizationId, persistent: true }),
       )
+    })
+  })
+
+  describe('code override registry guards', () => {
+    const resourceId = `code:${codeWorkflowId}`
+    const putOverride = () => updateDefinition(new NextRequest(
+      `http://localhost/api/workflows/definitions/${resourceId}`,
+      { method: 'PUT', body: JSON.stringify({ enabled: false }) },
+    ), { params: Promise.resolve({ id: resourceId }) })
+
+    function registerGuard(guard: Pick<MutationGuard, 'validate' | 'afterSuccess'>) {
+      registerMutationGuards([{
+        moduleId: 'test', guards: [{
+          id: 'test.workflow-override', targetEntity: 'workflows.definition', operations: ['update'], ...guard,
+        }],
+      }])
+    }
+
+    afterEach(() => registerMutationGuards([]))
+
+    test('registry veto blocks the override before a transaction or event', async () => {
+      const validate = jest.fn(async () => ({ ok: false, status: 409, body: { error: 'Blocked' } }))
+      registerGuard({ validate })
+      const response = await putOverride()
+      expect(response.status).toBe(409)
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+        resourceId, operation: 'update', tenantId, organizationId, userId,
+      }))
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+    })
+
+    test('revalidates transformed payload before writing', async () => {
+      registerGuard({ validate: async () => ({ ok: true, modifiedPayload: { enabled: 'invalid' } }) })
+      expect((await putOverride()).status).toBe(400)
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+    })
+
+    test.each([false, true])('persists transformed payload and calls guards after commit (existing: %s)', async (existing) => {
+      const afterSuccess = jest.fn()
+      registerGuard({
+        validate: async () => ({ ok: true, modifiedPayload: { enabled: true }, shouldRunAfterSuccess: true }),
+        afterSuccess,
+      })
+      mockEm.findOne.mockResolvedValueOnce(existing ? Object.assign(new WorkflowDefinition(), {
+        id: 'def-new', workflowId: codeWorkflowId, tenantId, organizationId,
+        version: 1, enabled: true, definition: { steps: [], transitions: [] },
+      }) : null)
+      const response = await putOverride()
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ data: { enabled: true } })
+      expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        resourceId: 'def-new', operation: 'update', tenantId, organizationId, userId,
+      }))
+      expect(afterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mockEm.flush.mock.invocationCallOrder[0])
     })
   })
 

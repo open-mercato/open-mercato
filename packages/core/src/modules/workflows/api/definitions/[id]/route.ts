@@ -38,7 +38,6 @@ import { codeWorkflowUuid } from '../../../lib/find-definition'
 import { DELETE_WORKFLOW_DEFINITION_COMMAND, UPDATE_WORKFLOW_DEFINITION_COMMAND, type UpdateDefinitionCommandInput } from '../../../commands/definitions'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -201,20 +200,22 @@ export async function PUT(
         const { translate } = await resolveTranslations()
         return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
       }
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: tenantId ?? '',
-        organizationId: organizationId ?? null,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: params.id,
-        operation: 'update',
-        requestMethod: 'PUT',
-        requestHeaders: request.headers,
-        mutationPayload: input as Record<string, unknown>,
+      const guarded = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: { userId: auth.sub, tenantId, organizationId, organizationScope: scope },
+        input: {
+          resourceKind: 'workflows.definition',
+          resourceId: params.id,
+          operation: 'update',
+          mutationPayload: input,
+        },
       })
-      if (guardResult && !guardResult.ok) {
-        return NextResponse.json(guardResult.body, { status: guardResult.status })
-      }
+      if (!guarded.ok) return guarded.response
+      const guardedInput = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, {
+        ...input,
+        ...guarded.modifiedPayload,
+      })
 
       const em = container.resolve<EntityManager>('em')
       const workflowId = params.id.slice(5)
@@ -226,7 +227,7 @@ export async function PUT(
         )
       }
 
-      const updatedDefinition = input.definition ?? codeDef.definition as WorkflowDefinitionData
+      const updatedDefinition = guardedInput.definition ?? codeDef.definition as WorkflowDefinitionData
       await assertNoRecursiveSubWorkflow(updatedDefinition, codeDef.workflowId)
 
       const savedOverride = await em.transactional(async (transaction) => {
@@ -242,7 +243,7 @@ export async function PUT(
           const executionChanged = changesWorkflowExecution(existingOverride.definition, updatedDefinition)
             || changesWorkflowExecutionMetadata(existingOverride.metadata, codeDef.metadata)
             || existingOverride.version !== codeDef.version
-            || (!existingOverride.enabled && (input.enabled ?? codeDef.enabled))
+            || (!existingOverride.enabled && (guardedInput.enabled ?? codeDef.enabled))
             || !!existingOverride.deletedAt
           const failure = await authorizeWorkflowDefinitionEdit(rbacService, {
             userId: auth.sub,
@@ -265,7 +266,7 @@ export async function PUT(
           existingOverride.version = codeDef.version
           existingOverride.definition = updatedDefinition
           existingOverride.metadata = codeDef.metadata ?? null
-          existingOverride.enabled = input.enabled ?? codeDef.enabled
+          existingOverride.enabled = guardedInput.enabled ?? codeDef.enabled
           existingOverride.codeWorkflowId = codeDef.workflowId
           existingOverride.updatedBy = auth.sub
           existingOverride.updatedAt = new Date()
@@ -280,7 +281,7 @@ export async function PUT(
           version: codeDef.version,
           definition: updatedDefinition,
           metadata: codeDef.metadata,
-          enabled: input.enabled ?? codeDef.enabled,
+          enabled: guardedInput.enabled ?? codeDef.enabled,
           codeWorkflowId: codeDef.workflowId,
           tenantId,
           organizationId,
@@ -322,19 +323,7 @@ export async function PUT(
         logger.error('Failed to emit workflows.definition.customized event', { err: eventError })
       }
 
-      if (guardResult?.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: tenantId ?? '',
-          organizationId: organizationId ?? null,
-          userId: auth.sub ?? '',
-          resourceKind: 'workflows.definition',
-          resourceId: String(savedOverride.id),
-          operation: 'update',
-          requestMethod: 'PUT',
-          requestHeaders: request.headers,
-          metadata: guardResult.metadata,
-        })
-      }
+      await guarded.runAfterSuccess(String(savedOverride.id))
 
       const overrideWarnings = await collectAgentInvokeGrantWarnings(container, {
         definition: savedOverride.definition,
