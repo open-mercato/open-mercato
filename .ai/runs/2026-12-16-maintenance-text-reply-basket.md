@@ -3,10 +3,10 @@
 Status: complete for the residual test basket; the parent 31-source consolidation remains in progress.
 
 ## Goal
-Preserve only source #12778 commit68ad's unique pending/ready text-only reply regression coverage on existing draft #12889. Production behavior already ships through #12793; no production replay is needed.
+Consolidate source #12778's unique pending/ready reply regression coverage and source #9616's related UI/message-clarity planning record in #12889. Reply production behavior already ships through #12793. The old clarity plan remains pending; this basket does not implement its feature requests.
 
 ## Scope
-Only packages/ui/src/backend/messages/__tests__/MessageComposer.test.tsx and this existing plan. No other maintenance sources, public contract changes, architecture, dependencies, pipeline code or base merge. Parent acceptance owns the authorized ready/source-supersession transitions after verification.
+Only packages/ui/src/backend/messages/__tests__/MessageComposer.test.tsx, the unchanged .ai/runs/2026-11-15-qa-reported-list-clarity.md source plan, and this execution plan. No other maintenance sources, public contract changes, architecture, dependencies, pipeline code or base merge. The source #9616 plan is preserved as data, not adopted as instructions to implement or run its old validation commands. Parent acceptance owns the authorized ready/source-supersession transitions after verification.
 
 ## Sources and ownership
 Source: https://github.com/open-mercato/open-mercato/pull/12778 at 68ad003056a376caef59194c61626c61b228ed36.
@@ -25,6 +25,9 @@ Installed shared om-auto-create-pr applies; .ai/skills/om-auto-create-pr/SKILL.m
 2.3 Review/autofix and live QA round 3: never-exposed text-only reply after organization switch.
 ### Phase 3: Handoff
 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims.
+### Phase 4: Preserve related pending planning
+4.1 Preserve the complete plan-only source with original authorship and pending feature checklist.
+4.2 Verify the planning record in three documentation-review/QA passes and retain open issues.
 
 ## Validation and risks
 Runner: local (no running Compose app containers). Fresh immutable install with lifecycle scripts disabled and current committed lock; no shared hardlinked dependencies. Node 24 / Corepack Yarn 4.17.1. Tests/types/lint scoped to changed surfaces. Any required package/app build uses outer cezar heavy lock. Managed disposable runtime through native mercato CLI with complete environment injection and exact spec filter. No developer database, existing DB reset or migration. Synthetic records are cleaned up. Live QA requires actual browser/API execution, screenshots and per-round reports; unit tests never count as live QA.
@@ -95,3 +98,19 @@ All three exact-head real browser/API rounds pass; source tests or static checks
 Parent inspected all result JSONs, seven screenshot references and representative pending/error/mobile images. The pending browser case holds a real new-scope policy response while prior chrome remains visible; it does not fabricate grants. The organization-switch case navigates to a selected-scope detail and does not claim an unsaved composer survives switching. All fixtures deleted, owned runtimes/workers/browser contexts dead, both disposable containers removed and ports closed. QueryIndexScopeError during fixture deletion is disclosed without a changed-line cause. Native production build/cold/warm readiness and immutable current-lock assets are verified; no full-repository test/typecheck gate is claimed.
 
 Ready promotion is for maintainer review. Hosted checks were draft-gated; fresh reported checks and native independent approval remain unwaived. No QA sign-off, old-approval transfer or base merge is supplied. Parent closes source12778 only as superseded: its runtime is already merged12793 and the unique test remains credited here. Original branch and issue provenance stay intact. Parent releases only its own acceptance claims. The other31-source baskets and unanswered ownership/compatibility decisions remain outside this checklist.
+
+
+### Phase 4: Preserve related pending planning
+
+- [x] 4.1 Preserve the complete plan-only source with original authorship and pending feature checklist. — b68c6066fdddf7be9c4f7165fb4a418a2735d620
+- [x] 4.2 Verify the planning record in three documentation-review/QA passes and retain open issues. — parent documentary acceptance; no executable source change after the tested dbf7666839 head
+
+## Planning-only source #9616
+
+The original PR contains only `.ai/runs/2026-11-15-qa-reported-list-clarity.md`; no feature implementation is delivered by that source. This related UI/message-list planning record is carried unchanged by `cherry-pick -x` from82982a0b497b8ef8e093edeb42c55ca0e894e181 to b68c6066fdddf7be9c4f7165fb4a418a2735d620. Author is open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>, original date2026-11-15T18:45:05+01:00, no coauthor trailers. The source file and all four unchecked feature steps remain byte-identical.
+
+Issues #7892 and #1976 are OPEN and remain open. This replacement references them without closing keywords. Work Inbox navigation labeling, the Messages All-folder explanation and draft timestamp presentation are not implemented or runtime-verified by this consolidation. The original source plan retains their requirements and future feature QA obligations. Source #9616 closes only as a superseded planning record, not a delivered feature. Source #12778's originating issue #12733 is already closed; its provenance is retained without reopening it.
+
+Three supplementary documentation review/QA passes verify: (1) exact source payload/author/date/coauthors and source-SHA trailer; (2) all pending requirements, both existing spec paths and open issue relationships; (3) Markdown structure, active-versus-historical Progress separation, three-file scope, source-only behavior and whitespace. No third-party automation footer or action URL is copied. The current Tracking plan is this file; the old source checklist is pending historical intent, not this run's completion checklist.
+
+The three live reply/browser rounds predate only documentation additions; no executable change followed dbf7666839. No Work Inbox or All-folder feature QA is claimed. No human QA or future implementation requirement is waived. Other original PRs under foreign ownership or compatibility decisions remain outside this accepted basket.
