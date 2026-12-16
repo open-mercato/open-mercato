@@ -53,9 +53,21 @@ function createFakeEm() {
     return Object.entries(where).every(([key, value]) => matchesValue(row[key], value))
   }
   const executed: string[] = []
+  const lockKeys: string[] = []
+  let transactionChain: Promise<unknown> = Promise.resolve()
   const em = {
     fork() {
       return em
+    },
+    async transactional<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
+      const run = transactionChain.then(() => work(em))
+      transactionChain = run.catch(() => undefined)
+      return run
+    },
+    async execute(sql: string, params: unknown[] = []) {
+      if (!sql.includes('pg_try_advisory_xact_lock')) throw new Error(`[test] unexpected SQL: ${sql}`)
+      lockKeys.push(String(params[0]))
+      return [{ locked: true }]
     },
     getConnection() {
       return {
@@ -99,7 +111,7 @@ function createFakeEm() {
       return storeFor(entity).filter((row) => matches(row, where)).length
     },
   }
-  return { em: em as unknown as EntityManager, storeFor, executed }
+  return { em: em as unknown as EntityManager, storeFor, executed, lockKeys }
 }
 
 function seed(storeFor: (entity: unknown) => Row[], trigger: Partial<ProcessTrigger> = {}, definition: Row = {}) {
@@ -211,6 +223,7 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
     storeFor(ProcessInstance).push({
       id: 'running-1',
       processDefinitionId: TASK_ID,
+      tenantId: TENANT,
       organizationId: ORG,
       status: 'running',
     })
@@ -301,6 +314,83 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
 
     await handle({ id: 'c' }, makeCtx(em, execute, 'claims.claim.reported'))
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  function startingExecute(storeFor: (entity: unknown) => Row[]) {
+    let sequence = 0
+    return jest.fn(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      sequence += 1
+      storeFor(ProcessInstance).push({
+        id: `started-${sequence}`,
+        processDefinitionId: TASK_ID,
+        tenantId: TENANT,
+        organizationId: ORG,
+        status: 'running',
+        createdAt: new Date(),
+        triggeredByKind: 'event',
+        triggeredByRef: 'claims.claim.reported',
+        deletedAt: null,
+      })
+      return { executionId: `started-${sequence}`, deduplicated: false }
+    })
+  }
+
+  it('starts one execution for simultaneous matching events under maxConcurrentInstances=1', async () => {
+    const { em, storeFor, lockKeys } = createFakeEm()
+    seed(storeFor, { config: { maxConcurrentInstances: 1 } })
+    const execute = startingExecute(storeFor)
+
+    await Promise.all(
+      Array.from({ length: 5 }, (_, index) =>
+        handle({ id: `c-${index}` }, makeCtx(em, execute, 'claims.claim.reported')),
+      ),
+    )
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(storeFor(ProcessInstance)).toHaveLength(1)
+    expect(new Set(lockKeys)).toEqual(new Set([`agent_orchestrator_process_trigger:${TENANT}:${TASK_ID}`]))
+  })
+
+  it('starts one execution for simultaneous matching events inside the debounce window', async () => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor, { config: { debounceMs: 60_000 } })
+    const execute = startingExecute(storeFor)
+
+    await Promise.all(
+      Array.from({ length: 5 }, (_, index) =>
+        handle({ id: `c-${index}` }, makeCtx(em, execute, 'claims.claim.reported')),
+      ),
+    )
+
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count soft-deleted executions toward maxConcurrentInstances', async () => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor, { config: { maxConcurrentInstances: 1 } })
+    storeFor(ProcessInstance).push({
+      id: 'deleted-running',
+      processDefinitionId: TASK_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      status: 'running',
+      deletedAt: new Date(),
+    })
+    const execute = jest.fn()
+
+    await handle({ id: 'c' }, makeCtx(em, execute, 'claims.claim.reported'))
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes no lock for a trigger without debounce or a concurrency cap', async () => {
+    const { em, storeFor, lockKeys } = createFakeEm()
+    seed(storeFor)
+    const execute = jest.fn()
+
+    await handle({ id: 'c' }, makeCtx(em, execute, 'claims.claim.reported'))
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(lockKeys).toEqual([])
   })
 
   it('probes the debounce through the indexed trigger columns, not a bounded JS scan', () => {
