@@ -11,6 +11,8 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { KpiCard, Sparkline } from '@open-mercato/ui/backend/charts'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { KpiWindow } from '../../lib/processes/kpis/indicators'
 import { CASE_TAIL_STAGE, type KpiResult, type KpiStatus, type ValueVsCost } from '../../lib/processes/kpis/engine'
@@ -144,6 +146,7 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
   const agentLabels = useAgentLabelMap()
   const agentLabel = React.useCallback((agentId: string) => agentLabelProp?.(agentId) ?? agentLabelFor(agentLabels, agentId), [agentLabelProp, agentLabels])
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [window, setWindow] = React.useState<KpiWindow>('30d')
   const [snapshot, setSnapshot] = React.useState<ProcessKpiSnapshotView | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -312,7 +315,9 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
           )}
           {snapshot ? (
             <p className="text-xs text-muted-foreground">
-              {t('agent_orchestrator.kpi.computedAt', 'Computed {date}', { date: new Date(snapshot.computedAt).toLocaleString(locale) })}
+              {t('agent_orchestrator.kpi.computedAt', 'Computed {date}', {
+                date: formatDisplayDateTime(snapshot.computedAt, locale, dateLocaleSettings) ?? '',
+              })}
             </p>
           ) : null}
         </div>
