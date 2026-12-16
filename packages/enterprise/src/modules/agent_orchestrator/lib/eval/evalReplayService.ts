@@ -465,7 +465,11 @@ async function claimCaseRun(
     { status: 'running', updatedAt: new Date() },
   )
   if (claimed > 0) return { ok: true }
-  const current = await em.findOne(AgentEvalCaseRun, { id: caseRunId, ...scope })
+  const current = await em.findOne(
+    AgentEvalCaseRun,
+    { id: caseRunId, ...scope },
+    { fields: ['id', 'status', 'passed', 'score'] },
+  )
   if (!current) throw new Error('[internal] eval case run not found')
   return {
     ok: false,
