@@ -1,16 +1,18 @@
 # Maintenance PR consolidation
 
+Status: complete for the admitted regression basket #12850; the parent 31-source backlog run remains in-progress.
+
 Goal: Replace the maintenance GitHub App backlog with topic-related PR baskets of at most 15 originals, oldest first, preserving original authors and requiring three review/autofix and QA rounds before originals close.
 
 ## Scope
 
-Inventory snapshot: 31 open PRs by `app/open-mercato-maintenance`, captured 2026-12-16. Proposed lanes, subject to changed-file, dependency and duplicate analysis:
+Inventory snapshot: 31 open PRs by `app/open-mercato-maintenance`, captured 2026-12-16. Initial broad inventory lanes (historical; subsequent analysis split tighter topical baskets):
 
 - UI, CRM and commerce: #9616, #9656, #9685, #9815, #10043, #10263, #10305, #11241, #11951, #12739, #12778, #12812, #12825 (13).
 - Platform, security and regression tooling: #11429, #11980, #12088, #12501, #12629, #12654, #12677, #12688, #12712, #12715, #12740, #12785, #12824, #12838 (14).
 - Design documents: #10536, #11240, #12516, #12779 (4). Specifications stay design-only.
 
-The platform lane uses this branch; other deliverables use separate branches. Baskets may split when dependency or scope analysis shows a tighter boundary is required. Each basket remains at most 15 originals. Inventory artifacts are kept outside the published source tree.
+The admitted regression basket uses this branch; other deliverables use separate branches. Baskets may split when dependency or scope analysis shows a tighter boundary is required. Each basket remains at most 15 originals. Inventory artifacts are kept outside the published source tree.
 
 Non-goals: merging into main, changing release/pipeline policy, changing production data, inventing unimplemented work for plan-only PRs, waiving review or QA, overwriting live workers, or claiming old approvals apply to new heads.
 
@@ -52,15 +54,17 @@ The first deliverable is #12850, limited to #11429, #11980 and #12501. These unc
 | #11980 | 2b274baae0a38b4294ee7faea3c932492d6f6daa | 76b8dc1270 | Literal Money-checker path assertions and metacharacter fixtures. |
 | #12501 | b1fc7492f3629fabb4268a5e296b4af35b47ca56 | 56facba983 | Webhook scoped response, stale-save recovery and localized inspector tests; preserve current lessons index. |
 
-All three original commits are authored by `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>`. Existing source plans, merge bookkeeping and old validation reports are not presented as new verification evidence. Remaining backlog lanes still require analysis/claim resolution and their own replacement PRs.
+All three original commits are authored by `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>`. Existing source plans, merge bookkeeping and old validation reports are not presented as new verification evidence. All backlog lanes have been analyzed; remaining sources require ownership/contract resolution and their own scoped replacement PRs.
 
-Runner: local. The 33 Money-checker tests, 67 Microsoft 365 adapter tests and 25 nearest Webhooks response/authorization tests passed. Scoped new-webhook-test typing passes with explicit worktree workspace paths. Native exact-spec collection passes (9 tests across 3 files); live QA remains pending. Earlier collection attempts timed out until exact-spec filtering was supplied; earlier package typing used inherited workspace links and reported missing provider modules. Full-repository tests/typecheck are excluded by the operator lean settings. No original has closed.
+Runner: local. The 33 Money-checker tests, 67 Microsoft 365 adapter tests and 25 nearest Webhooks response/authorization tests passed. Scoped new-webhook-test typing passes with explicit worktree workspace paths. Native exact-spec collection passes (9 tests across 3 files). All three actual live runs subsequently pass nine scenarios each, with zero skipped/flaky/unexpected results. Earlier collection attempts timed out until exact-spec filtering was supplied; earlier package typing used inherited workspace links and reported missing provider modules. Full-repository tests/typecheck are excluded by the operator lean settings. The three admitted originals are superseded by this verified credited replacement; branches retained.
 
 ## Review and QA rounds
 
 1. First independent source review examined executable head `8b48f5a665` and found one major test-effectiveness defect: pending buttons had changed from Save to Saving…, so an empty locator list skipped disabled assertions; Control+Enter did not establish a duplicate form submission. Autofix `72b79e1187` now asserts exactly two pending controls, verifies each is disabled, dispatches native requestSubmit on the editor form and verifies the submit event occurred. Existing final request-count and full-record assertions remain. Scoped types, native 9-test collection, lessons and whitespace pass. A headless synthetic assertion probe accepts the protected form and rejects enabled pending controls and a removed submit guard; this is assertion evidence, not live product QA. Independent reviewer additionally repeated the Money/MS365 tests and 49 relevant Webhooks tests; those are supplemental source-review evidence.
-2. Independent follow-up source review at `4322b587039b484895cf163fe93a9310362894ba` confirms the autofix resolves the major finding and reports no new actionable source findings. Its 149 scoped tests, strict affected-source types and native nine-case collection pass. Rounds two/three and all actual live QA remain pending; these preparation checks are not complete paired rounds.
-3. Managed ephemeral QA uses the documented unattended default. The current-lock dependency install and matching headless Chromium doctor pass, and the isolated PostgreSQL initialization succeeds. The app build fails with a storage-provider import trace; the terse CLI output omitted the actual compiler diagnostic, so a verbose bootstrap is queued behind the independent security build. No live scenario has executed and no screenshot or QA approval is claimed. The PARTIAL QA report preserves every unexercised scenario. No developer database is used.
+2. Independent follow-up source review at `4322b587039b484895cf163fe93a9310362894ba` confirms the autofix resolves the major finding. Round-two source pass [6379060778](https://github.com/open-mercato/open-mercato/pull/12850#pullrequestreview-6379060778) rechecks real consumers, fixture cleanup, scope and hidden-record assertions with no new finding. Independent round-three task4ad316da [6379146715](https://github.com/open-mercato/open-mercato/pull/12850#pullrequestreview-6379146715) finds no actionable source issue and independently passes149 scoped tests. Author-account COMMENT records task evidence, not native independent approval.
+3. Three actual managed-production-app/disposable-PostgreSQL QA runs pass at tested head `6995dd5b86f8b374867df504a02a4da489eae089`: nine scenarios per round,27 executions total, zero skipped/flaky/unexpected. [Round1 screenshots/results](https://github.com/open-mercato/open-mercato/pull/12850#issuecomment-7783611116), [round2](https://github.com/open-mercato/open-mercato/pull/12850#issuecomment-7783681572), [round3](https://github.com/open-mercato/open-mercato/pull/12850#issuecomment-7783773949). Both aliases, foreign/empty scope denials, positive browser ownership, two stale saves/recovery, actual native duplicate submission, hidden settings, and English/Polish desktop/mobile inspector clipboard/redaction/overflow all execute. Twenty-one fresh screenshots are attached across rounds. No collection/synthetic result is counted as live QA.
+4. Cold/warm deep readiness and the final verbose production app build pass with immutable current-lock dependencies, Node24 / Playwright1.62.1 / headless Chromium149. Earlier stale-dependency/bootstrap failures are historical; no production fix was introduced. Tests use exact-spec filters through the CLI's full injected environment, never BASE_URL-only or developer data. Owned app/worker/browser/database processes are stopped; recorded remaining process/container lists are empty and both ports closed.
+5. The deliberately restricted inspector viewer receives an existing integrations.credentials.manage denial toast while the authorized log/inspector path succeeds. It is disclosed in every QA report; no cause in this test-only delta or broader UI-clean claim is established. Hosted product checks were draft-gated; fresh checks and independent approval still govern merge. No full-repository test/typecheck pass, personal QA sign-off or base merge is claimed. Finalization changes only this plan.
 
 ## Backlog analysis outcome
 
@@ -70,7 +74,7 @@ All 31 snapshot sources have been analyzed against current main. Smaller topical
 
 #9616 and #9656 remain plan-only; #10043 and several older feature runs are unfinished. Several sources have verified foreign atomic claims or named assignees. Existing review/compatibility decisions and current-main contracts remain binding; no approvals or claims are overwritten. Detailed per-source evidence and the inventory are available in the task artifacts, rather than copying operational snapshots into the source tree.
 
-Separate draft #12854 preserves the original-authored #12824 + #12838 patches. Its 96 scoped tests, lint and strict affected-source types pass; an independent continuation is performing the three actual review/QA rounds on its own revision and environment. Real PostgreSQL commit/rollback/concurrency probes pass as supplementary locking evidence, not full SSO API/browser QA. Both replacements remain draft. Native CI reports the draft guard, not a completed product gate. Foreign-claim handling remains an unanswered ownership decision. A separate read-only #12629 continuation found a CLI compatibility waiver gap before edits; #12516 design provenance is being preserved independently without repeating its already-merged implementation.
+Ready #12854 preserves #12824/#12838 after three actual independent-of-preparer source/liveQA rounds:42 native SSO executions,15 browser checkpoints plus real PostgreSQL locking/claim races pass;96 scoped units/lint/types pass. Parent accepts evidence; source originals close as superseded, human QA and hosted checks remain unwaived. Ready docs-only #12869 preserves #12516 after three substantive documentary rounds and independent parent validation; original closes credited, runtime already merged in #12518. Frozen draft #12866 preserves #12629 and confirmed scoped fixes but remains blocked by a genuine CLI compatibility decision; no waiver/source closure. The independent #12778 text-reply continuation is underway. Foreign-claim handling remains unanswered. These other baskets are outside this PR checklist and the parent backlog run remains incomplete.
 
 ## Progress
 PR: #12850
@@ -89,8 +93,8 @@ The checklist tracks the admitted regression basket in #12850. Other basket work
 
 ### Phase 3: Verify and repair
 
-- [ ] 3.1 Run three rounds of om-auto-review-pr --autofix followed by om-auto-qa-pr for every basket, fixing observed defects and recording exact-head evidence.
+- [x] 3.1 Run three rounds of om-auto-review-pr --autofix followed by om-auto-qa-pr for every basket, fixing observed defects and recording exact-head evidence. — 6995dd5b86f8b374867df504a02a4da489eae089 (admitted regression basket; three linked evidence reports)
 
 ### Phase 4: Hand off
 
-- [ ] 4.1 Mark fully verified baskets ready, credit all source authors, and close only the originals whose complete changes are accounted for in a verified replacement or current main.
+- [x] 4.1 Mark fully verified baskets ready, credit all source authors, and close only the originals whose complete changes are accounted for in a verified replacement or current main. — parent finalization of #12850 only; remaining backlog tracked separately
