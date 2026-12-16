@@ -51,6 +51,6 @@ PR: #12869
 ### Phase 2: Review and documentary verification
 
 - [x] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries.
-- [ ] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage.
+- [x] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage.
 - [ ] 2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown.
 - [ ] 2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
