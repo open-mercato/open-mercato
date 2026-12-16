@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test'
 import { createContainer } from 'awilix'
 import { z } from 'zod'
 import { resolveIntegrationDatabaseUrl } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { AiPendingAction } from '@open-mercato/ai-assistant/modules/ai_assistant/data/entities'
 import { AiPendingActionRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiPendingActionRepository'
 import { executePendingActionConfirm } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-executor'
@@ -15,7 +16,7 @@ test('cleanup and competing approvals cannot replay a slow or interrupted mutati
   const schema = `ai_claim_${randomUUID().replaceAll('-', '')}`
   const orm = await MikroORM.init({
     clientUrl: resolveIntegrationDatabaseUrl(),
-    entities: [AiPendingAction],
+    entities: [AiPendingAction, EncryptionMap],
     metadataProvider: ReflectMetadataProvider,
     schema,
     driverOptions: { options: `-c search_path=${schema} -c statement_timeout=10000` },
