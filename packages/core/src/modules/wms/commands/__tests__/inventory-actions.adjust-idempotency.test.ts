@@ -263,6 +263,7 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
     expect(emitWmsEvent).toHaveBeenCalledWith(
       'wms.inventory.adjusted',
       expect.objectContaining({ movementId: 'generated-id' }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 

@@ -88,7 +88,7 @@ type CustomEntityStorageDatabase = {
   }
 }
 
-type QueuedCrudSideEffect = {
+export type QueuedCrudSideEffect = {
   action: CrudEventAction
   entity: unknown
   identifiers: CrudEntityIdentifiers
@@ -215,6 +215,19 @@ export interface DataEngine {
    * is responsible for rebuilding the `query_index` afterwards.
    */
   flushOrmEntityChanges(suppress?: BulkImportSuppression): Promise<void>
+
+  /**
+   * Drain and return pending ORM entity change marks without dispatching them.
+   * Used by command-write recovery so marks are never left stranded in a request
+   * engine after a post-commit failure and can be replayed once on reconciliation.
+   */
+  drainPendingOrmEntityChanges?(): QueuedCrudSideEffect[]
+
+  /**
+   * Replay previously drained ORM entity change marks once through the standard
+   * event + indexer pipeline (honoring bulk-import suppression).
+   */
+  replayOrmEntityChanges?(entries: readonly QueuedCrudSideEffect[], suppress?: BulkImportSuppression): Promise<void>
 
   /**
    * Declare the indexer a CRUD route configured, for marks made during one command-bus
@@ -348,7 +361,7 @@ export class DefaultDataEngine implements DataEngine {
     if (this.deferredNotifications && em !== this.em) {
       throw new Error('[internal] Custom-field writes must use the ambient command transaction')
     }
-    if (opts.transactionalEm && (!em.isInTransaction() || !getTransactionLifetime(em))) {
+    if (opts.transactionalEm && ((typeof em.isInTransaction === 'function' && !em.isInTransaction()) || !getTransactionLifetime(em))) {
       throw new Error('[internal] Custom-field writes require an active managed transaction')
     }
     const sanitizedValues = await sanitizeCustomFieldHtmlRichTextValuesServer(em, {
@@ -1017,6 +1030,18 @@ export class DefaultDataEngine implements DataEngine {
 
   async flushOrmEntityChanges(suppress?: BulkImportSuppression): Promise<void> {
     await this.flushPendingOrmEntityChanges(suppress)
+  }
+
+  drainPendingOrmEntityChanges(): QueuedCrudSideEffect[] {
+    if (!this.pendingSideEffects.size) return []
+    const entries = Array.from(this.pendingSideEffects.values())
+    this.pendingSideEffects.clear()
+    return entries
+  }
+
+  async replayOrmEntityChanges(entries: readonly QueuedCrudSideEffect[], suppress?: BulkImportSuppression): Promise<void> {
+    if (this.commandEffectsDiscarded || !entries.length) return
+    await this.emitQueuedCrudEffects(entries, suppress)
   }
 
   private async flushPendingOrmEntityChanges(suppress?: BulkImportSuppression, failures?: unknown[]): Promise<void> {
