@@ -34,6 +34,7 @@ const oldAttachment = {
 }
 
 const mockLoadPortalOwnedClaim = jest.fn()
+const mockFindPortalAttachment = jest.fn()
 const mockAfterSuccess = jest.fn(async () => undefined)
 const mockResolve = jest.fn()
 let mockUploadService: ScopedAttachmentUploadService
@@ -67,7 +68,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: mockResolve }),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async () => oldAttachment),
+  findOneWithDecryption: (...args: unknown[]) => mockFindPortalAttachment(...args),
   findWithDecryption: jest.fn(async () => []),
 }))
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -183,6 +184,7 @@ describe('warranty portal attachment evidence lifecycle atomicity', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFindPortalAttachment.mockReset().mockResolvedValue(oldAttachment)
     mockReferenceIds = [OLD_ATTACHMENT_ID]
     mockEm = createFakeEm()
     mockDriver = {
@@ -360,6 +362,36 @@ describe('warranty portal attachment evidence lifecycle atomicity', () => {
     expect(mockQuotaService.release).toHaveBeenCalledWith('res-1', 'lease-1')
     expect(mockDriver.delete).not.toHaveBeenCalled()
     expect(clearAttachmentThumbnailCache).not.toHaveBeenCalled()
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['DELETE after a transfer', DELETE, deleteRequest, null],
+    ['PUT after a transfer', PUT, replacementRequest, null],
+    ['DELETE after a visibility change', DELETE, deleteRequest, { ...oldAttachment, storageMetadata: { tags: [] } }],
+    ['PUT after a visibility change', PUT, replacementRequest, { ...oldAttachment, storageMetadata: { tags: [] } }],
+  ] as const)('leaves locked evidence untouched on %s', async (_label, handler, makeRequest, refreshedAttachment) => {
+    mockLoadPortalOwnedClaim.mockResolvedValue({ id: CLAIM_ID, status: 'submitted' })
+    mockFindPortalAttachment.mockResolvedValueOnce(oldAttachment).mockResolvedValueOnce(refreshedAttachment)
+
+    const response = await handler(makeRequest())
+
+    expect(response.status).toBe(404)
+    expect(mockFindPortalAttachment).toHaveBeenLastCalledWith(mockEm, expect.any(Function), {
+      id: OLD_ATTACHMENT_ID,
+      entityId: 'warranty_claims:warranty_claim',
+      recordId: CLAIM_ID,
+      partitionCode: oldAttachment.partitionCode,
+      storagePath: oldAttachment.storagePath,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }, { refresh: true }, { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(mockEm.referenceQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(mockEm.rollback).toHaveBeenCalledTimes(1)
+    expect(mockEm.commit).not.toHaveBeenCalled()
+    expect(mockEm.remove).not.toHaveBeenCalled()
+    expect(mockDriver.delete).not.toHaveBeenCalled()
+    expect(enqueuePurgedSectionSearchDelete).not.toHaveBeenCalled()
     expect(mockAfterSuccess).not.toHaveBeenCalled()
   })
 })

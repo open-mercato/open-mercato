@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { sql } from 'kysely'
+import type { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -15,6 +17,7 @@ import { MESSAGE_ATTACHMENT_ENTITY_ID } from './constants'
 import type { MessageAttachmentLinkAccess } from './attachmentLinkAccess'
 import { isAttachmentsModuleAvailable } from './optionalModules'
 const LIBRARY_ATTACHMENT_ENTITY_ID = 'attachments:library'
+const MESSAGE_COPY_SOURCE_KEY = '__openMercatoMessageSource'
 
 function rewriteMessageAttachmentAssignments(
   storageMetadata: unknown,
@@ -113,48 +116,57 @@ export async function linkAttachmentsToMessage(
     ))
     if (incoming.length === 0) return
 
-    await assertMessageAttachmentSources(tx, incoming, organizationId, tenantId, access)
-
-    for (const attachment of incoming) {
-      if (attachment.entityId === LIBRARY_ATTACHMENT_ENTITY_ID) {
-        attachment.entityId = MESSAGE_ATTACHMENT_ENTITY_ID
-        attachment.recordId = messageId
-        continue
-      }
-
-      assertAttachmentScopeInvariant({
-        tenantId: attachment.tenantId,
-        organizationId: attachment.organizationId,
+    const sourcesToCopy = incoming.filter((attachment) => attachment.entityId !== LIBRARY_ATTACHMENT_ENTITY_ID)
+    const existingCopies = sourcesToCopy.length > 0
+      ? await findWithDecryption(
+          tx as SqlEntityManager,
+          Attachment,
+          { entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: messageId, tenantId, organizationId },
+          { fields: ['storageMetadata'] },
+          { tenantId, organizationId },
+        )
+      : []
+    const copiedSourceIds = new Set(existingCopies.map((row) => row.storageMetadata?.[MESSAGE_COPY_SOURCE_KEY]))
+    const moves = incoming.filter((attachment) => attachment.entityId === LIBRARY_ATTACHMENT_ENTITY_ID)
+    const copies = sourcesToCopy
+      .filter((attachment) => !copiedSourceIds.has(attachment.id))
+      .map((attachment) => {
+        assertAttachmentScopeInvariant({
+          tenantId: attachment.tenantId,
+          organizationId: attachment.organizationId,
+        })
+        const id = randomUUID()
+        const baseMetadata = attachment.entityId === MESSAGE_ATTACHMENT_ENTITY_ID
+          ? rewriteMessageAttachmentAssignments(attachment.storageMetadata, new Set([attachment.recordId]), messageId)
+          : mergeAttachmentMetadata(attachment.storageMetadata, {
+              assignments: upsertAssignment(
+                readAttachmentMetadata(attachment.storageMetadata).assignments ?? [],
+                { type: attachment.entityId, id: attachment.recordId },
+              ),
+            })
+        const storageMetadata = { ...baseMetadata, [MESSAGE_COPY_SOURCE_KEY]: attachment.id }
+        return {
+          ...attachment,
+          id,
+          createdAt: new Date(),
+          url: buildAttachmentFileUrl(id),
+          entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+          recordId: messageId,
+          storageMetadata: access?.auth ? withUploadProvenance(storageMetadata, access.auth) : storageMetadata,
+        }
       })
-      const { id: _id, createdAt: _createdAt, ...values } = attachment
-      const attachmentId = randomUUID()
-      const baseMetadata = attachment.entityId === MESSAGE_ATTACHMENT_ENTITY_ID
-        ? rewriteMessageAttachmentAssignments(
-            attachment.storageMetadata,
-            new Set([attachment.recordId]),
-            messageId,
-          )
-        : mergeAttachmentMetadata(attachment.storageMetadata, {
-            assignments: upsertAssignment(
-              readAttachmentMetadata(attachment.storageMetadata).assignments ?? [],
-              { type: attachment.entityId, id: attachment.recordId },
-            ),
-          })
-      const storageMetadata = access?.auth
-        ? withUploadProvenance(baseMetadata, access.auth)
-        : (baseMetadata ?? null)
-      const copy = tx.create(Attachment, {
-        ...values,
-        id: attachmentId,
-        url: buildAttachmentFileUrl(attachmentId),
-        entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
-        recordId: messageId,
-        storageMetadata,
-      })
-      tx.persist(copy)
+
+    await assertMessageAttachmentSources(tx, incoming, organizationId, tenantId, access, 'reassign', [
+      ...moves.map((attachment) => ({ ...attachment, entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: messageId })),
+      ...copies,
+    ])
+
+    for (const attachment of moves) {
+      attachment.entityId = MESSAGE_ATTACHMENT_ENTITY_ID
+      attachment.recordId = messageId
     }
-
-    await tx.flush()
+    for (const copy of copies) tx.persist(tx.create(Attachment, copy))
+    if (moves.length || copies.length) await tx.flush()
   })
 }
 
@@ -225,6 +237,7 @@ export type MessageAttachmentRowsFilter = {
   organizationId: string | null
   includeIds?: readonly string[]
   excludeIds?: readonly string[]
+  keepCopiesOfExcludedIds?: boolean
 }
 
 type AttachmentRowScope = { tenantId: string | null; organizationId: string | null }
@@ -250,7 +263,17 @@ async function selectMessageAttachmentRows(
     ? query.where('organization_id', 'is', null)
     : query.where('organization_id', '=', filter.organizationId)
   if (filter.includeIds) query = query.where('id', 'in', [...filter.includeIds])
-  if (filter.excludeIds && filter.excludeIds.length > 0) query = query.where('id', 'not in', [...filter.excludeIds])
+  const excludedIds = filter.excludeIds
+  if (excludedIds?.length) {
+    query = query.where('id', 'not in', [...excludedIds])
+    if (filter.keepCopiesOfExcludedIds) {
+      const copySource = sql<string>`storage_metadata->>${MESSAGE_COPY_SOURCE_KEY}`
+      query = query.where((expression) => expression.or([
+        expression(copySource, 'is', null),
+        expression(copySource, 'not in', [...excludedIds]),
+      ]))
+    }
+  }
   const rows = await query.execute()
   return rows.map((row) => ({
     id: String(row.id),
@@ -404,7 +427,12 @@ export async function linkLibraryAttachmentsToMessage(
     )
     if (!attachments.length) return
 
-    await assertMessageAttachmentSources(tx, attachments, organizationId, tenantId, access)
+    const destinations = attachments.map((attachment) => ({
+      ...attachment,
+      entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+      recordId: messageId,
+    }))
+    await assertMessageAttachmentSources(tx, attachments, organizationId, tenantId, access, 'reassign', destinations)
 
     for (const attachment of attachments) {
       attachment.entityId = MESSAGE_ATTACHMENT_ENTITY_ID
@@ -464,9 +492,7 @@ export async function copyAttachmentsForForwardMessages(
     )
     if (sources.length === 0) return 0
 
-    await assertMessageAttachmentSources(tx, sources, scopeOrgId, tenantId, access, 'read')
-
-    let copied = 0
+    const copies: Attachment[] = []
     for (const sourceAttachment of sources) {
       // Carry the source attachment's scope across as a unit so a forwarded copy
       // can never become a partial-null row. Source rows that are themselves
@@ -484,7 +510,7 @@ export async function copyAttachmentsForForwardMessages(
       const storageMetadata = access?.auth
         ? withUploadProvenance(rewrittenMetadata, access.auth)
         : rewrittenMetadata
-      const cloned = tx.create(Attachment, {
+      copies.push({
         id: attachmentId,
         entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
         recordId: targetMessageId,
@@ -495,19 +521,18 @@ export async function copyAttachmentsForForwardMessages(
         fileSize: sourceAttachment.fileSize,
         storageDriver: sourceAttachment.storageDriver,
         storagePath: sourceAttachment.storagePath,
-        storageMetadata,
+        storageMetadata: { ...storageMetadata, [MESSAGE_COPY_SOURCE_KEY]: sourceAttachment.id },
         url: buildAttachmentFileUrl(attachmentId),
         partitionCode: sourceAttachment.partitionCode,
+        content: null,
+        createdAt: new Date(),
       })
-
-      tx.persist(cloned)
-      copied += 1
     }
 
-    if (copied > 0) {
-      await tx.flush()
-    }
-    return copied
+    await assertMessageAttachmentSources(tx, sources, scopeOrgId, tenantId, access, 'read', copies)
+    for (const copy of copies) tx.persist(tx.create(Attachment, copy))
+    if (copies.length) await tx.flush()
+    return copies.length
   }
   return runInTransaction(em, copy)
 }

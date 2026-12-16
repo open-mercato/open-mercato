@@ -193,6 +193,24 @@ test.describe('TC-API-MSG-9017: message attachment source authorization', () => 
     })
     expect(link.ok(), await link.text()).toBe(true)
     expect((await readAttachment(sourceFile.id))?.record_id).toBe(sourceId)
+    const listIds = async () => {
+      const result = await apiRequest(request, 'GET', `/api/messages/${draftId}/attachments`, { token: actorToken })
+      expect(result.ok(), await result.text()).toBe(true)
+      return (await readJsonSafe<{ attachments: Array<{ id: string }> }>(result))?.attachments.map(({ id }) => id).sort()
+    }
+    const originalIds = await listIds()
+    expect(originalIds).toHaveLength(2)
+    const retry = await apiRequest(request, 'POST', `/api/messages/${draftId}/attachments`, {
+      token: actorToken,
+      data: { attachmentIds: [sourceFile.id] },
+    })
+    expect(retry.ok(), await retry.text()).toBe(true)
+    const update = await apiRequest(request, 'PATCH', `/api/messages/${draftId}`, {
+      token: actorToken,
+      data: { attachmentIds: [own.id, sourceFile.id] },
+    })
+    expect(update.ok(), await update.text()).toBe(true)
+    expect(await listIds()).toEqual(originalIds)
     const clear = await apiRequest(request, 'PATCH', `/api/messages/${draftId}`, {
       token: actorToken,
       data: { attachmentIds: [own.id] },

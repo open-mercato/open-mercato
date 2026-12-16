@@ -66,8 +66,6 @@ export async function refreshAttachmentCopySources(
       .where((expression) => expression.or(references.map(({ partitionCode, storagePath }) =>
         expression.and({ partition_code: partitionCode, storage_path: storagePath }),
       )))
-      .orderBy('partition_code')
-      .orderBy('storage_path')
       .orderBy('id')
       .forUpdate()
       .execute()

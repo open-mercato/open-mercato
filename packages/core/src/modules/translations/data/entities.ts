@@ -31,6 +31,10 @@ export class EntityTranslation {
 }
 
 @Entity({ tableName: 'entity_translation_reindex_outbox' })
+@Index({
+  name: 'entity_translation_reindex_outbox_scope_uq',
+  expression: `create unique index "entity_translation_reindex_outbox_scope_uq" on "entity_translation_reindex_outbox" ("entity_type", "entity_id", coalesce("organization_id", '00000000-0000-0000-0000-000000000000'::uuid), coalesce("tenant_id", '00000000-0000-0000-0000-000000000000'::uuid))`,
+})
 @Index({ name: 'entity_translation_reindex_outbox_tenant_due_idx', properties: ['tenantId', 'nextAttemptAt'] })
 @Index({ name: 'entity_translation_reindex_outbox_due_idx', properties: ['nextAttemptAt'] })
 export class EntityTranslationReindexOutbox {

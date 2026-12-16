@@ -209,6 +209,40 @@ describe('messages attachment source authorization (#9017)', () => {
     })
   })
 
+  it('checks the final draft owner policy before moving staged attachments', async () => {
+    const { em, access, attachment } = fixture()
+    mockPolicy
+      .mockResolvedValueOnce({ ok: true, protected: false })
+      .mockResolvedValueOnce({ ok: false, protected: true, status: 404 })
+
+    await expect(link(em, 'draft', ['file'], 'org', 'tenant', access)).rejects.toMatchObject({ status: 403 })
+    expect(mockPolicy).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'reassign',
+      attachment: expect.objectContaining({ entityId: 'messages:message', recordId: 'draft' }),
+    }))
+    expect(attachment.recordId).toBe('source')
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('reuses the existing copy when the same message attachment is linked again', async () => {
+    const { em, access, attachment } = fixture('messages:message')
+    const find = em.find.getMockImplementation()!
+    em.find.mockImplementation(async (entity: unknown, where?: { recordId?: string }) => {
+      if (entity === Attachment && where?.recordId === 'draft') {
+        return em.persist.mock.calls.map(([copy]) => copy)
+      }
+      return find(entity)
+    })
+
+    await link(em, 'draft', ['file'], 'org', 'tenant', access)
+    await link(em, 'draft', ['file'], 'org', 'tenant', access)
+
+    expect(em.persist).toHaveBeenCalledTimes(1)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(attachment.recordId).toBe('source')
+  })
+
   it('denies an unreadable message source', async () => {
     const { em, access } = fixture('messages:message')
     mockCanRead.mockResolvedValue({ canRead: false })
@@ -299,9 +333,9 @@ describe('messages attachment source authorization (#9017)', () => {
 
     await link(em, 'draft', attachments.map((row) => row.id), 'org', 'tenant', access)
 
-    expect(em.find).toHaveBeenCalledTimes(4)
+    expect(em.find).toHaveBeenCalledTimes(5)
     expect(em.findOne).not.toHaveBeenCalled()
-    expect(mockPolicy).toHaveBeenCalledTimes(20)
+    expect(mockPolicy).toHaveBeenCalledTimes(40)
     const contexts = new Set(mockPolicy.mock.calls.map((args) => (args[0] as { context: unknown }).context))
     expect(contexts.size).toBe(1)
     expect(mockCanRead).toHaveBeenCalledTimes(1)

@@ -54,8 +54,12 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => ({ tenantId: 'tenant-1', orgId: 'org-1' })),
+  getAuthFromRequest: jest.fn(async () => ({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })),
 }))
 
 import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -298,6 +302,7 @@ describe('storage_s3 quota lifecycle', () => {
     expect(mockDelete).toHaveBeenCalled()
     expect(mockQuotaService.releaseCommittedByPath).toHaveBeenCalledWith(expect.objectContaining({
       tenantId: 'tenant-1',
+      organizationId: 'org-1',
       storageDriver: 's3',
       storagePath: key,
     }))

@@ -14,6 +14,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { EntityTranslation, EntityTranslationReindexOutbox } from '../../data/entities'
+import { Migration20261216120000_translation_reindex_outbox } from '../../migrations/Migration20261216120000_translation_reindex_outbox'
 import { deletedTranslationHooks } from '../../lib/deleted-translations'
 import { translationEditorVersion } from '../../lib/editor-version'
 import { Pool } from 'pg'
@@ -21,6 +22,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 const registerCommand = jest.fn()
+const mockEmitTranslationsEvent = jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined)
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand,
@@ -31,7 +33,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../events', () => ({
-  emitTranslationsEvent: jest.fn(async () => undefined),
+  emitTranslationsEvent: mockEmitTranslationsEvent,
 }))
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -201,6 +203,24 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     return false
   }
 
+  async function applyOutboxMigration(direction: 'up' | 'down'): Promise<void> {
+    const orm = await MikroORM.init({
+      entities: [EntityTranslationReindexOutbox],
+      driver: PostgreSqlDriver,
+      dbName: 'translations_test',
+      connect: false,
+    })
+    try {
+      const migration = new Migration20261216120000_translation_reindex_outbox(orm.em.getDriver(), orm.config)
+      await migration[direction]()
+      for (const statement of migration.getQueries()) {
+        await sql.raw(String(statement)).execute(db())
+      }
+    } finally {
+      await orm.close()
+    }
+  }
+
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16')
@@ -238,30 +258,7 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
         coalesce(tenant_id, '00000000-0000-0000-0000-000000000000')
       )
     `.execute(db())
-    await sql`
-      create table entity_translation_reindex_outbox (
-        id uuid not null default gen_random_uuid() primary key,
-        entity_type text not null,
-        entity_id text not null,
-        organization_id uuid null,
-        tenant_id uuid null,
-        event_id text not null,
-        dispatch_token uuid not null default gen_random_uuid(),
-        attempts int not null default 0,
-        last_error text null,
-        next_attempt_at timestamptz not null default now(),
-        created_at timestamptz not null default now(),
-        updated_at timestamptz not null default now()
-      )
-    `.execute(db())
-    await sql`
-      create unique index entity_translation_reindex_outbox_scope_uq on entity_translation_reindex_outbox (
-        entity_type,
-        entity_id,
-        coalesce(organization_id, '00000000-0000-0000-0000-000000000000'::uuid),
-        coalesce(tenant_id, '00000000-0000-0000-0000-000000000000'::uuid)
-      )
-    `.execute(db())
+    await applyOutboxMigration('up')
     jest.isolateModules(() => {
       require('../translations')
     })
@@ -444,7 +441,6 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
   })
 
   it('drains outbox rows cleanly on real PostgreSQL with lossless dispatch_token CAS, backoff, and reconcile recovery', async () => {
-    const { emitTranslationsEvent } = require('../../events') as { emitTranslationsEvent: jest.Mock }
     const {
       dispatchTranslationReindexIntent,
       reconcileTranslationReindexOutbox,
@@ -464,7 +460,7 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     expect(await countOutbox()).toBe(0)
 
     // Simulate transient queue failure: backoff & error must persist on real Postgres (microsecond-safe CAS).
-    emitTranslationsEvent.mockRejectedValueOnce(new Error('broker down'))
+    mockEmitTranslationsEvent.mockRejectedValueOnce(new Error('broker down'))
     await runSave({ en: { name: 'Boot' } })
     expect(await countOutbox()).toBe(1)
     const persisted = await sql<{ id: string; dispatch_token: string; attempts: number; last_error: string | null; next_attempt_at: Date; updated_at: Date }>`
@@ -476,7 +472,7 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
 
     // Stale CAS delete must NOT erase a newer write's row.
     const staleRow = persisted.rows[0]
-    emitTranslationsEvent.mockRejectedValueOnce(new Error('still down'))
+    mockEmitTranslationsEvent.mockRejectedValueOnce(new Error('still down'))
     await runSave({ en: { name: 'Sandal' } })
     await dispatchTranslationReindexIntent(db() as never, {
       id: staleRow.id,
@@ -498,4 +494,18 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     expect(reconciled).toEqual({ processed: 1, succeeded: 1, failed: 0 })
     expect(await countOutbox()).toBe(0)
   })
+
+  it('rolls back only the translation reindex outbox table', async () => {
+    await applyOutboxMigration('down')
+    try {
+      const result = await sql<{ outbox: string | null; translations: string | null }>`
+        select to_regclass('entity_translation_reindex_outbox')::text as outbox,
+               to_regclass('entity_translations')::text as translations
+      `.execute(db())
+      expect(result.rows).toEqual([{ outbox: null, translations: 'entity_translations' }])
+    } finally {
+      await applyOutboxMigration('up')
+    }
+  })
+
 })

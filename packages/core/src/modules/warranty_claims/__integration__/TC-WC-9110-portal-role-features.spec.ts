@@ -241,6 +241,27 @@ for (const role of ['viewer', 'buyer'] as const) {
   })
 }
 
+test('TC-WC-9110: view-granted accounts without CRM linkage can read organization-level intake data', async ({ request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const { tenantId } = getTokenContext(token)
+  let roleId: string | null = null
+  let userId: string | null = null
+  try {
+    roleId = (await createCustomerRoleFixture(request, token, { features: ['portal.warranty_claims.view'] })).id
+    const user = await createCustomerUserFixture(request, token, { roleIds: [roleId] })
+    userId = user.id
+    const session = await portalLogin(request, { ...user, tenantId })
+    const headers = portalCookieHeaders(session)
+
+    expect((await request.get(`${portalBase}/options`, { headers })).status()).toBe(200)
+    expect((await request.get(`${portalBase}/troubleshooting`, { headers })).status()).toBe(200)
+    expect((await request.get(`${portalBase}/claims`, { headers })).status()).toBe(403)
+  } finally {
+    if (userId) await deleteCustomerUserFixture(request, token, userId)
+    if (roleId) await deleteCustomerRoleFixture(request, token, roleId)
+  }
+})
+
 test('TC-WC-9110: manage without view cannot create an unreadable claim', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const { tenantId } = getTokenContext(token)

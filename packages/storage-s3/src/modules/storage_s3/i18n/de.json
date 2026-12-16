@@ -29,6 +29,7 @@
   "storage_s3.errors.explicitCredentialsRequired": "S3-Mandantenintegrationen erfordern explizite Zugriffsschlüssel und ausschließlich deklarierte Zugangsdatenfelder. Umgebungsbasierte Authentifizierung und Umgebungspräfixe werden nicht unterstützt.",
   "storage_s3.errors.fileNotFound": "Datei nicht gefunden",
   "storage_s3.errors.fileRequired": "Das Feld „file“ ist erforderlich",
+  "storage_s3.errors.healthProbeFailed": "Der konfigurierte S3-Bucket konnte nicht erreicht werden. Prüfen Sie den Endpunkt und die Zugangsdaten.",
   "storage_s3.errors.integrationNotConfigured": "Die S3-Integration ist nicht konfiguriert.",
   "storage_s3.errors.invalidPayload": "Ungültige Anfragedaten",
   "storage_s3.errors.invalidQuery": "Ungültige Abfrageparameter",

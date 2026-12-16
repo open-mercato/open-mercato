@@ -5,7 +5,6 @@ const mockRegisterExternalCredentialEnhancer = jest.fn()
 
 jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
   registerStorageDriverValidator: jest.fn(),
-  getAttachmentStoragePolicy: () => process.env.OM_ATTACHMENT_STORAGE_POLICY ?? 'legacy',
   registerExternalStorageDriver: (...args: unknown[]) => mockRegisterExternalStorageDriver(...args),
   registerExternalCredentialEnhancer: (...args: unknown[]) => mockRegisterExternalCredentialEnhancer(...args),
 }))
@@ -27,7 +26,7 @@ describe('storage_s3 DI registration', () => {
     mockRegisterExternalCredentialEnhancer.mockClear()
   })
 
-  it('keeps tenant scope on enhanced S3 config when credential resolution fails', async () => {
+  it('fails closed when the tenant credential lookup fails', async () => {
     const container = {
       register: jest.fn(),
       resolve: jest.fn().mockReturnValue({
@@ -45,11 +44,7 @@ describe('storage_s3 DI registration', () => {
         { bucket: 'tenant-bucket' },
         { organizationId: 'org-owned', tenantId: 'tenant-owned' },
       ),
-    ).resolves.toMatchObject({
-      bucket: 'tenant-bucket',
-      organizationId: 'org-owned',
-      tenantId: 'tenant-owned',
-    })
+    ).rejects.toThrow('credentials unavailable')
   })
 })
 
@@ -91,6 +86,26 @@ describe('storage_s3 process credential enhancer', () => {
     expect(firstCredentials).toHaveBeenCalledWith('storage_s3', firstScope)
     expect(secondCredentials).toHaveBeenCalledWith('storage_s3', secondScope)
     expect(createRequestContainer).not.toHaveBeenCalled()
+  })
+
+  it('uses the partition bucket and default region for stored explicit keys without location fields', async () => {
+    const root = createContainer()
+    await getProcessDiRegistrar(register)!(root)
+    runProcessActivations(root)
+    const enhancer = mockRegisterExternalCredentialEnhancer.mock.calls.at(-1)![1] as CredentialEnhancer
+    const caller = root.createScope().register({
+      integrationCredentialsService: asValue({
+        resolve: async () => ({ accessKeyId: 'legacy-key', secretAccessKey: 'legacy-secret' }),
+      }),
+    })
+    const scope = { tenantId: 'tenant', organizationId: 'org' }
+    await expect(runWithRequestScopeContainer(caller, () => enhancer({ bucket: 'partition-bucket' }, scope)))
+      .resolves.toMatchObject({
+        ...scope,
+        bucket: 'partition-bucket',
+        region: 'us-east-1',
+        credentialSource: 'tenant_integration',
+      })
   })
 
   it('creates and disposes its own caller outside execution context', async () => {

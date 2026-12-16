@@ -10,7 +10,7 @@ export class Migration20261216120000_translation_reindex_outbox extends Migratio
   }
 
   override async down(): Promise<void> {
-    this.addSql(`drop table if exists "entity_translation_reindex_outbox" cascade;`)
+    this.addSql(`drop table if exists "entity_translation_reindex_outbox";`)
   }
 
 }

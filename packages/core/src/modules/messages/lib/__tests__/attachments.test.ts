@@ -289,6 +289,7 @@ describe('messages attachments helpers', () => {
       'tenant-1',
       access,
       'read',
+      [expect.objectContaining({ entityId: 'messages:message', recordId: 'target-msg' })],
     )
     const created = em.create.mock.calls[0][1] as { id: string; url: string; storageMetadata: Record<string, unknown> }
     expect(created.id).not.toBe('att-1')
@@ -474,7 +475,7 @@ describe('messages attachments helpers', () => {
     )
     expect(em.lockQuery.forUpdate).toHaveBeenCalledTimes(1)
     expect(em.lockQuery.execute).toHaveBeenCalledTimes(1)
-    expect(em.lockQuery.orderBy.mock.calls).toEqual([['partition_code'], ['storage_path'], ['id']])
+    expect(em.lockQuery.orderBy.mock.calls).toEqual([['id']])
     expect(em.persist.mock.calls.map(([copy]) => copy.storagePath)).toEqual([firstAttachment.storagePath, secondAttachment.storagePath])
     expect(em.persist).toHaveBeenCalledTimes(2)
     expect(em.flush).toHaveBeenCalledTimes(1)
@@ -578,6 +579,7 @@ describe('messages attachments helpers', () => {
     expect(created.entityId).toBe('messages:message')
     expect(created.recordId).toBe('new-message')
     expect(created.storageMetadata).toEqual({
+      __openMercatoMessageSource: 'att-1',
       assignments: [{ type: 'messages:message', id: 'new-message' }],
       __openMercatoUpload: {
         principalId: 'actor-1',

@@ -72,7 +72,9 @@ describe('message attachment linking and owner access', () => {
 
     expect(em.find).toHaveBeenCalledWith(expect.anything(), expect.anything(), { lockMode: 'write-lock' })
     expect(em.transactional).not.toHaveBeenCalled()
-    expect(assertMessageAttachmentSourcesMock).toHaveBeenCalledWith(em, rows, 'org-1', 'tenant-1', { auth, container })
+    expect(assertMessageAttachmentSourcesMock).toHaveBeenCalledWith(em, rows, 'org-1', 'tenant-1', { auth, container }, 'reassign', [expect.objectContaining({
+      entityId: 'messages:message', recordId: 'message-1',
+    })])
   })
 
   it('opens a transaction for the move when the caller has none', async () => {
@@ -104,7 +106,9 @@ describe('message attachment linking and owner access', () => {
 
     await linkAttachmentsToMessage(em as never, 'message-1', ['kept', 'new'], 'org-1', 'tenant-1', { auth, container: container as never })
 
-    expect(assertMessageAttachmentSourcesMock).toHaveBeenCalledWith(em, [incoming], 'org-1', 'tenant-1', { auth, container })
+    expect(assertMessageAttachmentSourcesMock).toHaveBeenCalledWith(em, [incoming], 'org-1', 'tenant-1', { auth, container }, 'reassign', [expect.objectContaining({
+      entityId: 'messages:message', recordId: 'message-1',
+    })])
   })
 
   it('refuses the whole link and changes nothing when any attachment is denied', async () => {
@@ -136,7 +140,9 @@ describe('message attachment linking and owner access', () => {
     assertMessageAttachmentSourcesMock.mockRejectedValueOnce(new CrudHttpError(403, { error: 'denied' }))
 
     await expect(linkAttachmentsToMessage(em as never, 'message-1', ['file-1'], 'org-1', 'tenant-1')).rejects.toMatchObject({ status: 403 })
-    expect(assertMessageAttachmentSourcesMock).toHaveBeenCalledWith(em, rows, 'org-1', 'tenant-1', undefined)
+    expect(assertMessageAttachmentSourcesMock).toHaveBeenCalledWith(em, rows, 'org-1', 'tenant-1', undefined, 'reassign', [expect.objectContaining({
+      entityId: 'messages:message', recordId: 'message-1',
+    })])
   })
 
   it('applies the same check to library attachments linked by a temporary record id', async () => {

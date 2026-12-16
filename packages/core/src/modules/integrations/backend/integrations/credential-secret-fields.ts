@@ -57,17 +57,11 @@ export function buildIntegrationCredentialSavePayload(
   fields: readonly IntegrationCredentialField[],
   secretFieldsConfigured: SecretFieldsConfigured,
 ): CredentialSavePayload {
-  const normalizedValues = { ...values }
-
-  if (integrationId === 'storage_s3') {
-    normalizedValues.authMode = 'access_keys'
-  }
-
-  return buildCredentialSavePayload(
-    normalizedValues,
-    fields,
-    secretFieldsConfigured,
-  )
+  if (integrationId !== 'storage_s3') return buildCredentialSavePayload(values, fields, secretFieldsConfigured)
+  const declaredFields = new Set(fields.map((field) => field.key))
+  const normalizedValues = Object.fromEntries(Object.entries(values).filter(([key]) => declaredFields.has(key)))
+  normalizedValues.authMode = 'access_keys'
+  return buildCredentialSavePayload(normalizedValues, fields, secretFieldsConfigured)
 }
 
 export function resolveS3AuthMode(

@@ -5,8 +5,12 @@ const orgId = 'org-1'
 const listObjectsMock = jest.fn()
 const credentialsResolveMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ tenantId, orgId, sub: null }),
+  getAuthFromRequest: async () => ({ tenantId, orgId, sub: 'user-1' }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events'
 import { sql, type Kysely, type Transaction } from 'kysely'
@@ -268,10 +269,14 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             : freshDocQuery.where('organization_id', '=', organizationId)
           const freshRow = await freshDocQuery.executeTakeFirst()
           const freshDoc = freshRow && freshRow.deleted_at == null ? freshRow.doc : null
+          const currentTokenDoc = searchTokenDoc && freshDoc && resolvedDoc && isDeepStrictEqual(
+            JSON.parse(JSON.stringify(freshDoc)),
+            JSON.parse(JSON.stringify(resolvedDoc)),
+          ) ? searchTokenDoc : null
           await reindexSearchTokensForRecord(em, {
             ...eventScope,
             doc: freshDoc,
-            searchTokenDoc: null,
+            searchTokenDoc: currentTokenDoc,
             trx,
           })
         })

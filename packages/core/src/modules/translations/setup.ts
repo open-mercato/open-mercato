@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import type { ModuleSetupConfig, TenantSetupContext } from '@open-mercato/shared/modules/setup'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { TRANSLATIONS_REINDEX_OUTBOX_QUEUE } from './lib/reindex-outbox'
@@ -34,14 +35,13 @@ function stableScheduleUuid(stableKey: string): string {
 }
 
 async function ensureReindexOutboxSchedule(
-  container: { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown } | undefined,
+  container: TenantSetupContext['container'],
   tenantId: string,
 ): Promise<void> {
-  if (!container || typeof container.hasRegistration !== 'function' || !container.hasRegistration('schedulerService')) {
-    return
-  }
-  const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
+  if (!container) return
   try {
+    const schedulerService = tryResolve<SchedulerServiceLike>(container, 'schedulerService')
+    if (!schedulerService) return
     await schedulerService.register({
       id: stableScheduleUuid(`translations:reindex-outbox:${tenantId}`),
       name: 'Translation reindex outbox reconciliation',

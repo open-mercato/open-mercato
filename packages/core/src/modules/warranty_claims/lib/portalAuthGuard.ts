@@ -11,7 +11,7 @@ import {
 
 export type LinkedCustomerAuthContext = CustomerAuthContext & { customerEntityId: string }
 
-export async function resolveLinkedCustomerAuth(req: Request): Promise<LinkedCustomerAuthContext | Response> {
+async function resolvePortalCustomerAuth(req: Request): Promise<CustomerAuthContext | Response> {
   const auth = await getCustomerAuthFromRequest(req)
   if (!auth) {
     const { translate } = await resolveTranslations()
@@ -20,6 +20,12 @@ export async function resolveLinkedCustomerAuth(req: Request): Promise<LinkedCus
       { status: 401 },
     )
   }
+  return auth
+}
+
+export async function resolveLinkedCustomerAuth(req: Request): Promise<LinkedCustomerAuthContext | Response> {
+  const auth = await resolvePortalCustomerAuth(req)
+  if (auth instanceof Response) return auth
   if (!auth.customerEntityId) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
@@ -36,13 +42,11 @@ export async function resolveLinkedCustomerAuth(req: Request): Promise<LinkedCus
   return auth as LinkedCustomerAuthContext
 }
 
-export async function resolveAuthorizedLinkedCustomerAuth(
-  req: Request,
+async function checkPortalCustomerFeatures(
+  auth: CustomerAuthContext,
   requiredFeature: string | string[],
   container: Awaited<ReturnType<typeof createRequestContainer>>,
-): Promise<LinkedCustomerAuthContext | Response> {
-  const auth = await resolveLinkedCustomerAuth(req)
-  if (auth instanceof Response) return auth
+): Promise<Response | null> {
   const requiredFeatures = typeof requiredFeature === 'string' ? [requiredFeature] : requiredFeature
   try {
     await runWithDatabaseExecutionContext(
@@ -51,17 +55,40 @@ export async function resolveAuthorizedLinkedCustomerAuth(
         await requireCustomerFeature(auth, requiredFeatures, container.resolve('customerRbacService'))
       },
     )
+    return null
   } catch (error) {
-    if (error instanceof Response) return error
-    reportTelemetryError(error, {
-      module: 'warranty_claims',
-      code: 'warranty_claims.portal_authorization_failed',
-    })
+    if (error instanceof Response) {
+      if (error.status !== 403) return error
+    } else {
+      reportTelemetryError(error, {
+        module: 'warranty_claims',
+        code: 'warranty_claims.portal_authorization_failed',
+      })
+    }
     const { translate } = await resolveTranslations()
     return NextResponse.json(
-      { ok: false, error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') },
+      { ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') },
       { status: 403 },
     )
   }
-  return auth
+}
+
+export async function resolveAuthorizedCustomerAuth(
+  req: Request,
+  requiredFeature: string | string[],
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+): Promise<CustomerAuthContext | Response> {
+  const auth = await resolvePortalCustomerAuth(req)
+  if (auth instanceof Response) return auth
+  return (await checkPortalCustomerFeatures(auth, requiredFeature, container)) ?? auth
+}
+
+export async function resolveAuthorizedLinkedCustomerAuth(
+  req: Request,
+  requiredFeature: string | string[],
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+): Promise<LinkedCustomerAuthContext | Response> {
+  const auth = await resolveLinkedCustomerAuth(req)
+  if (auth instanceof Response) return auth
+  return (await checkPortalCustomerFeatures(auth, requiredFeature, container)) ?? auth
 }

@@ -93,6 +93,7 @@ const TRANSLATIONS_METADATA = {
 function createSerializedHarness(options?: {
   onBeforeTranslationRead?: (connId: number) => Promise<void>
   initialTranslations?: Record<string, Record<string, string>>
+  tokenProjection?: Record<string, unknown>
 }) {
   const statements: RecordedStatement[] = []
   const mutex = new AdvisoryLockMutex()
@@ -145,11 +146,8 @@ function createSerializedHarness(options?: {
             }
           }
           if (text.startsWith('select "doc", "deleted_at" from "entity_indexes"')) {
-            return {
-              rows: state.indexedDoc
-                ? [{ doc: structuredClone(state.indexedDoc), deleted_at: null } as unknown as R]
-                : [],
-            }
+            const doc = options?.tokenProjection ?? state.indexedDoc
+            return { rows: doc ? [{ doc: structuredClone(doc), deleted_at: null } as unknown as R] : [] }
           }
           if (text.startsWith('select "id", "deleted_at" from "entity_indexes"')) {
             return {
@@ -313,9 +311,13 @@ describe('query_index refresh serialization advisory lock', () => {
     expect(state.indexedDoc?.['l10n:en:title']).toBe('Restored By Undo')
   })
 
-  it('re-reads current entity_indexes.doc under the refresh lock in the non-alwaysConsistent deferred token tail', async () => {
+  it.each([
+    { title: 'caller-provided title', tokenProjection: undefined },
+    { title: 'newer title', tokenProjection: { title: 'newer title' } },
+  ])('builds tokens for $title under the deferred refresh lock', async ({ title, tokenProjection }) => {
     const { state, statements, ctx } = createSerializedHarness({
       initialTranslations: { en: { title: 'Initial Value' } },
+      tokenProjection,
     })
 
     await handleUpsertOne(
@@ -325,16 +327,21 @@ describe('query_index refresh serialization advisory lock', () => {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         suppressCoverage: true,
+        searchTokenDoc: { title: 'caller-provided title' },
       },
       ctx,
     )
 
-    // Expect advisory lock acquired both for the projection upsert transaction AND for the deferred token tail.
-    const lockStatements = statements.filter((s) => s.sql.includes('pg_advisory_xact_lock'))
-    expect(lockStatements.length).toBeGreaterThanOrEqual(2)
-    const freshDocReads = statements.filter((s) => s.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))
+    const locks = statements.filter((statement) => statement.sql.includes('pg_advisory_xact_lock'))
+    expect(locks).toHaveLength(2)
+    const freshDocReads = statements.filter((statement) => statement.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))
     expect(freshDocReads).toHaveLength(1)
     expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
+    expect(mockReplaceTokens).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ doc: expect.objectContaining({ title }) }),
+      expect.anything(),
+    )
     expect(state.indexedDoc?.['l10n:en:title']).toBe('Initial Value')
   })
 })

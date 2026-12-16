@@ -3,6 +3,9 @@
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })),
 }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async () => 'org-1',
+}))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ t: (key: string) => key }),
@@ -16,7 +19,8 @@ import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-g
 import { MASKED_SECRET_VALUE } from '@open-mercato/core/modules/integrations/lib/credentials-masking'
 import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { PUT } from '@open-mercato/core/modules/integrations/api/[id]/credentials/route'
-import { guards } from '../data/guards'
+import { asValue, createContainer } from 'awilix'
+import { register } from '../di'
 import { integration } from '../integration'
 
 const credentials = {
@@ -41,20 +45,20 @@ beforeEach(() => {
   jest.clearAllMocks()
   clearRegisteredIntegrations()
   registerIntegration(integration)
-  registerMutationGuards([{ moduleId: 'storage_s3', guards }])
+  registerMutationGuards([])
   resolveCredentials.mockResolvedValue(null)
-  ;(createRequestContainer as jest.Mock).mockResolvedValue({
-    resolve(key: string) {
-      if (key === 'integrationCredentialsService') return {
-        getSchema: () => integration.credentials,
-        resolve: resolveCredentials,
-        resolveUpdatedAt: async () => null,
-        save,
-      }
-      if (key === 'rbacService') return { getGrantedFeatures: async () => ['integrations.credentials.manage'] }
-      return undefined
-    },
+  const container = createContainer()
+  register(container)
+  container.register({
+    integrationCredentialsService: asValue({
+      getSchema: () => integration.credentials,
+      resolve: resolveCredentials,
+      resolveUpdatedAt: async () => null,
+      save,
+    }),
+    rbacService: asValue({ getGrantedFeatures: async () => ['integrations.credentials.manage'] }),
   })
+  jest.mocked(createRequestContainer).mockResolvedValue(container)
 })
 
 afterEach(() => {
@@ -162,4 +166,20 @@ it('leaves other integration credential contracts alone', async () => {
   const response = await putCredentials({ arbitrary: 'provider-owned' }, undefined, 'unrelated')
   expect(response.status).toBe(200)
   expect(save).toHaveBeenCalledWith('unrelated', { arbitrary: 'provider-owned' }, { tenantId: 'tenant-1', organizationId: 'org-1' })
+})
+
+it('retains the masked protocol through generic guards and resolves stored secrets once for validation', async () => {
+  const validate = jest.fn(async () => ({ ok: true }))
+  registerMutationGuards([{
+    moduleId: 'test',
+    guards: [{ id: 'test.credentials', targetEntity: 'integrations.integration', operations: ['update'], validate }],
+  }])
+  resolveCredentials.mockResolvedValue(credentials)
+  const response = await putCredentials({ ...credentials, secretAccessKey: MASKED_SECRET_VALUE })
+  expect(response.status).toBe(200)
+  expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+    mutationPayload: { credentials: { ...credentials, secretAccessKey: MASKED_SECRET_VALUE } },
+  }))
+  expect(resolveCredentials).toHaveBeenCalledTimes(1)
+  expect(save).toHaveBeenCalledWith('storage_s3', credentials, { tenantId: 'tenant-1', organizationId: 'org-1' })
 })

@@ -86,6 +86,8 @@ describe('credential secret field form state', () => {
       {
         accessKeyId: 'new-access-key-id',
         secretAccessKey: 'new-secret',
+        credentialsEnvPrefix: 'legacy',
+        pathPrefix: 'legacy/',
       },
       storageFields,
       { secretAccessKey: false, sessionToken: false },

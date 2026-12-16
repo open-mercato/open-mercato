@@ -5,7 +5,6 @@ import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/share
 import {
   registerExternalStorageDriver,
   registerStorageDriverValidator,
-  getAttachmentStoragePolicy,
   registerExternalCredentialEnhancer,
 } from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
@@ -14,9 +13,12 @@ import {
   type StorageCredentialEnhancer,
 } from '@open-mercato/shared/lib/storage/storage-host'
 import { StorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
-import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { isCredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  integrationCredentialsValidatorKey,
+  type EffectiveCredentialsValidator,
+} from '@open-mercato/core/modules/integrations/lib/credentials-field-validation'
+import { tenantS3CredentialsSchema } from './data/validators'
 import { S3_STORAGE_PROVIDER_DESCRIPTOR } from '../../driver'
 import { validateS3StorageConfiguration } from './lib/storage-validation'
 import { S3StorageDriver } from './lib/s3-driver'
@@ -68,21 +70,13 @@ function registerCredentialEnhancer(
         code: 'storage_s3.credential_enhancer_failed',
         attributes: { tenantId: scope.tenantId },
       })
-      if (
-        getAttachmentStoragePolicy() === 'strict'
-        || isCredentialsEncryptionUnavailableError(err)
-        || isEncryptionUnavailableError(err)
-      ) {
-        throw err
-      }
-      logger.warn('Credential enhancer failed, using scoped partition config', { err })
-      return scopedConfig
+      throw err
     }
     if (!creds) {
       logger.debug('No marketplace credentials found for scope', { tenantId: scope.tenantId, organizationId: scope.organizationId })
       return scopedConfig
     }
-    const tenantConfig = buildTenantS3DriverConfig(creds, scope)
+    const tenantConfig = buildTenantS3DriverConfig(creds, scope, config.bucket)
     if (!tenantConfig) {
       throw new StorageDriverError('invalid_config', '[internal] Tenant S3 storage requires explicit access keys')
     }
@@ -105,6 +99,11 @@ function registerCredentialEnhancer(
 function registerServices(container: AppContainer) {
   container.register({
     s3HealthCheck: asValue(s3HealthCheck),
+    [integrationCredentialsValidatorKey('storage_s3')]: asValue<EffectiveCredentialsValidator>((credentials) => {
+      const parsed = tenantS3CredentialsSchema.safeParse(credentials)
+      if (!parsed.success) return { errorKey: 'storage_s3.errors.explicitCredentialsRequired' }
+      return { credentials: Object.fromEntries(Object.entries(parsed.data).filter(([, value]) => value !== undefined)) }
+    }),
     storageS3QuotaRecoveryScheduler: asValue(scheduleStorageS3QuotaRecovery),
     storageService: asFunction(
       ({ integrationCredentialsService, attachmentQuotaService, storageS3QuotaRecoveryScheduler }: {

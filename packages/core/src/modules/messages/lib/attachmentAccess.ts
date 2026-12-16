@@ -2,7 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -56,6 +56,7 @@ export async function assertMessageAttachmentSources(
   tenantId: string,
   access?: MessageAttachmentAccess,
   action: 'read' | 'reassign' | 'delete' = 'reassign',
+  destinations: readonly Attachment[] = [],
 ): Promise<void> {
   if (!attachments.length) return
   const auth = access?.auth
@@ -97,7 +98,20 @@ export async function assertMessageAttachmentSources(
       },
     ]
   })
-  await assertAttachmentOwnersAccess({ em: em as PostgreSqlEntityManager, auth, context, requests })
+  try {
+    await assertAttachmentOwnersAccess({
+      em: em as PostgreSqlEntityManager,
+      auth,
+      context,
+      requests: [
+        ...requests,
+        ...destinations.map((attachment) => ({ attachment, action: 'reassign' as const, requireParentEntityAccess: false })),
+      ],
+    })
+  } catch (error) {
+    if (isCrudHttpError(error) && [401, 403, 404].includes(error.status)) return denyMessageAttachmentAccess()
+    throw error
+  }
 
   for (const attachment of attachments) {
     if (attachment.entityId === LIBRARY_ATTACHMENT_ENTITY_ID && !hasUploadProvenance(attachment.storageMetadata, auth)) {

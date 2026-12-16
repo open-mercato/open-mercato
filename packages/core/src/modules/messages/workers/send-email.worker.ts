@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -92,30 +93,15 @@ function resolveOptionalAttachmentAccess(
   ctx: HandlerContext,
   message: Message,
 ): MessageEmailAttachmentAccess | undefined {
-  try {
-    const service = ctx.resolve<AttachmentService | null>('attachmentService')
-    if (!service || typeof service.readScoped !== 'function') return undefined
-    return {
-      auth: {
-        sub: message.senderUserId,
-        tenantId: message.tenantId,
-        orgId: message.organizationId ?? null,
-      },
-      service,
-    }
-  } catch (error) {
-    const isUnregistered = error instanceof Error && error.name === 'AwilixResolutionError'
-    if (!isUnregistered) {
-      reportTelemetryError(error, {
-        module: 'messages',
-        code: 'messages.attachment_service_resolution_failed',
-        attributes: {
-          tenantId: message.tenantId,
-          organizationId: message.organizationId ?? undefined,
-        },
-      })
-    }
-    return undefined
+  const service = tryResolve<AttachmentService>(ctx, 'attachmentService')
+  if (!service || typeof service.readScoped !== 'function') return undefined
+  return {
+    auth: {
+      sub: message.senderUserId,
+      tenantId: message.tenantId,
+      orgId: message.organizationId ?? null,
+    },
+    service,
   }
 }
 
@@ -170,6 +156,7 @@ export async function claimRecipientDelivery(
     {
       messageId: payload.messageId,
       recipientUserId: payload.recipientUserId,
+      deletedAt: null,
       emailSentAt: null,
     },
     {
@@ -214,6 +201,7 @@ export async function claimExternalDelivery(
       tenantId: payload.tenantId,
       organizationId: payload.organizationId ?? null,
       isDraft: false,
+      deletedAt: null,
       externalEmailSentAt: null,
     },
     {
@@ -323,6 +311,7 @@ export default async function handle(
   const recipientRecord = await em.findOne(MessageRecipient, {
     messageId: payload.messageId,
     recipientUserId: payload.recipientUserId,
+    deletedAt: null,
   })
   if (!recipientRecord) {
     logger.error('Recipient row not found', { messageId: payload.messageId, recipientUserId: payload.recipientUserId })

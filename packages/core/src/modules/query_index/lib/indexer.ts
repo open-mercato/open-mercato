@@ -531,7 +531,7 @@ export async function upsertIndexRow(
     return upsertIndexRowProjection(em, args, args.trx, true, false)
   }
 
-  const baseExecutor = (em as any).getKysely()
+  const baseExecutor = em.getKysely<Record<string, Record<string, unknown>>>()
   const isAmbientTransaction = (baseExecutor as { isTransaction?: boolean } | undefined)?.isTransaction === true
   if (
     !args.refreshLockHeld

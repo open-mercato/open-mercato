@@ -286,6 +286,30 @@ async function assertEditableOwnedClaimLocked(
   }
 }
 
+async function assertLockedPortalAttachment(
+  em: EntityManager,
+  context: PortalContext,
+  claimId: string,
+  expectedAttachment: Attachment,
+  translate: (key: string, fallback?: string) => string,
+): Promise<void> {
+  const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
+  const attachment = await findOneWithDecryption(em, Attachment, {
+    id: expectedAttachment.id,
+    entityId: CLAIM_ATTACHMENT_ENTITY_ID,
+    recordId: claimId,
+    partitionCode: expectedAttachment.partitionCode,
+    storagePath: expectedAttachment.storagePath,
+    ...scope,
+  }, { refresh: true }, scope)
+  if (!attachment || !isCustomerVisibleAttachment(readAttachmentMetadata(attachment.storageMetadata).tags)) {
+    throw new CrudHttpError(404, {
+      ok: false,
+      error: translate('warranty_claims.errors.notFound', 'Claim not found.'),
+    })
+  }
+}
+
 async function cleanupRemovedPortalAttachment(
   context: PortalContext,
   attachment: Attachment,
@@ -338,15 +362,15 @@ async function cleanupRemovedPortalAttachment(
 
 async function deletePortalAttachment(
   context: PortalContext,
-  attachment: Attachment,
-  options: { driver?: StorageDriver; beforeLock?: () => Promise<void> } = {},
+  owned: { attachment: Attachment; claim: WarrantyClaim },
+  translate: (key: string, fallback?: string) => string,
 ): Promise<void> {
-  const resolvedDriver = options.driver ?? await resolvePortalAttachmentDriverForDelete(context, attachment)
-  const removal = await removeAttachmentRecord(
-    context.em,
-    attachment,
-    options.beforeLock ? { beforeLock: options.beforeLock } : undefined,
-  )
+  const { attachment, claim } = owned
+  const resolvedDriver = await resolvePortalAttachmentDriverForDelete(context, attachment)
+  const removal = await removeAttachmentRecord(context.em, attachment, {
+    beforeLock: () => assertEditableOwnedClaimLocked(context.em, context, claim.id, translate),
+    beforeRemove: () => assertLockedPortalAttachment(context.em, context, claim.id, attachment, translate),
+  })
   if (!removal.removed) return
   await cleanupRemovedPortalAttachment(context, attachment, {
     releaseStorage: removal.releaseStorage,
@@ -585,6 +609,7 @@ async function handleUpload(req: Request, replacement: boolean): Promise<Respons
                   error: translate('warranty_claims.errors.notFound', 'Claim not found.'),
                 })
               }
+              await assertLockedPortalAttachment(tx, context, claim.id, replacementTarget.attachment, translate)
               const oldScope = {
                 tenantId: replacementTarget.attachment.tenantId ?? null,
                 organizationId: replacementTarget.attachment.organizationId ?? null,
@@ -684,9 +709,7 @@ async function DELETEImpl(req: Request) {
     if (!guarded.ok) return guarded.response
 
     try {
-      await deletePortalAttachment(context, owned.attachment, {
-        beforeLock: () => assertEditableOwnedClaimLocked(context.em, context, owned.claim.id, translate),
-      })
+      await deletePortalAttachment(context, owned, translate)
     } catch (error) {
       if (isCrudHttpError(error) && !isAttachmentStorageConfigurationError(error)) {
         return NextResponse.json(error.body, { status: error.status })

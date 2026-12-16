@@ -247,6 +247,30 @@ describe('messages send-email worker handler', () => {
     expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
   })
 
+  it('only claims delivery for an active recipient and skips work when that claim is lost', async () => {
+    const { ctx, emFork } = createWorkerContext({ nativeUpdateResults: [0] })
+    const payload = {
+      type: 'recipient',
+      messageId: 'message-1',
+      recipientUserId: 'recipient-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }
+
+    await handle({ payload } as never, ctx as never)
+
+    expect(emFork.findOne).toHaveBeenCalledWith(
+      MessageRecipient,
+      expect.objectContaining({ deletedAt: null }),
+    )
+    expect(emFork.nativeUpdate).toHaveBeenCalledWith(
+      MessageRecipient,
+      expect.objectContaining({ deletedAt: null, emailSentAt: null }),
+      expect.any(Object),
+    )
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+  })
+
   it('skips recipient delivery when emailSentAt is already set (idempotency guard)', async () => {
     const { ctx } = createWorkerContext({
       recipient: {

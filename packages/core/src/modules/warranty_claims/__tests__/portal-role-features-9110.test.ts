@@ -16,7 +16,9 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (key: string, fallback?: string) => fallback ?? key,
+    translate: (key: string, fallback?: string) => key === 'customer_accounts.admin.errors.insufficientPermissions'
+      ? 'Niewystarczające uprawnienia'
+      : fallback ?? key,
     t: (key: string, fallback?: string) => fallback ?? key,
   }),
 }))
@@ -146,16 +148,37 @@ describe('issue 9110: warranty portal customer-role features', () => {
     expect((await resolveAuthorizedLinkedCustomerAuth(request, viewFeature, container) as Response).status).toBe(403)
   })
 
-  it('preserves a feature guard response', async () => {
-    const forbidden = NextResponse.json({ ok: false }, { status: 403 })
-    mockHasFeatures.mockRejectedValueOnce(forbidden)
-    expect(await resolveAuthorizedLinkedCustomerAuth(request, viewFeature, container)).toBe(forbidden)
+  it('localizes a feature denial', async () => {
+    const response = await resolveAuthorizedLinkedCustomerAuth(request, viewFeature, container) as Response
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ ok: false, error: 'Niewystarczające uprawnienia' })
+  })
+
+  it('preserves a feature guard response for service unavailability', async () => {
+    const unavailable = NextResponse.json({ ok: false }, { status: 503 })
+    mockHasFeatures.mockRejectedValueOnce(unavailable)
+    expect(await resolveAuthorizedLinkedCustomerAuth(request, viewFeature, container)).toBe(unavailable)
   })
 
   it('denies unlinked customer accounts before RBAC', async () => {
     mockGetAuth.mockResolvedValue({ ...auth, customerEntityId: null })
     expect((await resolveAuthorizedLinkedCustomerAuth(request, viewFeature, container) as Response).status).toBe(403)
     expect(mockHasFeatures).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['options', options.GET],
+    ['troubleshooting', troubleshooting.GET],
+  ] as const)('allows a view-granted unlinked customer to read %s', async (_route, get) => {
+    mockGetAuth.mockResolvedValue({ ...auth, customerEntityId: null })
+    mockHasFeatures.mockResolvedValue(true)
+    const em = { find: jest.fn(async () => []) }
+    mockResolve.mockImplementation((name: string) => name === 'customerRbacService'
+      ? mockRbac
+      : { fork: () => em })
+
+    expect((await get(request)).status).toBe(200)
+    expect(mockHasFeatures).toHaveBeenCalledWith(auth.sub, [viewFeature], { tenantId: auth.tenantId, organizationId: auth.orgId })
   })
 
   it('preserves the existing one-argument linked-customer authentication helper', async () => {

@@ -8,6 +8,10 @@ jest.mock('@aws-sdk/client-s3', () => ({
   HeadBucketCommand: jest.fn().mockImplementation((params) => ({ _type: 'HeadBucket', ...params })),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ t: (key: string) => key }),
+}))
+
 import { S3Client } from '@aws-sdk/client-s3'
 import { s3HealthCheck } from '../lib/health'
 
@@ -64,13 +68,14 @@ describe('s3HealthCheck', () => {
     expect(mockDestroy).toHaveBeenCalledTimes(1)
   })
 
-  it('destroys S3Client and scrubs secrets when AWS probe fails', async () => {
+  it('destroys S3Client and returns a bounded diagnostic when the provider probe fails', async () => {
     mockSend.mockRejectedValueOnce(new Error('Request failed X-Amz-Signature=supersecret123 SecretAccessKey=mysecret'))
     const result = await s3HealthCheck.check(BASE_CREDENTIALS)
     expect(result.status).toBe('unhealthy')
     expect(result.message).not.toContain('supersecret123')
     expect(result.message).not.toContain('mysecret')
-    expect(result.message).toContain('[redacted]')
+    expect(result.message).toBe('storage_s3.errors.healthProbeFailed')
+    expect(result.details).toEqual({ bucket: 'test-bucket', region: 'eu-central-1' })
     expect(mockDestroy).toHaveBeenCalledTimes(1)
   })
 
@@ -81,7 +86,7 @@ describe('s3HealthCheck', () => {
     })
 
     expect(result.status).toBe('unhealthy')
-    expect(result.message).toMatch(/private or reserved IP range/i)
+    expect(result.message).toBe('storage_s3.errors.healthProbeFailed')
     expect(S3Client).not.toHaveBeenCalled()
     expect(mockSend).not.toHaveBeenCalled()
   })
