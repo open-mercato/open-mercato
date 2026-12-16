@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GET } from '../route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { DefaultCatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
@@ -59,7 +61,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({ selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(),
 }))
 
 const request = async (query: Record<string, string> = {}) => {
@@ -75,6 +77,7 @@ beforeEach(() => {
   mockPermissions.clear()
   mockPermissions.add('sales.quotes.manage')
   jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'user', tenantId, orgId: organizationId })
+  jest.mocked(resolveAuthorizedOrganizationIdForRequest).mockResolvedValue(organizationId)
   mockPrices = basePrices
   mockCustomers = [
     { id: acme, kind: 'company', tenantId, organizationId },
@@ -119,12 +122,42 @@ it('ignores a company that is no longer live', async () => {
 
 it('applies the customer groups and the price kind of their terms', async () => {
   const resolveGroups = jest.fn(async () => ({ groupIds: ['wholesale'] }))
-  mockServices.customerGroupsService = { resolveGroups, resolveTerms: async () => ({ priceKindId: wholesaleKind.id }) }
+  const resolveTerms = jest.fn(async () => ({ priceKindId: wholesaleKind.id }))
+  mockServices.customerGroupsService = { resolveGroups, resolveTerms }
   expect(await resolvedPriceId({ customerId: dana })).toBeNull()
   expect(resolveGroups).toHaveBeenCalledWith(expect.objectContaining({ customerId: dana, customerIds: [dana, acme], tenantId }))
+  expect(resolveTerms).toHaveBeenCalledWith(expect.objectContaining({
+    customerId: dana,
+    customerIds: [dana, acme],
+    tenantId,
+    groupIds: ['wholesale'],
+    organizationId,
+  }))
 
   mockPrices = [...basePrices, price('wholesale', '88.00', { priceKind: wholesaleKind, customerGroupId: 'wholesale' })]
   expect(await resolvedPriceId({ customerId: dana })).toBe('wholesale')
+})
+
+it('returns null when catalogBuyerPricingService is not registered', async () => {
+  delete mockServices.catalogBuyerPricingService
+  expect(await request()).toEqual({ status: 200, body: { price: null } })
+})
+
+it('enforces organization scope errors and forwards cookie-clearing headers', async () => {
+  jest.mocked(resolveAuthorizedOrganizationIdForRequest).mockResolvedValueOnce(null)
+  expect((await request()).status).toBe(400)
+
+  jest.mocked(resolveAuthorizedOrganizationIdForRequest).mockRejectedValueOnce(
+    new CrudHttpError(422, { error: 'Organization unavailable' }, {
+      headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0' },
+    }),
+  )
+  const params = new URLSearchParams({
+    kind: 'quote', customerId: acme, currencyCode: 'USD', productId: product, quantity: '1',
+  })
+  const response = await GET(new Request(`http://localhost/api/sales/buyer-price?${params}`))
+  expect(response.status).toBe(422)
+  expect(response.headers.get('set-cookie')).toContain('om_selected_org=')
 })
 
 it('names the side the row carries, and skips a zero price', async () => {

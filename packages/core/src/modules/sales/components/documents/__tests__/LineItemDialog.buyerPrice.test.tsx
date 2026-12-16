@@ -164,10 +164,11 @@ const translate = (key: string, fallback?: unknown, params?: Record<string, unkn
   )
 }
 const organizationScope = { organizationId: 'org-1', tenantId: 'tenant-1' }
+let mockLocale = 'en-US'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => translate,
-  useLocale: () => 'en-US',
+  useLocale: () => mockLocale,
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
@@ -274,6 +275,7 @@ describe('LineItemDialog customer price (issue #12375)', () => {
     jest.clearAllMocks()
     mockLookups.clear()
     mockLatestValues = {}
+    mockLocale = 'en-US'
     catalogRows = [listRow]
     productUnit = 'pc'
     contractTax = 23
@@ -409,5 +411,56 @@ describe('LineItemDialog customer price (issue #12375)', () => {
     await addProductLine()
     expect(currentPrice()).toEqual(['contract', '85.5', 'net'])
     expect(mockLatestValues.taxRate).toBe(8)
+  })
+
+  it('restores the product tax rate when a preselected customer price no longer applies', async () => {
+    answerBuyerPrice = async (query) => priceAnswer(query.get('quantity') === '1' ? 'contract' : null)
+    await addProductLine()
+    expect(mockLatestValues.taxRate).toBe(23)
+    await typeInto('quantity', '5')
+    expect(currentPrice()).toEqual([null, '', 'net'])
+    expect(mockLatestValues.taxRate).toBe(8)
+  })
+
+  it('clears the previous customer badge when reopened without a customer', async () => {
+    const { rerender } = render(
+      <LineItemDialog
+        open kind="quote" documentId="quote-1" currencyCode="USD" customerId="acme" channelId="web"
+        organizationId="org-1" tenantId="tenant-1" onOpenChange={() => {}} onSaved={async () => {}}
+      />,
+    )
+    await act(async () => { await lookup('Search product').fetchItems('Desk') })
+    await pick('Search product', 'prod-1')
+    await waitFor(() => expect(currentPrice()).toEqual(['contract', '85.5', 'net']))
+
+    rerender(
+      <LineItemDialog
+        open={false} kind="quote" documentId="quote-1" currencyCode="USD" customerId="acme" channelId="web"
+        organizationId="org-1" tenantId="tenant-1" onOpenChange={() => {}} onSaved={async () => {}}
+      />,
+    )
+    rerender(
+      <LineItemDialog
+        open kind="quote" documentId="quote-1" currencyCode="USD" customerId={null} channelId="web"
+        organizationId="org-1" tenantId="tenant-1" onOpenChange={() => {}} onSaved={async () => {}}
+      />,
+    )
+    await act(async () => { await lookup('Search product').fetchItems('Desk') })
+    await pick('Search product', 'prod-1')
+    expect(await offeredPrices()).toEqual([['list', undefined]])
+    expect(currentPrice()).toEqual([null, '', 'gross'])
+  })
+
+  it('formats a preselected customer price with the Polish decimal comma and submits cleanly', async () => {
+    mockLocale = 'pl-PL'
+    await addProductLine()
+    expect(currentPrice()).toEqual(['contract', '85,5', 'net'])
+    await typeInto('quantity', '50')
+    expect(currentPrice()).toEqual(['contract-50', '79', 'net'])
+    await typeInto('quantity', '49')
+    expect(currentPrice()).toEqual(['contract', '85,5', 'net'])
+
+    await act(async () => { await capturedSubmit?.(mockLatestValues) })
+    expect(mockCreateCrud.mock.calls[0][1]).toMatchObject({ currencyCode: 'USD', unitPriceNet: '85.5', quantity: 49 })
   })
 })

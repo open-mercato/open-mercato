@@ -669,6 +669,7 @@ export function LineItemDialog({
   const buyerPriceRef = React.useRef<
     (BuyerPrice & { productId: string; variantId: string | null }) | null
   >(null);
+  const loadPricesRequestIdRef = React.useRef(0);
   const [productSelectionCount, setProductSelectionCount] = React.useState(0);
   /** What the dialog itself put into the form; a form that differs from it was edited by the operator. */
   const autoPriceRef = React.useRef<{
@@ -676,6 +677,15 @@ export function LineItemDialog({
     priceMode: "net" | "gross";
     unitPrice: string;
   } | null>(null);
+  const buyerPriceScopeKey = `${resolvedTenantId ?? ""}:${resolvedOrganizationId ?? ""}`;
+
+  React.useEffect(() => {
+    if (!open || !customerId) {
+      buyerPriceRef.current = null;
+      setBuyerPriceId(null);
+      if (!open) autoPriceRef.current = null;
+    }
+  }, [customerId, open]);
 
   const resourcePath = React.useMemo(
     () => (kind === "order" ? "sales/order-lines" : "sales/quote-lines"),
@@ -776,6 +786,8 @@ export function LineItemDialog({
       setServiceOption(null);
       setVariantOption(null);
       setPriceOptions([]);
+      buyerPriceRef.current = null;
+      setBuyerPriceId(null);
       autoPriceRef.current = null;
       setUnitOptions([]);
       setDeletedCatalogReference(false);
@@ -1175,9 +1187,11 @@ export function LineItemDialog({
       quantityUnit?: string | null,
     ) => {
       if (!productId) {
+        loadPricesRequestIdRef.current += 1;
         setPriceOptions([]);
         return [];
       }
+      const requestId = ++loadPricesRequestIdRef.current;
       setPriceLoading(true);
       try {
         const params = new URLSearchParams({ productId, pageSize: "20" });
@@ -1335,13 +1349,17 @@ export function LineItemDialog({
                 entry.displayMode === "excluding-tax" ? "net" : "gross",
               ) !== null,
           );
-        setPriceOptions(mapped);
+        if (requestId === loadPricesRequestIdRef.current) {
+          setPriceOptions(mapped);
+        }
         return mapped;
       } catch (err) {
         logger.error('sales.document.items.loadPrices', { err });
         return [];
       } finally {
-        setPriceLoading(false);
+        if (requestId === loadPricesRequestIdRef.current) {
+          setPriceLoading(false);
+        }
       }
     },
     [parseUserNumber, t],
@@ -1408,9 +1426,12 @@ export function LineItemDialog({
         resolveMoneyDecimalPlaces(amount),
       );
       if (compareDecimals(convertedAmount, 0) <= 0) return null;
-      return normalizeUnitPriceInputValue(convertedAmount, amount);
+      return formatLocaleDecimalInput(
+        normalizeUnitPriceInputValue(convertedAmount, amount),
+        locale,
+      );
     },
-    [parseUserDecimal, resolveUnitPriceFactor],
+    [locale, parseUserDecimal, resolveUnitPriceFactor],
   );
 
   const buildCatalogUnitPrice = React.useCallback(
@@ -1429,10 +1450,13 @@ export function LineItemDialog({
       );
       return {
         priceMode,
-        unitPrice: normalizeUnitPriceInputValue(amount, amountPerBaseUnit),
+        unitPrice: formatLocaleDecimalInput(
+          normalizeUnitPriceInputValue(amount, amountPerBaseUnit),
+          locale,
+        ),
       };
     },
-    [resolveUnitPriceFactor],
+    [locale, resolveUnitPriceFactor],
   );
 
   const isAutoPrice = React.useCallback(
@@ -1457,10 +1481,12 @@ export function LineItemDialog({
         typeof values?.quantityUnit === "string" ? values.quantityUnit : null,
       );
       const current = parseUserDecimal(values?.unitPrice);
+      const expected = parseUserDecimal(catalogPrice.unitPrice);
       return (
         current !== null &&
+        expected !== null &&
         values?.priceMode === catalogPrice.priceMode &&
-        compareDecimals(current, catalogPrice.unitPrice) === 0
+        compareDecimals(current, expected) === 0
       );
     },
     [buildCatalogUnitPrice, isAutoPrice, parseUserDecimal, priceOptions],
@@ -1554,7 +1580,9 @@ export function LineItemDialog({
       const prices = await loadPrices(
         productId,
         variantId,
-        typeof values?.quantity === "string" ? values.quantity : 1,
+        typeof values?.quantity === "string" || typeof values?.quantity === "number"
+          ? values.quantity
+          : 1,
         typeof values?.quantityUnit === "string" ? values.quantityUnit : null,
       );
       return prices.find((entry) => entry.isBuyerPrice) ?? null;
@@ -1571,10 +1599,11 @@ export function LineItemDialog({
       const isAuto = isAutoPrice(values);
       const isEmpty = !values?.priceId && !String(values?.unitPrice ?? "").trim();
       if (!isAuto && !isEmpty) return;
+      const fallbackTaxSource = hasTaxMetadata(variantOption) ? variantOption : productOption;
       if (option) {
         applyPriceSelection(option, setFormValue, {
           auto: true,
-          fallbackTaxSource: hasTaxMetadata(variantOption) ? variantOption : productOption,
+          fallbackTaxSource,
           quantityUnit:
             typeof values?.quantityUnit === "string" ? values.quantityUnit : null,
         });
@@ -1582,9 +1611,12 @@ export function LineItemDialog({
         autoPriceRef.current = null;
         setFormValue?.("priceId", null);
         setFormValue?.("unitPrice", "");
+        const fallbackTax = resolveTaxSelection(fallbackTaxSource);
+        setFormValue?.("taxRate", fallbackTax.taxRate ?? null);
+        setFormValue?.("taxRateId", fallbackTax.taxRateId);
       }
     },
-    [applyPriceSelection, hasTaxMetadata, isAutoPrice, productOption, variantOption],
+    [applyPriceSelection, hasTaxMetadata, isAutoPrice, productOption, resolveTaxSelection, variantOption],
   );
 
   const commitVariantSelection = React.useCallback(
@@ -2492,6 +2524,9 @@ export function LineItemDialog({
                       : null;
                     if (next) setDeletedCatalogReference(false);
                     setProductSelectionCount((count) => count + 1);
+                    buyerPriceRef.current = null;
+                    setBuyerPriceId(null);
+                    autoPriceRef.current = null;
                     setProductOption(selectedOption);
                     setVariantOption(null);
                     setPriceOptions([]);
@@ -2783,6 +2818,7 @@ export function LineItemDialog({
                   <BuyerPricePreselect
                     key={`buyer-price-${productSelectionCount}`}
                     query={buildBuyerPriceQuery(values)}
+                    scopeKey={buyerPriceScopeKey}
                     headers={OPTIONAL_CATALOG_SERVICE_HEADERS}
                     loadOption={(price) => loadBuyerPriceOption(price, values)}
                     onResolved={(option) => preselectBuyerPrice(option, values, setFormValue)}
@@ -2817,7 +2853,7 @@ export function LineItemDialog({
                       const prices = await loadPrices(
                         productId,
                         variantId,
-                        typeof values?.quantity === "string"
+                        typeof values?.quantity === "string" || typeof values?.quantity === "number"
                           ? values.quantity
                           : 1,
                         typeof values?.quantityUnit === "string"
@@ -3144,7 +3180,9 @@ export function LineItemDialog({
                   void loadPrices(
                     productId,
                     variantId,
-                    typeof values?.quantity === "string" ? values.quantity : 1,
+                    typeof values?.quantity === "string" || typeof values?.quantity === "number"
+                      ? values.quantity
+                      : 1,
                     nextValue,
                   ).then((prices) => {
                     if (!selectedPriceId || !followCatalogPrice) return;
@@ -3357,6 +3395,7 @@ export function LineItemDialog({
     loadPrices,
     buildBuyerPriceQuery,
     buyerPriceId,
+    buyerPriceScopeKey,
     productSelectionCount,
     isAutoPrice,
     isPickedCatalogPrice,

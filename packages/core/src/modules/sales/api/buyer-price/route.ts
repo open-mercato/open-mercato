@@ -9,8 +9,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { buyerPriceQuerySchema, buyerPriceResponseSchema } from '../../data/validators'
 import { resolveBuyerPrice } from '../../lib/buyerPrice'
 
@@ -28,10 +27,7 @@ export async function GET(req: Request) {
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: translate('sales.documents.errors.unauthorized', 'Unauthorized') })
     }
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = organizationScope.selectionRejected
-      ? null
-      : resolveSingleOrganizationIdOrDeny(organizationScope, auth)
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
     if (!organizationId) {
       throw new CrudHttpError(400, {
         error: translate('sales.documents.errors.organization_required', 'Organization context is required'),
@@ -47,7 +43,12 @@ export async function GET(req: Request) {
     const price = await resolveBuyerPrice(container, container.resolve('em') as EntityManager, scope, query)
     return NextResponse.json({ price })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, {
+        status: err.status,
+        ...(err.headers ? { headers: err.headers } : {}),
+      })
+    }
     if (err instanceof z.ZodError) {
       return NextResponse.json(
         { error: translate('sales.documents.items.bulk.errorInvalidInput', 'Invalid input'), details: err.issues },
@@ -80,6 +81,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid query or missing organization', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
         { status: 500, description: 'Resolution failed', schema: errorSchema },
       ],
     },

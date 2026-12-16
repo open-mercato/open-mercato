@@ -7,14 +7,15 @@ import type { BuyerPrice } from "../../lib/buyerPrice";
 type BuyerPricePreselectProps<Option> = {
   /** Query string of `GET /api/sales/buyer-price`; `null` while the buyer, product or quantity is incomplete. */
   query: string | null;
+  scopeKey?: string;
   headers: Record<string, string>;
   loadOption: (price: BuyerPrice | null) => Promise<Option | null>;
   onResolved: (option: Option | null) => void;
 };
 
-/** Resolves the customer's price whenever `query` changes; only the answer to the latest query is reported. */
+/** Resolves the customer's price whenever `query` or scope changes; only the answer to the latest query is reported. */
 export function BuyerPricePreselect<Option>(props: BuyerPricePreselectProps<Option>) {
-  const { query } = props;
+  const { query, scopeKey } = props;
   const latestProps = React.useRef(props);
   React.useEffect(() => {
     latestProps.current = props;
@@ -37,6 +38,6 @@ export function BuyerPricePreselect<Option>(props: BuyerPricePreselectProps<Opti
     return () => {
       isCurrent = false;
     };
-  }, [query]);
+  }, [query, scopeKey]);
   return null;
 }

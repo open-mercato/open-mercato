@@ -15,7 +15,7 @@ type Scope = { tenantId: string; organizationId: string }
 type BuyerLookup = { customerId: string; customerIds: string[]; tenantId: string; at: Date }
 type CustomerGroupsReader = {
   resolveGroups(input: BuyerLookup): Promise<{ groupIds: string[] }>
-  resolveTerms(input: BuyerLookup & { groupIds: string[] }): Promise<{ priceKindId: string | null }>
+  resolveTerms(input: BuyerLookup & { groupIds: string[]; organizationId?: string }): Promise<{ priceKindId: string | null }>
 }
 
 export type BuyerPrice = { priceId: string; priceMode: 'net' | 'gross' }
@@ -40,6 +40,9 @@ export async function resolveBuyerPrice(
   scope: Scope,
   query: BuyerPriceQuery,
 ): Promise<BuyerPrice | null> {
+  const pricing = tryResolve<CatalogBuyerPricingService>(container, 'catalogBuyerPricingService')
+  if (!pricing) return null
+
   const customers = tryResolve<CustomerReferenceReader>(container, 'customerReferenceReader')
   const customerIds = (await customers?.resolveBuyerCustomerIds(em, scope, query.customerId)) ?? []
   if (!customerIds.length) return null
@@ -48,7 +51,11 @@ export async function resolveBuyerPrice(
   const buyer = { customerId: query.customerId, customerIds, tenantId: scope.tenantId, at: date }
   const customerGroups = tryResolve<CustomerGroupsReader>(container, 'customerGroupsService')
   const customerGroupIds = (await customerGroups?.resolveGroups(buyer))?.groupIds ?? []
-  const terms = await customerGroups?.resolveTerms({ ...buyer, groupIds: customerGroupIds })
+  const terms = await customerGroups?.resolveTerms({
+    ...buyer,
+    groupIds: customerGroupIds,
+    organizationId: scope.organizationId,
+  })
 
   const context: BuyerPricingContext = {
     channelId: query.channelId ?? null,
@@ -71,7 +78,6 @@ export async function resolveBuyerPrice(
     { populate: ['priceKind', 'offer'] as never },
     scope,
   )
-  const pricing = container.resolve('catalogBuyerPricingService') as CatalogBuyerPricingService
   const { priceRow } = await pricing.resolveLinePrice(
     em,
     filterRowsForVariant(rows as unknown as PriceRow[], variantId),
