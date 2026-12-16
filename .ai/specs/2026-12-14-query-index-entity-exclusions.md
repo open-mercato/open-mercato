@@ -4,13 +4,17 @@
 
 Operators can exclude exact entity types from the query index and its PostgreSQL search tokens. The setting is optional and empty by default.
 
+## Overview
+
+This design originated in [PR #12516](https://github.com/open-mercato/open-mercato/pull/12516), for [issue #5583](https://github.com/open-mercato/open-mercato/issues/5583). Runtime implementation merged through [PR #12518](https://github.com/open-mercato/open-mercato/pull/12518) at `0920ce4f5a2e5a421788962c11de02c5bf6b00dc` on 2026-12-14. This document preserves the design and reconciles it with current code; it introduces no runtime changes. Deployment has not been verified, so it remains outside `implemented/`.
+
 ## Problem statement
 
-An operator can currently exclude individual fields from tokenization, but a rebuild can still copy an entity's full row into `entity_indexes.doc`. Deployments that already query a payload-bearing entity through its owner module need a way to avoid storing that extra projection. [Issue #5583](https://github.com/open-mercato/open-mercato/issues/5583)
+Before this option, an operator could exclude individual fields from tokenization, but a rebuild could still copy an entity's full row into `entity_indexes.doc`. Deployments that already query a payload-bearing entity through its owner module need a way to avoid storing that extra projection. [Issue #5583](https://github.com/open-mercato/open-mercato/issues/5583)
 
 ## Proposed solution
 
-`OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` identifiers. The query index skips these entities during new projection writes, single and bulk rebuilds, and token replacement. If an ordinary write revisits a record of a blocked type, the existing missing-document path deletes its projection and tokens in the record's resolved scope. That path continues to resolve scope from the source when necessary.
+`OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` identifiers. The query index skips these entities during new projection writes, single and bulk rebuilds, and token replacement. When ordinary index maintenance revisits a blocked record, the existing missing-document path removes its projection and requests token cleanup in the record's resolved scope. Scope resolution still uses source metadata/rows when necessary; exclusion does not permit unscoped deletion. Token maintenance can fail or be deferred, so revisiting a record is not proof that all derived data has been erased.
 
 ## Architecture
 
@@ -24,7 +28,7 @@ The existing projection and token tables, public route schemas, and event scopes
 
 ## Migration & Backward Compatibility
 
-Set the same value wherever query-index work runs. An empty value preserves existing behavior. Choosing a type that backs projected list fields, filters, or token search can reduce those capabilities. Use the existing scoped `query_index purge` operation for old projection rows where needed. Existing token rows for a record are removed through the existing per-record maintenance path when that record is revisited. Removing an ID from the setting and using existing rebuild commands restores indexing.
+Set the same value wherever query-index work runs. An empty value preserves existing behavior. Token search for a blocked type may return fewer matches. Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows. Removing an ID from the setting and using existing rebuild commands restores indexing.
 
 ## Risks & Impact Review
 
@@ -40,7 +44,9 @@ Set the same value wherever query-index work runs. An empty value preserves exis
 - Retain the platform's separate unconditional reserved-entity safeguards.
 - Keep full-text and vector behavior outside this option because this issue concerns the query-index projection and its tokens.
 
-## Implementation Plan
+## Implementation Plan (historical)
+
+These steps describe the design delivered by #12518, not new implementation work for this documentation change.
 
 1. Add the exact-match configuration predicate and use the existing scoped delete path when normal writes encounter a blocked type.
 2. Skip blocked types at the reindex and rebuild entry points and in batch persistence. Extend the token writer's existing exclusion rule.
@@ -48,8 +54,9 @@ Set the same value wherever query-index work runs. An empty value preserves exis
 
 ## Final Compliance Report
 
-No schema or public route change is proposed. Implementation readiness requires focused indexer, rebuild, and token coverage with the existing scope checks left in place.
+No schema, public route, event, ACL, CLI or runtime contract is changed by this documentation replacement. Runtime code and tests already exist on main; documentary review does not establish a fresh runtime test pass or deployment.
 
 ## Changelog
 
 - 2026-12-14 — Proposed query-index entity exclusions.
+- 2026-12-16 — Reconciled merged implementation status, historical plan and scoped cleanup limits; retained the original design path.
