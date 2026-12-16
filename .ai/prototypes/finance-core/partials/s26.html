@@ -1,0 +1,103 @@
+<!--meta
+{
+  "id": "s26", "order": 26, "label": "26 Zapis księgowy — brak bilansu",
+  "title": "Nowy zapis księgowy",
+  "task": "Suma Winien nie równa się sumie Ma: system blokuje księgowanie, wskazuje pozycję z brakującą kwotą i proponuje poprawkę lub zapis szkicu.",
+  "nav": "ledger", "crumb": "Nowy zapis księgowy", "url": "/backend/finance/journal/new",
+  "refs": ["SPEC-024 §Journal Entries", "Figma 14:35941"],
+  "notes": [
+    "Różnica 500,00 zł jest wyróżniona akcentem, a pastylka „Brak bilansu” zastępuje „Bilans poprawny”. „Zaksięguj” jest nieaktywne do czasu wyrównania sum.",
+    "Karta „Nie można zaksięgować” wskazuje konkretną pozycję i stronę (Ma); „Popraw pozycję 2” otwiera dialog edycji (ekran 26a)."
+  ],
+  "height": 1040
+}
+meta-->
+<div class="s02-page s26-page">
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Nowy zapis księgowy</h1><p>Korekta ręczna, szkic</p></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button" data-goto="s02-szkic">Zapisz szkic</button>
+    <button class="btn btn-primary is-disabled" type="button" aria-disabled="true">Zaksięguj</button>
+  </div>
+</div>
+
+<section class="fin-section">
+  <div class="fin-section-head">
+    <h2 class="fin-section-title"><svg><use href="#ic-journal"/></svg> Dane dokumentu</h2>
+  </div>
+  <div class="fin-form-grid c4">
+    <div class="fin-field"><label>Typ zapisu *</label><button class="fin-select" type="button"><span>Korygujący</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Data zdarzenia *</label><button class="fin-select" type="button"><span>25 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Data księgowania *</label><button class="fin-select" type="button"><span>25 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Okres *</label><button class="fin-select" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-form-grid s02-row2">
+    <div class="fin-field"><label>Opis zapisu *</label><div class="fin-input">Korekta kosztu usług IT za wrzesień</div></div>
+    <div class="fin-field"><label>Referencja</label><div class="fin-input">FV/09/2026/118</div></div>
+    <div class="fin-field"><label>Waluta *</label><button class="fin-select" type="button"><span>PLN</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Numer</label><div class="fin-input ph">Po zaksięgowaniu</div></div>
+  </div>
+  <div class="s02-form-foot">
+    <div class="fin-row"><span class="fin-pill ok"><i class="dot"></i>Okres otwarty</span></div>
+    <button class="btn btn-outline w-200" type="button">+ Dodaj załącznik</button>
+  </div>
+</section>
+
+<section class="fin-section">
+  <div class="fin-section-head">
+    <h2 class="fin-section-title"><svg><use href="#ic-journal"/></svg> Pozycje zapisu</h2>
+    <div class="fin-section-actions">
+      <button class="btn btn-outline w-190" type="button">Z szablonu</button>
+      <button class="btn btn-outline w-230" type="button" data-goto="s02-dodaj-pozycje">+ Dodaj pozycję</button>
+    </div>
+  </div>
+  <table class="fin-table edit s02-lines">
+    <thead><tr>
+      <th class="c-n">#</th>
+      <th class="c-acc"><span class="sort">Konto *<svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c-desc"><span class="sort">Opis pozycji<svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c-cc"><span class="sort">Centrum kosztów<svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c-amt"><span class="sort">Winien (PLN)<svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c-amt"><span class="sort">Ma (PLN)<svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c-act"></th>
+    </tr></thead>
+    <tbody>
+      <tr>
+        <td class="c-n">1</td>
+        <td><button class="fin-select" type="button"><span>402-10 Usługi obce</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><div class="fin-input">Usługi IT</div></td>
+        <td><button class="fin-select" type="button"><span>Dział IT</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><div class="fin-input right num">12 300,00</div></td>
+        <td><div class="fin-input right num"></div></td>
+        <td class="c-act"><button class="btn btn-icon-only btn-ghost" type="button" aria-label="Więcej"><svg><use href="#ic-ellipsis"/></svg></button></td>
+      </tr>
+      <tr>
+        <td class="c-n">2</td>
+        <td><button class="fin-select" type="button"><span>202-04 Dostawcy</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><div class="fin-input">TechNova sp. z o.o.</div></td>
+        <td><button class="fin-select" type="button"><span>Bez centrum</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><div class="fin-input right num"></div></td>
+        <td><div class="fin-input right num">11 800,00</div></td>
+        <td class="c-act"><button class="btn btn-icon-only btn-ghost" type="button" aria-label="Więcej"><svg><use href="#ic-ellipsis"/></svg></button></td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="fin-totals">
+    <div class="fin-stat"><span class="l">Winien</span><span class="v num">12 300,00 zł</span></div>
+    <div class="fin-stat"><span class="l">Ma</span><span class="v num">11 800,00 zł</span></div>
+    <div class="fin-stat"><span class="l">Różnica</span><span class="v num accent">500,00 zł</span></div>
+    <span class="fin-pill err tail"><i class="dot"></i>Brak bilansu</span>
+  </div>
+</section>
+
+<section class="s26-issue">
+  <div class="tx"><b>Nie można zaksięgować</b><span>Popraw pozycję 2 lub zapisz szkic</span></div>
+  <div class="detail">Pozycja 2: brakuje <span class="num">500,00 zł</span> po stronie Ma</div>
+  <button class="btn btn-outline w-190" type="button" data-goto="s26-edytuj-pozycje">Popraw pozycję 2</button>
+</section>
+
+<div class="fin-row">
+  <a class="btn btn-outline" href="#s06" data-goto="s06">Otwórz plan kont</a>
+  <a class="btn btn-outline" href="#s12" data-goto="s12">Dziennik audytu</a>
+</div>
+</div>
