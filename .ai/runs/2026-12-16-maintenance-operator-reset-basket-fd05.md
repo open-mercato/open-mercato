@@ -26,11 +26,13 @@ Consolidate #12629 into a current-main draft, preserve source authorship and #11
 
 ## Progress
 
+PR: #12866
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Credited port
 
-- [ ] 1.1 Port current source onto fresh main preserving credits and safeguards
+- [x] 1.1 Port current source onto fresh main preserving credits and safeguards — 19e6eba120
 
 ### Phase 2: Defect repair
 
