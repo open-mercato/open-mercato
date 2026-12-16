@@ -69,11 +69,13 @@ A separate independent task is preparing only #12824 + #12838 on a clean current
 ## Progress
 PR: #12850
 
+The checklist tracks the admitted regression basket in #12850. Other basket work remains part of the parent consolidation task and receives its own PR/plan; completing this checklist alone does not complete the entire backlog request.
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Verify the backlog
 
-- [ ] 1.1 Inspect original diffs, existing reviews, commit authors, duplicate/merged behavior and claim ownership; finalize compatible baskets.
+- [x] 1.1 Inspect original diffs, existing reviews, commit authors, duplicate/merged behavior and claim ownership; finalize compatible baskets. — c70267fb33
 
 ### Phase 2: Consolidate
 
