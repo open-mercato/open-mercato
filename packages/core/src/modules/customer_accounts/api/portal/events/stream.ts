@@ -17,7 +17,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isPortalBroadcastEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getCustomerAuthFromRequest, type CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 
@@ -212,7 +212,7 @@ async function broadcastPortalEvent(
 
   for (const conn of portalConnections) {
     if (!matchesAudience(conn, audience)) continue
-    if (requiredFeature && !hasFeature(conn.resolvedFeatures, requiredFeature)) continue
+    if (requiredFeature && !authorizeFeatures([requiredFeature], { grantedFeatures: conn.resolvedFeatures })) continue
     try {
       conn.send(ssePayload)
     } catch {
