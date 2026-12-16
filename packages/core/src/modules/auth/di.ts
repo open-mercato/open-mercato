@@ -21,6 +21,8 @@ import {
   type InstallationSuperAdminChecker,
 } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
 import { DefaultAuthPrincipalService } from './services/principalService'
+import { USER_TIME_ZONE_LOOKUP_DI_KEY } from '@open-mercato/shared/lib/date-locale/types'
+import { createUserTimeZoneLookup } from './lib/userTimeZone'
 import { isLiveInstallationSuperAdmin } from './lib/installationSuperAdmin'
 import { createAuthPrivacyHandler } from './lib/privacy'
 import { createConsentLogService } from './lib/consentLogService'
@@ -82,6 +84,7 @@ export function register(container: AppContainer) {
       return (auth) => isLiveInstallationSuperAdmin(scope.resolve<EntityManager>('em'), auth)
     }),
     [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
+    [USER_TIME_ZONE_LOOKUP_DI_KEY]: asScopedService((scope) => createUserTimeZoneLookup(scope.resolve<EntityManager>('em'))),
   })
   // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every
   // resolution so a hasher swapped in with `setPasswordHasher()` is always the one returned.

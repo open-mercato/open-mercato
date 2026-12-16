@@ -32,6 +32,7 @@ type AuditRow = {
   disposition: Disposition
   operator: string | null
   operatorLabel: string | null
+  operatorRule: string | null
   reason: string | null
   workflowInstanceId: string | null
 }
@@ -139,7 +140,7 @@ export default function AgentAuditPage() {
       }))
       const [dealLabels, operatorLabels] = await Promise.all([
         loadAuditDealLabels([...dealSubjects.values()].map((deal) => deal.id)),
-        loadAuditUserLabels(proposals.map((proposal) => fieldOf(proposal, 'disposition_by', 'dispositionBy'))),
+        loadAuditUserLabels(proposals.map((proposal) => fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId'))),
       ])
       if (cancelled) return
 
@@ -151,7 +152,8 @@ export default function AgentAuditPage() {
         const deal = dealSubjects.get(runId)
         const subjectRef = (deal?.id && (dealLabels.get(deal.id) ?? deal.label ?? shortCaseId(deal.id))) ||
           subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
-        const operator = fieldOf(proposal, 'disposition_by', 'dispositionBy') || null
+        const operator = fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId') || null
+        const operatorRule = fieldOf(proposal, 'disposition_rule', 'dispositionRule') || null
         return {
           id: fieldOf(proposal, 'id'),
           when: fieldOf(proposal, 'created_at', 'createdAt') || null,
@@ -161,6 +163,7 @@ export default function AgentAuditPage() {
           disposition: dispositionOf(fieldOf(proposal, 'disposition') || 'pending'),
           operator,
           operatorLabel: operator ? operatorLabels.get(operator) ?? shortCaseId(operator) : null,
+          operatorRule,
           reason: fieldOf(proposal, 'disposition_reason', 'dispositionReason') || null,
           workflowInstanceId: fieldOf(proposal, 'workflow_instance_id', 'workflowInstanceId') || null,
         }
@@ -216,10 +219,10 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'operator',
       header: t('agent_orchestrator.audit.col.operator', 'Operator'),
-      cell: ({ row }) => row.original.operator === 'rule:threshold'
+      cell: ({ row }) => row.original.operatorRule === 'threshold'
         ? <span className="text-sm text-foreground">{t('agent_orchestrator.traces.detail.disposedByRule')}</span>
-        : row.original.operator?.startsWith('rule:')
-          ? <span className="text-sm text-foreground" title={row.original.operator}>{t('agent_orchestrator.audit.operator.rule')}</span>
+        : row.original.operatorRule
+          ? <span className="text-sm text-foreground" title={row.original.operatorRule}>{t('agent_orchestrator.audit.operator.rule')}</span>
           : row.original.operator
         ? (
           <button

@@ -33,8 +33,8 @@ export type ProcessKpiSnapshot = {
 
 const DAY = 24 * 60 * 60 * 1000
 
-const AUTO_APPROVED = `(ap.disposition = 'auto_approved' or (ap.disposition = 'approved' and ap.disposition_by like 'rule:%'))`
-const HUMAN_APPROVED = `(ap.disposition = 'approved' and coalesce(ap.disposition_by, '') not like 'rule:%')`
+const AUTO_APPROVED = `(ap.disposition = 'auto_approved' or (ap.disposition = 'approved' and ap.disposition_rule is not null))`
+const HUMAN_APPROVED = `(ap.disposition = 'approved' and ap.disposition_rule is null)`
 const PENDING = `(ap.disposition is null or ap.disposition = 'pending')`
 
 type CaseRow = {
