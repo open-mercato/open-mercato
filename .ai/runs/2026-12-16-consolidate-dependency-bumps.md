@@ -58,7 +58,7 @@ Consolidate the three remaining dependency/package-bump open PRs that still appl
 ### Phase 2: Lockfile refresh & validation
 
 - [x] 2.1 Regenerate yarn.lock and run targeted FCM, semver security, and template checks — 81b300550e
-- [ ] 2.2 Run configured validation gate
+- [x] 2.2 Run configured validation gate — 81b300550e
 
 ### Phase 3: PR lifecycle, review & QA
 
