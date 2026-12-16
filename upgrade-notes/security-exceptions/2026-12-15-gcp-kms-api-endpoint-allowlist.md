@@ -2,7 +2,7 @@
 pr: 12644
 surface: "@open-mercato/enterprise-kms-driver-gcp apiEndpoint driver setting (STABLE §2/§3)"
 classification: STABLE
-waiver_by: pending
+waiver_by: pkarw
 spec: .ai/specs/enterprise/2026-11-25-cloud-kms-drivers.md
 ---
 
@@ -14,4 +14,4 @@ Retaining arbitrary `apiEndpoint` values behind a deprecation bridge or opt-in t
 
 Only canonical Google Cloud KMS hostnames (`cloudkms.googleapis.com`, `private.googleapis.com`, `restricted.googleapis.com`, `<region>-cloudkms.googleapis.com`, `cloudkms.<region>.rep.googleapis.com`, `[<region>-]cloudkms.p.googleapis.com`, optional port `443`) are now accepted, plus loopback emulators (`localhost`, `127.0.0.1`, `[::1]`) only when `allowInsecureLocalEndpoint: true` is explicitly set. Existing installations using custom non-Google endpoints or loopback emulators without the explicit flag will fail KMS settings validation and lose access to encrypted records until migrated.
 
-A named core-team member's personal waiver of deprecation steps 1–3 remains pending on PR #12644. Client and operator migration steps are documented in the [upgrade note](../unreleased/2026-12-15-gcp-kms-api-endpoint-allowlist.md) and [spec compatibility section](../../.ai/specs/enterprise/2026-11-25-cloud-kms-drivers.md#migration--backward-compatibility).
+Deprecation steps 1–3 were waived by core-team member `@pkarw` in [PR #12644 sign-off comment](https://github.com/open-mercato/open-mercato/pull/12644#issuecomment-7763434417). Client and operator migration steps are documented in the [upgrade note](../unreleased/2026-12-15-gcp-kms-api-endpoint-allowlist.md) and [spec compatibility section](../../.ai/specs/enterprise/2026-11-25-cloud-kms-drivers.md#migration--backward-compatibility).
