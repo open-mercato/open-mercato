@@ -79,7 +79,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       'output_tokens',
       'workflow_instance_id',
       'proposal_id',
-      'human_confirmed_at',
       'invoker_kind',
       'invoker_user_id',
       'invoker_api_key_id',
@@ -133,8 +132,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       }
       if (query.createdBefore) createdAtRange.$lt = new Date(query.createdBefore).toISOString()
       if (Object.keys(createdAtRange).length > 0) filters.created_at = createdAtRange
-      // 'overridden' joins on AgentCorrection, which lands in PR2; until then only
-      // the self-contained facets are honored.
       if (query.filter === 'eval-fail') filters.eval_passed = { $eq: false }
       else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD }
       const isReviewQueue = query.filter === 'needs-review' || query.filter === 'not-applicable'
@@ -208,7 +205,6 @@ const runListItemSchema = z.object({
   output_tokens: z.number().nullable().optional(),
   workflow_instance_id: z.string().uuid().nullable().optional(),
   proposal_id: z.string().uuid().nullable().optional(),
-  human_confirmed_at: z.string().nullable().optional(),
   invoker_kind: z.string().nullable().optional(),
   invoker_user_id: z.string().uuid().nullable().optional(),
   invoker_api_key_id: z.string().uuid().nullable().optional(),

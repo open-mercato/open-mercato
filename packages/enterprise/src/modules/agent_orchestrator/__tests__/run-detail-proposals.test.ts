@@ -145,25 +145,25 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
     expect(proposalCall).toBeUndefined()
   })
 
-  it('adds the server-resolved disposition user name next to dispositionBy', async () => {
+  it('adds the server-resolved disposition user name next to dispositionByUserId', async () => {
     const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
     ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({ [REVIEWER]: 'Case reviewer' })
     await setup([
-      { ...PROPOSAL, disposition: 'approved', dispositionBy: REVIEWER },
-      { ...PROPOSAL, id: '99999999-9999-4999-8999-999999999999', disposition: 'auto_approved', dispositionBy: 'rule:threshold' },
-      { ...PROPOSAL, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', disposition: 'rejected', dispositionBy: UNNAMED },
+      { ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER, dispositionRule: null },
+      { ...PROPOSAL, id: '99999999-9999-4999-8999-999999999999', disposition: 'auto_approved', dispositionByUserId: null, dispositionRule: 'threshold' },
+      { ...PROPOSAL, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', disposition: 'rejected', dispositionByUserId: UNNAMED, dispositionRule: null },
     ])
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
-    expect(body.proposals.map((proposal: { dispositionBy: string; dispositionByName: string | null }) => [proposal.dispositionBy, proposal.dispositionByName])).toEqual([
+    expect(body.proposals.map((proposal: { dispositionByUserId: string | null; dispositionByName: string | null }) => [proposal.dispositionByUserId, proposal.dispositionByName])).toEqual([
       [REVIEWER, 'Case reviewer'],
-      ['rule:threshold', null],
+      [null, null],
       [UNNAMED, null],
     ])
     expect(loadUserDisplayNames).toHaveBeenCalledTimes(1)
     const [, scope, ids] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
     expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
-    expect([...ids]).toEqual([REVIEWER, 'rule:threshold', UNNAMED, undefined, undefined, undefined, undefined])
+    expect([...ids]).toEqual([REVIEWER, null, UNNAMED, undefined, undefined, undefined, undefined])
     const detail = mapRunDetail(body)
     expect(detail!.proposals[0].dispositionByName).toBe('Case reviewer')
     expect(detail!.proposals[1].dispositionByName).toBeNull()
@@ -204,7 +204,7 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
   })
 
   it('leaves names empty when the run references no named user', async () => {
-    await setup([{ ...PROPOSAL, dispositionBy: 'rule:threshold' }])
+    await setup([{ ...PROPOSAL, dispositionByUserId: null, dispositionRule: 'threshold' }])
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
     expect(body.proposals[0].dispositionByName).toBeNull()
@@ -213,7 +213,7 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
 
   it('skips user/API-key display name resolution when caller lacks auth.users.list and api_keys.view', async () => {
     const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
-    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionBy: REVIEWER }], [], { features: ['agent_orchestrator.trace.view'] })
+    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER }], [], { features: ['agent_orchestrator.trace.view'] })
     const res = await GET(makeRequest(), { params })
     expect(res.status).toBe(200)
     const body = await res.json()
@@ -224,12 +224,12 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
 
   it('fails closed when rbacService is unavailable and passes partial feature flags through', async () => {
     const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
-    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionBy: REVIEWER }], [], { rbacService: null })
+    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER }], [], { rbacService: null })
     const resMissing = await GET(makeRequest(), { params })
     expect(resMissing.status).toBe(200)
     expect(loadUserDisplayNames).not.toHaveBeenCalled()
 
-    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionBy: REVIEWER }], [], { features: ['auth.users.list'] })
+    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER }], [], { features: ['auth.users.list'] })
     const resPartial = await GET(makeRequest(), { params })
     expect(resPartial.status).toBe(200)
     expect(loadUserDisplayNames).toHaveBeenCalledWith(

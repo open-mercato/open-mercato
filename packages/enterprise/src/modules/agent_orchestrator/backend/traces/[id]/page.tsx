@@ -54,6 +54,7 @@ import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
 import { RunActionsCard } from '../../../components/trace/RunActionsCard'
 import { RunFilesCard } from '../../../components/trace/RunFilesCard'
 import { TraceExplorer } from '../../../components/trace/TraceExplorer'
+import { isRunGated } from '../../../components/trace/runGate'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
 import { isRunReviewEligible } from '../../../data/validators'
@@ -299,8 +300,9 @@ function ReasoningCard({
  *
  * A trace that records only "approved" hides the decision: with N ranked
  * alternatives the interesting fact is which one ran and who chose it.
- * `disposition_by` is `rule:threshold` for an auto-approval and the acting
- * user's id otherwise, shown by the server-resolved `dispositionByName` when available.
+ * A rule verdict carries `dispositionRule` (`threshold` for an auto-approval); a
+ * human verdict carries `dispositionByUserId`, shown by the server-resolved
+ * `dispositionByName` when available.
  */
 function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
   const t = useT()
@@ -315,7 +317,7 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
             ? findProposalOption(proposal.payload, proposal.selectedOptionId)
             : null
           const chosenRank = chosen ? options.findIndex((option) => option.id === chosen.id) + 1 : 0
-          const auto = proposal.dispositionBy === 'rule:threshold'
+          const disposedByRule = proposal.dispositionRule != null
           const autoBlockMessageKey = autoDispositionBlockMessageKey(proposal.autoDispositionBlock)
           return (
             <li key={proposal.id} className="space-y-1.5 border-b border-border pb-3 last:border-0 last:pb-0">
@@ -347,12 +349,18 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                 </dd>
                 <dt className="text-muted-foreground">{t('agent_orchestrator.traces.detail.disposedBy')}</dt>
                 <dd className="min-w-0 truncate text-foreground">
-                  {proposal.dispositionBy == null ? (
-                    <span className="text-muted-foreground">{t('agent_orchestrator.traces.detail.notDisposed')}</span>
-                  ) : auto ? (
-                    t('agent_orchestrator.traces.detail.disposedByRule')
+                  {disposedByRule ? (
+                    proposal.dispositionRule === 'threshold' ? (
+                      t('agent_orchestrator.traces.detail.disposedByRule')
+                    ) : (
+                      <span title={proposal.dispositionRule ?? undefined}>{t('agent_orchestrator.audit.operator.rule')}</span>
+                    )
+                  ) : proposal.dispositionByUserId == null ? (
+                    <span className="text-muted-foreground">
+                      {proposal.disposition === 'pending' ? t('agent_orchestrator.traces.detail.notDisposed') : '—'}
+                    </span>
                   ) : (
-                    <span title={proposal.dispositionBy}>{proposal.dispositionByName ?? proposal.dispositionBy}</span>
+                    <span title={proposal.dispositionByUserId}>{proposal.dispositionByName ?? proposal.dispositionByUserId}</span>
                   )}
                 </dd>
                 {proposal.dispositionReason ? (
@@ -631,7 +639,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
               : null
             const tokensDetailValue = `${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}${reasoningNote ? ` (${reasoningNote})` : ''}`
             const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
-            const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
+            const gated = isRunGated(detail.proposals)
             const reviewEligible = !flagging && run.updatedAt != null && isRunReviewEligible({
               status: run.status,
               evalPassed: run.evalPassed,
