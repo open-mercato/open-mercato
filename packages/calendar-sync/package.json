@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/calendar-sync",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Provider-neutral Calendar Sync Hub module for Open Mercato",
   "type": "module",
