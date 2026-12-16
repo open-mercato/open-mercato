@@ -1,10 +1,5 @@
-<<<<<<< HEAD
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
-=======
-import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
-import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -92,19 +87,11 @@ export async function GET(
       }, { status: 400 })
     }
 
-<<<<<<< HEAD
     // Validate query params with Zod schema
     const queryResult = executionsQuerySchema.safeParse({
       pageSize: req.nextUrl.searchParams.get('pageSize') ?? undefined,
     })
     const limit = queryResult.success ? queryResult.data.pageSize : 20
-=======
-    // Fetch jobs from BullMQ scheduler-execution queue
-    const { Queue } = await import('bullmq')
-    const queue = new Queue('scheduler-execution', bullMQOptions({
-      connection: resolveQueueRedisConnection(),
-    }))
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
 
     const jobsWithState = usesPostgresOccurrences
       ? await listPostgresScheduleExecutionsInEm(em, { scheduleId, limit })

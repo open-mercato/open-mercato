@@ -57,11 +57,7 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
-<<<<<<< HEAD
 const INLINE_EXEMPT_CEILING = 51
-=======
-const INLINE_EXEMPT_CEILING = 50
->>>>>>> 94467137c4 (feat: OSS prerequisites for external agent runtimes (tool channel, deferred INVOKE_AGENT, phone call transcripts) (#12292))
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/

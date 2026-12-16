@@ -1,12 +1,9 @@
 {
   "values": {
-<<<<<<< HEAD
     "agent_orchestrator.costs.tile.p99": "p99 {value}",
     "agent_orchestrator.kpi.vvc.percentiles": "p50 {p50} · p95 {p95}",
     "agent_orchestrator.pricing.source.litellm": "LiteLLM",
     "agent_orchestrator.pricing.source.models_dev": "models.dev",
-=======
->>>>>>> 94467137c4 (feat: OSS prerequisites for external agent runtimes (tool channel, deferred INVOKE_AGENT, phone call transcripts) (#12292))
     "ai_assistant.audit.resources.mcp_tool_call.context.channel.mcp": "MCP",
     "auth.users.consents.documentVersion": "v{version}",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",

@@ -1,10 +1,5 @@
-<<<<<<< HEAD
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
-=======
-import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
-import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -103,7 +98,6 @@ export async function GET(
       }, { status: 400 })
     }
 
-<<<<<<< HEAD
     let deniedStatus: 403 | 404 | null = null
     const job = await inspectSchedulerQueueJob({
       queueName,
@@ -136,13 +130,6 @@ export async function GET(
         return true
       },
     })
-=======
-    // Fetch job from BullMQ
-    const { Queue } = await import('bullmq')
-    const queue = new Queue(queueName, bullMQOptions({
-      connection: resolveQueueRedisConnection(),
-    }))
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
 
     if (deniedStatus === 403) {
       return NextResponse.json(
