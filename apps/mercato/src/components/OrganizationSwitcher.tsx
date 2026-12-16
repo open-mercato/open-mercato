@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { emitOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { confirmOrganizationSwitch, emitOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { OrganizationSelect, type OrganizationTreeNode } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { TenantSelect, type TenantRecord } from '@open-mercato/core/modules/directory/components/TenantSelect'
 import { Building2, Check, ChevronDown, Settings2 } from 'lucide-react'
@@ -196,8 +196,15 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
 
   const handleChange = React.useCallback((next: string | null) => {
     const tenantId = state.status === 'ready' ? state.tenantId ?? null : tenantValue || null
-    persistSelection(tenantId, next, { refresh: true })
-  }, [persistSelection, state, tenantValue])
+    if ((next || null) === (value || null)) {
+      persistSelection(tenantId, next, { refresh: true })
+      return
+    }
+    void confirmOrganizationSwitch().then((allowed) => {
+      if (!allowed) return
+      persistSelection(tenantId, next, { refresh: true })
+    })
+  }, [persistSelection, state, tenantValue, value])
 
   type LoadOptions = { tenantId?: string | null; abortRef?: { current: boolean }; refreshAfter?: boolean }
 
@@ -323,8 +330,11 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
     const normalized = typeof nextTenantId === 'string' && nextTenantId.trim().length > 0 ? nextTenantId.trim() : null
     const currentTenant = state.status === 'ready' ? state.tenantId : (tenantValue || null)
     if ((currentTenant ?? null) === (normalized ?? null)) return
-    persistTenant(normalized, { refresh: false })
-    load({ tenantId: normalized ?? undefined, refreshAfter: true })
+    void confirmOrganizationSwitch().then((allowed) => {
+      if (!allowed) return
+      persistTenant(normalized, { refresh: false })
+      load({ tenantId: normalized ?? undefined, refreshAfter: true })
+    })
   }, [load, persistTenant, state, tenantValue])
 
   React.useEffect(() => {

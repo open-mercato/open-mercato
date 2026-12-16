@@ -1,3 +1,5 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ActiveFulltextProvider } from './fulltext/provider'
 import { resolveConfiguredResultFilter } from './lib/result-visibility'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { asValue, type AwilixContainer } from 'awilix'
@@ -129,6 +131,7 @@ export type SearchModuleOptions = {
   skipVector?: boolean
   /** Skip fulltext strategy registration */
   skipFulltext?: boolean
+  fulltextProvider?: ActiveFulltextProvider | null
   /** Module configurations (from generated/search.generated.ts) */
   moduleConfigs?: SearchModuleConfig[]
 }
@@ -254,7 +257,23 @@ function createSearchServices(
   }
 
   // Fulltext strategy (requires driver configuration, e.g., MEILISEARCH_HOST)
-  if (!options?.skipFulltext) {
+  if (!options?.skipFulltext && options?.fulltextProvider) {
+    const { driver, definition } = options.fulltextProvider
+    let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
+    if (shouldExcludeEncryptedFields()) {
+      try {
+        const em = container.resolve<EntityManager>('em')
+        encryptionMapResolver = createEncryptionMapResolver(em.getKysely())
+      } catch (error) {
+        reportSearchError('SearchModule', error, 'search.encryption_map_resolver_unavailable')
+        encryptionMapResolver = createUnavailableEncryptionMapResolver()
+      }
+    }
+    strategies.push(new FullTextSearchStrategy(driver, {
+      fieldPolicyResolver: (entityId) => entityConfigMap.get(entityId)?.fieldPolicy,
+      encryptionMapResolver,
+    }, definition.capabilities, options.fulltextProvider.probe))
+  } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
     const excludeEncrypted = shouldExcludeEncryptedFields()
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)
       && process.env.SEARCH_DISABLE_SINGLETON_CACHE !== '1'

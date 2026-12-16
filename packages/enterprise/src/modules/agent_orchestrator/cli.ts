@@ -436,26 +436,27 @@ const seedDemo: ModuleCli = {
 
         if (spec.kind === 'proposal' && !isRunning && !isError) {
           let disposition: AgentProposalDisposition
-          let dispositionBy: string | null = null
+          let dispositionByUserId: string | null = null
+          let dispositionRule: string | null = null
           let dispositionReason: string | null = null
           if (isPending) {
             disposition = 'pending'
             pendingBudget -= 1
           } else if ((confidence ?? 0) >= 0.8) {
             disposition = 'auto_approved'
-            dispositionBy = 'rule:threshold'
+            dispositionRule = 'threshold'
           } else {
             const verdictRoll = index % 5
             if (verdictRoll <= 1) {
               disposition = 'approved'
-              dispositionBy = operatorUserId ?? 'demo.operator'
+              dispositionByUserId = operatorUserId ?? null
             } else if (verdictRoll === 2) {
               disposition = 'edited'
-              dispositionBy = operatorUserId ?? 'demo.operator'
+              dispositionByUserId = operatorUserId ?? null
               dispositionReason = 'Adjusted the target stage — the agent under-weighted the recent security review.'
             } else {
               disposition = 'rejected'
-              dispositionBy = operatorUserId ?? 'demo.operator'
+              dispositionByUserId = operatorUserId ?? null
               dispositionReason = 'Signal too weak: the referenced activity belongs to a different opportunity.'
             }
           }
@@ -470,7 +471,8 @@ const seedDemo: ModuleCli = {
             payload: demoProposal(actionPayload),
             confidence,
             disposition,
-            dispositionBy,
+            dispositionByUserId,
+            dispositionRule,
             dispositionReason,
           })
           em.persist(proposal)

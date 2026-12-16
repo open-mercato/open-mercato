@@ -11,8 +11,8 @@ export type DraftEvalCaseInput = {
   tenantId: string
   organizationId: string
   sourceType: AgentEvalCaseSourceType
-  /** FK id → agent_corrections or agent_runs (per sourceType). */
-  sourceId: string
+  /** FK id → agent_corrections or agent_runs (per sourceType); null for a manual case. */
+  sourceId: string | null
   agentDefinitionId: string
   processType?: string | null
   input: unknown

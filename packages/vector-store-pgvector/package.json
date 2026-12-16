@@ -28,6 +28,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@open-mercato/shared": "workspace:*",
     "zod": "^4.6.6"
   },
   "peerDependencies": {

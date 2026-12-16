@@ -45,7 +45,6 @@ import {
   rowDeniesEdit,
 } from './access/dataTableAccess'
 import { RecordAccessMaskedValue } from './access/RecordAccessMaskedValue'
-import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
 import { useAppEvent } from './injection/useAppEvent'
 import { useInjectionDataWidgets } from './injection/useInjectionDataWidgets'
@@ -60,6 +59,7 @@ import { PerspectiveSidebar } from './PerspectiveSidebar'
 import { Popover, PopoverTrigger, PopoverContent } from '../primitives/popover'
 import { parseISO } from 'date-fns/parseISO'
 import { formatDisplayDateTime } from '../primitives/date-format'
+import { useDateLocaleSettings } from '../primitives/date-locale-settings'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { tourAnchorProps, type TourAnchorParams } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { readVersionedPreference, writeVersionedPreference, clearVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
@@ -1705,8 +1705,6 @@ function DataTableImpl<T extends RowData>({
   const router = useRouter()
   const resolvedRowClickActionIds = rowClickActionIds ?? DEFAULT_ROW_CLICK_ACTION_IDS
   const containerRef = React.useRef<HTMLDivElement>(null)
-  const lastScopeRef = React.useRef<OrganizationScopeChangedDetail | null>(null)
-  const hasInitializedScopeRef = React.useRef(false)
 
   // BC bridge: legacy callers may pass the flat `AdvancedFilterState` shape on
   // `advancedFilter.value`. Normalize to the tree shape that the rest of
@@ -1749,24 +1747,6 @@ function DataTableImpl<T extends RowData>({
       onClear: legacy.onClear,
     }
   }, [advancedFilterInput])
-  React.useEffect(() => {
-    return subscribeOrganizationScopeChanged((detail) => {
-      const prev = lastScopeRef.current
-      lastScopeRef.current = detail
-      if (!hasInitializedScopeRef.current) {
-        hasInitializedScopeRef.current = true
-        return
-      }
-      if (
-        prev &&
-        prev.organizationId === detail.organizationId &&
-        prev.tenantId === detail.tenantId
-      ) {
-        return
-      }
-      scheduleRouterRefresh(router)
-    })
-  }, [router])
   const queryClient = useQueryClient()
   const perspectiveConfig = perspective ?? null
   const perspectiveTableId = perspectiveConfig?.tableId ?? null
@@ -2173,6 +2153,7 @@ function DataTableImpl<T extends RowData>({
   // Locale-aware for the same reason the detail fields are: with no env override a table cell and
   // the field beside it must not disagree about the convention. An env override still wins.
   const dateLocale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
 
   const tryParseDate = (v: unknown): Date | null => {
     if (v == null) return null
@@ -2195,6 +2176,18 @@ function DataTableImpl<T extends RowData>({
       return isNaN(d.getTime()) ? null : d
     }
     return null
+  }
+
+  // The formatter needs the original string, not the parsed `Date`: a bare `yyyy-MM-dd` (or a
+  // zone-less wall time) is recognised there as floating and kept on its day, while a parsed `Date`
+  // would be treated as an instant and shifted into the configured time zone.
+  const formatDateCell = (raw: unknown): string | null => {
+    const parsed = tryParseDate(raw)
+    if (!parsed) return null
+    const fromString = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.trim())
+      ? formatDisplayDateTime(raw.trim(), dateLocale, dateLocaleSettings)
+      : null
+    return fromString ?? formatDisplayDateTime(parsed, dateLocale, dateLocaleSettings)
   }
 
   // Guess date columns once using first non-empty row
@@ -4813,8 +4806,7 @@ function DataTableImpl<T extends RowData>({
                       let content: React.ReactNode
                       if (isDateCol) {
                         const raw = cell.getValue() as any
-                        const d = tryParseDate(raw)
-                        content = d ? (formatDisplayDateTime(d, dateLocale) ?? raw) : (raw as any)
+                        content = formatDateCell(raw) ?? (raw as any)
                       } else {
                         content = flexRender(cell.column.columnDef.cell, cell.getContext())
                       }
@@ -4836,8 +4828,7 @@ function DataTableImpl<T extends RowData>({
                       if (metaTooltipContent) {
                         tooltipText = metaTooltipContent(row.original)
                       } else if ((isDateCol || columnId.endsWith('_at')) && cellValue != null) {
-                        const parsedDate = tryParseDate(cellValue)
-                        tooltipText = parsedDate ? (formatDisplayDateTime(parsedDate, dateLocale) ?? String(cellValue)) : String(cellValue)
+                        tooltipText = formatDateCell(cellValue) ?? String(cellValue)
                       } else {
                         tooltipText = cellValue != null ? String(cellValue) : undefined
                       }
