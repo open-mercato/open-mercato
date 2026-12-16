@@ -1,0 +1,5 @@
+/* Find-entry dialog empty state (s04-znajdz) */
+.s04-znajdz .fin-divider { margin: 0.25rem 0 0.5rem; }
+.s04-znajdz .s04-znajdz-empty { display: flex; flex-direction: column; gap: 0.75rem; padding-bottom: 0.25rem; }
+.s04-znajdz .s04-znajdz-empty b { font-size: 1.125rem; font-weight: 400; letter-spacing: -0.01em; }
+.s04-znajdz .s04-znajdz-empty p { font-size: 0.9375rem; }

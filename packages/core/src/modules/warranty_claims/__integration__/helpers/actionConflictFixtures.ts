@@ -44,11 +44,11 @@ export const test = base.extend<{
   bootstrapRequest: APIRequestContext
 }>({
   recoveryAction: ['grading', { option: true }],
-  bootstrapRequest: async ({ playwright, baseURL }, runFixture) => {
+  bootstrapRequest: async ({ playwright, baseURL }, provideFixture) => {
     const context = await playwright.request.newContext({ baseURL })
-    try { await runFixture(context) } finally { await context.dispose() }
+    try { await provideFixture(context) } finally { await context.dispose() }
   },
-  recovery: async ({ request, bootstrapRequest, recoveryAction, context, baseURL }, runFixture) => {
+  recovery: async ({ request, bootstrapRequest, recoveryAction, context, baseURL }, provideFixture) => {
     const bootstrapToken = await getAuthToken(bootstrapRequest, 'superadmin')
     const { tenantId } = getTokenContext(bootstrapToken)
     const suffix = randomUUID()
@@ -120,7 +120,7 @@ export const test = base.extend<{
         { name: 'om_selected_tenant', value: tenantId, url: baseURL!, sameSite: 'Lax' },
         { name: 'om_selected_org', value: organizationId, url: baseURL!, sameSite: 'Lax' },
       ])
-      await runFixture({
+      await provideFixture({
         claim: { ...claim, id: claimId, updatedAt: claim.updatedAt! },
         line: { ...line, id: line.id!, updatedAt: line.updatedAt! },
         writerToken, email, password,
