@@ -22,7 +22,9 @@ export function useMfaMutation(contextId = 'security-mfa-self-management') {
         if (!sudo) {
           return readApiResultOrThrow<T>(url, init)
         }
-        const response = await apiCall<T & { error?: string }>(url, init)
+        const requestHeaders = new Headers(init.headers)
+        requestHeaders.set('x-om-forbidden-redirect', '0')
+        const response = await apiCall<T & { error?: string }>(url, { ...init, headers: requestHeaders })
         if (response.status === 403 && response.result?.error === 'sudo_required') {
           const token = await sudo.requireSudo('security.mfa.self.manage')
           if (!token) throw new Error(t('security.admin.sudo.flash.cancelled'))

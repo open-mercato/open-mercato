@@ -39,6 +39,8 @@ describe('MFA client sudo retry', () => {
     jest.mocked(readApiResultOrThrow).mockResolvedValue({ ok: true })
     const { result } = renderHook(() => useMfaMutation())
     await act(async () => { await result.current('/api/security/mfa/provider/totp', { method: 'PUT', body: '{"setupId":"pending"}' }) })
+    const [, initial] = jest.mocked(apiCall).mock.calls[0]
+    expect(new Headers(initial?.headers).get('x-om-forbidden-redirect')).toBe('0')
     expect(requireSudo).toHaveBeenCalledWith('security.mfa.self.manage')
     const [, retry] = jest.mocked(readApiResultOrThrow).mock.calls[0]
     expect(retry?.method).toBe('PUT')
