@@ -12,6 +12,7 @@ const mockRouter = { push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }
 const mockSearchParams = new URLSearchParams()
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => mockTranslate,
 }))
 
