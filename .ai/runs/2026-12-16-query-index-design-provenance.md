@@ -1,0 +1,54 @@
+# Query-index design provenance reconciliation
+
+## Goal
+
+Preserve the unique design record from #12516 as documentation, reconciled with merged implementation #12518 and current operator documentation.
+
+Source doc: .ai/specs/2026-12-14-query-index-entity-exclusions.md
+Source PR: https://github.com/open-mercato/open-mercato/pull/12516
+Source SHA: 641f01dbea2512fbae85ab6abea5c2288341a2ad
+Runtime merge: 0920ce4f5a2e5a421788962c11de02c5bf6b00dc
+Base: d6b3e3a7cd (fresh origin/main; full SHA recorded in external evidence)
+Claim-Run: b55fad90-158e-4b0e-8227-75c2412a8f12
+
+## Scope
+
+Only the original spec path and this plan. Reuse this isolated linked worktree on a new branch from fresh origin/main. Preserve the source commit's author, email, date and source SHA; acknowledge the source approval as historical provenance only.
+
+## Non-goals
+
+No runtime edits, parent regression commits, dependencies, app/database startup, source closure, ready promotion, base merge, history rewrite, or deployment assertion. The parent independently validates the replacement and owns final transitions.
+
+## Implementation Plan
+
+### Phase 1: Preserve and reconcile
+
+1.1 Publish this plan as an immediate draft PR.
+1.2 Carry the original authored spec commit and reconcile it with current code, tests and docs.
+
+### Phase 2: Review and documentary verification
+
+2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries.
+2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage.
+2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown.
+2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
+
+## Risks
+
+Merged code does not establish deployment. Historical rows and tokens require distinct cleanup caveats; do not imply a privacy erase. Three documentation rounds do not establish runtime QA or independent native approval. Evidence reports live outside the branch in cockpit artifacts and PR comments. Only narrow documentary checks apply; configured runtime build/generate/i18n/typecheck/test gates do not apply to this Markdown-only delta.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Preserve and reconcile
+
+- [ ] 1.1 Publish this plan as an immediate draft PR.
+- [ ] 1.2 Carry the original authored spec commit and reconcile it with current code, tests and docs.
+
+### Phase 2: Review and documentary verification
+
+- [ ] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries.
+- [ ] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage.
+- [ ] 2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown.
+- [ ] 2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
