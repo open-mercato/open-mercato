@@ -538,6 +538,8 @@ describe('customers.deals.update stage transitions', () => {
     ['open', 'lost', false, { closureOutcome: null }, true],
     ['open', 'lost', true, { closureOutcome: null }, true],
     ['lost', 'lost', false, { title: 'Edited title' }, false],
+    ['lost', 'lost', false, { pipelineId: null, pipelineStageId: null }, false],
+    ['lost', 'lost', false, { pipelineStage: 'Discovery' }, false],
     ['lost', 'lost', false, { status: 'closed' }, false],
     ['open', null, false, { status: 'negotiation' }, false],
   ] as const)('checks reopen permission for %s / %s (allowed: %s)', async (status, closureOutcome, allowed, update, reopens) => {
@@ -1041,5 +1043,97 @@ describe('customers.deals.update stage transitions', () => {
       body: { error: 'Primary person must be linked to the deal' },
     })
     expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('deal closure replay authorization', () => {
+  it.each([
+    ['lost', 'lost', false, true],
+    ['won', 'won', true, true],
+    ['closed', null, false, true],
+    ['open', 'lost', false, true],
+    ['lost', 'lost', false, false],
+  ] as const)('checks closure undo from %s / %s (allowed: %s, restores open: %s)', async (status, closureOutcome, allowed, restoresOpen) => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const record = Object.assign(new CustomerDeal(), {
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      tenantId: 'tenant-1', organizationId: 'org-1', title: 'Closed deal',
+      status, closureOutcome, lossNotes: 'Keep on denial',
+      pipelineId: null, pipelineStageId: null, pipelineStage: null,
+      createdAt: new Date('2026-04-10T08:00:00Z'), updatedAt: new Date('2026-04-10T08:00:00Z'),
+    })
+    const em = {
+      fork: () => em,
+      findOne: jest.fn(async (entity: unknown, _where: unknown, options?: { refresh?: boolean }) =>
+        entity === CustomerDeal ? options?.refresh ? record : Object.assign(new CustomerDeal(), record, { status: 'open', closureOutcome: null }) : null),
+      find: jest.fn(async () => []),
+      flush: jest.fn(async () => {}),
+      begin: jest.fn(async () => {}), commit: jest.fn(async () => {}), rollback: jest.fn(async () => {}),
+      nativeDelete: jest.fn(async () => 0), persist: jest.fn(),
+    }
+    const dataEngine = { setCustomFields: jest.fn(async () => {}), emitOrmEntityEvent: jest.fn(async () => {}) }
+    const ctx = createMockContext({ em, dataEngine })
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => allowed)
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    ctx.container.resolve = ((token: string) => token === 'rbacService'
+      ? { userHasAllFeaturesWithEntityManager } : resolve(token)) as typeof ctx.container.resolve
+    const before = {
+      deal: { ...record, status: restoresOpen ? 'open' : 'lost', closureOutcome: restoresOpen ? null : 'lost', lossNotes: null },
+      transitions: [], people: [], companies: [], custom: {}, primaryPersonEntityId: null,
+    }
+    const undo = () => handler.undo!({ logEntry: { commandPayload: { undo: { before } } }, ctx } as never)
+    if (restoresOpen && !allowed) {
+      await expect(undo()).rejects.toMatchObject({ status: 403 })
+      expect(record).toMatchObject({ status, closureOutcome, lossNotes: 'Keep on denial' })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(em.rollback).toHaveBeenCalled()
+      expect(dataEngine.setCustomFields).not.toHaveBeenCalled()
+      expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
+    } else {
+      await undo()
+      expect(record.status).toBe(before.deal.status)
+      expect(record.closureOutcome).toBe(before.deal.closureOutcome)
+      expect(em.commit).toHaveBeenCalled()
+    }
+    expect(em.findOne).toHaveBeenCalledWith(CustomerDeal, {
+      id: record.id, tenantId: record.tenantId, organizationId: record.organizationId,
+    }, expect.objectContaining({ refresh: true, lockMode: expect.anything() }))
+    if (restoresOpen) {
+      expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(em, ctx.auth!.sub,
+        ['customers.deals.manage', 'sales.reopen'], { tenantId: record.tenantId, organizationId: record.organizationId })
+    } else {
+      expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rejects a generic status write when the locked refresh has a newer version', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const initial = Object.assign(new CustomerDeal(), {
+      id: '550e8400-e29b-41d4-a716-446655440000', tenantId: 'tenant-1', organizationId: 'org-1',
+      status: 'lost', closureOutcome: 'lost', updatedAt: new Date('2026-04-10T08:00:00Z'),
+    })
+    const current = Object.assign(new CustomerDeal(), initial, { updatedAt: new Date('2026-04-10T09:00:00Z') })
+    const em = {
+      fork: () => em,
+      findOne: jest.fn().mockResolvedValueOnce(initial).mockResolvedValue(current),
+      flush: jest.fn(async () => {}), begin: jest.fn(async () => {}),
+      commit: jest.fn(async () => {}), rollback: jest.fn(async () => {}),
+    }
+    const dataEngine = { setCustomFields: jest.fn(async () => {}), emitOrmEntityEvent: jest.fn(async () => {}) }
+    const ctx = createMockContext({ em, dataEngine })
+    ctx.request = new Request('http://localhost/api/customers/deals', {
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': initial.updatedAt.toISOString() },
+    })
+    await expect(handler.execute!({ id: initial.id, status: 'open' }, ctx)).rejects.toMatchObject({
+      status: 409, body: { currentUpdatedAt: current.updatedAt.toISOString() },
+    })
+    expect(current.status).toBe('lost')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
   })
 })
