@@ -100,9 +100,7 @@ export class AgentRun {
     | 'evalPassed'
     | 'goldenCaseId'
     | 'goldenPassed'
-    | 'contextRouting'
     | 'outputArtifactKey'
-    | 'humanConfirmedAt'
     | 'flaggedAt'
     | 'flaggedBy'
     | 'rerunOfRunId'
@@ -318,16 +316,9 @@ export class AgentRun {
   @Property({ name: 'golden_passed', type: 'boolean', nullable: true })
   goldenPassed?: boolean | null
 
-  /** TDCR routed-vs-pruned context summary (context overlay). */
-  @Property({ name: 'context_routing', type: 'jsonb', nullable: true })
-  contextRouting?: unknown | null
-
   /** storage-s3 key for the offloaded, encrypted full output payload. */
   @Property({ name: 'output_artifact_key', type: 'varchar', length: 500, nullable: true })
   outputArtifactKey?: string | null
-
-  @Property({ name: 'human_confirmed_at', type: Date, nullable: true })
-  humanConfirmedAt?: Date | null
 
   /** Operator triage flag (trace inspector); null = unflagged. */
   @Property({ name: 'flagged_at', type: Date, nullable: true })

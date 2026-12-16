@@ -126,12 +126,10 @@ export type RunView = {
   reasoningTokens?: number | null
   currency: string | null
   agentVersion: string | null
-  humanConfirmedAt: string | null
   /** Forensic completion timestamp (stamped once, flag-proof); null = running or legacy-unbackfilled. */
   completedAt: string | null
   /** Operator triage flag timestamp; null = unflagged. */
   flaggedAt: string | null
-  contextRouting: unknown
   /** FK id → workflows process instance (drives "Open process"). */
   workflowInstanceId: string | null
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
@@ -655,10 +653,8 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     reasoningTokens: mapUsageReasoningTokens(item.usage_detail) ?? mapUsageReasoningTokens(item.usageDetail),
     currency: asString(item.currency),
     agentVersion: asString(item.agent_version) ?? asString(item.agentVersion),
-    humanConfirmedAt: asString(item.human_confirmed_at) ?? asString(item.humanConfirmedAt),
     completedAt: asString(item.completed_at) ?? asString(item.completedAt),
     flaggedAt: asString(item.flagged_at) ?? asString(item.flaggedAt),
-    contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
     invokerKind: asString(item.invoker_kind) ?? asString(item.invokerKind),

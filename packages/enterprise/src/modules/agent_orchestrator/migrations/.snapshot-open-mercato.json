@@ -6165,23 +6165,6 @@
           "enumItems": [],
           "mappedType": "float"
         },
-        "context_routing": {
-          "name": "context_routing",
-          "type": "jsonb",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "collation": null,
-          "enumItems": [],
-          "mappedType": "json"
-        },
         "cost_breakdown": {
           "name": "cost_breakdown",
           "type": "jsonb",
@@ -6453,23 +6436,6 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "boolean"
-        },
-        "human_confirmed_at": {
-          "name": "human_confirmed_at",
-          "type": "timestamptz(6)",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": 6,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "collation": null,
-          "enumItems": [],
-          "mappedType": "datetime"
         },
         "id": {
           "name": "id",

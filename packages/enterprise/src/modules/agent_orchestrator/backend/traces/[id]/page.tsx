@@ -47,6 +47,7 @@ import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
 import { RunActionsCard } from '../../../components/trace/RunActionsCard'
 import { RunFilesCard } from '../../../components/trace/RunFilesCard'
 import { TraceExplorer } from '../../../components/trace/TraceExplorer'
+import { isRunGated } from '../../../components/trace/runGate'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
 import { reasoningOutputRelation, resolveRunReasoningTokensFromSpans } from '../../../lib/trace/runReasoningTokens'
@@ -602,7 +603,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
               : null
             const tokensDetailValue = `${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}${reasoningNote ? ` (${reasoningNote})` : ''}`
             const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
-            const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
+            const gated = isRunGated(detail.proposals)
             const runLabel = run.externalRunId ?? `RUN-${run.id.slice(0, 8)}`
             const subtitle = [
               run.agentId,

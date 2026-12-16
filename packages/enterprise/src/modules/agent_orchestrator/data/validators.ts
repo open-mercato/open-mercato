@@ -644,7 +644,6 @@ export const traceIngestSchema = z.object({
   input: z.unknown().optional(),
   output: z.unknown().optional(),
   outputSummary: z.unknown().optional(),
-  contextRouting: z.unknown().optional(),
   spans: z.array(traceSpanIngestSchema).optional(),
   manifest: traceManifestIngestSchema.optional(),
 }).superRefine((value, ctx) => {
