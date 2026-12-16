@@ -4,6 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexPurgeRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 export const metadata = {
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
-  let entityType = String(body?.entityType || '')
+  const entityType = String(body?.entityType || '')
   if (!entityType) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
 
   const container = await createRequestContainer()
@@ -48,7 +49,12 @@ export async function POST(req: Request) {
   if (guardResult.modifiedPayload) {
     const guarded = queryIndexPurgeRequestSchema.safeParse(guardResult.modifiedPayload)
     if (!guarded.success) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
-    entityType = guarded.data.entityType
+    if (guarded.data.entityType !== entityType) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        error: translate('query_index.errors.guardTargetChanged', 'A mutation guard cannot change the purge target.'),
+      }, { status: 400 })
+    }
   }
 
   await recordIndexerLog(

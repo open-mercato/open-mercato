@@ -1,4 +1,5 @@
 {
+  "query_index.errors.guardTargetChanged": "A mutation guard cannot change the purge target.",
   "query_index.banner.dismiss": "Dismiss",
   "query_index.banner.manage_indexes": "Manage indexes",
   "query_index.banner.partial_counts": "{{indexed}} of {{total}} records are indexed.",
