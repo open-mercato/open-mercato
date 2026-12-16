@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { TagInput } from '../tag-input'
 
 function Harness({
@@ -236,12 +237,48 @@ describe('TagInput primitive', () => {
       const [text, setText] = React.useState('')
       return (
         <>
-          <TagInput aria-label="tags" value={value} onChange={setValue} inputValue={text} onInputValueChange={setText} />
+          <TagInput aria-label="tags" value={value} onChange={setValue} inputValue={text} onInputValueChange={setText} separator={/[,;]/} maxTags={10} />
           <output data-testid="pending">{text}</output>
           <button type="button" onClick={() => setText('')}>clear</button>
         </>
       )
     }
+
+    it('preserves the third address after two separators with no delay between keys (#11002)', async () => {
+      const consoleError = jest.spyOn(console, 'error')
+      try {
+        const user = userEvent.setup({ delay: null })
+        render(<React.StrictMode><ControlledHarness /></React.StrictMode>)
+        const input = getInput()
+        await user.type(input, 'a-10845@example.test;b-10845@example.test;typed-10845@example.test')
+
+        expect(screen.getByRole('button', { name: 'Remove a-10845@example.test' })).toBeVisible()
+        expect(screen.getByRole('button', { name: 'Remove b-10845@example.test' })).toBeVisible()
+        expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(2)
+        expect(input).toHaveValue('typed-10845@example.test')
+        expect(screen.getByTestId('pending').textContent).toBe('typed-10845@example.test')
+        expect(input).toHaveFocus()
+        expect(input.selectionStart).toBe('typed-10845@example.test'.length)
+        expect(consoleError).not.toHaveBeenCalled()
+      } finally {
+        consoleError.mockRestore()
+      }
+    })
+
+    it('keeps controlled typing, paste and external clearing in sync', async () => {
+      const user = userEvent.setup({ delay: null })
+      render(<ControlledHarness />)
+      const input = getInput()
+      await user.type(input, 'ordinary@example.test')
+      expect(input).toHaveValue('ordinary@example.test')
+      await user.click(screen.getByRole('button', { name: 'clear' }))
+      expect(input).toHaveValue('')
+      await user.click(input)
+      await user.paste('first@example.test;second@example.test,remaining@example.test')
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(2)
+      expect(input).toHaveValue('remaining@example.test')
+      expect(screen.getByTestId('pending').textContent).toBe('remaining@example.test')
+    })
 
     it('reports typed text and renders the value the caller holds', () => {
       render(<ControlledHarness />)
