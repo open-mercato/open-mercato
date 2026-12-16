@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createWorkflowDefinitionInputSchema } from '@open-mercato/core/modules/workflows/data/validators'
 import { evaluateWorkflowDefinition } from '@open-mercato/core/modules/workflows/lib/definition-evaluation'
 import { mapAgentResultToContext } from '@open-mercato/core/modules/workflows/lib/agent-result-mapping'
+import { shapeResult } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/persistence'
 import { voiceConversationResultSchema } from '../data/validators'
 import { voiceConversationInputSchema } from '../lib/runtime-runner'
 import {
@@ -30,6 +31,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 const RUN_ID = '44444444-4444-4444-8444-444444444444'
+
+function researchDataOf(result: ReturnType<typeof shapeResult>): unknown {
+  if (result.kind !== 'research') throw new Error('[internal] expected a research result')
+  return result.data
+}
 const CONVERSATION_ID = '55555555-5555-4555-8555-555555555555'
 
 type ExampleDefinition = {
@@ -116,10 +122,10 @@ describe('workflow call-status widget', () => {
 
 describe('INVOKE_AGENT outcome mapping', () => {
   it('maps the voice result onto the documented outputMapping paths', () => {
-    const output = voiceConversationResultSchema.parse({ outcome: 'booked', summary: 'Booked 10:00', data: { slot: '10:00' } })
+    const output = voiceConversationResultSchema.parse({ outcome: 'booked', summary: 'Booked 10:00', collected: { slot: '10:00' } })
     const mapped = mapAgentResultToContext(
-      { kind: 'research', agentId: 'elevenlabs.voice_conversation', data: output },
-      { callOutcome: 'data.outcome', callSummary: 'data.summary', callData: 'data.data', disposition: 'disposition' },
+      { kind: 'research', agentId: 'elevenlabs.voice_conversation', data: researchDataOf(shapeResult('research', output)) },
+      { callOutcome: 'data.outcome', callSummary: 'data.summary', callData: 'data.collected', disposition: 'disposition' },
     )
     expect(mapped).toEqual({
       callOutcome: 'booked',
@@ -156,7 +162,7 @@ describe('waitlist recovery example', () => {
     expect(activity?.config.outputMapping).toEqual({
       callOutcome: 'data.outcome',
       callSummary: 'data.summary',
-      callData: 'data.data',
+      callData: 'data.collected',
     })
   })
 

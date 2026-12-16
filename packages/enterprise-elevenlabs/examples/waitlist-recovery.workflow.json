@@ -50,7 +50,7 @@
               "outputMapping": {
                 "callOutcome": "data.outcome",
                 "callSummary": "data.summary",
-                "callData": "data.data"
+                "callData": "data.collected"
               }
             }
           }

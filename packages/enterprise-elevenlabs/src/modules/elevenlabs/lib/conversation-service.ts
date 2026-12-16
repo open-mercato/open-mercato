@@ -180,7 +180,7 @@ export function isRetryableSettlementError(error: unknown): boolean {
  */
 export async function completeRun(container: ServiceResolver, runId: string | null | undefined, outcome: ConversationOutcome): Promise<void> {
   try {
-    await settleExternalRun(resolveRunService(container), runId, { status: 'ok', output: { outcome, summary: null, data: {} } })
+    await settleExternalRun(resolveRunService(container), runId, { status: 'ok', output: { outcome, summary: null, collected: {} } })
   } catch (error) {
     if (isRetryableSettlementError(error)) throw error
     reportFailure(error, 'elevenlabs.run_complete_failed', { runId: runId ?? '', outcome })

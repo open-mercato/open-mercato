@@ -215,7 +215,7 @@ describe('conversation lifecycle', () => {
     expect(outcome).toEqual({ ok: false, code: 'missed' })
     expect(h.getConversationToken).not.toHaveBeenCalled()
     expect(h.commands[0].input).toMatchObject({ to: 'missed', outcome: 'missed' })
-    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, data: {} } })
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, collected: {} } })
     h.restore()
   })
 
@@ -230,7 +230,7 @@ describe('conversation lifecycle', () => {
     const h = harness()
     expect(await declineConversation(h.container, conversation())).toEqual({ ok: true })
     expect(h.commands[0].input).toMatchObject({ to: 'declined', from: ['requested'], outcome: 'declined' })
-    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'declined', summary: null, data: {} } })
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'declined', summary: null, collected: {} } })
     const [, settlement] = h.runService.complete.mock.calls[0] as unknown as [string, { output: unknown }]
     expect(voiceConversationResultSchema.safeParse(settlement.output).success).toBe(true)
     h.restore()
@@ -275,7 +275,7 @@ describe('ring timeout worker', () => {
   it('marks a still-ringing conversation missed at its deadline', async () => {
     const h = harness({ conversation: conversation('requested', { deadlineAt: new Date(Date.now() - 10) }) })
     expect(await runRingTimeout(h.container, payload)).toBe('missed')
-    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, data: {} } })
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, collected: {} } })
     h.restore()
   })
 

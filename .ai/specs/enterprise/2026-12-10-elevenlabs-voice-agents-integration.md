@@ -300,7 +300,7 @@ Worker:
   → phone_calls.call.ingest (upsert by provider_key + external_call_id = conversation_id)
   → phone_calls.transcript.record (new transcript version)
   → AO trace ingest service: one llm span per agent turn, tool spans de-duplicated by tool call id
-  → AO agentExternalRunService.complete(runId, { status, output: { outcome, summary, data } })
+  → AO agentExternalRunService.complete(runId, { status, output: { outcome, summary, collected } })
        → output schema + guardrails + inline evals → result per agent result kind
        → run.status = ok | error; emits agent_orchestrator.run.completed
        → AO calls workflowDeferredAgentCompletion; workflows applies outputMapping / outcome routing and resumes the step
@@ -753,7 +753,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Phase 4.1 - `phone_calls` Phase 8 (Part B, OSS) | Done (separate PR) | 2026-12-14 | Consumed through commands `phone_calls.call.ingest` and `phone_calls.transcript.record`; `elevenlabs` now `requires` `phone_calls` |
 | Phase 4.2 - post-call webhook, worker, ingest, trace ingest, `complete()`, fallback | Done | 2026-12-15 | `api/webhooks/post-call/[credentialRouteKey]`, `lib/postCall/*`, `workers/post-call.ts`, `workers/post-call-fallback.ts` -> `lib/postCall/fallback.ts`, command `elevenlabs.conversation.finalize` (same state machine as `elevenlabs.conversation.transition`) |
 | Phase 4.3 - conversation detail page, recent conversations, customer card widget | Done | 2026-12-15 | `/backend/elevenlabs/conversations/{id}`, binding detail panel, tab on `detail:customers.person:tabs` and `detail:customers.company:tabs` |
-| Phase 5.1 - outcome mapping for `INVOKE_AGENT` branches | Done (configuration + docs, no engine change) | 2026-12-15 | Routing already worked: the deferred completion delivers `research` with `data = { outcome, summary, data }`; `outputMapping` `callOutcome: data.outcome` (+ `data.summary`, `data.data`) and conditional transitions branch on it. Documented and covered by a unit test and `TC-ELEVENLABS-007` |
+| Phase 5.1 - outcome mapping for `INVOKE_AGENT` branches | Done (configuration + docs, no engine change) | 2026-12-15 | Routing already worked: the deferred completion delivers `research` with `data = { outcome, summary, collected }`; `outputMapping` `callOutcome: data.outcome` (+ `data.summary`, `data.collected`) and conditional transitions branch on it. Documented and covered by a unit test and `TC-ELEVENLABS-007` |
 | Phase 5.1 - live `ringing` / `on_call` / `ending` in the workflow run panel | Done | 2026-12-15 | Package emits `run.progress` `{ phase, status, externalRunner, conversationId }`; new workflows spot `workflows.instance.step:deferred-agent` (additive, no AO import) hosts the package widget `elevenlabs.injection.workflow-call-status`; conversations list gains the `agentRunId` filter |
 | Phase 5.2 - user guide, waitlist-recovery sample, booking tool stub | Done | 2026-12-15 | `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`; `src/modules/elevenlabs/examples/waitlist-recovery.workflow.json` and `booking-tool.stub.ts` (not registered) |
 | Review hardening - settlement retries, public-route limits, oracles, replay window, invitee privacy | Done | 2026-12-15 | See "Implementation notes (review hardening)" below |
@@ -911,7 +911,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `PostCallFallbackJob = { tenantId, organizationId, conversationId }`; the worker calls `runPostCallFallback` in
   `lib/postCall/fallback.ts` (Phase 4). The start route lives at `/conversations/start` because Phase 4 owns `GET`
   on `/api/elevenlabs/conversations` and `/conversations/{id}`.
-- **Run result** (`voiceConversationResultSchema`): `{ outcome, summary: string | null (max 4000), data }`, the same
+- **Run result** (`voiceConversationResultSchema`): `{ outcome, summary: string | null (max 4000), collected }`, the same
   shape the post-call worker completes with; decline / ring timeout settle the run `ok` with outcome `declined` /
   `missed`. Every settlement (decline, ring timeout, post-call, fallback) goes through `settleExternalRun()` in
   `lib/conversation-service.ts` (`agentExternalRunService.complete()`, `status: 'error'` for failures). `subject.entityType` is stored as given in `subject_entity_type`; callers pass
@@ -973,9 +973,10 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `agent`, user -> `callee`) -> `agent_orchestrator.trace.ingest` (non-fatal) -> `agentExternalRunService.complete()`
   -> `elevenlabs.conversation.finalize`. AO is resolved softly (`tryResolve`); without it the run is left to the AO
   sweeper.
-- **Agent output contract** for the Phase 3 result schema: `{ outcome: string, summary: string | null, data: Record }`.
-  `outcome` is the data-collection item `outcome` when ElevenLabs returns one, else `completed`; `data` is the
-  data-collection values. `call_initiation_failure` busy/no-answer -> conversation `missed`, run `ok` with outcome
+- **Agent output contract** for the Phase 3 result schema: `{ outcome: string, summary: string | null, collected: Record }`.
+  `outcome` is the data-collection item `outcome` when ElevenLabs returns one, else `completed`; `collected` is the
+  data-collection values (not named `data`: AO's `shapeResult` unwraps a top-level `data` key of a research result as
+  its envelope, which would drop `outcome` and `summary`). `call_initiation_failure` busy/no-answer -> conversation `missed`, run `ok` with outcome
   `missed`; any other reason -> `failed`, run `error` `elevenlabs_call_initiation_failed`; a remote `failed`
   conversation -> run `error` `elevenlabs_conversation_failed`.
 - **Trace ingest**: one `llm` span per agent turn (`elevenlabs:turn:<index>`) and one `tool` span per transcript
@@ -1024,8 +1025,8 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 
 - **Outcome mapping needed no workflows change.** AO completes the deferred step with the agent's `research`
   result, so the INVOKE_AGENT envelope is `{ kind: 'research', disposition: 'researcher', data: { outcome,
-  summary, data } }`. Designers map it with `outputMapping` (`callOutcome: 'data.outcome'`, `callSummary:
-  'data.summary'`, `callData: 'data.data'`; without a mapping it lands under `<stepId>_agent`) and branch with
+  summary, collected } }`. Designers map it with `outputMapping` (`callOutcome: 'data.outcome'`, `callSummary:
+  'data.summary'`, `callData: 'data.collected'`; without a mapping it lands under `<stepId>_agent`) and branch with
   transition `condition`s on the mapped key. The fixed outcome handles stay governance states (workflows spec
   section 7.2): a normal end takes `researcher`, a failed / timed-out call (`external_timeout`,
   `elevenlabs_conversation_failed`, `elevenlabs_call_initiation_failed`) takes `error`. Because wiring any
@@ -1140,3 +1141,8 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   the same transaction as the terminal transition (never `ok` without its proposal). Cancellation also covers a run
   still starting (`running`, unclaimed) via a conditional `runs.cancel`; its late `runs.wait_external` does not apply and
   the dispatcher calls `runner.cancel()` for the call it opened (`external_run_not_parked`).
+- 2026-12-16 - TC-ELEVENLABS-007 fixes: the waitlist-recovery example's `call_waitlisted` step is `AUTOMATED` (a
+  `WAIT_FOR_SIGNAL` step parks without running its activities, so the voice agent was never invoked). The run result's
+  data-collection field is renamed `data` -> `collected` (`{ outcome, summary, collected }`): AO's `shapeResult` treats a
+  top-level `data` key of a research result as the envelope, so the old shape reached workflows as the data-collection
+  map alone and `data.summary` / `data.data` never resolved. Mapping path is now `data.collected`.

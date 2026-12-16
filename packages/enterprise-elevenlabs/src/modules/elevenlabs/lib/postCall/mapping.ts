@@ -7,7 +7,7 @@ import type { NormalizedRemoteConversation, RemoteToolResult, RemoteTranscriptTu
 
 /** Terminal outcome of one post-call event, before anything is written. */
 export type PostCallResolution =
-  | { kind: 'completed'; outcome: string; summary: string | null; data: Record<string, unknown> }
+  | { kind: 'completed'; outcome: string; summary: string | null; collected: Record<string, unknown> }
   | { kind: 'missed'; outcome: 'missed'; reason: string }
   | { kind: 'failed'; outcome: 'failed'; errorCode: string }
 
@@ -36,7 +36,7 @@ export function resolveCallInitiationFailure(failureReason: string | null | unde
 }
 
 /**
- * Maps ElevenLabs analysis to the agent output `{ outcome, summary, data }`. A data-collection item named
+ * Maps ElevenLabs analysis to the agent output `{ outcome, summary, collected }`. A data-collection item named
  * `outcome` (string) is the agent's own outcome (e.g. `booked`); otherwise a finished conversation is
  * `completed`. A conversation ElevenLabs reports as `failed` settles the run as an error.
  */
@@ -45,7 +45,7 @@ export function resolveTranscriptionOutcome(remote: NormalizedRemoteConversation
   const declared = remote.dataCollection.outcome
   const outcome = typeof declared === 'string' && declared.trim() ? declared.trim().slice(0, 100) : 'completed'
   const summary = remote.transcriptSummary ? remote.transcriptSummary.slice(0, VOICE_CONVERSATION_SUMMARY_MAX_LENGTH) : null
-  return { kind: 'completed', outcome, summary, data: { ...remote.dataCollection } }
+  return { kind: 'completed', outcome, summary, collected: { ...remote.dataCollection } }
 }
 
 function readString(record: Record<string, unknown> | null | undefined, key: string): string | null {

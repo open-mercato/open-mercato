@@ -118,13 +118,14 @@ export const bindingListQuerySchema = z.object({
 /**
  * Result of a voice conversation run. `outcome` is provider-neutral (`completed`, `declined`,
  * `missed`, `ended_by_user`, `failed`, or an agent-defined value such as `booked`); `summary` and
- * `data` come from the post-call analysis.
+ * `collected` (the data-collection results) come from the post-call analysis. The field is not named
+ * `data`: AO unwraps a top-level `data` key of a research result as its envelope.
  */
 export const VOICE_CONVERSATION_SUMMARY_MAX_LENGTH = 4000
 
 export const voiceConversationResultSchema = z.object({
   outcome: z.string().trim().min(1).max(100),
   summary: z.string().max(VOICE_CONVERSATION_SUMMARY_MAX_LENGTH).nullable(),
-  data: z.record(z.string(), z.unknown()),
+  collected: z.record(z.string(), z.unknown()),
 })
 export type VoiceConversationResult = z.infer<typeof voiceConversationResultSchema>

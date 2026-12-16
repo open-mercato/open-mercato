@@ -180,7 +180,7 @@ When the conversation ends, the workflow resumes on the same code path as any ag
 
 ## Outcomes
 
-Every conversation ends with a result shaped `{ outcome, summary, data }`:
+Every conversation ends with a result shaped `{ outcome, summary, collected }`:
 
 | `outcome` | When |
 |---|---|
@@ -189,7 +189,7 @@ Every conversation ends with a result shaped `{ outcome, summary, data }`:
 | `declined` | The invitee declined the call |
 | `missed` | Nobody answered within the ring timeout, or the phone was busy / not answered |
 
-`summary` is the ElevenLabs transcript summary and `data` holds every data-collection value. A failed call, a
+`summary` is the ElevenLabs transcript summary and `collected` holds every data-collection value. A failed call, a
 call that never connected, or a conversation still running past its deadline (ring timeout + maximum duration +
 5 minutes, error code `external_timeout`) ends the agent run with an **error** instead.
 
@@ -205,7 +205,7 @@ failed or timed-out one the **error** handle. To branch on the business outcome:
    "outputMapping": {
      "callOutcome": "data.outcome",
      "callSummary": "data.summary",
-     "callData": "data.data"
+     "callData": "data.collected"
    }
    ```
 

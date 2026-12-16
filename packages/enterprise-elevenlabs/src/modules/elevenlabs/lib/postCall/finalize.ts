@@ -171,8 +171,8 @@ async function loadEvent(
 }
 
 function agentOutputOf(resolution: PostCallResolution): VoiceConversationResult {
-  if (resolution.kind === 'completed') return { outcome: resolution.outcome, summary: resolution.summary, data: resolution.data }
-  return { outcome: resolution.outcome, summary: null, data: {} }
+  if (resolution.kind === 'completed') return { outcome: resolution.outcome, summary: resolution.summary, collected: resolution.collected }
+  return { outcome: resolution.outcome, summary: null, collected: {} }
 }
 
 async function ingestTraces(

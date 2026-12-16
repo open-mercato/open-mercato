@@ -153,7 +153,7 @@ describe('finalizeWithDeps', () => {
     expect(tracePayload).not.toHaveProperty('status')
     expect(runService?.complete).toHaveBeenCalledWith(RUN_ID, {
       status: 'ok',
-      output: { outcome: 'booked', summary: 'Booked a slot', data: { outcome: 'booked' } },
+      output: { outcome: 'booked', summary: 'Booked a slot', collected: { outcome: 'booked' } },
     })
     expect(calls[3].input).toEqual(expect.objectContaining({ status: 'completed', outcome: 'booked', phoneCallId: PHONE_CALL_ID, lastError: null }))
     expect(result).toEqual(expect.objectContaining({
@@ -193,7 +193,7 @@ describe('finalizeWithDeps', () => {
     expect(client.getConversation).not.toHaveBeenCalled()
     expect(calls.map((call) => call.id)).toEqual(['phone_calls.call.ingest', 'elevenlabs.conversation.finalize'])
     expect(calls[0].input.status).toBe('missed')
-    expect(runService?.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, data: {} } })
+    expect(runService?.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, collected: {} } })
     expect(calls[1].input).toEqual(expect.objectContaining({ status: 'missed', lastError: 'call_no_answer' }))
     expect(result).toEqual(expect.objectContaining({ conversationStatus: 'missed' }))
   })
@@ -303,7 +303,7 @@ describe('agent output contract', () => {
     expect(voiceConversationResultSchema.parse(payload.output)).toEqual({
       outcome: 'booked',
       summary: 'Booked a slot',
-      data: expect.objectContaining({ outcome: 'booked' }),
+      collected: expect.objectContaining({ outcome: 'booked' }),
     })
   })
 })

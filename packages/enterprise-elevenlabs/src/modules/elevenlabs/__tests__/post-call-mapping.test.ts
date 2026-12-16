@@ -88,16 +88,16 @@ describe('post-call payload normalization', () => {
 })
 
 describe('post-call resolution', () => {
-  it('maps data collection to the agent output {outcome, summary, data}', () => {
+  it('maps data collection to the agent output {outcome, summary, collected}', () => {
     const remote = normalizeRemoteConversation(rawConversation)!
     expect(resolveTranscriptionOutcome(remote)).toEqual({
       kind: 'completed',
       outcome: 'order_status_given',
       summary: 'Customer asked about an order.',
-      data: { outcome: 'order_status_given', order_number: '1001' },
+      collected: { outcome: 'order_status_given', order_number: '1001' },
     })
     const plain = normalizeRemoteConversation({ ...rawConversation, analysis: {} })!
-    expect(resolveTranscriptionOutcome(plain)).toEqual({ kind: 'completed', outcome: 'completed', summary: null, data: {} })
+    expect(resolveTranscriptionOutcome(plain)).toEqual({ kind: 'completed', outcome: 'completed', summary: null, collected: {} })
     const failed = normalizeRemoteConversation({ ...rawConversation, status: 'failed' })!
     expect(resolveTranscriptionOutcome(failed)).toEqual({ kind: 'failed', outcome: 'failed', errorCode: 'elevenlabs_conversation_failed' })
   })
