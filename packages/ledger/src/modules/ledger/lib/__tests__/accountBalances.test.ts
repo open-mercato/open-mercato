@@ -1,3 +1,4 @@
+import { createMoney, restoreMoney } from '@open-mercato/shared/lib/money'
 import {
   EMPTY_TURNOVER,
   asOfWindow,
@@ -6,7 +7,11 @@ import {
   formatCanonicalAmount,
   isIsoDate,
   signedBalance,
+  serializeReportMoney,
 } from '../accountBalances'
+
+const currency = restoreMoney({ amount: '0', currencyCode: 'PLN', currencyDecimalPlaces: 2 }).currency
+const money = (amount: string) => createMoney(amount, currency)
 
 const units = (value: string) => {
   const [whole, fraction = ''] = value.replace('-', '').split('.')
@@ -36,6 +41,12 @@ describe('formatCanonicalAmount', () => {
   })
 })
 
+describe('serializeReportMoney', () => {
+  it.each(['0.0000', '-10.5000', '2999999999999999.9997'])('preserves %s with its currency', (amount) => {
+    expect(serializeReportMoney(money(amount))).toEqual({ amount, currencyCode: 'PLN' })
+  })
+})
+
 describe('signedBalance', () => {
   it('is debit minus credit on a DEBIT-normal account', () => {
     expect(signedBalance(units('100'), units('30'), 'DEBIT')).toBe(units('70'))
@@ -57,35 +68,35 @@ describe('computeAccountFigures', () => {
   }
 
   it('derives opening, period, year-to-date and closing figures for a DEBIT account', () => {
-    expect(computeAccountFigures(turnover, 'DEBIT')).toEqual({
-      openingBalance: '749.5000',
-      periodDebit: '300.1234',
-      periodCredit: '50.0000',
-      ytdDebit: '800.1234',
-      ytdCredit: '150.0000',
-      closingBalance: '999.6234',
+    expect(computeAccountFigures(turnover, 'DEBIT', currency)).toEqual({
+      openingBalance: money('749.5000'),
+      periodDebit: money('300.1234'),
+      periodCredit: money('50.0000'),
+      ytdDebit: money('800.1234'),
+      ytdCredit: money('150.0000'),
+      closingBalance: money('999.6234'),
     })
   })
 
   it('flips the opening and closing sign for a CREDIT account but keeps turnover unsigned', () => {
-    expect(computeAccountFigures(turnover, 'CREDIT')).toEqual({
-      openingBalance: '-749.5000',
-      periodDebit: '300.1234',
-      periodCredit: '50.0000',
-      ytdDebit: '800.1234',
-      ytdCredit: '150.0000',
-      closingBalance: '-999.6234',
+    expect(computeAccountFigures(turnover, 'CREDIT', currency)).toEqual({
+      openingBalance: money('-749.5000'),
+      periodDebit: money('300.1234'),
+      periodCredit: money('50.0000'),
+      ytdDebit: money('800.1234'),
+      ytdCredit: money('150.0000'),
+      closingBalance: money('-999.6234'),
     })
   })
 
   it('reports zeros for an account without lines', () => {
-    expect(computeAccountFigures(EMPTY_TURNOVER, 'DEBIT')).toEqual({
-      openingBalance: '0.0000',
-      periodDebit: '0.0000',
-      periodCredit: '0.0000',
-      ytdDebit: '0.0000',
-      ytdCredit: '0.0000',
-      closingBalance: '0.0000',
+    expect(computeAccountFigures(EMPTY_TURNOVER, 'DEBIT', currency)).toEqual({
+      openingBalance: money('0.0000'),
+      periodDebit: money('0.0000'),
+      periodCredit: money('0.0000'),
+      ytdDebit: money('0.0000'),
+      ytdCredit: money('0.0000'),
+      closingBalance: money('0.0000'),
     })
   })
 })

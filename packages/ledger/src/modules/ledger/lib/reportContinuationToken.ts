@@ -178,7 +178,7 @@ export async function readScopeFingerprint(
     params,
   )
   const currency = await em.execute<DigestRow[]>(
-    `select md5(coalesce(string_agg(concat_ws('|', id, is_base, deleted_at), ',' order by id), '')) as digest
+    `select md5(coalesce(string_agg(concat_ws('|', id, code, is_base, is_active, decimal_places, deleted_at), ',' order by id), '')) as digest
        from currencies where tenant_id = ? and organization_id = ? and is_base = true`,
     params,
   )

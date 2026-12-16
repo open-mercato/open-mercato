@@ -41,10 +41,15 @@ export function invalidReportInputResponse(issues: z.core.$ZodIssue[], translate
   )
 }
 
-export const reportDecimalStringSchema = z
+const reportDecimalStringSchema = z
   .string()
   .regex(/^-?(0|[1-9]\d*)\.\d{4}$/)
   .describe('Exact base-currency decimal with exactly four fractional digits; never a JSON number')
+
+export const reportMoneySchema = z.object({
+  amount: reportDecimalStringSchema,
+  currencyCode: z.string().regex(/^[A-Z]{3}$/),
+})
 
 export const reportErrorBodySchema = z.object({
   error: z.string().describe('Machine-readable error code'),

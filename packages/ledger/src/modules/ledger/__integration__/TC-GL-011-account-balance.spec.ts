@@ -1,3 +1,4 @@
+import type { MoneyInput } from '@open-mercato/shared/lib/money';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
@@ -39,7 +40,7 @@ import {
 type BalanceBody = {
   accountId?: string;
   asOf?: string;
-  balance?: string;
+  balance?: MoneyInput;
   currencyId?: string;
   currency?: unknown;
   balanceInAccountCurrency?: unknown;
@@ -90,8 +91,10 @@ test.describe('TC-GL-011: account balance as of a date', () => {
       headers = scopedHeaders(scope);
       const otherHeaders = scopedHeaders({ tenantId, organizationId: otherOrganizationId });
 
+      const currencyCode = generateUniqueCurrencyCode();
+      const money = (amount: string): MoneyInput => ({ amount, currencyCode });
       currencyId = await createCurrencyFixture(request, token, {
-        code: generateUniqueCurrencyCode(),
+        code: currencyCode,
         name: 'QA TC-GL-011 Base Currency',
         organizationId,
         tenantId,
@@ -162,29 +165,29 @@ test.describe('TC-GL-011: account balance as of a date', () => {
       expect(beforeFirst.body).toEqual({
         accountId: cashId,
         asOf: '2026-01-14',
-        balance: '0.0000',
+        balance: money('0.0000'),
         currencyId,
         currency: null,
         balanceInAccountCurrency: null,
       });
 
       // After the January entry: DEBIT and CREDIT accounts both show a positive balance on their normal side.
-      expect((await balance(cashId, '?asOf=2026-01-31')).body.balance).toBe('100.1234');
-      expect((await balance(equityId, '?asOf=2026-01-31')).body.balance).toBe('100.1234');
-      expect((await balance(bankId, '?asOf=2026-01-31')).body.balance).toBe('0.0000');
+      expect((await balance(cashId, '?asOf=2026-01-31')).body.balance).toEqual(money('100.1234'));
+      expect((await balance(equityId, '?asOf=2026-01-31')).body.balance).toEqual(money('100.1234'));
+      expect((await balance(bankId, '?asOf=2026-01-31')).body.balance).toEqual(money('0.0000'));
 
       // The February entry counts from its accounting date, inclusive.
-      expect((await balance(cashId, '?asOf=2026-02-09')).body.balance).toBe('100.1234');
-      expect((await balance(cashId, '?asOf=2026-02-10')).body.balance).toBe('70.1233');
-      expect((await balance(bankId, '?asOf=2026-02-10')).body.balance).toBe('50.0000');
-      expect((await balance(equityId, '?asOf=2026-02-10')).body.balance).toBe('120.1233');
-      expect((await balance(unusedId, '?asOf=2026-02-10')).body.balance).toBe('0.0000');
+      expect((await balance(cashId, '?asOf=2026-02-09')).body.balance).toEqual(money('100.1234'));
+      expect((await balance(cashId, '?asOf=2026-02-10')).body.balance).toEqual(money('70.1233'));
+      expect((await balance(bankId, '?asOf=2026-02-10')).body.balance).toEqual(money('50.0000'));
+      expect((await balance(equityId, '?asOf=2026-02-10')).body.balance).toEqual(money('120.1233'));
+      expect((await balance(unusedId, '?asOf=2026-02-10')).body.balance).toEqual(money('0.0000'));
 
       // Without asOf the current UTC day applies and includes every past posting.
       const today = await balance(cashId);
       expect(today.status).toBe(200);
       expect(today.body.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-      expect(today.body.balance).toBe('70.1233');
+      expect(today.body.balance).toEqual(money('70.1233'));
 
       // Input validation and refusals carry no figures.
       const badDate = await balance(cashId, '?asOf=2026-02-30');
@@ -235,7 +238,7 @@ test.describe('TC-GL-011: account balance as of a date', () => {
       const reporterToken = await getAuthToken(request, userEmail, userPassword);
       const reporter = await balance(cashId, '?asOf=2026-02-10', {}, reporterToken);
       expect(reporter.status).toBe(200);
-      expect(reporter.body.balance).toBe('70.1233');
+      expect(reporter.body.balance).toEqual(money('70.1233'));
     } finally {
       await deleteUserIfExists(request, token, userId);
       await deleteCurrenciesEntityIfExists(request, token, '/api/currencies/currencies', currencyId, { headers }).catch(() => undefined);

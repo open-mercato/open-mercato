@@ -46,7 +46,7 @@ describe('GET /api/ledger/accounts/:id/balance', () => {
     const value = {
       accountId: ACCOUNT_ID,
       asOf: '2026-03-31',
-      balance: '10.5000',
+      balance: { amount: '10.5000', currencyCode: 'PLN' },
       currencyId: CURRENCY_ID,
       currency: null,
       balanceInAccountCurrency: null,

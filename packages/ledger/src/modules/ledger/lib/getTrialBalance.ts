@@ -15,15 +15,19 @@
 // the spec's order: period (404), future end (422), base currency (422), fiscal year
 // (422), go-live (422), continuation (409), chart integrity (503).
 
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { Money, MoneyInput } from '@open-mercato/shared/lib/money'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { FiscalPeriod, LedgerAccount, LedgerAccountType } from '../data/entities'
 import {
-  formatCanonicalAmount,
+  computeAccountFigures,
   loadAccountTurnovers,
   loadJournalTotals,
   readFirstPostingDate,
   readSnapshotUtcDay,
+  resolveReportCurrency,
+  serializeReportMoney,
   runInReportSnapshot,
   type BalanceScope,
 } from './accountBalances'
@@ -50,8 +54,8 @@ export type TrialBalanceDto = {
   currencyId: string
   reportVersion: string
   zeroSumCheck: boolean
-  totals: TrialBalanceTotals
-  rows: TrialBalanceRow[]
+  totals: TrialBalanceTotals<MoneyInput>
+  rows: TrialBalanceRow<MoneyInput>[]
   page: number
   pageSize: number
   total: number
@@ -81,9 +85,18 @@ export type TrialBalanceInput = BalanceScope & {
 const toDay = (value: Date | string): string =>
   value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10)
 
-export async function getTrialBalance(em: EntityManager, input: TrialBalanceInput): Promise<TrialBalanceResult> {
+function serializeTurnover(figures: TrialBalanceTotals<Money>): TrialBalanceTotals<MoneyInput> {
+  return {
+    periodDebit: serializeReportMoney(figures.periodDebit),
+    periodCredit: serializeReportMoney(figures.periodCredit),
+    ytdDebit: serializeReportMoney(figures.ytdDebit),
+    ytdCredit: serializeReportMoney(figures.ytdCredit),
+  }
+}
+
+export async function getTrialBalance(container: AppContainer, input: TrialBalanceInput): Promise<TrialBalanceResult> {
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
-  return runInReportSnapshot(em, async (tem): Promise<TrialBalanceResult> => {
+  return runInReportSnapshot(container.resolve<EntityManager>('em'), async (tem): Promise<TrialBalanceResult> => {
     const state = await readScopeState(tem, scope)
     if (!state.idempotencyKeyRequired) return { ok: false, error: 'reporting_not_activated' }
 
@@ -98,7 +111,8 @@ export async function getTrialBalance(em: EntityManager, input: TrialBalanceInpu
     // Base-currency fence (lib/baseCurrencyFence.ts): one live base, equal to the
     // base the scope's postings are fenced to; otherwise withhold figures.
     const baseCurrencyId = await resolveReportBaseCurrency(tem, scope)
-    if (!baseCurrencyId) return { ok: false, error: 'accounting_policy_unavailable' }
+    const currency = baseCurrencyId && await resolveReportCurrency(container, tem, scope, baseCurrencyId)
+    if (!currency || !baseCurrencyId) return { ok: false, error: 'accounting_policy_unavailable' }
 
     const periods = await findWithDecryption(tem, FiscalPeriod, { ...scope, deletedAt: null }, undefined, scope)
     const fiscalYear = resolveFiscalYear(
@@ -134,7 +148,8 @@ export async function getTrialBalance(em: EntityManager, input: TrialBalanceInpu
       return { ok: false, error: 'report_hierarchy_invalid' }
     }
 
-    const rows = assembleTrialBalanceRows(chartTypes, chartAccounts, turnovers)
+    const rows = assembleTrialBalanceRows(chartTypes, chartAccounts, turnovers, currency)
+    const totals = computeAccountFigures(journalTotals, 'DEBIT', currency)
     const total = rows.length
     const offset = (input.page - 1) * input.pageSize
     return {
@@ -149,13 +164,13 @@ export async function getTrialBalance(em: EntityManager, input: TrialBalanceInpu
         currencyId: baseCurrencyId,
         reportVersion: input.reportVersion ?? issueReportToken(binding, fingerprint),
         zeroSumCheck: isZeroSum(journalTotals),
-        totals: {
-          periodDebit: formatCanonicalAmount(journalTotals.periodDebit),
-          periodCredit: formatCanonicalAmount(journalTotals.periodCredit),
-          ytdDebit: formatCanonicalAmount(journalTotals.ytdDebit),
-          ytdCredit: formatCanonicalAmount(journalTotals.ytdCredit),
-        },
-        rows: rows.slice(offset, offset + input.pageSize),
+        totals: serializeTurnover(totals),
+        rows: rows.slice(offset, offset + input.pageSize).map((row) => ({
+          ...row,
+          openingBalance: serializeReportMoney(row.openingBalance),
+          ...serializeTurnover(row),
+          closingBalance: serializeReportMoney(row.closingBalance),
+        })),
         page: input.page,
         pageSize: input.pageSize,
         total,

@@ -17,7 +17,6 @@
 
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -30,7 +29,7 @@ import { getAccountBalance, type AccountBalanceFailure } from '../../../../lib/g
 import {
   SHARED_REPORT_FAILURES,
   invalidReportInputResponse,
-  reportDecimalStringSchema,
+  reportMoneySchema,
   reportErrorBodySchema,
   reportErrorResponse,
   reportFailureResponse,
@@ -87,8 +86,7 @@ export async function GET(req: Request, context: RouteContext) {
       return reportFailureResponse('account_not_found', FAILURES.account_not_found, translate)
     }
 
-    const em = container.resolve('em') as EntityManager
-    const result = await getAccountBalance(em, {
+    const result = await getAccountBalance(container, {
       tenantId,
       organizationId,
       accountId: params.data.id,
@@ -112,7 +110,7 @@ export async function GET(req: Request, context: RouteContext) {
 const balanceResponseSchema = z.object({
   accountId: z.uuid(),
   asOf: z.string().describe('Accounting date (YYYY-MM-DD, UTC) the balance is reported for'),
-  balance: reportDecimalStringSchema.describe('Balance on the account normal side (debit minus credit for DEBIT-normal accounts, credit minus debit for CREDIT-normal accounts)'),
+  balance: reportMoneySchema.describe('Balance on the account normal side (debit minus credit for DEBIT-normal accounts, credit minus debit for CREDIT-normal accounts)'),
   currencyId: z.uuid().describe('The organization base currency the amounts are expressed in'),
   currency: z.null().describe('Phase 1: always null'),
   balanceInAccountCurrency: z.null().describe('Phase 1: always null'),
@@ -126,7 +124,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get an account balance as of a date',
       description:
-        'Returns the base-currency balance of one ledger account from posted journal lines with an accounting date (operationDate) on or before asOf. Amounts are decimal strings with four fractional digits. Scoped to the organization selected for the request. Requires ledger.reports.view.',
+        'Returns the base-currency balance of one ledger account from posted journal lines with an accounting date (operationDate) on or before asOf. Each amount includes currencyCode and an exact decimal amount with four fractional digits. Scoped to the organization selected for the request. Requires ledger.reports.view.',
       query: accountBalanceQuerySchema,
       responses: [{ status: 200, description: 'Account balance', schema: balanceResponseSchema }],
       errors: [

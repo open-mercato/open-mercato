@@ -10,6 +10,8 @@
 // `runInReportSnapshot`): the account, its type, the base currency, the
 // trusted day and the sums cannot disagree with each other.
 
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LedgerAccount, LedgerAccountType } from '../data/entities'
@@ -19,6 +21,8 @@ import {
   computeAccountFigures,
   loadAccountTurnovers,
   readSnapshotUtcDay,
+  resolveReportCurrency,
+  serializeReportMoney,
   runInReportSnapshot,
   type BalanceScope,
 } from './accountBalances'
@@ -28,7 +32,7 @@ import { resolveReportBaseCurrency } from './baseCurrencyFence'
 export type AccountBalanceDto = {
   accountId: string
   asOf: string
-  balance: string
+  balance: MoneyInput
   currencyId: string
   currency: null
   balanceInAccountCurrency: null
@@ -51,11 +55,11 @@ export type AccountBalanceResult =
   | { ok: false; error: AccountBalanceFailure }
 
 export async function getAccountBalance(
-  em: EntityManager,
+  container: AppContainer,
   input: BalanceScope & { accountId: string; asOf?: string },
 ): Promise<AccountBalanceResult> {
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
-  return runInReportSnapshot(em, async (tem) => {
+  return runInReportSnapshot(container.resolve<EntityManager>('em'), async (tem) => {
     const state = await readScopeState(tem, scope)
     if (!state.idempotencyKeyRequired) return { ok: false, error: 'reporting_not_activated' }
 
@@ -84,17 +88,18 @@ export async function getAccountBalance(
     // Base-currency fence (lib/baseCurrencyFence.ts): one live base, equal to the
     // base the scope's postings are fenced to; otherwise withhold figures.
     const baseCurrencyId = await resolveReportBaseCurrency(tem, scope)
-    if (!baseCurrencyId) return { ok: false, error: 'accounting_policy_unavailable' }
+    const currency = baseCurrencyId && await resolveReportCurrency(container, tem, scope, baseCurrencyId)
+    if (!currency || !baseCurrencyId) return { ok: false, error: 'accounting_policy_unavailable' }
 
     const turnovers = await loadAccountTurnovers(tem, scope, asOfWindow(asOf), { accountId: account.id })
-    const figures = computeAccountFigures(turnovers.get(account.id) ?? EMPTY_TURNOVER, accountType.normalBalance)
+    const figures = computeAccountFigures(turnovers.get(account.id) ?? EMPTY_TURNOVER, accountType.normalBalance, currency)
 
     return {
       ok: true,
       value: {
         accountId: account.id,
         asOf,
-        balance: figures.closingBalance,
+        balance: serializeReportMoney(figures.closingBalance),
         currencyId: baseCurrencyId,
         currency: null,
         balanceInAccountCurrency: null,

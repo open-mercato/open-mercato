@@ -1,3 +1,4 @@
+import type { MoneyInput } from '@open-mercato/shared/lib/money';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
@@ -42,12 +43,12 @@ type Row = {
   accountId: string | null;
   accountNumber: string | null;
   parentAccountId: null;
-  openingBalance: string;
-  periodDebit: string;
-  periodCredit: string;
-  ytdDebit: string;
-  ytdCredit: string;
-  closingBalance: string;
+  openingBalance: MoneyInput;
+  periodDebit: MoneyInput;
+  periodCredit: MoneyInput;
+  ytdDebit: MoneyInput;
+  ytdCredit: MoneyInput;
+  closingBalance: MoneyInput;
 };
 
 type Report = {
@@ -59,7 +60,7 @@ type Report = {
   currencyId: string;
   reportVersion: string;
   zeroSumCheck: boolean;
-  totals: { periodDebit: string; periodCredit: string; ytdDebit: string; ytdCredit: string };
+  totals: { periodDebit: MoneyInput; periodCredit: MoneyInput; ytdDebit: MoneyInput; ytdCredit: MoneyInput };
   rows: Row[];
   page: number;
   pageSize: number;
@@ -86,13 +87,13 @@ function scopedHeaders(scope: { tenantId: string; organizationId: string }): Rec
   };
 }
 
-const toUnits = (value: string): bigint => {
+const toUnits = ({ amount: value }: MoneyInput): bigint => {
   const negative = value.startsWith('-');
   const [whole, fraction = ''] = value.replace('-', '').split('.');
   const units = BigInt(whole) * BigInt(10000) + BigInt(fraction.padEnd(4, '0'));
   return negative ? -units : units;
 };
-const sumUnits = (rows: Row[], key: keyof Row) => rows.reduce((total, row) => total + toUnits(String(row[key])), BigInt(0));
+const sumUnits = (rows: Row[], key: keyof Report['totals'] | 'openingBalance' | 'closingBalance') => rows.reduce((total, row) => total + toUnits(row[key]), BigInt(0));
 
 test.describe('TC-GL-012: trial balance', () => {
   test('reports type summaries and accounts, reconciles to the journal and invalidates stale pages', async ({ request }) => {
@@ -112,8 +113,10 @@ test.describe('TC-GL-012: trial balance', () => {
       const scope = { tenantId, organizationId };
       headers = scopedHeaders(scope);
 
+      const currencyCode = generateUniqueCurrencyCode();
+      const money = (amount: string): MoneyInput => ({ amount, currencyCode });
       currencyId = await createCurrencyFixture(request, token, {
-        code: generateUniqueCurrencyCode(), name: 'QA TC-GL-012 Base', organizationId, tenantId, headers,
+        code: currencyCode, name: 'QA TC-GL-012 Base', organizationId, tenantId, headers,
       });
       const promote = await apiRequest(request, 'PUT', '/api/currencies/currencies', { token, headers, data: { id: currencyId, isBase: true } });
       expect(promote.status()).toBe(200);
@@ -202,22 +205,22 @@ test.describe('TC-GL-012: trial balance', () => {
         periodStart: `${YEAR}-03-01`, periodEnd: `${YEAR}-03-31`,
         fiscalYearStart: `${YEAR}-01-01`, fiscalYearEnd: `${YEAR}-12-31`,
         goLiveDate: `${YEAR}-01-02`, currencyId, total: 10, totalPages: 4, zeroSumCheck: true,
-        totals: { periodDebit: '400.5000', periodCredit: '400.5000', ytdDebit: '2100.5000', ytdCredit: '2100.5000' },
+        totals: { periodDebit: money('400.5000'), periodCredit: money('400.5000'), ytdDebit: money('2100.5000'), ytdCredit: money('2100.5000') },
       });
       expect(march.rows.map((row) => row.accountNumber ?? row.accountTypeNumber)).toEqual([
         '101', '101-1', '101-2', '101-3', '201', '201-1', '401', '401-1', '801', '801-1',
       ]);
       expect(new Set(march.rows.map((row) => row.accountId ?? `type:${row.accountTypeId}`)).size).toBe(10);
       const byNumber = Object.fromEntries(march.rows.map((row) => [row.accountNumber ?? row.accountTypeNumber, row]));
-      expect(byNumber['101-1']).toMatchObject({ openingBalance: '800.0000', periodDebit: '0.0000', periodCredit: '0.0000', ytdDebit: '1000.0000', ytdCredit: '200.0000', closingBalance: '800.0000' });
-      expect(byNumber['101-2']).toMatchObject({ openingBalance: '500.0000', periodCredit: '100.0000', ytdDebit: '500.0000', ytdCredit: '100.0000', closingBalance: '400.0000' });
-      expect(byNumber['101-3']).toMatchObject({ openingBalance: '0.0000', periodDebit: '300.5000', closingBalance: '300.5000' });
-      expect(byNumber['201-1']).toMatchObject({ openingBalance: '0.0000', periodDebit: '100.0000', periodCredit: '300.5000', closingBalance: '200.5000' });
-      expect(byNumber['401-1']).toMatchObject({ openingBalance: '200.0000', closingBalance: '200.0000', ytdDebit: '200.0000' });
-      expect(byNumber['801-1']).toMatchObject({ openingBalance: '1500.0000', closingBalance: '1500.0000', ytdCredit: '1500.0000' });
+      expect(byNumber['101-1']).toMatchObject({ openingBalance: money('800.0000'), periodDebit: money('0.0000'), periodCredit: money('0.0000'), ytdDebit: money('1000.0000'), ytdCredit: money('200.0000'), closingBalance: money('800.0000') });
+      expect(byNumber['101-2']).toMatchObject({ openingBalance: money('500.0000'), periodCredit: money('100.0000'), ytdDebit: money('500.0000'), ytdCredit: money('100.0000'), closingBalance: money('400.0000') });
+      expect(byNumber['101-3']).toMatchObject({ openingBalance: money('0.0000'), periodDebit: money('300.5000'), closingBalance: money('300.5000') });
+      expect(byNumber['201-1']).toMatchObject({ openingBalance: money('0.0000'), periodDebit: money('100.0000'), periodCredit: money('300.5000'), closingBalance: money('200.5000') });
+      expect(byNumber['401-1']).toMatchObject({ openingBalance: money('200.0000'), closingBalance: money('200.0000'), ytdDebit: money('200.0000') });
+      expect(byNumber['801-1']).toMatchObject({ openingBalance: money('1500.0000'), closingBalance: money('1500.0000'), ytdCredit: money('1500.0000') });
       expect(byNumber['101']).toMatchObject({
         rowKind: 'type', accountId: null, parentAccountId: null,
-        openingBalance: '1300.0000', periodDebit: '300.5000', periodCredit: '100.0000', closingBalance: '1500.5000',
+        openingBalance: money('1300.0000'), periodDebit: money('300.5000'), periodCredit: money('100.0000'), closingBalance: money('1500.5000'),
       });
 
       // Every type row equals the sum of its accounts; account rows reconcile to the journal once.
@@ -239,8 +242,8 @@ test.describe('TC-GL-012: trial balance', () => {
         expect(sumUnits(rows, 'periodDebit')).toBe(sumUnits(rows, 'periodCredit'));
         expect(sumUnits(rows, 'ytdDebit')).toBe(sumUnits(rows, 'ytdCredit'));
         expect(sumUnits(rows, 'periodDebit')).toBe(toUnits(report.first.totals.periodDebit));
-        expect(report.first.totals.periodDebit).toBe(report.first.totals.periodCredit);
-        expect(report.first.totals.ytdDebit).toBe(report.first.totals.ytdCredit);
+        expect(report.first.totals.periodDebit).toEqual(report.first.totals.periodCredit);
+        expect(report.first.totals.ytdDebit).toEqual(report.first.totals.ytdCredit);
         expect(report.first.zeroSumCheck).toBe(true);
         const signed = rows.reduce((total, row) => {
           const closing = toUnits(row.closingBalance);
@@ -254,7 +257,7 @@ test.describe('TC-GL-012: trial balance', () => {
       const february = await traverse(feb, 100);
       expect(february.status).toBe(200);
       const febCash1 = february.rows.find((row) => row.accountId === cash1);
-      expect(febCash1).toMatchObject({ openingBalance: '1000.0000', periodCredit: '200.0000', ytdDebit: '1000.0000', closingBalance: '800.0000' });
+      expect(febCash1).toMatchObject({ openingBalance: money('1000.0000'), periodCredit: money('200.0000'), ytdDebit: money('1000.0000'), closingBalance: money('800.0000') });
 
       // Continuation: malformed or missing tokens.
       const page1 = await fetchPage(mar, 1, 3);
@@ -345,7 +348,7 @@ test.describe('TC-GL-012: trial balance', () => {
           expect(traversal.rows).toHaveLength(traversal.first.total);
           expect(sumUnits(rows, 'periodDebit')).toBe(toUnits(traversal.first.totals.periodDebit));
           expect(sumUnits(rows, 'periodCredit')).toBe(toUnits(traversal.first.totals.periodCredit));
-          expect(traversal.first.totals.periodDebit).toBe(traversal.first.totals.periodCredit);
+          expect(traversal.first.totals.periodDebit).toEqual(traversal.first.totals.periodCredit);
         } else {
           expect(traversal.status).toBe(409);
         }

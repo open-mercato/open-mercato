@@ -1,3 +1,4 @@
+import type { MoneyInput } from '@open-mercato/shared/lib/money';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -34,7 +35,7 @@ export const integrationMeta = { dependsOnModules: ['currencies', 'ledger', 'aud
  */
 
 type Operation = { id: string; undoToken: string };
-type Body = { error?: string; code?: string; reportVersion?: string; currencyId?: string; balance?: string };
+type Body = { error?: string; code?: string; reportVersion?: string; currencyId?: string; balance?: MoneyInput };
 
 const appDir = path.resolve(process.cwd(), 'apps/mercato');
 
@@ -98,7 +99,8 @@ test.describe('TC-CUR-022: base currency fenced by ledger postings', () => {
         expect(typeof body.error, `${label}: localized message`).toBe('string');
       };
 
-      const baseA = await currency('QA base A');
+      const currencyCode = generateUniqueCurrencyCode();
+      const baseA = await createCurrencyFixture(request, token, { code: currencyCode, name: 'QA base A', ...scope, headers });
       const baseB = await currency('QA base B');
 
       // Before the first posting every path may change the base.
@@ -188,7 +190,7 @@ test.describe('TC-CUR-022: base currency fenced by ledger postings', () => {
       await withClient((client) => client.query('update currencies set is_base = (id = $1) where id in ($1, $2)', [baseA, baseB]));
       const restored = await apiRequest(request, 'GET', `/api/ledger/accounts/${cash}/balance?asOf=2025-02-28`, { token, headers });
       expect(restored.status()).toBe(200);
-      expect(((await readJsonSafe<Body>(restored)) ?? {}).balance).toBe('10.0000');
+      expect(((await readJsonSafe<Body>(restored)) ?? {}).balance).toEqual({ amount: '10.0000', currencyCode });
 
       // A second organization of the same tenant, without postings, can still change its base.
       const otherA = await currency('QA other A', otherHeaders, otherOrganizationId);

@@ -9,6 +9,9 @@
 // handled as bigint units of 1/10 000, never as a JS `number`.
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { asValue } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { createMoney, CurrencyNotResolvedError, resolveCurrency, serializeMoney, type Currency, type Money, type MoneyInput } from '@open-mercato/shared/lib/money'
 import { IsolationLevel } from '@mikro-orm/core'
 import { AMOUNT_SCALE_DIGITS, parseAmountUnits } from './decimalAmount'
 import type { LedgerNormalBalance } from '../data/entities'
@@ -28,14 +31,14 @@ export type AccountTurnoverUnits = {
   ytdCredit: bigint
 }
 
-/** The four ZSiO figures for one account, as canonical decimal strings. */
-export type AccountFigures = {
-  openingBalance: string
-  periodDebit: string
-  periodCredit: string
-  ytdDebit: string
-  ytdCredit: string
-  closingBalance: string
+/** ZSiO figures for one account in its organization’s base currency. */
+export type AccountFigures<Amount = Money> = {
+  openingBalance: Amount
+  periodDebit: Amount
+  periodCredit: Amount
+  ytdDebit: Amount
+  ytdCredit: Amount
+  closingBalance: Amount
 }
 
 /**
@@ -94,17 +97,46 @@ export function signedBalance(debit: bigint, credit: bigint, normalBalance: Ledg
 export function computeAccountFigures(
   turnover: AccountTurnoverUnits,
   normalBalance: LedgerNormalBalance,
+  currency: Currency,
 ): AccountFigures {
   const opening = signedBalance(turnover.openingDebit, turnover.openingCredit, normalBalance)
   const closing = opening + signedBalance(turnover.periodDebit, turnover.periodCredit, normalBalance)
   return {
-    openingBalance: formatCanonicalAmount(opening),
-    periodDebit: formatCanonicalAmount(turnover.periodDebit),
-    periodCredit: formatCanonicalAmount(turnover.periodCredit),
-    ytdDebit: formatCanonicalAmount(turnover.ytdDebit),
-    ytdCredit: formatCanonicalAmount(turnover.ytdCredit),
-    closingBalance: formatCanonicalAmount(closing),
+    openingBalance: createMoney(formatCanonicalAmount(opening), currency),
+    periodDebit: createMoney(formatCanonicalAmount(turnover.periodDebit), currency),
+    periodCredit: createMoney(formatCanonicalAmount(turnover.periodCredit), currency),
+    ytdDebit: createMoney(formatCanonicalAmount(turnover.ytdDebit), currency),
+    ytdCredit: createMoney(formatCanonicalAmount(turnover.ytdCredit), currency),
+    closingBalance: createMoney(formatCanonicalAmount(closing), currency),
   }
+}
+
+export async function resolveReportCurrency(
+  container: AppContainer,
+  em: EntityManager,
+  scope: BalanceScope,
+  currencyId: string,
+): Promise<Currency | null> {
+  const [base] = await em.execute<Array<{ code: string }>>(
+    'select code from currencies where id = ? and tenant_id = ? and organization_id = ? and is_base and deleted_at is null',
+    [currencyId, scope.tenantId, scope.organizationId],
+  )
+  if (!base) return null
+  const snapshot = container.createScope().register({ em: asValue(em) })
+  try {
+    return await resolveCurrency(snapshot, { ...scope, code: base.code })
+  } catch (error) {
+    if (error instanceof CurrencyNotResolvedError) return null
+    throw error
+  } finally {
+    await snapshot.dispose()
+  }
+}
+
+export function serializeReportMoney(value: Money): MoneyInput {
+  const { amount, currencyCode } = serializeMoney(value)
+  const [whole, fraction = ''] = amount.split('.')
+  return { amount: `${whole}.${fraction.padEnd(AMOUNT_SCALE_DIGITS, '0')}`, currencyCode }
 }
 
 export function isIsoDate(value: string): boolean {

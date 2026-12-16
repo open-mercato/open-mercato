@@ -1,3 +1,4 @@
+import type { MoneyInput } from '@open-mercato/shared/lib/money';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
@@ -38,7 +39,7 @@ function scopedHeaders(tenantId: string, organizationId: string): Record<string,
   return { Cookie: `om_selected_tenant=${encodeURIComponent(tenantId)}; om_selected_org=${encodeURIComponent(organizationId)}` };
 }
 
-type Body = { error?: string; balance?: string; rows?: unknown; totals?: unknown };
+type Body = { error?: string; balance?: MoneyInput; rows?: unknown; totals?: unknown };
 
 test.describe('TC-GL-013: report refusals on a real database', () => {
   test('refuses without a single base currency, with a missing account type, and for all organizations', async ({ request }) => {
@@ -55,8 +56,10 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       const headers = scopedHeaders(tenantId, organizationId);
 
       await setLedgerScopeStateInDb({ ...scope, idempotencyKeyRequired: true });
+      const currencyCode = generateUniqueCurrencyCode();
+      const money = (amount: string): MoneyInput => ({ amount, currencyCode });
       const firstCurrency = await createCurrencyFixture(request, token, {
-        code: generateUniqueCurrencyCode(), name: 'QA TC-GL-013 First', organizationId, tenantId, headers,
+        code: currencyCode, name: 'QA TC-GL-013 First', organizationId, tenantId, headers,
       });
       const secondCurrency = await createCurrencyFixture(request, token, {
         code: generateUniqueCurrencyCode(), name: 'QA TC-GL-013 Second', organizationId, tenantId, headers,
@@ -107,8 +110,20 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       await setLedgerScopeStateInDb({ ...scope, attestBaseCurrency: true });
       const okBalance = await balance();
       expect(okBalance.status).toBe(200);
-      expect(okBalance.body.balance).toBe('10.0000');
+      expect(okBalance.body.balance).toEqual(money('10.0000'));
       expect((await trial()).status).toBe(200);
+
+      const setBaseActive = (active: boolean) => withClient((client) => client.query(
+        'update currencies set is_active = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
+        [active, firstCurrency, tenantId, organizationId],
+      ));
+      await setBaseActive(false);
+      try {
+        expectRefusal(await balance(), 422, 'accounting_policy_unavailable');
+        expectRefusal(await trial(), 422, 'accounting_policy_unavailable');
+      } finally {
+        await setBaseActive(true);
+      }
 
       // Two base currencies (the API never allows this; only a broken writer could produce it).
       await withClient((client) => client.query(

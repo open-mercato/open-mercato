@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import dynamic from 'next/dynamic'
 import { z } from 'zod'
 import {
   ArrowRight,
@@ -12,6 +13,7 @@ import {
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
@@ -51,18 +53,11 @@ import screenData from '../data/screens.json'
 import ledgerSpecScreens from '../data/ledger-spec-screens.json'
 import operationsSpecScreens from '../data/operations-spec-screens.json'
 import taxSpecScreens from '../data/tax-spec-screens.json'
-import { LedgerSpecWorkflows } from './LedgerSpecWorkflows'
-import { OperationsSpecWorkflows } from './OperationsSpecWorkflows'
-import { TaxSpecWorkflows } from './TaxSpecWorkflows'
 import specialData from '../data/special-content.json'
 import actionResults from '../data/action-results.json'
 import { ScenarioGuide } from './ScenarioGuide'
 import { FinanceNavigation } from './FinanceNavigation'
 import { FinanceDashboard } from './FinanceDashboard'
-import { BankCloseScenario } from './BankCloseScenario'
-import { PayablesReceivablesScenario } from './PayablesReceivablesScenario'
-import { BudgetCurrencyScenario } from './BudgetCurrencyScenario'
-import { TaxApprovalScenario } from './TaxApprovalScenario'
 import {
   CreateDemoRecordDialog,
   hasCreateDemoAction,
@@ -72,6 +67,61 @@ import {
   FinanceStatusBadge,
   type FinanceStatusIcon,
 } from './FinanceStatusBadge'
+
+function ScenarioLoading() {
+  const t = useT()
+  return <LoadingMessage label={t('finance_previews.page.loading')} />
+}
+
+const LedgerSpecWorkflows = dynamic(
+  () =>
+    import('./LedgerSpecWorkflows').then(
+      (module) => module.LedgerSpecWorkflows,
+    ),
+  { loading: ScenarioLoading },
+)
+const OperationsSpecWorkflows = dynamic(
+  () =>
+    import('./OperationsSpecWorkflows').then(
+      (module) => module.OperationsSpecWorkflows,
+    ),
+  { loading: ScenarioLoading },
+)
+const TaxSpecWorkflows = dynamic(
+  () =>
+    import('./TaxSpecWorkflows').then(
+      (module) => module.TaxSpecWorkflows,
+    ),
+  { loading: ScenarioLoading },
+)
+const BankCloseScenario = dynamic(
+  () =>
+    import('./BankCloseScenario').then(
+      (module) => module.BankCloseScenario,
+    ),
+  { loading: ScenarioLoading },
+)
+const PayablesReceivablesScenario = dynamic(
+  () =>
+    import('./PayablesReceivablesScenario').then(
+      (module) => module.PayablesReceivablesScenario,
+    ),
+  { loading: ScenarioLoading },
+)
+const BudgetCurrencyScenario = dynamic(
+  () =>
+    import('./BudgetCurrencyScenario').then(
+      (module) => module.BudgetCurrencyScenario,
+    ),
+  { loading: ScenarioLoading },
+)
+const TaxApprovalScenario = dynamic(
+  () =>
+    import('./TaxApprovalScenario').then(
+      (module) => module.TaxApprovalScenario,
+    ),
+  { loading: ScenarioLoading },
+)
 
 type DemoBadge = {
   text: string

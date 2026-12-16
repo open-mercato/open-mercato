@@ -1,3 +1,4 @@
+import type { MoneyInput } from '@open-mercato/shared/lib/money';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
@@ -80,8 +81,10 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
       headers = scopedHeaders({ tenantId, organizationId });
 
       // 1. Set up two currencies and promote the base currency.
+      const currencyCode = generateUniqueCurrencyCode();
+      const money = (amount: string): MoneyInput => ({ amount, currencyCode });
       baseCurrencyId = await createCurrencyFixture(request, token, {
-        code: generateUniqueCurrencyCode(),
+        code: currencyCode,
         name: 'QA TC-GL-017 Base Currency',
         organizationId,
         tenantId,
@@ -187,8 +190,8 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
         headers,
       });
       expect(cashBalanceRes.status()).toBe(200);
-      const cashBalance = await readJsonSafe<{ balance?: string; currencyId?: string }>(cashBalanceRes);
-      expect(cashBalance).toMatchObject({ balance: '350.5000', currencyId: baseCurrencyId });
+      const cashBalance = await readJsonSafe<{ balance?: MoneyInput; currencyId?: string }>(cashBalanceRes);
+      expect(cashBalance).toMatchObject({ balance: money('350.5000'), currencyId: baseCurrencyId });
 
       const trialRes = await apiRequest(
         request,
@@ -199,20 +202,20 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
       expect(trialRes.status()).toBe(200);
       const trialBody = await readJsonSafe<{
         zeroSumCheck?: boolean;
-        totals?: { periodDebit: string; periodCredit: string; ytdDebit: string; ytdCredit: string };
-        rows?: Array<{ accountId: string | null; periodDebit: string; periodCredit: string; closingBalance: string }>;
+        totals?: { periodDebit: MoneyInput; periodCredit: MoneyInput; ytdDebit: MoneyInput; ytdCredit: MoneyInput };
+        rows?: Array<{ accountId: string | null; periodDebit: MoneyInput; periodCredit: MoneyInput; closingBalance: MoneyInput }>;
       }>(trialRes);
       expect(trialBody?.zeroSumCheck).toBe(true);
       expect(trialBody?.totals).toMatchObject({
-        periodDebit: '250.5000',
-        periodCredit: '250.5000',
-        ytdDebit: '350.5000',
-        ytdCredit: '350.5000',
+        periodDebit: money('250.5000'),
+        periodCredit: money('250.5000'),
+        ytdDebit: money('350.5000'),
+        ytdCredit: money('350.5000'),
       });
       expect(trialBody?.rows?.find((row) => row.accountId === cashId)).toMatchObject({
-        periodDebit: '250.5000',
-        periodCredit: '0.0000',
-        closingBalance: '350.5000',
+        periodDebit: money('250.5000'),
+        periodCredit: money('0.0000'),
+        closingBalance: money('350.5000'),
       });
 
       // 6. Verify base-currency posting fence (#12003) blocks base-currency change after posting.

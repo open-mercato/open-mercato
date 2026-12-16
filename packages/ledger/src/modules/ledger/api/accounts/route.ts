@@ -48,6 +48,9 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     entity: 'ledger_account',
     persistent: true,
   },
+  hooks: {
+    aroundCreate: (request, ctx, next) => withIdempotencyKey(request, { operation: 'ledger.accounts.create', ctx, handle: next }),
+  },
   actions: {
     create: {
       commandId: 'ledger.createLedgerAccount',
@@ -189,11 +192,7 @@ export async function GET(req: Request) {
   return NextResponse.json({ items, total, page, pageSize, totalPages })
 }
 
-// Optional `Idempotency-Key` (required once the scope's cutover flag is on):
-// see lib/idempotency.ts and the spec's "Approved account-create migration".
-export async function POST(req: Request) {
-  return withIdempotencyKey(req, { operation: 'ledger.accounts.create', handle: (request) => crud.POST(request) })
-}
+export const POST = crud.POST
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
 

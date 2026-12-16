@@ -1,3 +1,4 @@
+import { createMoney, restoreMoney } from '@open-mercato/shared/lib/money'
 import {
   assembleTrialBalanceRows,
   isChartConsistent,
@@ -8,6 +9,9 @@ import {
   type ChartType,
 } from '../trialBalanceRules'
 import { EMPTY_TURNOVER, type AccountTurnoverUnits } from '../accountBalances'
+
+const currency = restoreMoney({ amount: '0', currencyCode: 'PLN', currencyDecimalPlaces: 2 }).currency
+const money = (amount: string) => createMoney(amount, currency)
 
 const months = (year: number, from: number, count: number, prefix = 'p') =>
   Array.from({ length: count }, (_, index) => {
@@ -92,7 +96,7 @@ describe('assembleTrialBalanceRows', () => {
   ])
 
   it('orders each type before its accounts and numbers naturally', () => {
-    const rows = assembleTrialBalanceRows(types, accounts, turnovers)
+    const rows = assembleTrialBalanceRows(types, accounts, turnovers, currency)
     expect(rows.map((row) => [row.rowKind, row.accountNumber ?? row.accountTypeNumber])).toEqual([
       ['type', '101'], ['account', '101-2'], ['account', '101-10'],
       ['type', '801'], ['account', '801-1'],
@@ -100,28 +104,28 @@ describe('assembleTrialBalanceRows', () => {
   })
 
   it('makes a type row the sum of its accounts without counting anything twice', () => {
-    const rows = assembleTrialBalanceRows(types, accounts, turnovers)
+    const rows = assembleTrialBalanceRows(types, accounts, turnovers, currency)
     const cashType = rows[0]
     expect(cashType).toMatchObject({
-      openingBalance: '100.0000', periodDebit: '21.5000', periodCredit: '5.0000',
-      ytdDebit: '120.0000', ytdCredit: '5.0000', closingBalance: '116.5000', parentAccountId: null, accountId: null,
+      openingBalance: money('100.0000'), periodDebit: money('21.5000'), periodCredit: money('5.0000'),
+      ytdDebit: money('120.0000'), ytdCredit: money('5.0000'), closingBalance: money('116.5000'), parentAccountId: null, accountId: null,
     })
     const accountRows = rows.filter((row) => row.rowKind === 'account')
     const sum = (key: 'periodDebit' | 'periodCredit') =>
-      accountRows.reduce((total, row) => total + BigInt(row[key].replace('.', '')), BigInt(0))
+      accountRows.reduce((total, row) => total + BigInt(row[key].amount.toFixed(4).replace('.', '')), BigInt(0))
     expect(sum('periodDebit')).toBe(sum('periodCredit'))
   })
 
   it('shows a CREDIT-normal type and account positive on the credit side', () => {
-    const rows = assembleTrialBalanceRows(types, accounts, turnovers)
-    expect(rows[3]).toMatchObject({ rowKind: 'type', openingBalance: '100.0000', closingBalance: '116.5000' })
-    expect(rows[4]).toMatchObject({ rowKind: 'account', accountId: 'a3', closingBalance: '116.5000' })
+    const rows = assembleTrialBalanceRows(types, accounts, turnovers, currency)
+    expect(rows[3]).toMatchObject({ rowKind: 'type', openingBalance: money('100.0000'), closingBalance: money('116.5000') })
+    expect(rows[4]).toMatchObject({ rowKind: 'account', accountId: 'a3', closingBalance: money('116.5000') })
   })
 
   it('keeps empty types and accounts with zero figures', () => {
-    const rows = assembleTrialBalanceRows([{ id: 't9', number: '900', name: 'Empty', normalBalance: 'DEBIT' }], [], new Map())
+    const rows = assembleTrialBalanceRows([{ id: 't9', number: '900', name: 'Empty', normalBalance: 'DEBIT' }], [], new Map(), currency)
     expect(rows).toHaveLength(1)
-    expect(rows[0].closingBalance).toBe('0.0000')
+    expect(rows[0].closingBalance).toEqual(money('0.0000'))
   })
 })
 

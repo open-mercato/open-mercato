@@ -14,7 +14,6 @@
 
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -27,7 +26,7 @@ import { getTrialBalance, type TrialBalanceFailure } from '../../../lib/getTrial
 import {
   SHARED_REPORT_FAILURES,
   invalidReportInputResponse,
-  reportDecimalStringSchema,
+  reportMoneySchema,
   reportErrorBodySchema,
   reportErrorResponse,
   reportFailureResponse,
@@ -96,8 +95,7 @@ export async function GET(req: Request) {
       return reportFailureResponse('period_not_found', FAILURES.period_not_found, translate)
     }
 
-    const em = container.resolve('em') as EntityManager
-    const result = await getTrialBalance(em, {
+    const result = await getTrialBalance(container, {
       tenantId,
       organizationId,
       principal: auth.sub,
@@ -135,12 +133,12 @@ const rowSchema = z.object({
   description: z.string().nullable().describe('Type name on a type row, account description on an account row'),
   normalBalance: z.enum(['DEBIT', 'CREDIT']),
   parentAccountId: z.null().describe('Phase 1: always null; parent accounts are Phase 2'),
-  openingBalance: reportDecimalStringSchema,
-  periodDebit: reportDecimalStringSchema,
-  periodCredit: reportDecimalStringSchema,
-  ytdDebit: reportDecimalStringSchema,
-  ytdCredit: reportDecimalStringSchema,
-  closingBalance: reportDecimalStringSchema,
+  openingBalance: reportMoneySchema,
+  periodDebit: reportMoneySchema,
+  periodCredit: reportMoneySchema,
+  ytdDebit: reportMoneySchema,
+  ytdCredit: reportMoneySchema,
+  closingBalance: reportMoneySchema,
 })
 
 const responseSchema = z.object({
@@ -154,10 +152,10 @@ const responseSchema = z.object({
   reportVersion: z.string().describe('Opaque continuation token; send it with every later page'),
   zeroSumCheck: z.boolean().describe('Journal debits equal credits for the opening, the period and the year to date'),
   totals: z.object({
-    periodDebit: reportDecimalStringSchema,
-    periodCredit: reportDecimalStringSchema,
-    ytdDebit: reportDecimalStringSchema,
-    ytdCredit: reportDecimalStringSchema,
+    periodDebit: reportMoneySchema,
+    periodCredit: reportMoneySchema,
+    ytdDebit: reportMoneySchema,
+    ytdCredit: reportMoneySchema,
   }).describe('Computed directly from the journal, independent of the rows and of pagination'),
   rows: z.array(rowSchema),
   page: z.number(),
@@ -173,7 +171,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get the trial balance of a fiscal period',
       description:
-        'Returns opening balance, period turnover, year-to-date turnover and closing balance per account type and analytical account of the selected organization, from posted journal lines by accounting date. Amounts are decimal strings with four fractional digits in the base currency. Paginated; pages after the first need reportVersion. Requires ledger.reports.view.',
+        'Returns opening balance, period turnover, year-to-date turnover and closing balance per account type and analytical account of the selected organization, from posted journal lines by accounting date. Each amount includes currencyCode and an exact decimal amount with four fractional digits in the base currency. Paginated; pages after the first need reportVersion. Requires ledger.reports.view.',
       query: queryDocSchema,
       responses: [{ status: 200, description: 'Trial balance page', schema: responseSchema }],
       errors: [

@@ -4,9 +4,7 @@
 
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { BalanceScope } from './accountBalances'
@@ -58,18 +56,18 @@ async function readBody(text: string): Promise<unknown> {
  * Wraps a covered write route. Without the header the request passes through
  * unchanged, unless the scope has switched to required keys
  * (`428 idempotency_key_required`). With the header it applies the protocol
- * above and hands `handle` a request bound to the reservation.
+ * above and binds the reservation to the CRUD request before continuing.
  */
 export async function withIdempotencyKey(
   req: Request,
-  options: { operation: IdempotentOperation; handle: (request: Request) => Promise<Response> },
+  options: { operation: IdempotentOperation; ctx: CrudCtx; handle: () => Promise<Response> },
 ): Promise<Response> {
   const { translate } = await resolveTranslations()
   const rawKey = req.headers.get(IDEMPOTENCY_HEADER)
-  const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.sub || !auth.tenantId) return options.handle(req)
-  const container = await createRequestContainer()
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const { auth, container, organizationScope: scope } = options.ctx
+  if (!auth?.sub || !auth.tenantId || !scope) {
+    return errorJson(400, 'organization_required', translate('ledger.errors.organizationRequired', 'Organization context is required'))
+  }
   const tenantId = scope.tenantId ?? auth.tenantId
   const organizationId = scope.selectedId
   const em = container.resolve('em') as EntityManager
@@ -83,7 +81,7 @@ export async function withIdempotencyKey(
 
   if (rawKey === null) {
     if (organizationId && (!Array.isArray(scope.filterIds) || scope.filterIds.includes(organizationId))) {
-      const { state } = await readStateAndDay({ tenantId, organizationId })
+      const state = await readScopeState(em, { tenantId, organizationId })
       if (state.idempotencyKeyRequired) {
         return errorJson(428, 'idempotency_key_required', translate(
           'ledger.idempotency.errors.keyRequired',
@@ -91,7 +89,7 @@ export async function withIdempotencyKey(
         ))
       }
     }
-    return options.handle(req)
+    return options.handle()
   }
 
   if (!organizationId || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId))) {
@@ -113,7 +111,7 @@ export async function withIdempotencyKey(
     ), { currentEpoch: state.idempotencyEpoch })
   }
 
-  const bodyText = await req.text()
+  const bodyText = await req.clone().text()
   const digest = canonicalRequestDigest(options.operation, await readBody(bodyText))
   const identity: ReceiptIdentity = { ...scopeKey, actorId: auth.sub, operation: options.operation, keyHash: hashIdempotencyKey(rawKey.trim()) }
 
@@ -151,8 +149,8 @@ export async function withIdempotencyKey(
     attemptId: reservation.attemptId,
     operation: options.operation,
   }
-  const bound = bindRequest(new Request(req.url, { method: req.method, headers: req.headers, body: bodyText }), binding)
-  const response = await options.handle(bound)
+  bindRequest(req, binding)
+  const response = await options.handle()
 
   if (response.status >= 200 && response.status < 300) {
     const after = await em.fork().transactional((tem) => loadReceipt(tem, identity))

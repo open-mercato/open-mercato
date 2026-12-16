@@ -6,6 +6,7 @@
 // reporting pilot". Working interpretations marked ⚠ are recorded in
 // ~/drafts/om-mvp-status/tb-step1.md and need human confirmation.
 
+import type { Currency, Money } from '@open-mercato/shared/lib/money'
 import type { LedgerNormalBalance } from '../data/entities'
 import {
   EMPTY_TURNOVER,
@@ -82,7 +83,7 @@ export function isGoLiveReportable(goLiveDate: string | null, periodStart: strin
 export type ChartType = { id: string; number: string; name: string; normalBalance: LedgerNormalBalance }
 export type ChartAccount = { id: string; number: string; description: string | null; accountTypeId: string }
 
-export type TrialBalanceRow = AccountFigures & {
+export type TrialBalanceRow<Amount = Money> = AccountFigures<Amount> & {
   rowKind: 'type' | 'account'
   accountTypeId: string
   accountTypeNumber: string
@@ -93,12 +94,7 @@ export type TrialBalanceRow = AccountFigures & {
   parentAccountId: null
 }
 
-export type TrialBalanceTotals = {
-  periodDebit: string
-  periodCredit: string
-  ytdDebit: string
-  ytdCredit: string
-}
+export type TrialBalanceTotals<Amount = Money> = Pick<AccountFigures<Amount>, 'periodDebit' | 'periodCredit' | 'ytdDebit' | 'ytdCredit'>
 
 function addTurnover(left: AccountTurnoverUnits, right: AccountTurnoverUnits): AccountTurnoverUnits {
   return {
@@ -124,6 +120,7 @@ export function assembleTrialBalanceRows(
   types: ChartType[],
   accounts: ChartAccount[],
   turnovers: Map<string, AccountTurnoverUnits>,
+  currency: Currency,
 ): TrialBalanceRow[] {
   const accountsByType = new Map<string, ChartAccount[]>()
   for (const account of accounts) {
@@ -144,7 +141,7 @@ export function assembleTrialBalanceRows(
       description: type.name,
       normalBalance: type.normalBalance,
       parentAccountId: null,
-      ...computeAccountFigures(typeTurnover, type.normalBalance),
+      ...computeAccountFigures(typeTurnover, type.normalBalance, currency),
     })
     for (const account of members) {
       rows.push({
@@ -156,7 +153,7 @@ export function assembleTrialBalanceRows(
         description: account.description,
         normalBalance: type.normalBalance,
         parentAccountId: null,
-        ...computeAccountFigures(turnovers.get(account.id) ?? EMPTY_TURNOVER, type.normalBalance),
+        ...computeAccountFigures(turnovers.get(account.id) ?? EMPTY_TURNOVER, type.normalBalance, currency),
       })
     }
   }
