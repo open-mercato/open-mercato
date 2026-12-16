@@ -2,7 +2,7 @@ import type { EntityId } from '../../modules/entities'
 import type { QueryEngine, QueryOptions, QueryResult } from './types'
 
 /** @internal Only buffered export continuations can discard the list total and metadata. */
-export type ExportPage<T> = Pick<QueryResult<T>, 'items' | 'customFieldDefinitions'>
+export type ExportPage<T> = Pick<QueryResult<T>, 'items' | 'customFieldDefinitions' | 'meta'>
 
 type ReadExportPage = <T>(entity: EntityId, options: QueryOptions) => Promise<ExportPage<T>>
 type ExportContinuation = { query: QueryEngine['query']; read: ReadExportPage }
