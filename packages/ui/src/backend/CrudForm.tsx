@@ -240,6 +240,28 @@ function resolveInternalNavigationTarget(target: string | URL | null | undefined
   }
 }
 
+type NavigationApiLike = EventTarget & { currentEntry?: { index?: number } | null }
+
+function readNavigationApi(): NavigationApiLike | null {
+  if (typeof window === 'undefined') return null
+  const candidate = (window as Window & { navigation?: unknown }).navigation
+  if (!candidate || typeof (candidate as EventTarget).addEventListener !== 'function') return null
+  return candidate as NavigationApiLike
+}
+
+function readTraverseDelta(event: Event, navigationApi: NavigationApiLike | null): number | null {
+  const { navigationType, destination } = event as Event & {
+    navigationType?: string
+    destination?: { index?: number; sameDocument?: boolean }
+  }
+  if (navigationType !== 'traverse' || !destination || destination.sameDocument === false) return null
+  const sourceIndex = navigationApi?.currentEntry?.index
+  const destinationIndex = destination.index
+  if (typeof sourceIndex !== 'number' || typeof destinationIndex !== 'number') return null
+  if (sourceIndex < 0 || destinationIndex < 0) return null
+  return destinationIndex - sourceIndex
+}
+
 function buildResolvedEntityIdsKey(entityId?: string, entityIds?: string[]): string {
   const dedup = new Set<string>()
   const list: string[] = []
@@ -1223,6 +1245,7 @@ function CrudFormImpl<
     setHasUnsavedChangesState(next)
   }, [])
   const popStateRollbackRef = React.useRef(false)
+  const historyLeaveConfirmedRef = React.useRef(false)
   const shouldBypassUnsavedChangesGuardRef = React.useRef(shouldBypassUnsavedChangesGuard)
   React.useEffect(() => {
     shouldBypassUnsavedChangesGuardRef.current = shouldBypassUnsavedChangesGuard
@@ -1398,31 +1421,57 @@ function CrudFormImpl<
         return undefined
       }) as History['pushState']
 
-    const popStateHandler = () => {
+    historyLeaveConfirmedRef.current = false
+    popStateRollbackRef.current = false
+
+    // The Navigation API reports the real traversal distance before `popstate`
+    // fires, so Forward and multi-entry jumps can be reversed and replayed
+    // exactly. Without it, assume a single Back step.
+    const navigationApi = readNavigationApi()
+    let pendingTraverseDelta: number | null = null
+    const navigateHandler = (event: Event) => {
+      pendingTraverseDelta = readTraverseDelta(event, navigationApi)
+    }
+    navigationApi?.addEventListener('navigate', navigateHandler)
+
+    // Registered in the capture phase so it runs before the App Router's own
+    // `popstate` listener; stopping propagation keeps the router from starting
+    // the traversal (and unmounting this form) before the user has answered.
+    const popStateHandler = (event: PopStateEvent) => {
+      const traverseDelta = pendingTraverseDelta ?? -1
+      pendingTraverseDelta = null
       if (popStateRollbackRef.current) {
         popStateRollbackRef.current = false
+        event.stopImmediatePropagation()
+        return
+      }
+      if (historyLeaveConfirmedRef.current) {
+        historyLeaveConfirmedRef.current = false
         return
       }
       if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return
+      if (traverseDelta === 0) return
+      event.stopImmediatePropagation()
       popStateRollbackRef.current = true
-      window.history.go(1)
+      window.history.go(-traverseDelta)
       if (navigationConfirmPendingRef.current) return
       void confirmUnsavedChanges().then((confirmed) => {
         if (!confirmed) return
         clearDirtyState()
-        allowNextNavigation()
-        window.history.back()
+        historyLeaveConfirmedRef.current = true
+        window.history.go(traverseDelta)
       })
     }
 
     window.history.pushState = createHistoryInterceptor(originalPushState)
     window.history.replaceState = createHistoryInterceptor(originalReplaceState)
-    window.addEventListener('popstate', popStateHandler)
+    window.addEventListener('popstate', popStateHandler, true)
 
     return () => {
       window.removeEventListener('beforeunload', beforeUnloadHandler)
       document.removeEventListener('click', clickHandler, true)
-      window.removeEventListener('popstate', popStateHandler)
+      window.removeEventListener('popstate', popStateHandler, true)
+      navigationApi?.removeEventListener('navigate', navigateHandler)
       window.history.pushState = originalPushState
       window.history.replaceState = originalReplaceState
     }
