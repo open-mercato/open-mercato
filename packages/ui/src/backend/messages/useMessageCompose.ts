@@ -1,12 +1,8 @@
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-<<<<<<< HEAD
-=======
-import { MESSAGE_COMPOSER_UPLOAD_PREFIX } from '@open-mercato/shared/modules/messages/compose-payload'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChromePolicy } from '../BackendChromeProvider'
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
 import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'

@@ -362,14 +362,8 @@ export type TabsContentProps = Omit<
   className?: string
 }
 
-<<<<<<< HEAD
-export function TabsContent({ value, children, className }: TabsContentProps) {
-  const { value: selectedValue, orientation, baseId } = useTabsContext()
-=======
 export function TabsContent({ value, children, className, ...rest }: TabsContentProps) {
-  const { value: selectedValue, orientation, baseId, registerPanel } = useTabsContext()
-  const isSelected = selectedValue === value
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
+  const { value: selectedValue, orientation, baseId } = useTabsContext()
 
   if (selectedValue !== value) {
     return null

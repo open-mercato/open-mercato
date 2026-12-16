@@ -310,41 +310,24 @@ function ReplyModeFields({ compose }: ComposeProps) {
         textareaClassName="min-h-[180px] w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
 
-      <div className="space-y-2">
-        <Label>{compose.t('messages.attachedFiles', 'Attachments')}</Label>
-        <AttachmentsSection
-          entityId={compose.attachmentEntityId}
-          recordId={compose.attachmentRecordId}
-          showHeader={false}
-          compact
-          onChanged={() => {
-            void compose.loadAttachmentIds().catch(() => null)
-          }}
-        />
-      </div>
+      {compose.showAttachmentSection ? (
+        <div className="space-y-2">
+          <Label>{compose.t('messages.attachedFiles', 'Attachments')}</Label>
+          <AttachmentsSection
+            entityId={compose.attachmentEntityId}
+            recordId={compose.attachmentRecordId}
+            showHeader={false}
+            compact
+            onChanged={() => {
+              void compose.loadAttachmentIds().catch(() => null)
+            }}
+          />
+        </div>
+      ) : null}
     </>
   )
 }
 
-<<<<<<< HEAD
-=======
-function MessageAttachments({ compose }: ComposeProps) {
-  if (!compose.showAttachmentSection) return null
-
-  return (
-    <AttachmentsSection
-      entityId={compose.attachmentEntityId}
-      recordId={compose.attachmentRecordId}
-      title={compose.t('messages.attachedFiles', 'Attachments')}
-      className="space-y-2"
-      compact
-      hideWhenUnavailable
-      onChanged={() => { void compose.loadAttachmentIds().catch(() => null) }}
-    />
-  )
-}
-
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
 function ForwardModeFields({ compose }: ComposeProps) {
   return (
     <>

@@ -1190,14 +1190,7 @@ function ColumnResizeHandle({
       onPointerDown={handlePointerDown}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
-<<<<<<< HEAD
-      className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
-=======
-      className={cn(
-        'group/resize absolute top-0 z-10 flex h-full w-3 cursor-col-resize touch-none select-none items-center',
-        alignInside ? 'right-0 justify-end pr-0.5' : '-right-1.5 justify-center',
-      )}
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
+      className="group/resize absolute -right-1.5 top-0 z-10 flex h-full w-3 cursor-col-resize touch-none select-none items-center justify-center"
     >
       {/* Always-visible short grip marks the column edge as resizable; it grows
           to full height and brightens on header/handle hover and while dragging. */}
@@ -1206,13 +1199,8 @@ function ColumnResizeHandle({
         className={cn(
           'w-0 border-l-2 transition-all',
           active
-<<<<<<< HEAD
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
-=======
-            ? 'h-full border-muted-foreground'
-            : 'h-3.5 border-border group-hover/resize:h-full',
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
+            ? 'h-full border-primary'
+            : 'h-3.5 border-border group-hover:h-full group-hover:border-border group-hover/resize:h-full group-hover/resize:border-primary',
         )}
       />
     </div>
