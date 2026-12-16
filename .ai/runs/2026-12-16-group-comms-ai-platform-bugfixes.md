@@ -44,6 +44,8 @@ Consolidate 13 validated `open-mercato-maintenance[bot]` bugfix PRs (covering 13
 
 ## Progress
 
+PR: #12773
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Communications, Channels, Messages & Inbox Ops
@@ -70,4 +72,4 @@ Consolidate 13 validated `open-mercato-maintenance[bot]` bugfix PRs (covering 13
 
 ### Phase 4: Full Validation Gate & Authoritative Code Review
 
-- [ ] 4.1 Run full validation gate and om-auto-review-pr --autofix
+- [x] 4.1 Run full validation gate and om-auto-review-pr --autofix — 7b2c08bc0f, 205b9a8db2
