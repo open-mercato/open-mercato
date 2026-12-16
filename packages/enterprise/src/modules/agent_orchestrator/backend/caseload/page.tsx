@@ -33,6 +33,8 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { registerOrganizationSwitchGuard } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import {
   mapAgent,
   mapOverviewMetrics,
@@ -279,6 +281,8 @@ export default function AgentCaseloadPage() {
   const t = useT()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   // Queue state initializes from the URL exactly once (spec 4 Phase 5) —
   // afterwards state is the source of truth and the URL mirrors it below.
   const [initialQueue] = React.useState(() => parseQueueState(searchParams))
@@ -321,9 +325,47 @@ export default function AgentCaseloadPage() {
   // over state declared below; the manager guarantees exactly-once per id.
   const commitDeferredRef = React.useRef<(id: string, target: DisposeTarget) => void>(() => {})
   const deferredApprove = useDeferredApprove<DisposeTarget>((id, target) => commitDeferredRef.current(id, target))
+  const deferredApproveRef = React.useRef(deferredApprove)
+  deferredApproveRef.current = deferredApprove
+
+  React.useEffect(() => {
+    return registerOrganizationSwitchGuard(() => ({
+      allow: true,
+      onConfirmed: () => {
+        deferredApproveRef.current.flushAll()
+      },
+    }))
+  }, [])
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      for (const id of Array.from(deferredApproveRef.current.pendingUndo.keys())) {
+        deferredApproveRef.current.undo(id)
+      }
+      setProposals([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setMetrics(null)
+      setAgentLabels(new Map())
+      setAgentFacts(new Map())
+      setRunClaims(new Map())
+      setRunIo(new Map())
+      setRunningCount(0)
+      setSelectedIds(new Set())
+      setOptionChoices(new Map())
+      setAgentFilters([])
+      setProposesFilters([])
+      setRejectDialog({ open: false, rows: [] })
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          cancelled = true
+        }
+      }
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -346,6 +388,9 @@ export default function AgentCaseloadPage() {
         ])
         if (cancelled) return
         if (!proposalsCall.ok) {
+          setProposals([])
+          setTotal(0)
+          setMetrics(null)
           setError(t('agent_orchestrator.caseload.error'))
           return
         }
@@ -395,7 +440,7 @@ export default function AgentCaseloadPage() {
     return () => {
       cancelled = true
     }
-  }, [segment, sortKey, page, pageSize, reloadToken, t])
+  }, [segment, sortKey, page, pageSize, reloadToken, t, scopeVersion])
 
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
 
@@ -530,7 +575,7 @@ export default function AgentCaseloadPage() {
       return
     }
     setPage(1)
-  }, [segment, sortKey, pageSize])
+  }, [segment, sortKey, pageSize, scopeVersion])
   // Mirror the queue state into the URL (debounced — `q` changes per
   // keystroke) so filtered queues are shareable and the detail page can
   // rebuild this exact view from the forwarded params.

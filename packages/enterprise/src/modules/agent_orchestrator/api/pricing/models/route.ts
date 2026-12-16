@@ -10,6 +10,7 @@ import { availableKeySet, listEffectiveCatalog, listProviderModels, loadModelUsa
 import { isTrackedItem, loadTrackedModelSets, trackedModelIds, type TrackedModelSets } from '../../../lib/pricing/watchedModels'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { BUILTIN_PRICE_SNAPSHOT } from '../../../lib/pricing/builtinSnapshot'
+import { hasPricingOverrideWriteAccess } from '../../../commands/pricing'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -90,6 +91,7 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
     providers: providers.map((entry) => ({ provider: entry.provider, modelCount: entry.models.length, error: entry.error, fetchedAt: entry.fetchedAt })),
     unpricedModels,
     builtinSnapshotDate: BUILTIN_PRICE_SNAPSHOT.snapshotDate,
+    canWriteOverrides: await hasPricingOverrideWriteAccess(container, auth, tenantId),
   })
 }
 
@@ -121,7 +123,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List the effective model prices for the tenant',
       description:
-        'Paged with `page`/`pageSize` (all rows when `pageSize` is omitted); `scope`, `provider` and `q` filter. `scope=tracked` returns only the models the organization cares about (watched, used in 30 days, overridden, or set as an agent default) without loading the whole catalog, so `counts.all` and `counts.available` are null there, while `counts` and `providerOptions` describe the search before scope and provider filters. `model` narrows to one model id (and its dated aliases) without loading the whole catalog. One row per provider/model with the price version in force (tenant override, deployment env, LiteLLM, models.dev, or the built-in snapshot), standard-tier rates per 1M tokens, whether a connected provider serves the model, and 30-day usage by the tenant’s agents. Provider model lists come from each configured provider’s /models endpoint (keys never leave the server). Gated by agent_orchestrator.agents.view.',
+        'Paged with `page`/`pageSize` (all rows when `pageSize` is omitted); `scope`, `provider` and `q` filter. `scope=tracked` returns only the models the organization cares about (watched, used in 30 days, overridden, or set as an agent default) without loading the whole catalog, so `counts.all` and `counts.available` are null there, while `counts` and `providerOptions` describe the search before scope and provider filters. `model` narrows to one model id (and its dated aliases) without loading the whole catalog. One row per provider/model with the price version in force (tenant override, deployment env, LiteLLM, models.dev, or the built-in snapshot), standard-tier rates per 1M tokens, whether a connected provider serves the model, and 30-day usage by the tenant’s agents. canWriteOverrides tells whether the caller may add or retire tenant price overrides (agent_orchestrator.pricing.manage in every organization of the tenant). Provider model lists come from each configured provider’s /models endpoint (keys never leave the server). Gated by agent_orchestrator.agents.view.',
       query: pricingCatalogQuerySchema,
       responses: [
         {
@@ -137,6 +139,7 @@ export const openApi: OpenApiRouteDoc = {
             providers: z.array(z.object({ provider: z.string(), modelCount: z.number(), error: z.string().nullable(), fetchedAt: z.string() })),
             unpricedModels: z.array(z.object({ provider: z.string(), model: z.string() })),
             builtinSnapshotDate: z.string(),
+            canWriteOverrides: z.boolean(),
           }),
         },
       ],
