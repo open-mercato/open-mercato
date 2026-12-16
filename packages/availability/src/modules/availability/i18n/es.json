@@ -1,4 +1,5 @@
 {
+  "auth.acl.modules.availability": "Disponibilidad",
   "availability.audit.create": "Crear política de disponibilidad",
   "availability.audit.delete": "Eliminar política de disponibilidad",
   "availability.audit.update": "Actualizar política de disponibilidad",
