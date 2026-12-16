@@ -764,3 +764,7 @@ STABLE API (§7): non-PII checkout transaction searches return empty for non-UUI
 ## Scoped API organization authorization (#10338)
 
 STABLE API (§7). Scoped writes validate explicit organization targets. CRM returns localized 404s for denied targets. See the [release migration guidance](UPGRADE_NOTES.md#scoped-api-organization-authorization-10338). The [main-branch waiver](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416) covers the original change. Release-head approval is pending.
+
+## #12234 (2026-12-10)
+
+STABLE: AO tool ACL `intersect`, MCP mutation `approval` (on v0.10 this also replaces the previous `direct` default for unset `OM_MCP_MUTATION_MODE`). Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).

@@ -379,7 +379,7 @@ The exposure config decides which registered tools a server offers at all, befor
 |---------|----------|---------|---------|
 | Allowlist (tool names or prefix globs ending in `*`, comma-separated) | `--tools <csv>` | `OM_MCP_TOOL_ALLOWLIST` | unset = every tool |
 | Denylist (same syntax) | `--exclude-tools <csv>` | `OM_MCP_TOOL_DENYLIST` | empty |
-| Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `direct` |
+| Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `approval` |
 | Include tools that wrap AI agents | `--no-agent-tools` (hides them) | `OM_MCP_AGENT_TOOLS` (boolean) | `true` |
 
 Precedence per setting: CLI flag, then env var, then default. The flags are accepted by `mcp:serve` and `mcp:serve-http`; `mcp:dev` reads the env vars only. An invalid `--mutation-mode` or `OM_MCP_MUTATION_MODE` refuses to start the server, so a typo can never silently turn approval off. Code that reads the env var without starting a server (the `/api/ai_assistant/tools` view, the pending-action re-check) treats an invalid value as `deny`.
@@ -422,7 +422,7 @@ The list principal is:
 
 Without the header, a server key that carries no features lists only `context_whoami`. Custom clients that act for a user can send the header so the list matches what that user can call.
 
-OpenCode (the web chat and command palette) does **not** send the header: its MCP config is static and carries only `x-api-key`, so its tool list is the server key's own ACL. That key must therefore carry roles. The key that `mercato ai_assistant mcp:ensure-api-key` provisions copies its owner's roles, so the default setup works. If you set `MCP_SERVER_API_KEY` by hand, give that key the roles the web chat needs; a key with no roles lists only `context_whoami` and the chat cannot call any other tool.
+OpenCode (the web chat and command palette) does **not** send the header: its MCP config is static and carries only `x-api-key`, so its tool list is the server key's own ACL. That key must therefore carry roles. The key that `mercato ai_assistant mcp:ensure-api-key` provisions copies its owner's roles, so the default setup works. If you set `MCP_SERVER_API_KEY` by hand, give that key the roles the web chat needs; a key with no roles lists only `context_whoami` and the chat cannot call any other tool. At startup, `mcp:serve-http` logs a non-blocking diagnostic warning (without printing the key secret, ID, or prefix) if the configured transport key holds `isSuperAdmin` or the global `*` wildcard, recommending least-privilege roles for `tools/list`.
 
 `GET /health` on the HTTP server reports the exposure in effect (counts and mode, never tool names):
 
@@ -465,12 +465,12 @@ AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA=ai_assistant.mcp_tool_call,ai_assistant.mcp
 
 | Mode | Behaviour |
 |------|-----------|
-| `direct` (default) | The tool handler runs immediately, as before. |
+| `approval` (default) | Default across all environments when unset. The call is validated (exposure, the tool's `requiredFeatures`, input schema) and stored as a pending action; the handler does **not** run. A human approves or rejects it later. |
 | `deny` | Mutation tools are hidden from `tools/list`. A call returns `MUTATION_REQUIRES_APPROVAL`. |
-| `approval` | The call is validated (exposure, the tool's `requiredFeatures`, input schema) and stored as a pending action; the handler does **not** run. A human approves or rejects it later. |
+| `direct` (opt-in) | Opt-in via `OM_MCP_MUTATION_MODE=direct` or `--mutation-mode direct`. The tool handler runs immediately. |
 
-:::warning Use `approval` in production
-`direct` stays the default for backward compatibility, but it lets any API key with the right features write data with no human in the loop. Set `OM_MCP_MUTATION_MODE=approval` for production deployments that expose write tools over MCP, or `deny` when MCP clients should be read-only.
+:::warning `OM_MCP_MUTATION_MODE` defaults to `approval`
+When `OM_MCP_MUTATION_MODE` (and `--mutation-mode`) is unset, Open Mercato defaults to `approval` across development, test, and production (including standalone `mcp:serve-http` / `mcp:serve` processes). Set `OM_MCP_MUTATION_MODE=deny` when MCP clients should be read-only, or set `OM_MCP_MUTATION_MODE=direct` (or `--mutation-mode direct`) only if you deliberately allow unattended writes with no human in the loop.
 :::
 
 In `approval` mode:
@@ -501,7 +501,7 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 |----------|---------|---------|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma-separated tool names or `prefix*` globs to expose. Unset exposes every tool. |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma-separated tool names or `prefix*` globs to hide. Wins over the allowlist. |
-| `OM_MCP_MUTATION_MODE` | `direct` | `direct`, `deny`, or `approval`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Recommended in production: `approval`. |
+| `OM_MCP_MUTATION_MODE` | `approval` | `approval`, `deny`, or `direct`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Set `direct` only to deliberately allow unattended writes. |
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |

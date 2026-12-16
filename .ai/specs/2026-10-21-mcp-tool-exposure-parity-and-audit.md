@@ -494,7 +494,7 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 |---|---|---|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma list of tool names / `prefix.*` globs; unset = all |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma list removed after the allowlist |
-| `OM_MCP_MUTATION_MODE` | unset → `direct` | Operator choice per deployment: `direct` \| `approval` (\| `deny` for read-only servers); applies to MCP servers and `/tools/execute`; no automatic default change |
+| `OM_MCP_MUTATION_MODE` | unset → `approval` | Operator choice per deployment: `approval` \| `deny` \| `direct`; applies to MCP servers and `/tools/execute` |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` (24 h) | Lifetime of pending actions created in `approval` mode (chat rows keep `AI_PENDING_ACTION_TTL_SECONDS`) |
 | `OM_MCP_AGENT_TOOLS` | `on` | `off` hides all agent-backed tools |
 | `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | (audit_logs) extra access-log kinds kept for core retention |
@@ -518,12 +518,16 @@ Contract surfaces touched (`BACKWARD_COMPATIBILITY.md`):
 | 12 | AI tool names | New agent tool names are FROZEN once published | FROZEN | Module authors choose names deliberately |
 | 13 | CLI | New optional flags | additive | — |
 | — | `tools/list` content on `mcp:serve-http` | Now filtered by the API key ACL | **Behaviour change** | Documented in `UPGRADE_NOTES.md`; matches documented intent (mcp.mdx "a tool appears only if the API key's ACL covers it"); clients relying on seeing uncallable tools gain nothing (calls already failed) |
-| — | `OM_MCP_MUTATION_MODE` | Unset = `direct` (unchanged behaviour); `approval` / `deny` are opt-in per deployment (Q1, resolved) | No behaviour change | Startup WARN in `direct`; `UPGRADE_NOTES.md` entry recommending `approval` for production MCP servers |
+| — | `OM_MCP_MUTATION_MODE` | Unset → `approval` across all environments (was `direct`; supersedes Q1 non-flip, #12234); explicit `direct` / `deny` / `approval` overrides preserved | **Behaviour change** (STABLE operational default) | Immediate flip with explicit `direct` opt-in retained (#12234); documented in `upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md` and `BACKWARD_COMPATIBILITY.md` |
 | — | `prepareMutation` internals | Diff / record-version / idempotency code extracted into private helpers shared with `prepareRawToolMutation` | Internal | Signature and behaviour unchanged; existing tests stay green |
 
 One stacked `ai_assistant` migration (approval-mode columns, Phase 3). `audit_logs` change is an env-read addition.
 
 Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.mdx` (replace "MCP serves tools, not agents" with "MCP serves tools; an agent can be published as one tool"), `agents.mdx` (`mcpTool`), `packages/ai-assistant/AGENTS.md` (MCP HTTP server rules: list filtering, exposure, audit), `UPGRADE_NOTES.md`.
+
+### Default `approval` for `OM_MCP_MUTATION_MODE` (#12234)
+
+When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime resolution defaults to `approval` across all environments (development, test, and production), so `next start` and standalone `mcp:serve-http` / `mcp:serve` processes resolve the same mode. Explicit `OM_MCP_MUTATION_MODE=direct` / `--mutation-mode direct` remains available as an intentional opt-in. See [upgrade guidance](../../upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md) and `BACKWARD_COMPATIBILITY.md` (`## #12234 (2026-12-10)`).
 
 ## Implementation Plan
 
