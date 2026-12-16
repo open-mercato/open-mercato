@@ -44,9 +44,6 @@ const EXCLUDED_EVENT_PREFIXES = [
   'agent_orchestrator.',
 ]
 
-/** How many recent executions the debounce window inspects before giving up on a match. */
-const DEBOUNCE_SCAN_LIMIT = 20
-
 type DefinitionIdRow = { id: string }
 
 /**
@@ -146,20 +143,18 @@ export default async function handle(
     if (!evaluateFilterConditions(config.filterConditions, eventPayload)) continue
 
     if (config.debounceMs && config.debounceMs > 0) {
-      const recent = await em.find(
+      const recent = await em.findOne(
         ProcessInstance,
         {
-          processDefinitionId: definition.id,
           organizationId,
+          processDefinitionId: definition.id,
+          triggeredByKind: 'event',
+          triggeredByRef: trigger.eventPattern,
           createdAt: { $gte: new Date(now - config.debounceMs) },
         },
-        { limit: DEBOUNCE_SCAN_LIMIT, orderBy: { createdAt: 'desc' } },
+        { fields: ['id'] },
       )
-      const debounced = recent.some((execution) => {
-        const source = execution.triggeredBy
-        return !!source && source.kind === 'event' && source.ref === trigger.eventPattern
-      })
-      if (debounced) continue
+      if (recent) continue
     }
 
     if (config.maxConcurrentInstances && config.maxConcurrentInstances > 0) {

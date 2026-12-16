@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { asValue, createContainer } from 'awilix'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -11,6 +13,7 @@ jest.mock('../lib/processes/startPublication', () => ({ tryPublishProcessStart: 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'), reportTelemetryError: jest.fn() }))
 
 import handle from '../subscribers/process-event-trigger'
+import { readMigrationsSql } from './helpers/migrations'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -227,11 +230,81 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
       status: 'completed',
       createdAt: new Date(),
       triggeredBy: { kind: 'event', ref: 'claims.claim.reported' },
+      triggeredByKind: 'event',
+      triggeredByRef: 'claims.claim.reported',
     })
     const execute = jest.fn()
 
     await handle({ id: 'c' }, makeCtx(em, execute, 'claims.claim.reported'))
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('still debounces when more than 20 other executions of the definition landed inside the window', async () => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor, { config: { debounceMs: 60_000 } })
+    const now = Date.now()
+    storeFor(ProcessInstance).push({
+      id: 'event-started',
+      processDefinitionId: TASK_ID,
+      organizationId: ORG,
+      status: 'running',
+      createdAt: new Date(now - 30_000),
+      triggeredByKind: 'event',
+      triggeredByRef: 'claims.claim.reported',
+    })
+    for (let index = 0; index < 25; index += 1) {
+      storeFor(ProcessInstance).push({
+        id: `manual-${index}`,
+        processDefinitionId: TASK_ID,
+        organizationId: ORG,
+        status: 'running',
+        createdAt: new Date(now - 1_000 + index),
+        triggeredByKind: index % 2 === 0 ? 'manual' : 'schedule',
+        triggeredByRef: null,
+      })
+    }
+    const execute = jest.fn()
+
+    await handle({ id: 'c' }, makeCtx(em, execute, 'claims.claim.reported'))
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('does not debounce on an execution started by a different trigger or outside the window', async () => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor, { config: { debounceMs: 60_000 } })
+    storeFor(ProcessInstance).push(
+      {
+        id: 'other-event',
+        processDefinitionId: TASK_ID,
+        organizationId: ORG,
+        status: 'running',
+        createdAt: new Date(),
+        triggeredByKind: 'event',
+        triggeredByRef: 'claims.claim.closed',
+      },
+      {
+        id: 'stale',
+        processDefinitionId: TASK_ID,
+        organizationId: ORG,
+        status: 'running',
+        createdAt: new Date(Date.now() - 120_000),
+        triggeredByKind: 'event',
+        triggeredByRef: 'claims.claim.reported',
+      },
+    )
+    const execute = jest.fn()
+
+    await handle({ id: 'c' }, makeCtx(em, execute, 'claims.claim.reported'))
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('probes the debounce through the indexed trigger columns, not a bounded JS scan', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'subscribers', 'process-event-trigger.ts'), 'utf8')
+    expect(source).not.toContain('DEBOUNCE_SCAN_LIMIT')
+    expect(source).toContain("triggeredByKind: 'event'")
+    expect(readMigrationsSql('up')).toContain(
+      'create index "process_instances_trigger_debounce_idx" on "process_instances" ("organization_id", "process_definition_id", "triggered_by_kind", "triggered_by_ref", "created_at" desc)',
+    )
   })
 
   it('ignores events without emitter-attached tenant/org scope', async () => {
@@ -272,7 +345,7 @@ describe('process-event-trigger with the real command bus', () => {
     await handle({ id: 'claim-9', tenantId: 'forged-tenant', organizationId: 'forged-org', userId: 'forged-user' }, ctx)
 
     expect(storeFor(ProcessInstance)).toEqual([
-      expect.objectContaining({ tenantId: TENANT, organizationId: ORG, processDefinitionId: TASK_ID, input: { claimId: 'claim-9' }, triggeredBy: { kind: 'event', ref: 'claims.claim.reported' } }),
+      expect.objectContaining({ tenantId: TENANT, organizationId: ORG, processDefinitionId: TASK_ID, input: { claimId: 'claim-9' }, triggeredBy: { kind: 'event', ref: 'claims.claim.reported' }, triggeredByKind: 'event', triggeredByRef: 'claims.claim.reported' }),
     ])
     expect(tryPublishProcessStart).toHaveBeenCalledWith(container, { id: '55555555-5555-4555-8555-555555555555', tenantId: TENANT, organizationId: ORG })
     expect(reportTelemetryError).not.toHaveBeenCalled()

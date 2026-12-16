@@ -26,9 +26,21 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
         "subject_facets" = nullif("subject_facets" - 'docsRequested' - 'questionOpen', '{}'::jsonb)
       where jsonb_typeof("subject_facets") = 'object';
     `)
+
+    // ── process_instances: trigger provenance as indexed columns for the debounce probe ──
+    this.addSql(`alter table "process_instances" add column "triggered_by_kind" varchar(32) null, add column "triggered_by_ref" varchar(255) null;`)
+    this.addSql(`
+      update "process_instances" set
+        "triggered_by_kind" = left(nullif("triggered_by"->>'kind', ''), 32),
+        "triggered_by_ref" = left(nullif("triggered_by"->>'ref', ''), 255)
+      where jsonb_typeof("triggered_by") = 'object';
+    `)
+    this.addSql(`create index "process_instances_trigger_debounce_idx" on "process_instances" ("organization_id", "process_definition_id", "triggered_by_kind", "triggered_by_ref", "created_at" desc);`)
   }
 
   override down(): void {
+    this.addSql(`drop index if exists "process_instances_trigger_debounce_idx";`)
+    this.addSql(`alter table "process_instances" drop column if exists "triggered_by_kind", drop column if exists "triggered_by_ref";`)
     this.addSql(`
       update "process_instances" set "subject_facets" = coalesce("subject_facets", '{}'::jsonb)
         || jsonb_strip_nulls(jsonb_build_object(

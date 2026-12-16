@@ -1628,6 +1628,14 @@ export type ProcessInstanceStatus =
 @Index({ name: 'process_instances_subject_type_idx', properties: ['organizationId', 'subjectType'] })
 @Index({ name: 'process_instances_definition_idx', properties: ['processDefinitionId', 'createdAt'] })
 @Index({ name: 'process_instances_source_idx', properties: ['sourceEntityType', 'sourceEntityId'] })
+// The event-trigger debounce probe: "did this definition start from this trigger
+// within the window?" answered by one index range scan, however many other
+// executions the window holds.
+@Index({
+  name: 'process_instances_trigger_debounce_idx',
+  expression:
+    `create index "process_instances_trigger_debounce_idx" on "process_instances" ("organization_id", "process_definition_id", "triggered_by_kind", "triggered_by_ref", "created_at" desc)`,
+})
 @Index({
   name: 'process_instances_waiting_since_idx',
   expression:
@@ -1660,8 +1668,8 @@ export type ProcessInstanceStatus =
 export class ProcessInstance {
   [OptionalProps]?: 'processDefinitionId' | 'workflowInstanceId' | 'workflowId' | 'workflowVersion'
     | 'startPublishAfter' | 'startEventPublishedAt' | 'starterEnqueuedAt'
-    | 'triggeredBy' | 'idempotencyKey' | 'input' | 'sourceEntityType' | 'sourceEntityId'
-    | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
+    | 'triggeredBy' | 'triggeredByKind' | 'triggeredByRef' | 'idempotencyKey' | 'input'
+    | 'sourceEntityType' | 'sourceEntityId' | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
     | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud' | 'docsRequested' | 'questionOpen'
     | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'cost' | 'currency'
     | 'runCount' | 'pendingProposalCount'
@@ -1709,6 +1717,14 @@ export class ProcessInstance {
    */
   @Property({ name: 'triggered_by', type: 'jsonb', nullable: true })
   triggeredBy?: ProcessRunTriggeredBy | null
+
+  /** `triggeredBy.kind`, as a column so the event-trigger debounce is an index probe. */
+  @Property({ name: 'triggered_by_kind', type: 'varchar', length: 32, nullable: true })
+  triggeredByKind?: ProcessRunTriggeredBy['kind'] | null
+
+  /** `triggeredBy.ref` (the event pattern for an event trigger), as a column for the same probe. */
+  @Property({ name: 'triggered_by_ref', type: 'varchar', length: 255, nullable: true })
+  triggeredByRef?: string | null
 
   /** Business-execution idempotency key; unique per (org, definition) — see the index above. */
   @Property({ name: 'idempotency_key', type: 'varchar', length: 200, nullable: true })

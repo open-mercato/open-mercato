@@ -9619,6 +9619,40 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "boolean"
+        },
+        "triggered_by_kind": {
+          "name": "triggered_by_kind",
+          "type": "varchar(32)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 32,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
+        },
+        "triggered_by_ref": {
+          "name": "triggered_by_ref",
+          "type": "varchar(255)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 255,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
         }
       },
       "indexes": [
@@ -9743,6 +9777,15 @@
           "primary": false,
           "unique": false,
           "expression": "create unique index \"process_instances_workflow_instance_uq\" on \"process_instances\" (\"tenant_id\", \"organization_id\", \"workflow_instance_id\") where \"deleted_at\" is null and \"workflow_instance_id\" is not null"
+        },
+        {
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "columnNames": [],
+          "keyName": "process_instances_trigger_debounce_idx",
+          "expression": "create index \"process_instances_trigger_debounce_idx\" on \"process_instances\" (\"organization_id\", \"process_definition_id\", \"triggered_by_kind\", \"triggered_by_ref\", \"created_at\" desc)"
         }
       ],
       "checks": [],
