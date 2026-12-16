@@ -55,6 +55,7 @@ test('registered metadata guard persists its restriction in the authenticated da
   const entityId = `regression:guard_${randomUUID().replaceAll('-', '')}`
   const callbacks: MutationGuardAfterInput[] = []
   const validations: MutationGuardInput[] = []
+  const committedAtCallback: Array<Record<string, unknown>> = []
   try {
     await withGuard(runtime, {
       id: 'regression_11490.metadata', targetEntity: 'entities.entity', operations: ['create', 'update'],
@@ -65,7 +66,7 @@ test('registered metadata guard persists its restriction in the authenticated da
       async afterSuccess(input) {
         callbacks.push(input)
         const rows = await withClient(client => client.query('select access_restricted from custom_entities where entity_id = $1 and tenant_id = $2 and organization_id = $3', [entityId, scope.tenantId, scope.organizationId]))
-        expect(rows.rows).toEqual([{ access_restricted: true }])
+        committedAtCallback.push(...rows.rows)
       },
     }, async () => {
       const response = await runtime.batch.POST(routeRequest(token, '/api/entities/definitions.batch', {
@@ -74,6 +75,7 @@ test('registered metadata guard persists its restriction in the authenticated da
       expect(response.status, await response.text()).toBe(200)
       expect(validations).toHaveLength(1)
       expect(callbacks).toHaveLength(1)
+      expect(committedAtCallback).toEqual([{ access_restricted: true }])
       const persisted = await withClient(client => client.query('select label, access_restricted from custom_entities where entity_id = $1 and tenant_id = $2 and organization_id = $3', [entityId, scope.tenantId, scope.organizationId]))
       expect(persisted.rows).toEqual([{ label: 'Guarded metadata', access_restricted: true }])
     })
