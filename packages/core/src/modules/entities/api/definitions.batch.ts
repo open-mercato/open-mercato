@@ -134,7 +134,7 @@ export async function POST(req: Request) {
     resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
     resourceId: entityId,
     operation: 'custom',
-    mutationPayload: { entityId, definitionCount: parsed.data.definitions.length },
+    mutationPayload: { ...parsed.data, definitionCount: parsed.data.definitions.length },
   })
   if (guard.blockedResponse) return guard.blockedResponse
   const guarded = guard.modifiedPayload
@@ -142,6 +142,13 @@ export async function POST(req: Request) {
     : parsed
   if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
   const { definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false, entityMetadata } = guarded.data
+
+  if (entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
+    return NextResponse.json(
+      { error: 'System entities cannot be registered as custom entities', code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, entityId },
+      { status: 400 },
+    )
+  }
 
   if (isAddressCustomFieldHost(entityId) && definitions.some(
     (definition) => definition.isActive !== false && !isSupportedAddressCustomField(definition.key, definition.kind),
@@ -181,7 +188,7 @@ export async function POST(req: Request) {
           request: metadataRequest,
         })
       }
-      const input = { entityId, ...metadataInput, accessRestricted: metadataInput.accessRestricted ?? false }
+      const input = { entityId, ...metadataInput }
       const metadataGuard = await beginEntitiesMutationGuard({
         container,
         auth,
@@ -195,8 +202,16 @@ export async function POST(req: Request) {
         await em.rollback()
         return metadataGuard.blockedResponse
       }
+      const guardedMetadata = upsertCustomEntitySchema.safeParse({
+        ...(metadataGuard.modifiedPayload ?? input),
+        entityId,
+      })
+      if (!guardedMetadata.success) {
+        await em.rollback()
+        return NextResponse.json({ error: 'Validation failed', details: guardedMetadata.error.flatten() }, { status: 400 })
+      }
       const savedEntity = await persistCustomEntityMetadata(
-        em, container, metadataScope, entity, input, metadataInput.accessRestricted !== undefined,
+        em, container, metadataScope, entity, guardedMetadata.data, metadataInput.accessRestricted !== undefined || metadataGuard.modifiedPayload?.accessRestricted !== undefined,
       )
       await em.flush()
       metadataVersion = savedEntity.updatedAt.toISOString()

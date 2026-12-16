@@ -1,0 +1,163 @@
+/** @jest-environment node */
+const mockAfterSuccess = jest.fn(async () => {})
+let mockRewrite: Record<string, unknown> | undefined
+const mockGuard = jest.fn(async (...args: unknown[]) => {
+  const { input } = args[0] as { input: { mutationPayload: Record<string, unknown> } }
+  return ({
+  ok: true,
+  modifiedPayload: mockRewrite ? { ...input.mutationPayload, ...mockRewrite } : undefined,
+  runAfterSuccess: mockAfterSuccess,
+})
+})
+const mockSend = jest.fn(async () => ({ ok: true, messageId: 'message', threadId: 'thread' }))
+const mockExecute = jest.fn(async () => ({ result: { shareId: 'share', changed: true } }))
+const mockEmit = jest.fn(async () => {})
+const mockLog = jest.fn(async (..._args: unknown[]) => {})
+const mockFind = jest.fn()
+const mockParentVisible = jest.fn(async (..._args: unknown[]) => true)
+const mockPersistMetadata = jest.fn(async (..._args: unknown[]) => ({ updatedAt: new Date() }))
+const mockEm = {
+  fork: () => mockEm,
+  begin: jest.fn(), commit: jest.fn(), rollback: jest.fn(), flush: jest.fn(), persist: jest.fn(),
+  find: jest.fn(async () => []), findOne: jest.fn(async () => null),
+  create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+}
+const mockContainer = { resolve: (key: string) => {
+  if (key === 'em') return mockEm
+  if (key === 'commandBus') return { execute: mockExecute }
+  if (key === 'eventBus') return { emitEvent: mockEmit }
+  if (key === 'communicationChannelsSendAsUser') return mockSend
+  if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+  return null
+} }
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({ runRouteMutationGuards: (...args: unknown[]) => mockGuard(...args) }))
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => ({ sub: 'user', tenantId: 'tenant', orgId: 'org' }) }))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFind(...args), findWithDecryption: async () => [] }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({ resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant', selectedId: 'org', allowedIds: ['org'], filterIds: ['org'] }) }))
+jest.mock('@open-mercato/shared/lib/data/engine', () => ({ isOrmBackedSystemEntityId: () => false }))
+jest.mock('@open-mercato/shared/lib/query/engine', () => ({ ENTITY_ID_PATTERN: /^[a-z0-9_]+:[a-z0-9_]+$/ }))
+jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({ recordIndexerLog: (...args: unknown[]) => mockLog(...args) }))
+jest.mock('@open-mercato/core/modules/customers/events', () => ({ emitCustomersEvent: (...args: unknown[]) => mockEmit(...args) }))
+jest.mock('@open-mercato/core/modules/customers/lib/conversationShares', () => ({ listGrantsForViewerOnPerson: async () => [], listSharedChannelIds: async () => [] }))
+jest.mock('@open-mercato/core/modules/customers/lib/personEmailThreads', () => ({ isMessageOnPersonEmailHistory: (...args: unknown[]) => mockParentVisible(...args) }))
+jest.mock('@open-mercato/core/modules/customers/lib/personDetailCacheTags', () => ({ invalidatePersonDetailCache: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/access/route', () => ({ resolveRouteRecordReadGuard: () => ({ canRead: async () => true }) }))
+jest.mock('@open-mercato/core/modules/entities/lib/custom-entity-metadata', () => ({ persistCustomEntityMetadata: (...args: unknown[]) => mockPersistMetadata(...args), invalidateCustomEntityNavigation: jest.fn() }))
+jest.mock('@open-mercato/core/modules/entities/lib/definitions-version', () => ({ resolveEntityDefinitionsVersion: async () => null }))
+jest.mock('@open-mercato/core/modules/entities/api/definitions.cache', () => ({ invalidateDefinitionsCache: jest.fn() }))
+
+import { POST as compose } from '../modules/customers/api/people/[id]/emails/route'
+import { PUT as share } from '../modules/customers/api/people/[id]/email-share/route'
+import { PATCH as visibility } from '../modules/customers/api/interactions/[id]/visibility/route'
+import { POST as purge } from '../modules/query_index/api/purge'
+import { POST as batch } from '../modules/entities/api/definitions.batch'
+
+const recordId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const context = { params: { id: recordId } }
+const request = (body: unknown, method = 'POST') => new Request('http://localhost/api/test', { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+const email = { userChannelId: recordId, to: ['original@example.com'], subject: 'Original', body: 'Original', visibility: 'shared' }
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockRewrite = undefined
+  mockFind.mockResolvedValue({ id: recordId, organizationId: 'org', authorUserId: 'user', visibility: 'private' })
+  mockParentVisible.mockResolvedValue(true)
+})
+
+it('passes complete compose input and sends rewritten recipients, content and visibility', async () => {
+  mockRewrite = { to: ['policy@example.com'], subject: 'Policy', body: 'Sanitized', visibility: 'private' }
+  expect((await compose(request(email), context)).status).toBe(200)
+  expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ mutationPayload: expect.objectContaining(email) }) }))
+  expect(mockSend).toHaveBeenCalledWith(mockContainer, expect.anything(), expect.objectContaining({ to: ['policy@example.com'], subject: 'Policy', body: { html: 'Sanitized' }, channelMetadata: { crmVisibility: 'private', crmPersonId: recordId } }))
+  expect(mockAfterSuccess).toHaveBeenCalledTimes(1)
+})
+
+it('rejects invalid compose rewrites without sending or firing callbacks', async () => {
+  mockRewrite = { to: [] }
+  expect((await compose(request(email), context)).status).toBe(422)
+  expect(mockSend).not.toHaveBeenCalled()
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
+})
+
+it('checks visibility of a guard-rewritten reply parent before sending', async () => {
+  mockRewrite = { parentMessageId: recordId }
+  mockParentVisible.mockResolvedValue(false)
+  expect((await compose(request(email), context)).status).toBe(404)
+  expect(mockParentVisible).toHaveBeenCalledWith(mockEm, expect.objectContaining({ messageId: recordId }))
+  expect(mockSend).not.toHaveBeenCalled()
+})
+
+it('uses rewritten sharing state in the command, keeping scope from auth', async () => {
+  mockRewrite = { shared: false }
+  expect((await share(request({ shared: true }, 'PUT'), context)).status).toBe(200)
+  expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ mutationPayload: { shared: true } }) }))
+  expect(mockExecute).toHaveBeenCalledWith('customers.email_conversation_shares.set', expect.objectContaining({ input: expect.objectContaining({ shared: false, tenantId: 'tenant', organizationId: 'org', personEntityId: recordId }) }))
+})
+
+it('rejects invalid sharing state before command execution', async () => {
+  mockRewrite = { shared: 'invalid' }
+  expect((await share(request({ shared: true }, 'PUT'), context)).status).toBe(422)
+  expect(mockExecute).not.toHaveBeenCalled()
+})
+
+it('uses rewritten visibility for no-op detection', async () => {
+  mockRewrite = { visibility: 'private' }
+  const response = await visibility(request({ visibility: 'shared' }, 'PATCH'), context)
+  expect(await response.json()).toEqual({ ok: true, changed: false })
+  expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ mutationPayload: { visibility: 'shared' } }) }))
+  expect(mockExecute).not.toHaveBeenCalled()
+})
+
+it('uses rewritten visibility in the command and audit event', async () => {
+  mockFind.mockResolvedValue({ id: recordId, organizationId: 'org', authorUserId: 'user', visibility: 'shared' })
+  mockRewrite = { visibility: 'private' }
+  expect((await visibility(request({ visibility: 'shared' }, 'PATCH'), context)).status).toBe(200)
+  expect(mockExecute).toHaveBeenCalledWith('customers.interactions.update', expect.objectContaining({ input: { id: recordId, visibility: 'private' } }))
+  expect(mockEmit).toHaveBeenCalledWith('customers.email.visibility_changed', expect.objectContaining({ nextVisibility: 'private', previousVisibility: 'shared' }))
+})
+
+it('rejects invalid visibility rewrites', async () => {
+  mockRewrite = { visibility: 'invalid' }
+  expect((await visibility(request({ visibility: 'shared' }, 'PATCH'), context)).status).toBe(422)
+  expect(mockExecute).not.toHaveBeenCalled()
+})
+
+it('queues and logs the rewritten purge target with authenticated scope', async () => {
+  mockRewrite = { entityType: 'customers:company', tenantId: 'other' }
+  expect((await purge(request({ entityType: 'customers:person' }))).status).toBe(200)
+  expect(mockEmit).toHaveBeenCalledWith('query_index.purge', { entityType: 'customers:company', tenantId: 'tenant', organizationId: 'org' }, expect.anything())
+  expect(mockLog).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ entityType: 'customers:company' }))
+})
+
+it('rejects invalid purge targets without emitting', async () => {
+  mockRewrite = { entityType: '' }
+  expect((await purge(request({ entityType: 'customers:person' }))).status).toBe(400)
+  expect(mockEmit).not.toHaveBeenCalled()
+})
+
+it('persists transformed batch metadata and retains the entity and scope', async () => {
+  mockRewrite = { accessRestricted: true, entityId: 'other:entity' }
+  expect((await batch(request({ entityId: 'test:entity', entityMetadata: { label: 'Test', accessRestricted: false }, definitions: [] }))).status).toBe(200)
+  expect(mockPersistMetadata).toHaveBeenCalledWith(mockEm, mockContainer, { entityId: 'test:entity', tenantId: 'tenant', organizationId: 'org' }, null, expect.objectContaining({ entityId: 'test:entity', accessRestricted: true }), true)
+})
+
+it('rolls back invalid batch metadata rewrites before persistence', async () => {
+  mockRewrite = { accessRestricted: 'invalid' }
+  expect((await batch(request({ entityId: 'test:entity', entityMetadata: { label: 'Test' }, definitions: [] }))).status).toBe(400)
+  expect(mockEm.rollback).toHaveBeenCalled()
+  expect(mockPersistMetadata).not.toHaveBeenCalled()
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
+})
+
+it('gives batch guards complete definitions and persists their rewritten fields', async () => {
+  mockRewrite = { definitions: [{ key: 'policy', kind: 'boolean' }] }
+  expect((await batch(request({ entityId: 'test:entity', definitions: [{ key: 'original', kind: 'text' }] }))).status).toBe(200)
+  expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ mutationPayload: expect.objectContaining({ definitions: [{ key: 'original', kind: 'text' }] }) }) }))
+  expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ key: 'policy', kind: 'boolean' }))
+})
+
+it('keeps unspecified metadata restriction implicit when guards do not change it', async () => {
+  expect((await batch(request({ entityId: 'test:entity', entityMetadata: { label: 'Test' }, definitions: [] }))).status).toBe(200)
+  expect(mockPersistMetadata).toHaveBeenCalledWith(mockEm, mockContainer, expect.anything(), null, expect.anything(), false)
+})
