@@ -79,7 +79,7 @@ The checklist tracks the admitted regression basket in #12850. Other basket work
 
 ### Phase 2: Consolidate
 
-- [ ] 2.1 Preserve each admitted source change and author on a current-main basket branch; publish watchable draft PRs with source mappings.
+- [x] 2.1 Preserve each admitted source change and author on a current-main basket branch; publish watchable draft PRs with source mappings. — 8b48f5a665
 
 ### Phase 3: Verify and repair
 
