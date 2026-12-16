@@ -57,6 +57,12 @@ jest.mock('@/.mercato/generated/event-transport-providers.generated', () => ({
   eventTransportProviders: [],
 }))
 
+jest.mock('@/.mercato/generated/vector-providers.generated', () => ({ vectorProviders: [] }))
+jest.mock('@/.mercato/generated/fulltext-providers.generated', () => ({ fulltextProviders: [] }))
+jest.mock('@open-mercato/shared/lib/ratelimit/admission', () => ({
+  readSelectedRateLimitAdmissionProviderId: () => undefined,
+}))
+
 jest.mock('@/.mercato/generated/enabled-module-ids.generated', () => ({
   enabledModuleIds: [],
 }))
@@ -82,6 +88,9 @@ describe('instrumentation startup Enterprise GDPR notice', () => {
     delete process.env.OM_ENABLE_ENTERPRISE_MODULES
     delete process.env.OM_PROCESS_CONTAINER_ROOT
     delete process.env.OM_REQUEST_CONTAINER_MEMO
+    delete process.env.VECTOR_STORE_PROVIDER
+    delete process.env.FULLTEXT_DRIVER
+    delete process.env.MEILISEARCH_HOST
     process.env.NEXT_RUNTIME = 'nodejs'
     delete process.env.NEXT_PHASE
   })

@@ -26,8 +26,11 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 35
+const COMMAND_GUARD_CEILING = 36
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
+  'packages/core/src/modules/customer_accounts/api/admin/users/[id]/change-email.ts': {
+    reason: 'Record locks enabled through runRouteMutationGuards at the HTTP route boundary. The synchronous updated_at check covers concurrent email changes.',
+  },
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
   'packages/core/src/modules/auth/api/sidebar/preferences/route.ts': {

@@ -443,8 +443,8 @@ describe('AuditLogsActions row controls', () => {
     renderWithProviders(<AuditLogsActions items={items} onRefresh={onRefresh} />, {
       dict: {
         'audit_logs.actions.undo': 'Undo last',
-        'audit_logs.actions.undo_this': 'Undo row',
-        'audit_logs.actions.redo_this': 'Redo row',
+        'audit_logs.actions.undo_record': 'Undo row',
+        'audit_logs.actions.redo_record': 'Redo row',
         'audit_logs.actions.history_stripped': 'Undo history removed',
       },
     })
