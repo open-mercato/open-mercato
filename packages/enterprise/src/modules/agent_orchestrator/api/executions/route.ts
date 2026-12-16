@@ -89,8 +89,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       'outcome_id',
       'outcome_label',
       'failure_reason',
-      'assignee_user_id',
-      'team_id',
       'waiting_since',
       'opened_at',
       'completed_at',
@@ -194,8 +192,6 @@ const executionListItemSchema = z.object({
   /** Resolved server-side; null when the owning module is absent from this deployment. */
   outcome_href: z.string().nullable().optional(),
   failure_reason: z.string().nullable().optional(),
-  assignee_user_id: z.string().uuid().nullable().optional(),
-  team_id: z.string().uuid().nullable().optional(),
   waiting_since: z.string().nullable().optional(),
   opened_at: z.string().nullable().optional(),
   completed_at: z.string().nullable().optional(),

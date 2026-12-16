@@ -746,6 +746,7 @@
   "agent_orchestrator.evalCases.sourceType.correction": "Corrección",
   "agent_orchestrator.evalCases.sourceType.file": "Archivo de conjunto de evaluación",
   "agent_orchestrator.evalCases.sourceType.goldenRun": "Ejecución de referencia",
+  "agent_orchestrator.evalCases.sourceType.manual": "Creado manualmente",
   "agent_orchestrator.evalCases.status.approved": "Aprobado",
   "agent_orchestrator.evalCases.status.archived": "Archivado",
   "agent_orchestrator.evalCases.status.draft": "Borrador",

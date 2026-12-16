@@ -213,9 +213,10 @@ export function normalizeAgentPrincipalDeclaration(
 
 /**
  * Trace-list filter facets (trace-eval overlay). `needs-review` is the union
- * facet the traces list tabs use: failed eval OR low confidence.
+ * facet the traces list tabs use: failed eval OR low confidence OR an integrity
+ * rule that asked for a human.
  */
-export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
+export const runFilterFacet = z.enum(['low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
 export type RunFilterFacet = z.infer<typeof runFilterFacet>
 
 /** Relative time windows for trace/metrics queries. */
@@ -700,7 +701,6 @@ export const traceIngestSchema = z.object({
   input: z.unknown().optional(),
   output: z.unknown().optional(),
   outputSummary: z.unknown().optional(),
-  contextRouting: z.unknown().optional(),
   spans: z.array(traceSpanIngestSchema).optional(),
   manifest: traceManifestIngestSchema.optional(),
 }).superRefine((value, ctx) => {
@@ -842,7 +842,7 @@ export const EVAL_CASE_EXPORT_VERSION = 1 as const
 
 export type EvalCaseExportItem = {
   id: string
-  sourceType: 'correction' | 'golden_run' | 'file'
+  sourceType: 'correction' | 'golden_run' | 'file' | 'manual'
   agentDefinitionId: string
   processType: string | null
   input: unknown
@@ -868,7 +868,7 @@ export const evalCaseExportQuerySchema = z
 export type EvalCaseExportQuery = z.infer<typeof evalCaseExportQuerySchema>
 
 export const evalCaseStatusSchema = z.enum(['draft', 'approved', 'archived'])
-export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file'])
+export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file', 'manual'])
 
 /**
  * Query schema for the read-only GET /eval-cases list. The route projects
@@ -2227,8 +2227,6 @@ const processDefinitionShape = {
   inputDefaults: z.record(z.string(), z.unknown()).nullable().optional(),
   /** JSON-Schema restricted to the OUTCOME-compatible subset; compiled lazily at start time. */
   inputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** JSON-Schema describing the business outcome a completed execution produces. */
-  outcomeSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   /**
    * The least-privilege features the bound workflow executes with. Writable ONLY
    * for a workflow this definition generated — a hand-authored workflow owns its
@@ -2240,7 +2238,6 @@ const processDefinitionShape = {
   goal: z.string().trim().max(2000).nullable().optional(),
   kpis: processKpisSchema.optional(),
   valueModel: processValueModelSchema.nullable().optional(),
-  uiMetadata: z.record(z.string(), z.unknown()).nullable().optional(),
   enabled: z.boolean().optional(),
 }
 
@@ -2312,6 +2309,10 @@ export const processSubjectSchema = z
     valueMinor: z.coerce.number().int().nullable().optional(),
     currency: z.string().length(3).nullable().optional(),
     fraud: z.coerce.boolean().nullable().optional(),
+    /** The execution waits on documents from the subject's party (`docs_requested` status). */
+    docsRequested: z.boolean().nullable().optional(),
+    /** The execution waits on an answer to an open question (`question_open` status). */
+    questionOpen: z.boolean().nullable().optional(),
     /** Non-filterable display extras (e.g. subjectParty, ownerLabel). */
     facets: z.record(z.string(), z.unknown()).nullable().optional(),
   })
