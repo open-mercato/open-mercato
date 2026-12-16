@@ -1,9 +1,14 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../lib/access/invokeDenial'
@@ -11,6 +16,7 @@ import { AgentModelPriceSchedule } from '../data/entities'
 import { pricingOverrideCreateSchema } from '../data/validators'
 import { rulesContentHash, sortRules } from '../lib/pricing/sources'
 import type { PriceRule } from '../lib/pricing/types'
+import { hasTenantWideFeatures } from '../lib/access/tenantWideAuthority'
 
 /**
  * Tenant price overrides. A price change is a NEW version row — nothing is
@@ -20,7 +26,9 @@ import type { PriceRule } from '../lib/pricing/types'
 
 export const CREATE_PRICING_OVERRIDE_COMMAND_ID = 'agent_orchestrator.pricing.overrides.create'
 export const RETIRE_PRICING_OVERRIDE_COMMAND_ID = 'agent_orchestrator.pricing.overrides.retire'
-const RESOURCE_KIND = 'agent_orchestrator.price_override'
+export const PRICING_OVERRIDE_RESOURCE_KIND = 'agent_orchestrator.price_override'
+export const PRICING_OVERRIDE_WRITE_FEATURES = ['agent_orchestrator.pricing.manage'] as const
+const RESOURCE_KIND = PRICING_OVERRIDE_RESOURCE_KIND
 
 const createInputSchema = pricingOverrideCreateSchema.and(
   z.object({
@@ -61,6 +69,32 @@ async function resolveCommandOrganizationId(ctx: CommandRuntimeContext, inputOrg
   return resolved
 }
 
+/**
+ * Changing model pricing overrides requires `pricing.manage` across every
+ * organization of the tenant (or super admin). Fails closed.
+ */
+export async function hasPricingOverrideWriteAccess(
+  container: CommandRuntimeContext['container'],
+  auth: CommandRuntimeContext['auth'],
+  tenantId: string | null,
+): Promise<boolean> {
+  return hasTenantWideFeatures(container, auth, tenantId, PRICING_OVERRIDE_WRITE_FEATURES)
+}
+
+async function assertPricingOverrideWriteAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<void> {
+  if (!(await hasPricingOverrideWriteAccess(ctx.container, ctx.auth, tenantId))) {
+    throw new CrudHttpError(403, { error: '[internal] price overrides need tenant-wide pricing.manage' })
+  }
+}
+
+async function authorizeOverrideReplay(ctx: CommandRuntimeContext, payload: OverrideUndoPayload | null): Promise<void> {
+  if (!payload?.id || !payload.tenantId) {
+    throw new CrudHttpError(400, { error: '[internal] price override undo payload is missing' })
+  }
+  assertTenant(ctx, payload.tenantId)
+  await assertPricingOverrideWriteAccess(ctx, payload.tenantId)
+}
+
 function forkEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
@@ -71,13 +105,14 @@ async function findOverride(
   tenantId: string,
   organizationId: string | null,
   ctx: CommandRuntimeContext,
+  findOptions?: { lockMode?: LockMode; refresh?: boolean },
 ): Promise<AgentModelPriceSchedule | null> {
   const criteria = { id, tenantId, source: 'override' }
   if (organizationId) {
-    const scoped = await em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId })
+    const scoped = await em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId }, findOptions)
     if (scoped) return scoped
   }
-  const legacy = await em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId: null })
+  const legacy = await em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId: null }, findOptions)
   if (!legacy) return null
   if (!ctx.auth || ctx.auth.tenantId !== tenantId) {
     const { translate } = await resolveTranslations()
@@ -97,6 +132,7 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
   async execute(rawInput, ctx) {
     const input = createInputSchema.parse(rawInput)
     assertTenant(ctx, input.tenantId)
+    await assertPricingOverrideWriteAccess(ctx, input.tenantId)
     const organizationId = await resolveCommandOrganizationId(ctx, input.organizationId)
     const em = forkEm(ctx)
     const rules = sortRules(input.rules as PriceRule[])
@@ -134,6 +170,9 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
       payload: { undo },
     }
   },
+  async authorizeReplay({ ctx, logEntry }) {
+    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry))
+  },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
     if (!payload?.id) return
@@ -153,13 +192,39 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
   async execute(rawInput, ctx) {
     const input = retireInputSchema.parse(rawInput)
     assertTenant(ctx, input.tenantId)
+    await assertPricingOverrideWriteAccess(ctx, input.tenantId)
     const organizationId = await resolveCommandOrganizationId(ctx, input.organizationId)
-    const em = forkEm(ctx)
-    const row = await findOverride(em, input.id, input.tenantId, organizationId, ctx)
-    if (!row || row.deletedAt) throw new CrudHttpError(404, { error: 'Price override not found' })
-    row.deletedAt = new Date()
-    await em.flush()
-    return { id: row.id, organizationId: row.organizationId ?? null }
+    const { translate } = await resolveTranslations()
+    return forkEm(ctx).transactional(async (tx) => {
+      const row = await findOverride(tx, input.id, input.tenantId, organizationId, ctx, {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+        refresh: true,
+      })
+      if (!row) {
+        throw new CrudHttpError(404, {
+          error: translate('agent_orchestrator.pricing.errors.overrideNotFound', 'Price override not found'),
+        })
+      }
+      if (row.deletedAt) {
+        enforceRecordGoneIsConflict({
+          resourceKind: RESOURCE_KIND,
+          resourceId: row.id,
+          request: ctx.request ?? null,
+        })
+        throw new CrudHttpError(404, {
+          error: translate('agent_orchestrator.pricing.errors.overrideNotFound', 'Price override not found'),
+        })
+      }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: RESOURCE_KIND,
+        resourceId: row.id,
+        current: row.updatedAt,
+        request: ctx.request ?? null,
+      })
+      row.deletedAt = new Date()
+      await tx.flush()
+      return { id: row.id, organizationId: row.organizationId ?? null }
+    })
   },
   async buildLog({ input, result }) {
     const parsed = retireInputSchema.parse(input)
@@ -174,6 +239,9 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
       organizationId,
       payload: { undo },
     }
+  },
+  async authorizeReplay({ ctx, logEntry }) {
+    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry))
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)

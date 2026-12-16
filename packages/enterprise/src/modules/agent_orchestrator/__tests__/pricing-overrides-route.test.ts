@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { fakeOrganizationsConnection, fakeResolveFeatureOrganizationAccess } from './support/tenantWideRbac'
 import { DELETE, POST } from '../api/pricing/overrides/route'
 
 const overrideId = '33333333-3333-4333-8333-333333333333'
@@ -17,10 +18,13 @@ jest.mock('../lib/requestOrganization', () => ({
   resolveRequestOrganizationId: (...args: unknown[]) => resolveRequestOrganizationIdMock(...args),
 }))
 
+const writeAccessMock = jest.fn(async () => true)
+
 jest.mock('../commands/pricing', () => ({
   ...jest.requireActual('../commands/pricing'),
   CREATE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.override.create',
   RETIRE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.override.retire',
+  hasPricingOverrideWriteAccess: () => writeAccessMock(),
 }))
 
 const auth = {
@@ -58,6 +62,19 @@ beforeEach(() => {
   executeMock.mockResolvedValue({ result: { id: overrideId } })
   resolveRequestOrganizationIdMock.mockReset()
   resolveRequestOrganizationIdMock.mockResolvedValue(orgId)
+  writeAccessMock.mockReset()
+  writeAccessMock.mockResolvedValue(true)
+})
+
+describe.each(handlers)('$method pricing override authority', ({ invoke }) => {
+  it('answers 403 without tenant-wide pricing.manage and never runs the command', async () => {
+    writeAccessMock.mockResolvedValueOnce(false)
+
+    const response = await invoke()
+
+    expect(response.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
 })
 
 describe.each(handlers)('$method pricing override error mapping', ({ invoke }) => {
@@ -143,15 +160,26 @@ describe('pricing override commands organization scoping', () => {
     )
     const em = {
       fork: () => em,
-      create: (_entity: unknown, data: Record<string, unknown>) => ({ id: overrideId, deletedAt: null, ...data }),
+      getConnection: () => fakeOrganizationsConnection([orgId, otherOrgId]),
+      transactional: async <T,>(work: (tx: typeof em) => Promise<T>) => work(em),
+      create: (_entity: unknown, data: Record<string, unknown>) => ({ id: overrideId, deletedAt: null, updatedAt: new Date(), ...data }),
       persist: (row: Record<string, unknown>) => {
         createdRows.push(row)
       },
       flush: jest.fn(async () => undefined),
       findOne,
     }
+    const resolveFeatureOrganizationAccess = fakeResolveFeatureOrganizationAccess({
+      features: ['agent_orchestrator.pricing.manage'],
+      organizationIds: null,
+    })
     const baseCtx = {
-      container: { resolve: (token: string) => (token === 'em' ? em : { loadAcl: async () => ({ isSuperAdmin: false }) }) },
+      container: {
+        resolve: (token: string) =>
+          token === 'em'
+            ? em
+            : { loadAcl: async () => ({ isSuperAdmin: false }), resolveFeatureOrganizationAccess },
+      },
       auth,
       organizationScope: null,
       selectedOrganizationId: orgId,
@@ -203,12 +231,16 @@ describe('pricing override commands organization scoping', () => {
       baseCtx,
     )
     expect(retired).toEqual({ id: overrideId, organizationId: orgId })
-    expect(findOne).toHaveBeenLastCalledWith(expect.anything(), {
-      id: overrideId,
-      tenantId: auth.tenantId,
-      organizationId: orgId,
-      source: 'override',
-    })
+    expect(findOne).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        id: overrideId,
+        tenantId: auth.tenantId,
+        organizationId: orgId,
+        source: 'override',
+      },
+      expect.objectContaining({ refresh: true }),
+    )
   })
 })
 
@@ -221,14 +253,20 @@ it('requires a tenant super admin for legacy retirement and pre-upgrade undo pay
   const loadAcl = jest.fn(async () => ({ isSuperAdmin, features: ['agent_orchestrator.pricing.manage'] }))
   const em = {
     fork: () => em,
+    getConnection: () => fakeOrganizationsConnection([orgId]),
+    transactional: async <T,>(work: (tx: typeof em) => Promise<T>) => work(em),
     findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => (
       where.id === row.id && where.tenantId === row.tenantId && where.source === 'override' &&
       where.organizationId === null ? row : null
     )),
     flush: jest.fn(async () => undefined),
   }
+  const resolveFeatureOrganizationAccess = fakeResolveFeatureOrganizationAccess({
+    features: ['agent_orchestrator.pricing.manage'],
+    organizationIds: null,
+  })
   const ctx = {
-    container: { resolve: (token: string) => token === 'em' ? em : { loadAcl } },
+    container: { resolve: (token: string) => token === 'em' ? em : { loadAcl, resolveFeatureOrganizationAccess } },
     auth,
     organizationScope: null,
     selectedOrganizationId: orgId,

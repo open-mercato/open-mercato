@@ -18,6 +18,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import {
   mapRunDetail,
@@ -391,6 +392,8 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const runId = params?.id ?? ''
   const [detail, setDetail] = React.useState<RunDetailView | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -502,10 +505,19 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      loadedRunRef.current = null
+      setDetail(null)
+      setInEvalSet(false)
+      setCompareOpen(false)
+      setReviewDialogOpen(false)
+    }
     async function load() {
       // Live-refresh reloads (same run already rendered) refetch silently —
       // no loading flash while the operator is reading the trace.
-      const silent = loadedRunRef.current === runId
+      const silent = !scopeChanged && loadedRunRef.current === runId
       if (!silent) setIsLoading(true)
       setError(null)
       const call = await apiCall<Record<string, unknown>>(
@@ -515,6 +527,8 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
       )
       if (cancelled) return
       if (!call.ok) {
+        loadedRunRef.current = null
+        setDetail(null)
         setError(t('agent_orchestrator.traces.detail.error'))
         setIsLoading(false)
         return
@@ -527,7 +541,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     return () => {
       cancelled = true
     }
-  }, [t, runId, reloadToken])
+  }, [t, runId, reloadToken, scopeVersion])
 
   // Live refresh: a "Running" trace updates when its run completes or its
   // trace ingests (broadcast payloads carry the run id — filter client-side).
