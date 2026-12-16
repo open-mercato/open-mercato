@@ -1,10 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import { renderHook, waitFor } from '@testing-library/react'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale'
 import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { CalendarExternalItem, CalendarItemSource } from '../../../lib/calendar/externalItems'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { fetchCalendarCandidates, MAX_WINDOW_ITEMS, mergeInteractionPayloads, useCalendarItems } from '../useCalendarItems'
 import type { CalendarInteractionPayload } from '../types'
 
@@ -168,6 +169,59 @@ describe('useCalendarItems window budget', () => {
   })
 })
 
+test('hides the previous organization immediately and ignores reads superseded by a switch', async () => {
+  const first = { organizationId: 'first', tenantId: 'tenant' }
+  const second = { organizationId: 'second', tenantId: 'tenant' }
+  const activityTypes = { label: 'First meeting', color: '#123456', icon: 'calendar' }
+  const resumeSecondRead = Promise.withResolvers<void>()
+  let selected = first
+
+  apiCallMock.mockImplementation(async (url: string) => {
+    const scope = selected
+    if (scope === second) await resumeSecondRead.promise
+    const items = url === '/api/customers/dictionaries/activity-types'
+      ? [{ value: 'meeting', ...(scope === first ? activityTypes : { label: 'Second meeting' }) }]
+      : url.includes('recurrenceMasters')
+        ? []
+        : [{ ...interaction(scope.organizationId, '2026-08-03T10:00:00.000Z'), recurrenceRule: null }]
+    return { ok: true, status: 200, result: { items } }
+  })
+
+  emitOrganizationScopeChanged(first)
+  const { result } = renderHook(() => useCalendarItems(range))
+  await waitFor(() => {
+    expect(result.current.items).toHaveLength(1)
+    expect(result.current.typeLabels.meeting).toBe(activityTypes.label)
+  })
+
+  apiCallMock.mockClear()
+  act(() => {
+    selected = second
+    emitOrganizationScopeChanged(second)
+  })
+  expect(result.current).toMatchObject({
+    items: [], typeLabels: {}, typeColors: {}, typeIcons: {}, isLoading: true, error: null, truncated: false,
+  })
+  expect(apiCallMock.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
+    '/api/customers/dictionaries/activity-types',
+    expect.stringContaining('/api/customers/interactions?'),
+  ]))
+  const secondSignals: AbortSignal[] = apiCallMock.mock.calls.map(([, options]) => options.signal)
+
+  act(() => {
+    selected = first
+    emitOrganizationScopeChanged(first)
+  })
+  await waitFor(() => expect(result.current.items).toHaveLength(1))
+  expect(secondSignals.every((signal) => signal.aborted)).toBe(true)
+  await act(async () => resumeSecondRead.resolve())
+
+  expect(result.current.items.map(({ title }) => title)).toEqual(['Meeting first'])
+  expect(result.current.typeLabels.meeting).toBe(activityTypes.label)
+  expect(result.current.typeColors.meeting).toBe(activityTypes.color)
+  expect(result.current.typeIcons.meeting).toBe(activityTypes.icon)
+})
+
 describe('useCalendarItems recurring masters (#4735)', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
@@ -277,4 +331,7 @@ test('preserves date-only external event days across DST in the viewer zone', as
   expect(allDayItem?.external?.startsAt).toBe(allDay.startsAt)
   expect(timedItem?.start.toISOString()).toBe(timed.startsAt)
   expect(timedItem?.end.toISOString()).toBe(timed.endsAt)
+  act(() => emitOrganizationScopeChanged({ tenantId: 'tenant', organizationId: 'third' }))
+  expect(result.current.items).toEqual([])
+  await waitFor(() => expect(result.current.items).toHaveLength(2))
 })

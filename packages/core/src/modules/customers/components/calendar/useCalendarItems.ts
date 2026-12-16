@@ -43,6 +43,7 @@ export type UseCalendarItemsResult = {
   refetch: () => void
 }
 
+const emptyExternalWindow = { items: [], truncated: false, failedSources: [] }
 const EMPTY_EXTERNAL_SOURCES: readonly CalendarItemSource[] = []
 
 function projectDateOnlyExternalItem(item: CalendarItem, timeZone: string): CalendarItem {
@@ -56,24 +57,34 @@ function projectDateOnlyExternalItem(item: CalendarItem, timeZone: string): Cale
   return start && end && end > start ? { ...item, start, end } : item
 }
 
+type ActivityTypes = Pick<UseCalendarItemsResult, 'typeLabels' | 'typeColors' | 'typeIcons'>
+type InteractionWindow = Pick<UseCalendarItemsResult, 'isLoading' | 'error' | 'truncated'> & {
+  payloads: CalendarInteractionPayload[]
+}
+
+const emptyActivityTypes: ActivityTypes = { typeLabels: {}, typeColors: {}, typeIcons: {} }
+const loadingWindow: InteractionWindow = { payloads: [], isLoading: true, error: null, truncated: false }
+
 export function useCalendarItems(
   range: CalendarRange,
   { maxItems = MAX_WINDOW_ITEMS, externalSources = EMPTY_EXTERNAL_SOURCES }: UseCalendarItemsOptions = {},
 ): UseCalendarItemsResult {
   const timeZone = useDisplayTimeZone()
   const scopeVersion = useOrganizationScopeVersion()
-  const [payloads, setPayloads] = React.useState<CalendarInteractionPayload[]>([])
+  const [activityTypes, setActivityTypes] = React.useState<(ActivityTypes & { scopeVersion: number }) | null>(null)
+  const [interactionWindow, setInteractionWindow] = React.useState<(InteractionWindow & { scopeVersion: number }) | null>(null)
+  const [externalWindow, setExternalWindow] = React.useState<(Awaited<ReturnType<typeof fetchExternalCalendarItems>> & { scopeVersion: number }) | null>(null)
   const [externalLoading, setExternalLoading] = React.useState(false)
-  const [externalItems, setExternalItems] = React.useState<CalendarItem[]>([])
-  const [externalTruncated, setExternalTruncated] = React.useState(false)
-  const [externalSourceFailures, setExternalSourceFailures] = React.useState<Array<{ id: string; labelKey: string }>>([])
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
-  const [truncated, setTruncated] = React.useState(false)
-  const [typeLabels, setTypeLabels] = React.useState<Record<string, string>>({})
-  const [typeColors, setTypeColors] = React.useState<Record<string, string | null>>({})
-  const [typeIcons, setTypeIcons] = React.useState<Record<string, string | null>>({})
+  const { items: externalItems, truncated: externalTruncated, failedSources: externalSourceFailures } =
+    externalWindow?.scopeVersion === scopeVersion ? externalWindow : emptyExternalWindow
   const [reloadToken, setReloadToken] = React.useState(0)
+
+  const { typeLabels, typeColors, typeIcons } = activityTypes?.scopeVersion === scopeVersion
+    ? activityTypes
+    : emptyActivityTypes
+  const { payloads, isLoading, error, truncated } = interactionWindow?.scopeVersion === scopeVersion
+    ? interactionWindow
+    : loadingWindow
 
   const fromTime = range.from.getTime()
   const toTime = range.to.getTime()
@@ -98,15 +109,11 @@ export function useCalendarItems(
         colors[entry.value] = typeof entry.color === 'string' && entry.color.length > 0 ? entry.color : null
         icons[entry.value] = typeof entry.icon === 'string' && entry.icon.length > 0 ? entry.icon : null
       }
-      setTypeLabels(labels)
-      setTypeColors(colors)
-      setTypeIcons(icons)
+      setActivityTypes({ scopeVersion, typeLabels: labels, typeColors: colors, typeIcons: icons })
     }
     loadActivityTypes().catch(() => {
       if (cancelled || controller.signal.aborted) return
-      setTypeLabels({})
-      setTypeColors({})
-      setTypeIcons({})
+      setActivityTypes({ scopeVersion, ...emptyActivityTypes })
     })
     return () => {
       cancelled = true
@@ -115,30 +122,25 @@ export function useCalendarItems(
   }, [scopeVersion])
 
   React.useEffect(() => {
-    setPayloads([])
-    setExternalItems([])
-    setExternalSourceFailures([])
-  }, [scopeVersion])
-
-  React.useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
     async function loadInteractions() {
-      setIsLoading(true)
-      setError(null)
+      setInteractionWindow((previous) => previous?.scopeVersion === scopeVersion
+        ? { ...previous, isLoading: true, error: null }
+        : { scopeVersion, ...loadingWindow })
       try {
         const fetchWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
         const result = await fetchCalendarCandidates(fetchWindow, controller.signal, itemLimit)
         if (cancelled) return
-        setPayloads(result.payloads)
-        setTruncated(result.truncated)
+        setInteractionWindow({ scopeVersion, ...result, isLoading: false, error: null })
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
-        setPayloads([])
-        setTruncated(false)
-        setError(err instanceof Error ? err.message : '[internal] calendar interactions fetch failed')
-      } finally {
-        if (!cancelled) setIsLoading(false)
+        setInteractionWindow({
+          scopeVersion,
+          ...loadingWindow,
+          isLoading: false,
+          error: err instanceof Error ? err.message : '[internal] calendar interactions fetch failed',
+        })
       }
     }
     void loadInteractions()
@@ -159,15 +161,15 @@ export function useCalendarItems(
     void fetchExternalCalendarItems(sources, fetchWindow, controller.signal)
       .then(externalResult => {
         if (controller.signal.aborted) return
-        setExternalItems(externalResult.items)
-        setExternalTruncated(externalResult.truncated)
-        setExternalSourceFailures(externalResult.failedSources)
+        setExternalWindow({ scopeVersion, ...externalResult })
       })
       .catch(() => {
         if (controller.signal.aborted) return
-        setExternalItems([])
-        setExternalTruncated(false)
-        setExternalSourceFailures(sources.map(({ id, labelKey }) => ({ id, labelKey })))
+        setExternalWindow({
+          scopeVersion,
+          ...emptyExternalWindow,
+          failedSources: sources.map(({ id, labelKey }) => ({ id, labelKey })),
+        })
       })
       .finally(() => {
         if (!controller.signal.aborted) setExternalLoading(false)
