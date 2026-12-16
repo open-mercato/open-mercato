@@ -276,6 +276,11 @@ async function withOrderHoldLifecycleLock<T>(
         orderId,
         err: rollbackError,
       })
+      getTelemetryRuntime()?.reportError(rollbackError, {
+        module: 'wms_sales',
+        code: 'wms_sales.order_hold_lock_rollback_failed',
+        attributes: { orderId },
+      })
     }
     throw error
   }

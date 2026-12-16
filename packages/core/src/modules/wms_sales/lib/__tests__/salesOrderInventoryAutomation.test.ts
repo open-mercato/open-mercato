@@ -560,6 +560,33 @@ describe('order hold lifecycle lock', () => {
     expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'rollback'])
   })
 
+  it('reports a failed rollback and still rethrows the original error', async () => {
+    mockReportError.mockReset()
+    const journal: OrderHoldLockJournal = []
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const query = jest.fn(async () => ({ items: [{ id: 'order-1', status: 'canceled' }] }))
+    const { ctx, execute } = buildJournaledCtx(journal, query)
+    const lockFork = forkWithLockTransaction(journal)
+    const rollbackFailure = new Error('[internal] connection lost')
+    lockFork.rollback.mockRejectedValueOnce(rollbackFailure)
+    const failure = new Error('[internal] command failed')
+    execute.mockRejectedValueOnce(failure)
+    const resolve = ctx.resolve
+    let forks = 0
+    ctx.resolve = (name: string) => {
+      if (name === 'em') return { fork: () => (forks++ === 0 ? lockFork : forkWithLockTransaction(journal)) }
+      return resolve(name)
+    }
+
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledWith(rollbackFailure, {
+      module: 'wms_sales',
+      code: 'wms_sales.order_hold_lock_rollback_failed',
+      attributes: { orderId: 'order-1' },
+    })
+  })
+
   it('takes the lock once per order during the stock-increase re-evaluation', async () => {
     const journal: OrderHoldLockJournal = []
     findWithDecryptionMock.mockImplementation(async (_em, entity) => {
