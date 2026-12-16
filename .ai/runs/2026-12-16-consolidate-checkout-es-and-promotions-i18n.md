@@ -44,6 +44,7 @@ Combine the two remaining translation-only open PRs (#6899 and #12263) into a si
 - Self-authored PR cannot be self-approved via GitHub review API (`review-pr --approve` rejects self-approval); `om-auto-review-pr` will surface this limitation honestly while posting the complete review report.
 
 ## Progress
+PR: #12767
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -59,5 +60,5 @@ Combine the two remaining translation-only open PRs (#6899 and #12263) into a si
 
 ### Phase 3: PR lifecycle, review & QA
 
-- [ ] 3.1 Refresh PR body, normalize labels, close #6899/#12263, and run om-auto-review-pr --autofix
-- [ ] 3.2 Run om-auto-qa-pr browser verification and attach evidence
+- [x] 3.1 Refresh PR body, normalize labels, close #6899/#12263, and run om-auto-review-pr --autofix — completed
+- [x] 3.2 Run om-auto-qa-pr browser verification and attach evidence — PASS (7/7)
