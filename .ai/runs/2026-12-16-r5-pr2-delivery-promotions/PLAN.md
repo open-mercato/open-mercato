@@ -14,7 +14,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Evaluate delivery_method and resolve DELIVERY_DISCOUNT on a gross Money deliveryCost | inline | todo | — |
+| 1 | 1.1 | Evaluate delivery_method and resolve DELIVERY_DISCOUNT on a gross Money deliveryCost | inline | done | pending |
 | 2 | 2.1 | Make delivery_method and delivery_discount authorable in the write path and tree builder | inline | todo | — |
 | 3 | 3.1 | TC-PROM-094 delivery promotion tree-builder round trip | inline | todo | — |
 | 3 | 3.2 | TC-PROM-095 evaluate rejects delivery context | inline | todo | — |
