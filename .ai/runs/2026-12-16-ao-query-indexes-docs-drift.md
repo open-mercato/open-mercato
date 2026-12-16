@@ -12,7 +12,7 @@ Add the indexes the real agent_orchestrator query paths need, add the missing or
 - One stacked migration + `migrations/.snapshot-open-mercato.json`
 - `lib/costs/costStats.ts` (join predicates)
 - Tests: `__tests__/schema-currencies-rollups-indexes.test.ts`, `__tests__/cost-stats.test.ts`
-- Docs: `.ai/docs/agent-orchestrator/{data-model,file-agents-and-surfaces,identity-and-web-egress}.md`, module `AGENTS.md`, `.ai/skills/om-create-opencode-agent/SKILL.md`
+- Docs: `.ai/docs/agent-orchestrator/{data-model,file-agents-and-surfaces,identity-and-web-egress}.md`, module `AGENTS.md`, the module-tracked `.ai/skills/om-create-opencode-agent/SKILL.md` (root `.ai/skills/om-create-opencode-agent` is a symlink to it)
 
 Non-goals: snapshotService (PR B), settings routes (PR C), write races (PR A), retention / rollup pruning / cockpit counter windows.
 
@@ -45,4 +45,4 @@ Non-goals: snapshotService (PR B), settings routes (PR C), write races (PR A), r
 ### Phase 2: Docs
 
 - [x] 2.1 Data model doc and module AGENTS.md — 7cc93462acc
-- [x] 2.2 Surfaces doc, egress doc and opencode-agent skill — 
+- [x] 2.2 Surfaces doc, egress doc and opencode-agent skill — 4b874d8a7e3
