@@ -282,26 +282,12 @@ jobs:
 
   # ── Audit scope ─────────────────────────────────────────────────────────────
   # Determines whether dependency audit needs to run. Package manifests and
-<<<<<<< HEAD
-  # lockfiles are the only inputs that can change the dependency graph.
-=======
   # lockfiles trigger incremental audits. QA batches audit the release candidate.
-  #
-  # Also the draft detector: on an ordinary draft PR every other job skips, except
-  # `test`, which fails on purpose (see its note). The draft state is read live,
-  # so re-running an old draft run after the PR was marked ready runs the suite
-  # instead of re-publishing draft results. Same-repository stabilization drafts
-  # run the full suite so fixes can be validated before requesting review.
->>>>>>> 6dd58e49fc (fix(ci): audit dependencies on QA batch heads (#11493) (#12130))
   audit-scope:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       should_run: ${{ steps.dependency-files.outputs.should_run }}
-<<<<<<< HEAD
-=======
       qa_batch: ${{ steps.dependency-files.outputs.qa_batch }}
-      draft: ${{ steps.draft.outputs.draft }}
->>>>>>> 6dd58e49fc (fix(ci): audit dependencies on QA batch heads (#11493) (#12130))
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
