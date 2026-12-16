@@ -1,5 +1,10 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { updateCreditAccountCommand } from '../../commands/creditAccounts'
+import { creditAccountScopeFromContext, findCreditAccountInScope } from '../../lib/creditAccountScope'
 import { FlushMode } from '@mikro-orm/core'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
@@ -636,4 +641,110 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
     expect(result.reserved).toMatchObject({ reserved: true, check: { customerId: companyId, creditAccountId: companyAccount.id } })
     expect(result.foreignCompany.customerId).toBe(personId)
   }, CASE_TIMEOUT_MS)
+
+  it('(i) a reserve locks the account row but leaves its updated_at unchanged, so an admin edit gets no false 409', async () => {
+    const account = await seedAccount({ creditLimit: usd('500.00') })
+    const readVersion = async () => {
+      const rows = await database().em.fork().execute<Array<{ version: string }>>(
+        'select updated_at::text as version from customer_credit_accounts where id = ?',
+        [account.id],
+      )
+      return rows[0].version
+    }
+    const versionBefore = await readVersion()
+
+    const reserved = await factoryWithStubbedTerms(database().em.fork()).reserveCredit({
+      scope: SCOPE,
+      buyer: { customerId: account.customerId },
+      amount: usd('120.00'),
+      sourceType: 'checkout',
+      sourceId: randomUUID(),
+      idempotencyKey: `version-${randomUUID()}`,
+    })
+
+    expect(reserved.reserved).toBe(true)
+    expect(await entriesFor({ creditAccountId: account.id })).toHaveLength(1)
+    expect(await readVersion()).toBe(versionBefore)
+  }, CASE_TIMEOUT_MS)
+  it('rejects denied credit scopes even when a real home-organization account exists', async () => {
+    const account = await seedAccount()
+    const scope = creditAccountScopeFromContext({
+      auth: { tenantId: TENANT_ID, orgId: ORG_ID },
+      selectedOrganizationId: null,
+      organizationScope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID },
+    })
+    expect(await findCreditAccountInScope(database().em.fork(), account.id, scope)).toBeNull()
+  })
+
+  it('allows only one simultaneous admin update with the same account version', async () => {
+    const account = await seedAccount()
+    const expectedVersion = account.updatedAt.toISOString()
+    const actorId = randomUUID()
+    let releaseFirstCheck!: () => void
+    const firstCheckGate = new Promise<void>((resolve) => { releaseFirstCheck = resolve })
+    let announceFirstCheck!: () => void
+    const firstCheckReached = new Promise<void>((resolve) => { announceFirstCheck = resolve })
+    let guardChecks = 0
+    const update = (amount: string) => database().em.fork().transactional(async (transactionalEm) => {
+      const container = {
+        resolve: (name: string) => {
+          if (name === 'em') return transactionalEm
+          if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+          if (name === 'commandOptimisticLockGuardService') return {
+            enforce: async () => {
+              guardChecks += 1
+              if (guardChecks === 1) announceFirstCheck()
+              await firstCheckGate
+            },
+          }
+          throw new Error(`[internal] unexpected resolve ${name}`)
+        },
+      }
+      const ctx = {
+        container,
+        transactionalEm,
+        auth: { sub: actorId, tenantId: TENANT_ID, orgId: ORG_ID },
+        organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID },
+        selectedOrganizationId: ORG_ID,
+        organizationIds: [ORG_ID],
+        request: new Request('http://localhost/credit-accounts', {
+          headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expectedVersion },
+        }),
+      } as unknown as CommandRuntimeContext
+      return updateCreditAccountCommand.execute({
+        id: account.id,
+        creditLimit: { amount, currencyCode: 'USD' },
+      }, ctx)
+    })
+    const first = update('1500')
+    await firstCheckReached
+    const second = update('2000')
+    let secondWaitedForLock = false
+    try {
+      for (let attempt = 0; attempt < 100 && guardChecks === 1; attempt += 1) {
+        const waiting = await database().em.fork().execute<Array<{ count: string }>>(
+          "select count(*)::text as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%customer_credit_accounts%'",
+        )
+        if (Number(waiting[0].count) > 0) {
+          secondWaitedForLock = true
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    } finally {
+      releaseFirstCheck()
+    }
+    const outcomes = await Promise.allSettled([first, second])
+    expect(secondWaitedForLock).toBe(true)
+    expect(guardChecks).toBe(1)
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
+    const rejected = outcomes.find((outcome) => outcome.status === 'rejected')
+    expect(rejected?.status).toBe('rejected')
+    if (rejected?.status !== 'rejected') throw new Error('[internal] expected a conflicting admin update')
+    expect(isCrudHttpError(rejected.reason)).toBe(true)
+    expect(rejected.reason).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    const persisted = await database().em.fork().findOneOrFail(CustomerCreditAccount, { id: account.id })
+    expect(['1500', '2000']).toContain(persisted.creditLimit.amount)
+  }, CASE_TIMEOUT_MS)
+
 })

@@ -20,6 +20,7 @@ import {
   ruleInputSchema,
   ruleInputSchemaFull,
   PROMOTIONS_HIDDEN_RULE_TYPES,
+  PROMOTIONS_HIDDEN_BENEFIT_TYPES,
 } from '../validators'
 
 const PROMOTION_ID = '11111111-1111-4111-8111-111111111111'
@@ -381,5 +382,66 @@ describe('promotionCurrencyGuardSchema (D-R4-27)', () => {
         benefits: [percentageBenefit],
       }).success,
     ).toBe(true)
+  })
+})
+
+describe('delivery_method rule and delivery_discount benefit on the write path', () => {
+  const deliveryBenefitConfig = { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10', labels: { en: 'Free delivery' } }
+
+  it('accepts a delivery_method rule; it is no longer hidden', () => {
+    expect(PROMOTIONS_HIDDEN_RULE_TYPES).not.toContain('delivery_method')
+    const rule = { ruleType: 'delivery_method', config: { deliveryMethodCode: 'standard' } }
+    expect(ruleInputSchema.safeParse(rule).success).toBe(true)
+  })
+
+  it('accepts a delivery_discount benefit; no benefit type is hidden', () => {
+    expect(PROMOTIONS_HIDDEN_BENEFIT_TYPES).toEqual([])
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'order', config: deliveryBenefitConfig }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(true)
+  })
+
+  it('rejects a delivery_discount under any target other than order', () => {
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'line', config: deliveryBenefitConfig }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(false)
+  })
+
+  it('rejects a delivery_discount with a quantity cap', () => {
+    const benefit = {
+      benefitType: 'delivery_discount',
+      appliesTo: 'order',
+      config: { ...deliveryBenefitConfig, maxQuantity: 5 },
+    }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(false)
+  })
+
+  it.each([
+    ['selector', { selector: 'cheapest' }],
+    ['nthPosition', { nthPosition: 2 }],
+  ])('rejects a delivery_discount with %s set', (key, extra) => {
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'order', config: { ...deliveryBenefitConfig, ...extra } }
+    const result = benefitInputSchema.safeParse(benefit)
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.path.at(-1))).toContain(key)
+  })
+
+  it('accepts a delivery_discount whose selector and nthPosition are null', () => {
+    const benefit = {
+      benefitType: 'delivery_discount',
+      appliesTo: 'order',
+      config: { ...deliveryBenefitConfig, selector: null, nthPosition: null },
+    }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(true)
+  })
+
+  it('requires exactly one eligible currency for a fixed delivery_discount, none for a percentage one', () => {
+    const fixed = { benefitType: 'delivery_discount', config: { discountType: 'fixed', value: '5.00' } }
+    const percentage = { benefitType: 'delivery_discount', config: { discountType: 'percentage', value: '10' } }
+    const guard = (eligibleCurrencies: string[], benefit: typeof fixed) =>
+      promotionCurrencyGuardSchema.safeParse({ eligibleCurrencies, rules: [], benefits: [benefit] }).success
+
+    expect(guard([], fixed)).toBe(false)
+    expect(guard(['PLN', 'USD'], fixed)).toBe(false)
+    expect(guard(['USD'], fixed)).toBe(true)
+    expect(guard([], percentage)).toBe(true)
   })
 })
