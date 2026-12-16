@@ -70,9 +70,9 @@ Migrate enterprise UI date and timestamp displays (`security`, `sso`, `agent_orc
 
 ### Phase 1: Migrate Enterprise Date & Time Display Call Sites
 
-- [ ] 1.1 Migrate Security module display date/time call sites
-- [ ] 1.2 Migrate SSO module display date/time call sites
-- [ ] 1.3 Migrate Agent Orchestrator, Maintenance, and Data Exit display date/time call sites
+- [x] 1.1 Migrate Security module display date/time call sites — 6f32adc496
+- [x] 1.2 Migrate SSO module display date/time call sites — 2686a63183
+- [x] 1.3 Migrate Agent Orchestrator, Maintenance, and Data Exit display date/time call sites — 369163a3c1
 
 ### Phase 2: Unit & Integration Coverage + Spec Changelog
 
