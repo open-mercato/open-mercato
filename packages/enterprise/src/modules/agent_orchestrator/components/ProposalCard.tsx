@@ -244,8 +244,9 @@ export function ProposalCard({
       </div>
 
       <div className="space-y-5 p-4">
-        {/* Verdict block — confidence-driven, not a static "approve" banner. */}
-        <NoticeBanner icon={TriangleAlert} tone="warning">{t(verdict.labelKey)}</NoticeBanner>
+        {isPending ? (
+          <NoticeBanner icon={TriangleAlert} tone="warning">{t(verdict.labelKey)}</NoticeBanner>
+        ) : null}
 
         {rationale ? <p className="text-sm text-muted-foreground">{rationale}</p> : null}
 

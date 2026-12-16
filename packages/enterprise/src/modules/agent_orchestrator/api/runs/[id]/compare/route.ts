@@ -444,7 +444,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       delta: serializeRunMetrics(diffRunMetrics(left.metrics, right.metrics)),
     },
     diff: {
-      manifest: diffManifests(left.manifest, right.manifest),
+      manifest: diffManifests(left, right),
       params: diffRequestParams(left.stepMetadata, right.stepMetadata),
       output: diffFinalOutput(leftOutput.value, rightOutput.value),
       ...(requestDiff ? { request: requestDiff } : {}),
@@ -460,7 +460,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Diff run metrics, manifest, request parameters, final output and captured request/response content of two runs',
       description:
-        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, shared Money `cost` `{ amount, currencyCode }` or `null` when unavailable/incomparable, LLM steps, tool calls and guardrails), `diff.manifest`, `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Both runs must belong to the caller organization (404 otherwise).',
+        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, shared Money `cost` `{ amount, currencyCode }` or `null` when unavailable/incomparable, LLM steps, tool calls and guardrails), `diff.manifest` (run facts from the `agent_runs` columns — `definition_hash`, `entry_point`, `channel`, `correlation_id`, `invoker_kind`, `capture_level` — plus `run.manifest` diagnostics), `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Both runs must belong to the caller organization (404 otherwise).',
       query: querySchema,
       responses: [{ status: 200, description: 'Run comparison', schema: responseSchema }],
       errors: [

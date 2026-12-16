@@ -236,6 +236,7 @@ const crud = makeCrudRoute({
                   fields: [
                     'legal_name',
                     'brand_name',
+                    'tax_id',
                     'domain',
                     'website_url',
                     'industry',

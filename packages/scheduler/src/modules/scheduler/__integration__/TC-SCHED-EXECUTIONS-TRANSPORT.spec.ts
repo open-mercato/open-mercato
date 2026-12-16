@@ -160,15 +160,52 @@ test('shows a history read error, retries the same page, and loads older runs', 
     scheduleValue: '30m',
   })
   const now = new Date().toISOString()
-  const latest = Array.from({ length: 10 }, (_, index) => ({
-    id: `recent-${index}`,
+  const latest = Array.from({ length: 10 }, (_, index) => {
+    if (index === 1) {
+      return {
+        id: 'recent-1',
+        startedAt: now,
+        finishedAt: null,
+        triggerType: 'scheduled',
+        status: 'failed',
+        outcome: 'attention_required',
+        reasonCode: 'execution_result_unknown',
+        errorMessage: 'execution_result_unknown',
+      }
+    }
+    if (index === 2) {
+      return {
+        id: 'recent-2',
+        startedAt: now,
+        finishedAt: now,
+        triggerType: 'scheduled',
+        status: 'completed',
+        outcome: 'skipped',
+        reasonCode: null,
+        errorMessage: null,
+      }
+    }
+    return {
+      id: `recent-${index}`,
+      startedAt: now,
+      finishedAt: now,
+      triggerType: 'scheduled',
+      status: 'completed',
+      outcome: 'dispatched',
+      reasonCode: null,
+      errorMessage: null,
+    }
+  })
+  const older = {
+    id: 'older',
     startedAt: now,
     finishedAt: now,
-    triggerType: 'scheduled',
-    status: 'completed',
-    outcome: 'dispatched',
-  }))
-  const older = { ...latest[0], id: 'older', triggerType: 'manual', status: 'failed', outcome: 'failed' }
+    triggerType: 'manual',
+    status: 'failed',
+    outcome: 'failed',
+    reasonCode: null,
+    errorMessage: 'Target queue timed out',
+  }
   const requests: string[] = []
   const firstRead = Promise.withResolvers<void>()
 
@@ -196,7 +233,32 @@ test('shows a history read error, retries the same page, and loads older runs', 
     await expect(page.getByText('No executions yet')).toHaveCount(0)
     await maybeCaptureScreenshot(page, 'schedule-history-retry.png')
     await page.getByRole('button', { name: 'Retry history' }).click()
-    await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(10)
+    await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(8)
+    await expect(page.getByText('Needs attention', { exact: true })).toHaveCount(1)
+    await expect(page.getByText('Skipped', { exact: true })).toHaveCount(1)
+
+    // Verify ExecutionDetailsDialog shows distinct outcome messages and translated reason codes.
+    const viewDetailsButtons = page.getByRole('button', { name: 'View Details' })
+    await viewDetailsButtons.nth(0).click()
+    const detailsDialog = page.getByRole('dialog')
+    await expect(detailsDialog).toBeVisible()
+    await expect(detailsDialog.getByText('The target job was queued. Its completion is tracked by the target queue.')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(detailsDialog).toHaveCount(0)
+
+    await viewDetailsButtons.nth(1).click()
+    await expect(detailsDialog).toBeVisible()
+    await expect(detailsDialog.getByText('Execution outcome could not be confirmed')).toBeVisible()
+    await maybeCaptureScreenshot(page, 'schedule-execution-details-attention.png')
+    await page.keyboard.press('Escape')
+    await expect(detailsDialog).toHaveCount(0)
+
+    await viewDetailsButtons.nth(2).click()
+    await expect(detailsDialog).toBeVisible()
+    await expect(detailsDialog.getByText('This execution was skipped.')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(detailsDialog).toHaveCount(0)
+
     await page.getByRole('button', { name: 'Next page' }).click()
     await expect(page.getByRole('cell', { name: 'Manual', exact: true })).toBeVisible()
     await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(0)

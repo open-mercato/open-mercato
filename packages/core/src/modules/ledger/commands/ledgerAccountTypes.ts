@@ -198,6 +198,7 @@ const createLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeCreateInpu
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: ledgerAccountTypeCrudEvents,
       indexer: ledgerAccountTypeCrudIndexer,
       sideEffect: () => ({
@@ -391,6 +392,7 @@ const updateLedgerAccountTypeCommand: CommandHandler<LedgerAccountTypeUpdateInpu
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: ledgerAccountTypeCrudEvents,
         indexer: ledgerAccountTypeCrudIndexer,
         sideEffect: () => ({

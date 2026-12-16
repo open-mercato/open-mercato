@@ -302,7 +302,7 @@ describe('CommandBus', () => {
     expect(logMock).toHaveBeenCalledWith(
       expect.objectContaining({
         actorUserId: undefined,
-        context: { systemActor: 'system:command' },
+        context: { operationId: expect.any(String), systemActor: 'system:command' },
       })
     )
   })
@@ -515,6 +515,7 @@ describe('CommandBus', () => {
     expect(logMock).toHaveBeenCalledWith(
       expect.objectContaining({
         context: {
+          operationId: expect.any(String),
           untouched: 'base-untouched',
           baseOverridden: 'interceptor-wins-over-base',
           requestId: 'req-second',
@@ -572,7 +573,7 @@ describe('CommandBus', () => {
     })
 
     expect(logMock).toHaveBeenCalledWith(
-      expect.objectContaining({ context: { untouched: 'base-untouched' } })
+      expect.objectContaining({ context: { operationId: expect.any(String), untouched: 'base-untouched' } })
     )
   })
 
@@ -644,7 +645,7 @@ describe('CommandBus', () => {
 
     it('merges ctx.auditCorrelation into context.correlation', async () => {
       const payload = await runWithCorrelation('test.correlation.merge', { agentRunId: 'run-1', proposalId: 'prop-1' })
-      expect(payload.context).toEqual({ correlation: { agentRunId: 'run-1', proposalId: 'prop-1' } })
+      expect(payload.context).toEqual({ operationId: expect.any(String), correlation: { agentRunId: 'run-1', proposalId: 'prop-1' } })
     })
 
     it('keeps existing context and correlation keys instead of overwriting them', async () => {
@@ -654,6 +655,7 @@ describe('CommandBus', () => {
         { source: 'api', correlation: { agentRunId: 'run-existing' } },
       )
       expect(payload.context).toEqual({
+        operationId: expect.any(String),
         source: 'api',
         correlation: { agentRunId: 'run-existing', proposalId: 'prop-1', source: 'evil' },
       })
@@ -665,7 +667,7 @@ describe('CommandBus', () => {
         { agentRunId: 42, nested: { id: 'x' }, empty: '' },
         { untouched: true },
       )
-      expect(payload.context).toEqual({ untouched: true })
+      expect(payload.context).toEqual({ operationId: expect.any(String), untouched: true })
     })
 
     it('does not replace a non-object correlation value', async () => {
@@ -674,19 +676,19 @@ describe('CommandBus', () => {
         { agentRunId: 'run-1' },
         { correlation: 'legacy' },
       )
-      expect(payload.context).toEqual({ correlation: 'legacy' })
+      expect(payload.context).toEqual({ operationId: expect.any(String), correlation: 'legacy' })
     })
 
     it('omits correlation when no auditCorrelation is provided', async () => {
       const payload = await runWithCorrelation('test.correlation.absent', undefined)
-      expect(payload.context).toBeUndefined()
+      expect(payload.context).toEqual({ operationId: expect.any(String) })
     })
 
     it('merges the ambient correlation when no explicit correlation is provided', async () => {
       const payload = await withAuditCorrelation({ agentRunId: 'run-ambient' }, () =>
         runWithCorrelation('test.correlation.ambient', undefined),
       )
-      expect(payload.context).toEqual({ correlation: { agentRunId: 'run-ambient' } })
+      expect(payload.context).toEqual({ operationId: expect.any(String), correlation: { agentRunId: 'run-ambient' } })
     })
 
     it('ranks existing context keys over explicit correlation over the ambient scope', async () => {
@@ -700,6 +702,7 @@ describe('CommandBus', () => {
           ),
       )
       expect(payload.context).toEqual({
+        operationId: expect.any(String),
         correlation: {
           workflowInstanceId: 'wf-existing',
           proposalId: 'prop-explicit',
@@ -712,7 +715,7 @@ describe('CommandBus', () => {
     it('does not leak an ambient correlation into writes outside the scope', async () => {
       await withAuditCorrelation({ agentRunId: 'run-scoped' }, async () => undefined)
       const payload = await runWithCorrelation('test.correlation.outside-scope', undefined)
-      expect(payload.context).toBeUndefined()
+      expect(payload.context).toEqual({ operationId: expect.any(String) })
     })
   })
 

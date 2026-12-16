@@ -543,7 +543,7 @@ export async function processOtelExportJob(
       return 'destination_unavailable'
     }
 
-    const mode = resolveContentExportMode({ deployment, tenant: settings, runCapture: bundle.manifest?.['om.capture'] })
+    const mode = resolveContentExportMode({ deployment, tenant: settings, runCapture: { level: bundle.run.captureLevel } })
     const loadContent: LoadOtelExportContent =
       deps.loadContent ?? ((target, contentMode) => loadRunExportContent(deps.container, target, { mode: contentMode }))
     const content = mode === 'full' ? await loadContent(bundle, mode) : null

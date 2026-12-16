@@ -157,6 +157,7 @@ export const ALLOWED_SECRET_LIKE_COLUMNS: Readonly<Record<string, string>> = {
   llm_tokens_used: 'LLM usage counter.',
   token_estimate: 'Document size estimate.',
   agent_definition_hash: 'Content fingerprint, not a secret.',
+  definition_hash: 'Agent definition content fingerprint, not a secret.',
   system_prompt_hash: 'Content fingerprint, not a secret.',
   integrity_hash: 'Consent integrity fingerprint, not a secret.',
   configuration_hash: 'Content fingerprint, not a secret.',

@@ -18,7 +18,7 @@
  */
 
 import type { EntityName, FilterQuery } from '@mikro-orm/core'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type {
   TaskEntityHiddenMarker,
   TaskVisibilityRequestContext,
@@ -333,9 +333,7 @@ export type WorkInboxSourceAdmission = {
 /**
  * Whether this caller is admitted to an administrative-queue source at all.
  *
- * `hasFeature` rather than an array membership test, because a tenant `admin`
- * holds `agent_orchestrator.*` and not the concrete id — comparing raw strings
- * would lock every real administrator out of the queue the grant exists for.
+ * The feature policy recognizes wildcard grants and honors disabled features.
  * A source that declares no queue feature is open to everyone the rows
  * themselves admit.
  */
@@ -346,8 +344,10 @@ export function isWorkInboxSourceAdmitted(
   const required = provider.administrativeQueueFeature
   if (!required) return true
   if (!admission) return true
-  if (admission.isSuperAdmin) return true
-  return hasFeature(admission.grantedFeatures, required)
+  return authorizeFeatures([required], {
+    grantedFeatures: admission.grantedFeatures,
+    unrestricted: admission.isSuperAdmin,
+  })
 }
 
 /**
