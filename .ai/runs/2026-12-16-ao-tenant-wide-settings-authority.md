@@ -54,17 +54,17 @@ An admin whose grants cover only some organizations of a tenant can no longer ch
 
 ### Phase 1: Tenant-wide authority
 
-- [ ] 1.1 Add hasTenantWideFeatures helper + unit tests
-- [ ] 1.2 Auto-approval, trace capture, OTel export checks and canWrite
-- [ ] 1.3 Pricing overrides checks and canWriteOverrides
+- [x] 1.1 Add hasTenantWideFeatures helper + unit tests — 90137a488aa
+- [x] 1.2 Auto-approval, trace capture, OTel export checks and canWrite — 90137a488aa
+- [x] 1.3 Pricing overrides checks and canWriteOverrides — 3024adf8216
 
 ### Phase 2: Atomic writes
 
-- [ ] 2.1 Web search settings command
-- [ ] 2.2 Pricing override retire optimistic lock
-- [ ] 2.3 Agent settings and discrepancy review atomic check+write
+- [x] 2.1 Web search settings command — 89248fcdef9
+- [x] 2.2 Pricing override retire optimistic lock — 3024adf8216
+- [x] 2.3 Agent settings and discrepancy review atomic check+write — 6f488a5e8fe
 
 ### Phase 3: UI, docs, integration tests
 
-- [ ] 3.1 Read-only UI state + i18n
-- [ ] 3.2 Integration tests + upgrade note
+- [x] 3.1 Read-only UI state + i18n — 42af7887a1c
+- [x] 3.2 Integration tests + upgrade note — 48863d75433
