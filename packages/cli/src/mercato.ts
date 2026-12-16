@@ -7,15 +7,7 @@ import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-<<<<<<< HEAD
-=======
-import { createCliMaintenanceClient } from './lib/db/maintenance-client'
-import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
-import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
-import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
-import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
@@ -1364,7 +1356,7 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
-<<<<<<< HEAD
+      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
       await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
       // Query DB to get tenant/org IDs using pg directly
       const { Client } = await import('pg')
@@ -1379,20 +1371,6 @@ export async function run(argv = process.argv) {
       await pgClient.end()
       const tenantId = orgResult?.rows?.[0]?.tenant_id ?? null
       const orgId = orgResult?.rows?.[0]?.org_id ?? null
-=======
-      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
-      await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
-      const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
-        const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
-          `SELECT o.id AS org_id, o.tenant_id FROM organizations o
-           JOIN users u ON u.organization_id = o.id
-           LIMIT 1`,
-        )
-        return orgResult.rows[0]
-      })
-      const tenantId = initializedOrganization?.tenant_id
-      const orgId = initializedOrganization?.org_id
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
       if (!tenantId || !orgId) {
         throw new Error('Auth setup failed to create a tenant/org. Aborting init.')
       }
