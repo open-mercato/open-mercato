@@ -128,6 +128,25 @@ describe('resolveAdminTargetOrganization', () => {
         error: 'Forbidden',
       })
     }
+
+    const emptyMessageError = new CrudHttpError(403, ['unexpected-array'])
+    emptyMessageError.message = ''
+    mockResolveAuthorizedOrganizationIdForRequest.mockRejectedValue(emptyMessageError)
+
+    const arrayBody = await resolveAdminTargetOrganization({
+      container,
+      auth: baseAuth,
+      request,
+    })
+
+    expect(arrayBody.ok).toBe(false)
+    if (!arrayBody.ok) {
+      expect(arrayBody.response.status).toBe(403)
+      await expect(arrayBody.response.json()).resolves.toEqual({
+        ok: false,
+        error: 'Insufficient permissions',
+      })
+    }
   })
 
   it('keeps the explicit requestedOrganizationId path intact', async () => {
