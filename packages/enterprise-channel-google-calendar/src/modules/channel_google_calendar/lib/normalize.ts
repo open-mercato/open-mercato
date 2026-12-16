@@ -237,10 +237,11 @@ export function normalizeGoogleEvent(raw: GoogleCalendarRawEvent): GoogleNormali
   const isSeriesMaster = Boolean(raw.recurrence && raw.recurrence.length > 0 && !raw.recurringEventId)
   const isPrivate = raw.visibility === 'private' || raw.visibility === 'confidential'
   const isBusy = raw.transparency !== 'transparent'
+  const tagStart = typeof raw.description === 'string' ? raw.description.search(/<[a-z]/i) : -1
   const description =
     typeof raw.description === 'string' && raw.description.length > 0
       ? {
-          format: (/<[a-z][\s\S]*>/i.test(raw.description) ? 'html' : 'text') as 'html' | 'text',
+          format: (tagStart >= 0 && raw.description.lastIndexOf('>') > tagStart ? 'html' : 'text') as 'html' | 'text',
           value: raw.description,
         }
       : null

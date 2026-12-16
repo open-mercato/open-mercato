@@ -17,9 +17,9 @@ export type GoogleCalendarConfig = {
 
 export function readGoogleCalendarConfig(env: NodeJS.ProcessEnv = process.env): GoogleCalendarConfig {
   const rawBase = env.OM_GOOGLE_CALENDAR_API_BASE_URL?.trim()
-  const apiBaseUrl = rawBase
-    ? rawBase.replace(/\/+$/, '')
-    : DEFAULT_GOOGLE_CALENDAR_API_BASE_URL
+  let baseEnd = rawBase?.length ?? 0
+  while (baseEnd > 0 && rawBase?.[baseEnd - 1] === '/') baseEnd -= 1
+  const apiBaseUrl = rawBase ? rawBase.slice(0, baseEnd) : DEFAULT_GOOGLE_CALENDAR_API_BASE_URL
 
   const rawTimeout = env.OM_GOOGLE_CALENDAR_REQUEST_TIMEOUT_MS?.trim()
   const parsedTimeout = rawTimeout ? Number.parseInt(rawTimeout, 10) : DEFAULT_GOOGLE_CALENDAR_REQUEST_TIMEOUT_MS

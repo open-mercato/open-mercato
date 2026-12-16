@@ -8,7 +8,7 @@ import {
 } from '@open-mercato/calendar-sync/modules/calendar_sync/lib/provider'
 import { createGoogleCalendarProviderAdapter } from '../calendar-adapter'
 import { createGoogleCalendarChannelAdapter } from '../channel-adapter'
-import { GOOGLE_CALENDAR_SCOPES } from '../config'
+import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from '../config'
 import { GoogleCalendarApiError } from '../google-calendar-client'
 import { normalizeGoogleEvent, type GoogleCalendarRawEvent } from '../normalize'
 import { ensureGoogleCalendarAdaptersRegistered } from '../../setup'
@@ -409,6 +409,25 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     ).rejects.toBeInstanceOf(CalendarExpansionRestartRequiredError)
   })
 
+  it('trims trailing slashes while preserving the provider path', () => {
+    const config = readGoogleCalendarConfig({ OM_GOOGLE_CALENDAR_API_BASE_URL: ' https://example.org/v3/// ' })
+    expect(config.apiBaseUrl).toBe('https://example.org/v3')
+  })
+
+  it.each([
+    ['before <B\nclass="note">after', 'html'],
+    ['before > after <b', 'text'],
+    ['<a'.repeat(10000), 'text'],
+  ])('classifies event descriptions (case %#)', (description, format) => {
+    const result = normalizeGoogleEvent({
+      id: 'description',
+      description,
+      start: { dateTime: '2026-12-16T10:00:00.000Z' },
+      end: { dateTime: '2026-12-16T11:00:00.000Z' },
+    })
+    expect(result).toMatchObject({ kind: 'event', event: { description: { format, value: description } } })
+  })
+
   it('drops disallowed meeting entry point URIs during normalization', () => {
     const res = normalizeGoogleEvent({
       id: 'e-xss',
@@ -429,10 +448,10 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     expect(res.kind).toBe('event')
     if (res.kind === 'event') {
       expect(res.event.conference?.url).toBe('https://meet.google.com/valid-room-id')
-      expect(res.event.conference?.details?.entryPoints).toHaveLength(2)
-      expect(
-        res.event.conference?.details?.entryPoints?.some((ep) => ep.uri.startsWith('javascript:')),
-      ).toBe(false)
+      expect(res.event.conference?.details?.entryPoints?.map((entry) => entry.uri)).toEqual([
+        'https://meet.google.com/valid-room-id',
+        'tel:+1-555-123-4567',
+      ])
     }
   })
 
