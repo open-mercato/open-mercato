@@ -60,5 +60,5 @@ PR: #12793
 
 ### Phase 4: Validation, Review, QA & CI
 
-- [ ] 4.1 Run full validation gate, code review rounds with autofix, and live browser QA
-- [ ] 4.2 Resolve CI, publish PR, and close the 15 superseded PRs
+- [x] 4.1 Run full validation gate, code review rounds with autofix, and live browser QA — f595c80d52
+- [x] 4.2 Resolve CI, publish PR, and close the 15 superseded PRs — f595c80d52
