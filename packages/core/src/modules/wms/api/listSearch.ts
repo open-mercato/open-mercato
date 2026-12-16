@@ -6,8 +6,8 @@ import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('wms')
 
-const SEARCH_PAGE_SIZE = 1000
-const SEARCH_MAX_PAGES = 5
+const SEARCH_PAGE_SIZE = 100
+const SEARCH_MAX_PAGES = 50
 
 async function queryMatchingIds(
   ctx: CrudCtx,
@@ -36,7 +36,18 @@ async function queryMatchingIds(
       }
       if (items.length < SEARCH_PAGE_SIZE) return Array.from(ids)
     }
-    logger.warn('lookup truncated', { source, entityId, maxIds: SEARCH_PAGE_SIZE * SEARCH_MAX_PAGES })
+    const overflow = await queryEngine.query<{ id?: string | null }>(entityId, {
+      tenantId,
+      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
+      organizationIds: ctx.organizationIds ?? undefined,
+      filters,
+      fields: ['id'],
+      sort: [{ field: 'id', dir: SortDir.Asc }],
+      page: { page: SEARCH_PAGE_SIZE * SEARCH_MAX_PAGES + 1, pageSize: 1 },
+    })
+    if ((overflow.items ?? []).length > 0) {
+      logger.warn('lookup truncated', { source, entityId, maxIds: SEARCH_PAGE_SIZE * SEARCH_MAX_PAGES })
+    }
     return Array.from(ids)
   } catch (err) {
     logger.warn('lookup failed', { source, entityId, err })

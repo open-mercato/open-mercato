@@ -34,6 +34,11 @@ type ImportValidationResponse = {
   }>
 }
 
+type ImportApplyResponse = {
+  ok?: boolean
+  summary?: { applied?: number; skipped?: number; failed?: number }
+}
+
 type ListTotalResponse = { total?: number }
 
 async function importQuantities(
@@ -62,6 +67,8 @@ async function importQuantities(
     },
   })
   expect(applyResponse.ok(), `apply failed: ${applyResponse.status()}`).toBeTruthy()
+  const apply = (await readJsonSafe<ImportApplyResponse>(applyResponse)) ?? {}
+  expect(apply.ok, `apply should report no failed rows: ${JSON.stringify(apply.summary)}`).toBe(true)
 }
 
 async function readSearchTotal(request: APIRequestContext, token: string, path: string, search: string): Promise<number | undefined> {
@@ -83,6 +90,7 @@ test('TC-WMS-LIST-SEARCH-001: balance and movement search keep variants past the
   let warehouseId: string | null = null
   let locationId: string | null = null
   let stocked = false
+  let testError: unknown = null
 
   try {
     productId = await createProductFixture(request, token, { title: `TC-WMS-LIST-SEARCH ${warehouseSuffix}`, sku: `TCWLSP${warehouseSuffix}` })
@@ -109,12 +117,21 @@ test('TC-WMS-LIST-SEARCH-001: balance and movement search keep variants past the
 
     expect(await readSearchTotal(request, token, '/api/wms/inventory/balances', searchTerm), 'balance search should count every matching variant').toBe(VARIANT_COUNT)
     expect(await readSearchTotal(request, token, '/api/wms/inventory/movements', searchTerm), 'movement search should count every matching variant').toBe(VARIANT_COUNT)
+  } catch (error) {
+    testError = error
   } finally {
+    let cleanupError: unknown = null
     if (stocked) {
-      await importQuantities(request, token, scope, skus.map((sku) => ({ warehouseCode, locationCode, sku, quantity: '0' })), 'reconcile').catch(() => undefined)
+      try {
+        await importQuantities(request, token, scope, skus.map((sku) => ({ warehouseCode, locationCode, sku, quantity: '0' })), 'reconcile')
+      } catch (error) {
+        cleanupError = error
+      }
     }
     await deleteGeneralEntityIfExists(request, token, '/api/wms/locations', locationId)
     await deleteGeneralEntityIfExists(request, token, '/api/wms/warehouses', warehouseId)
     await deleteCatalogProductIfExists(request, token, productId)
+    if (testError) throw testError
+    if (cleanupError) throw cleanupError
   }
 })

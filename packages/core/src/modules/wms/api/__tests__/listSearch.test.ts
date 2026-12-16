@@ -1,5 +1,22 @@
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    child: jest.fn(),
+  }
+  mocked.child.mockImplementation(() => mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
+
+const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLogger('wms') as {
+  warn: jest.Mock
+}
+
 import {
   buildInventoryListSearchOrFilters,
   buildReservationSearchOrFilters,
@@ -19,6 +36,10 @@ function createCtx(queryImpl: jest.Mock) {
     },
   } as never
 }
+
+beforeEach(() => {
+  mockLogger.warn.mockClear()
+})
 
 describe('buildReservationSearchOrFilters', () => {
   it('matches serial number plus warehouse and variant ids from label search', async () => {
@@ -98,7 +119,7 @@ describe('label search id resolution beyond one page', () => {
   }
 
   it('returns every matching variant id across pages with a stable id sort and full scope', async () => {
-    const allIds = idRange('var', 2500)
+    const allIds = idRange('var', 250)
     const query = pagedQuery(allIds)
 
     const ids = await resolveVariantIdsMatchingSearch(createCtx(query), '%shared%')
@@ -113,29 +134,51 @@ describe('label search id resolution beyond one page', () => {
         organizationIds: ['org-1'],
         fields: ['id'],
         sort: [{ field: 'id', dir: 'asc' }],
-        page: { page: index + 1, pageSize: 1000 },
+        page: { page: index + 1, pageSize: 100 },
       })
     })
+    expect(mockLogger.warn).not.toHaveBeenCalled()
   })
 
   it('stops after an empty page when the matches fill whole pages exactly', async () => {
-    const allIds = idRange('var', 1000)
+    const allIds = idRange('var', 100)
     const query = pagedQuery(allIds)
 
     const ids = await resolveVariantIdsMatchingSearch(createCtx(query), '%shared%')
 
     expect(ids).toEqual(allIds)
     expect(query).toHaveBeenCalledTimes(2)
+    expect(mockLogger.warn).not.toHaveBeenCalled()
   })
 
-  it('returns the collected ids once the page cap is reached', async () => {
-    const allIds = idRange('var', 6000)
+  it('returns the collected ids once the page cap is reached, without a false truncation warning at the exact boundary', async () => {
+    const allIds = idRange('var', 5000)
+    const query = pagedQuery(allIds)
+
+    const ids = await resolveVariantIdsMatchingSearch(createCtx(query), '%shared%')
+
+    expect(ids).toEqual(allIds)
+    expect(query).toHaveBeenCalledTimes(51)
+    expect(query).toHaveBeenNthCalledWith(
+      51,
+      'catalog:catalog_product_variant',
+      expect.objectContaining({ page: { page: 5001, pageSize: 1 } }),
+    )
+    expect(mockLogger.warn).not.toHaveBeenCalled()
+  })
+
+  it('warns and truncates once a match beyond the page cap is confirmed to exist', async () => {
+    const allIds = idRange('var', 5001)
     const query = pagedQuery(allIds)
 
     const ids = await resolveVariantIdsMatchingSearch(createCtx(query), '%shared%')
 
     expect(ids).toEqual(allIds.slice(0, 5000))
-    expect(query).toHaveBeenCalledTimes(5)
+    expect(query).toHaveBeenCalledTimes(51)
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'lookup truncated',
+      expect.objectContaining({ maxIds: 5000 }),
+    )
   })
 
   it('keeps warehouses past the first 100 matches in the list search filter', async () => {
