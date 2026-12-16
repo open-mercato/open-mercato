@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec §14 and §18: RL-18 sequencing amendment for CG6 and CG5a | inline | todo | — |
+| 1 | 1.1 | Spec §14 and §18: RL-18 sequencing amendment for CG6 and CG5a | inline | done | (this commit) |
 | 1 | 1.2 | CustomerPurchaseApproval entity, validators, schema and encryption-map backfill migrations | inline | todo | — |
 | 1 | 1.3 | Approval identity reads, portal audience helper and the five approval events | inline | todo | — |
 | 1 | 1.4 | Approval service contract, request and reads with derived expiry and after-commit events | inline | todo | — |

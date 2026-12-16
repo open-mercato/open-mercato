@@ -12,3 +12,7 @@
 - Owner decisions applied by recommendation (owner may override): privacy option (a) — keep the rows, erase the decision notes; a release may ship CA7 before CG5a's upgrade action.
 - Decision: every Step runs inline (one module, tightly coupled files).
 - Size target: ~1,500 code / ~2,300 test lines; split proposal CG6-1/CG6-2 only if the diff passes about twice that.
+
+## 2026-12-16T09:20:00Z — blocker cleared, draft PR opened and claimed
+- The first `yarn install` failed with ENOSPC (disk full while the wave-4 worktrees installed in parallel); the claim was released and re-taken once space returned (33 GB free).
+- PR #12745 opened as a draft; atomic lock `refs/om-locks/pr-12745` (d4cee125dd), claim comment 7765117579, assignee and `in-progress` verified.
