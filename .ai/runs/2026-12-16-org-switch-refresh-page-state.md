@@ -68,6 +68,8 @@ Decisions agreed with the requester (analysis report, 2026-12-16):
 
 ## Progress
 
+PR: #12765
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Guard API and data refresh
