@@ -1016,7 +1016,8 @@ export default widget
 
 Widget visibility and each widget's API require `dashboards.view`, the widget's
 own feature, and the corresponding sales document read feature
-(`sales.orders.view` or `sales.quotes.view`).
+(`sales.orders.view` or `sales.quotes.view`). An explicit organization filter
+checks those same grants in the requested organization.
 
 Both widgets require the following features to be added to the sales module ACL:
 
@@ -1126,7 +1127,8 @@ npm run modules:prepare
 ## Testing Strategy
 
 `TC-SALES-WIDGET-ACCESS` verifies both widget endpoints and dashboard visibility
-with scoped roles that have only one of the two document read grants.
+with scoped roles that have only one of the two document read grants. It also
+covers independent grants across organizations for explicit organization selection.
 
 ### Unit Tests
 
