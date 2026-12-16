@@ -64,9 +64,9 @@ Consolidate four maintainer-approved security and data-integrity rework PRs clea
 
 ### Phase 1: Warranty claims portal customer-role permissions (#9600 / #9110)
 
-- [ ] 1.1 Add warranty portal ACL/setup/i18n, RLS-safe auth guard, editable status helper, and storageReferences beforeLock hook
-- [ ] 1.2 Enforce portal RBAC on all 15 routes, atomic evidence lifecycle lock, role editor options, and portal UI gating
-- [ ] 1.3 Port/add unit & integration tests, fix TC-WC-005/TC-WC-9743 fixtures, and add warranty upgrade-notes fragments
+- [x] 1.1 Add warranty portal ACL/setup/i18n, RLS-safe auth guard, editable status helper, and storageReferences beforeLock hook — 627ae38a8a
+- [x] 1.2 Enforce portal RBAC on all 15 routes, atomic evidence lifecycle lock, role editor options, and portal UI gating — 09bddcae70
+- [x] 1.3 Port/add unit & integration tests, fix TC-WC-005/TC-WC-9743 fixtures, and add warranty upgrade-notes fragments — 7f189e4e66
 
 ### Phase 2: Translations soft-delete retention & undo reindex (#9683 / #8328, #9101)
 
