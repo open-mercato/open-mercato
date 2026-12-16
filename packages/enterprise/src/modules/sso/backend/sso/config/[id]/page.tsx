@@ -974,7 +974,7 @@ function RoleMappingsTab({
           <select
             className="w-full rounded-md border px-3 py-2 text-sm bg-background"
             value={localRoleInput}
-            onChange={(e) => setLocalRoleInput(e.target.value)}
+            onChange={(e) => { setLocalRoleInput(e.target.value); setInputError('') }}
           >
             <option value="" disabled>{t('sso.admin.roles.error.emptyLocalRole', 'Select a local role')}</option>
             {roleOptions.map((opt) => (

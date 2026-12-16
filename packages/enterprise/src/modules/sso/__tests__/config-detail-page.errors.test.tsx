@@ -132,6 +132,7 @@ describe('SSO config detail page error surfacing', () => {
     expect(screen.queryByTestId('sso-role-mappings-unsaved')).toBeNull()
 
     fireEvent.change(localRole, { target: { value: 'sample-editor' } })
+    expect(screen.queryByText('Select a local role', { selector: 'p' })).toBeNull()
     fireEvent.click(addButton)
     expect(screen.getByText('sample-group')).toBeTruthy()
     expect(screen.getByText('existing-group')).toBeTruthy()
