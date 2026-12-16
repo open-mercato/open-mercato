@@ -34,7 +34,14 @@ Non-goals: merging into main, changing release/pipeline policy, changing product
 
 4.1 Mark fully verified baskets ready, credit all source authors, and close only the originals whose complete changes are accounted for in a verified replacement or current main.
 
+### Phase 5: Stabilize reported CI
+
+5.1 Replace the calendar organization-switch test’s transient view-reset assumption with stable selected-organization event and label assertions, preserving both positive and negative scope checks.
+5.2 Validate the test change and publish the exact-head CI outcome; keep registry401/429 failures and pending hosted gates unwaived.
+
 ## Risks
+
+- Current hosted calendar failure waits for Agenda to become unchecked, even though URL-backed view restoration can retain Agenda; final selected-organization data and label isolation remain the acceptance condition. Docker Hub401/429 independently blocks service preparation and payment-lock tests. Do not mask either failure with skips, retries or policy changes.
 
 - Foreign assignees and active atomic claims require the documented ownership resolution before mutation; no --force has been authorized. Several sources are actively changing.
 - #9616 and #9656 contain only tracking plans; #12654 currently has zero changed files. They cannot be described as implemented fixes.
@@ -98,3 +105,8 @@ The checklist tracks the admitted regression basket in #12850. Other basket work
 ### Phase 4: Hand off
 
 - [x] 4.1 Mark fully verified baskets ready, credit all source authors, and close only the originals whose complete changes are accounted for in a verified replacement or current main. — parent finalization of #12850 only; remaining backlog tracked separately
+
+### Phase 5: Stabilize reported CI
+
+- [ ] 5.1 Correct calendar scope assertions without requiring a transient view reset.
+- [ ] 5.2 Validate and publish current-head CI evidence without waiving infrastructure failures.
