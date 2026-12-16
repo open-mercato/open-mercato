@@ -242,7 +242,7 @@ describe('PrivacyRequestService', () => {
         : ({ ...defaultSubjectService, ...(overrides.subjectService ?? {}) } as DataExitSubjectService)
 
     const rbacService = {
-      loadAcl: jest.fn(async () => ({
+      loadAcl: jest.fn(async (_userId: string, _scope: { tenantId: string | null; organizationId: string | null }) => ({
         isSuperAdmin: overrides.superAdmin ?? false,
         features: overrides.actorFeatures ?? [...staffActor.features],
         organizations: overrides.organizations === undefined ? [orgId] : overrides.organizations,
@@ -307,6 +307,7 @@ describe('PrivacyRequestService', () => {
       jest.mocked(getRequestScopeContainer).mockReturnValue(inboxContainer)
       jest.mocked(getStaffAuthForServerRender).mockResolvedValue(auth)
       jest.mocked(getAuthFromRequest).mockResolvedValue(auth)
+      return { rbacService: container.resolve('rbacService') as ReturnType<typeof makeHarness>['rbacService'] }
     }
 
     function selectOrganization(selection: string) {
@@ -340,6 +341,23 @@ describe('PrivacyRequestService', () => {
       const search = await list(orgId, `receipt=${otherOrgReceipt}`)
       expect(search.status).toBe(200)
       expect(await search.json()).toMatchObject({ items: [], total: 0 })
+    })
+
+    it('checks intake permission in the selected organization instead of the home organization', async () => {
+      const { rbacService } = setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId])
+      rbacService.loadAcl.mockImplementation(async (_userId, scope) => ({
+        isSuperAdmin: false,
+        features: scope.organizationId === orgId
+          ? ['privacy.requests.view', 'privacy.requests.intake']
+          : ['privacy.requests.view'],
+        organizations: [orgId, otherOrgId],
+      }))
+      selectOrganization(otherOrgId)
+      const selectedPage = await PrivacyRequestsInboxPage()
+      expect(selectedPage.props.canIntake).toBe(false)
+      selectOrganization(orgId)
+      const homePage = await PrivacyRequestsInboxPage()
+      expect(homePage.props.canIntake).toBe(true)
     })
 
     it('keeps a superadmin all-organizations view inside the selected tenant', async () => {

@@ -65,7 +65,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const resolved = await resolvePrivacyStaffRequest(req, ['privacy.requests.intake'])
+  const resolved = await resolvePrivacyStaffRequest(req, ['privacy.requests.intake'], { useInboxOrganization: true })
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 

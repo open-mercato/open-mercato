@@ -76,13 +76,9 @@ export default async function PrivacyRequestsInboxPage(props: InboxPageProps = {
       isApiKey: Boolean(auth.isApiKey),
     }
     if (actorHasFeature(actor, 'privacy.requests.view') && (!organizationId || canActorAccessScope(actor, scope))) {
-      const intakeOrganizationId = auth.orgId ?? null
-      const intakeAcl = organizationId === intakeOrganizationId
-        ? acl
-        : await rbac.loadAcl(auth.sub, { tenantId, organizationId: intakeOrganizationId })
       canIntake = authorizeFeatures(['privacy.requests.intake'], {
-        grantedFeatures: intakeAcl.features,
-        unrestricted: intakeAcl.isSuperAdmin && !auth.isApiKey,
+        grantedFeatures: acl.features,
+        unrestricted: isSuperAdmin,
       })
       const service = container.resolve('privacyRequestService') as PrivacyRequestService
       const [list, caps] = await Promise.all([
