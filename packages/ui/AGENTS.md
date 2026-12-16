@@ -289,7 +289,7 @@ const leadTagMap: TagMap<'customer' | 'hot' | 'inactive' | 'renewal'> = {
 - For filters, use `FilterBar`/`FilterOverlay` with async option loaders; keep `pageSize` at or below 100.
 - Support exports using `buildCrudExportUrl` and pass `exportOptions` to `DataTable`.
 - Use `RowActions` for per-row actions; navigate via `onRowClick` or action links.
-- Keep table state (paging, sorting, filters) in component state and reload on scope changes; hold search in `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) so `?search=` is a permalink.
+- Keep paging, sorting and filters in component state. For custom fetching, include `useOrganizationScopeVersion()` (`@open-mercato/shared/lib/frontend/useOrganizationScope`) in query keys or effect deps. `router.refresh()` alone won't refetch. Use `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) for `?search=` permalinks.
 - Keep `extensionTableId` stable and deterministic.
 - Prefer `showSaveViewButton` for "Save view" affordances; build your own on `viewApiRef`/`onColumnsDirtyChange` only for a host with a custom `toolbar`. Never patch `DataTable`. See `apps/docs/docs/framework/admin-ui/perspectives.mdx`.
 - Render injected row actions and bulk actions through `RowActions`/bulk handlers so they follow the same guard and i18n behavior as built-ins.
@@ -298,7 +298,7 @@ const leadTagMap: TagMap<'customer' | 'hot' | 'inactive' | 'renewal'> = {
 
 ### Using DataTable in Portal Pages
 
-`DataTable` is exported from the package root (`@open-mercato/ui`) and is the recommended list view component for **customer portal pages**, not just backoffice surfaces. Build portal list views with `DataTable` directly rather than hand-rolling `<table>` markup or wrapping a custom component, so portal lists stay consistent with the rest of the product (sorting, pagination, empty states, accessibility, row-click semantics).
+`DataTable` is exported from the package root (`@open-mercato/ui`) and is the recommended list view component for **customer portal pages**, not just backoffice surfaces. Build portal lists with it, not hand-rolled `<table>` markup or a custom wrapper.
 
 Backoffice-only features are **all opt-in via props** — they do not activate unless explicitly passed. Portal pages should leave them unset:
 

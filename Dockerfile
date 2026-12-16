@@ -106,6 +106,12 @@ COPY packages/calendar-sync/package.json ./packages/calendar-sync/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/fulltext-meilisearch/package.json ./packages/fulltext-meilisearch/
+COPY packages/enterprise-search-kit/package.json ./packages/enterprise-search-kit/
+COPY packages/enterprise-search-algolia/package.json ./packages/enterprise-search-algolia/
+COPY packages/enterprise-search-aws-opensearch/package.json ./packages/enterprise-search-aws-opensearch/
+COPY packages/enterprise-search-azure-ai-search/package.json ./packages/enterprise-search-azure-ai-search/
+COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/enterprise-search-gcp-vertex-ai-search/
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
@@ -325,6 +331,12 @@ COPY packages/calendar-sync/package.json ./packages/calendar-sync/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/fulltext-meilisearch/package.json ./packages/fulltext-meilisearch/
+COPY packages/enterprise-search-kit/package.json ./packages/enterprise-search-kit/
+COPY packages/enterprise-search-algolia/package.json ./packages/enterprise-search-algolia/
+COPY packages/enterprise-search-aws-opensearch/package.json ./packages/enterprise-search-aws-opensearch/
+COPY packages/enterprise-search-azure-ai-search/package.json ./packages/enterprise-search-azure-ai-search/
+COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/enterprise-search-gcp-vertex-ai-search/
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
@@ -512,6 +524,7 @@ COPY --from=dev-build /app/packages/enterprise-ocr-provider-openrouter/dist /opt
 COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/prebuilt/dist/enterprise-ocr-provider-tesseract
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
+COPY --from=dev-build /app/packages/fulltext-meilisearch/dist /opt/prebuilt/dist/fulltext-meilisearch
 COPY --from=dev-build /app/packages/vector-store-pgvector/dist /opt/prebuilt/dist/vector-store-pgvector
 COPY --from=dev-build /app/packages/vector-store-qdrant/dist /opt/prebuilt/dist/vector-store-qdrant
 COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq

@@ -75,9 +75,30 @@ const TERMINAL_STATUSES: ReadonlySet<ProcessInstanceStatus> = new Set([
   'auto_completed', 'completed', 'failed', 'cancelled',
 ])
 
-function readFacetFlag(facets: unknown, key: string): boolean {
-  if (!facets || typeof facets !== 'object') return false
-  return (facets as Record<string, unknown>)[key] === true
+type SubjectStatusFlag = 'docsRequested' | 'questionOpen'
+
+const SUBJECT_STATUS_FLAGS: readonly SubjectStatusFlag[] = ['docsRequested', 'questionOpen']
+
+/**
+ * The status flag a subject descriptor declares: its own typed field first, else
+ * the same key inside `facets`. Null when the descriptor says nothing, so the
+ * stored column survives a later subject that does not mention it.
+ */
+export function readSubjectStatusFlag(subject: ProcessSubject | null, key: SubjectStatusFlag): boolean | null {
+  if (!subject) return null
+  const declared = subject[key]
+  if (typeof declared === 'boolean') return declared
+  if (subject.facets) return subject.facets[key] === true
+  return null
+}
+
+/** Display extras only: the status flags live on their own columns, never in `subject_facets`. */
+function displayFacets(facets: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!facets) return null
+  const extras = Object.fromEntries(
+    Object.entries(facets).filter(([key]) => !SUBJECT_STATUS_FLAGS.includes(key as SubjectStatusFlag)),
+  )
+  return Object.keys(extras).length > 0 ? extras : null
 }
 
 /**
@@ -89,7 +110,8 @@ function readFacetFlag(facets: unknown, key: string): boolean {
 export function deriveProcessStatus(input: {
   terminal: TerminalSignal | null
   subjectFraud: boolean | null
-  subjectFacets: unknown
+  docsRequested: boolean
+  questionOpen: boolean
   pendingProposalCount: number
   dispositions: string[]
   latestDisposition: string | null
@@ -98,8 +120,8 @@ export function deriveProcessStatus(input: {
   if (input.terminal === 'cancelled') return 'cancelled'
   const pending = input.pendingProposalCount > 0
   if (input.subjectFraud === true && pending) return 'fraud_hold'
-  if (pending && readFacetFlag(input.subjectFacets, 'docsRequested')) return 'docs_requested'
-  if (pending && readFacetFlag(input.subjectFacets, 'questionOpen')) return 'question_open'
+  if (pending && input.docsRequested) return 'docs_requested'
+  if (pending && input.questionOpen) return 'question_open'
   if (pending) return 'waiting_on_you'
   if (input.terminal === 'completed') {
     const disposed = input.dispositions.filter((d) => d !== 'pending')
@@ -299,12 +321,14 @@ export async function recomputeProcessInstance(
       : null
 
   const subjectFraud = subject?.fraud ?? existing?.subjectFraud ?? null
-  const subjectFacets = subject?.facets ?? existing?.subjectFacets ?? null
+  const docsRequested = readSubjectStatusFlag(subject, 'docsRequested') ?? existing?.docsRequested ?? false
+  const questionOpen = readSubjectStatusFlag(subject, 'questionOpen') ?? existing?.questionOpen ?? false
 
   const status = deriveProcessStatus({
     terminal: opts.terminal ?? priorTerminal,
     subjectFraud,
-    subjectFacets,
+    docsRequested,
+    questionOpen,
     pendingProposalCount: pendingProposals.length,
     dispositions,
     latestDisposition: latestProposal?.disposition ?? null,
@@ -330,9 +354,11 @@ export async function recomputeProcessInstance(
     row.subjectValueMinor = subject.valueMinor ?? row.subjectValueMinor ?? null
     row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null
     row.subjectFraud = subject.fraud ?? row.subjectFraud ?? null
-    row.subjectFacets = subject.facets ?? row.subjectFacets ?? null
+    row.subjectFacets = subject.facets ? displayFacets(subject.facets) : row.subjectFacets ?? null
     if (subject.currency && !row.currency) row.currency = subject.currency
   }
+  row.docsRequested = docsRequested
+  row.questionOpen = questionOpen
   row.status = status
   row.currentStage = currentStage
   row.agentIds = agentIds
