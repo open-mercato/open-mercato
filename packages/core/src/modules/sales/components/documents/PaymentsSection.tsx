@@ -3,6 +3,8 @@
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { LoadingMessage, ErrorMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -91,6 +93,8 @@ export function SalesDocumentPaymentsSection({
 }: SalesDocumentPaymentsSectionProps) {
   const t = useT()
   const locale = useLocale()
+  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
+  const canManagePayments = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.payments.manage')
   const { organizationId, tenantId } = useOrganizationScopeDetail()
   const resolvedOrganizationId = orgFromProps ?? organizationId ?? null
   const resolvedTenantId = tenantFromProps ?? tenantId ?? null
@@ -190,9 +194,10 @@ export function SalesDocumentPaymentsSection({
   }, [loadPayments])
 
   const openCreate = React.useCallback(() => {
+    if (!canManagePayments) return
     setEditingPayment(null)
     setDialogOpen(true)
-  }, [])
+  }, [canManagePayments])
 
   const handleDialogChange = React.useCallback((nextOpen: boolean) => {
     setDialogOpen(nextOpen)
@@ -203,6 +208,7 @@ export function SalesDocumentPaymentsSection({
 
   const openEditPayment = React.useCallback(
     (record: PaymentRow) => {
+      if (!canManagePayments) return
       setEditingPayment({
         id: record.id,
         updatedAt: record.updatedAt ?? null,
@@ -217,7 +223,7 @@ export function SalesDocumentPaymentsSection({
       })
       setDialogOpen(true)
     },
-    [currencyCode]
+    [canManagePayments, currencyCode]
   )
 
   const handlePaymentSaved = React.useCallback(
@@ -267,13 +273,13 @@ export function SalesDocumentPaymentsSection({
 
   React.useEffect(() => {
     if (!onActionChange) return
-    onActionChange({
+    onActionChange(canManagePayments ? {
       label: addActionLabel,
       onClick: openCreate,
       disabled: false,
-    })
+    } : null)
     return () => onActionChange(null)
-  }, [addActionLabel, onActionChange, openCreate])
+  }, [addActionLabel, canManagePayments, onActionChange, openCreate])
 
   const columns = React.useMemo<ColumnDef<PaymentRow>[]>(
     () => [
@@ -318,13 +324,13 @@ export function SalesDocumentPaymentsSection({
           tooltipContent: (row: PaymentRow) => formatDisplayDateTime(row.createdAt, locale) ?? undefined,
         },
       },
-      {
+      ...(canManagePayments ? [{
         id: 'actions',
         header: t('ui.dataTable.actionsColumn', 'Actions'),
         cell: PaymentActionsCell,
-      },
+      }] : []),
     ],
-    [currencyCode, locale, t]
+    [canManagePayments, currencyCode, locale, t]
   )
 
   if (loading) {
@@ -352,18 +358,18 @@ export function SalesDocumentPaymentsSection({
   return (
     <div className="space-y-4">
       {payments.length ? (
-        <PaymentActionsContext.Provider value={(payment) => (
+        <PaymentActionsContext.Provider value={(payment) => canManagePayments ? (
           <RowActions
             items={[
               { id: 'edit', label: editActionLabel, onSelect: () => openEditPayment(payment) },
               { id: 'delete', label: deleteActionLabel, destructive: true, onSelect: () => void handleDelete(payment) },
             ]}
           />
-        )}>
+        ) : null}>
           <DataTable<PaymentRow>
             columns={columns}
             data={payments}
-            onRowClick={openEditPayment}
+            onRowClick={canManagePayments ? openEditPayment : undefined}
             extensionTableId={extensionPoints.hosts.paymentsTable.tableId}
           />
         </PaymentActionsContext.Provider>
@@ -374,17 +380,17 @@ export function SalesDocumentPaymentsSection({
             'sales.documents.payments.emptyDescription',
             'Track received payments to keep outstanding balances up to date.'
           )}
-          action={{
+          action={canManagePayments ? {
             label: addActionLabel,
             onClick: openCreate,
             icon: <Plus className="h-4 w-4" aria-hidden />,
             disabled: loading,
-          }}
+          } : undefined}
         />
       )}
 
       <PaymentDialog
-        open={dialogOpen}
+        open={canManagePayments && dialogOpen}
         onOpenChange={handleDialogChange}
         mode={editingPayment ? 'edit' : 'create'}
         payment={editingPayment}
