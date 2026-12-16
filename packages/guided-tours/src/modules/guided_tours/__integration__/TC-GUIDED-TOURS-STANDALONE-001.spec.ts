@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   isolatedAppInstanceUnavailableReason,
@@ -44,6 +44,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
   test.describe.configure({ mode: 'serial' })
 
   let instance: IsolatedAppInstance | null = null
+  let apiContext: APIRequestContext | null = null
   let adminToken = ''
   let toggle: StandaloneToggleHandle | null = null
   const roleIds: string[] = []
@@ -71,6 +72,11 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
     return instance.baseUrl
   }
 
+  const api = (): APIRequestContext => {
+    if (!apiContext) throw new Error('[internal] isolated guided-tours APIRequestContext is not initialized')
+    return apiContext
+  }
+
   test.beforeAll(async ({ request }) => {
     test.setTimeout(240_000)
     const startedAt = Date.now()
@@ -78,10 +84,11 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
       env: { GUIDED_TOUR_ENABLED: 'true' },
     })
     console.log(`[TC-GUIDED-TOURS-STANDALONE-001] isolated instance ready in ${Date.now() - startedAt}ms at ${instance.baseUrl}`)
+    apiContext = await playwrightRequest.newContext({ baseURL: instance.baseUrl })
     adminToken = await getAuthToken(request, 'admin')
-    const config = await readGuidedToursConfig(request, adminToken, instance.baseUrl)
+    const config = await readGuidedToursConfig(apiContext, adminToken, instance.baseUrl)
     expect(config?.enabled, 'Isolated instance should have GUIDED_TOUR_ENABLED=true').toBe(true)
-    toggle = await openStandaloneToggle(request, adminToken, instance.baseUrl)
+    toggle = await openStandaloneToggle(apiContext, adminToken, instance.baseUrl)
     if (!toggle) {
       throw new Error('[internal] The guided_tours.standalone feature toggle is not seeded for this tenant')
     }
@@ -93,16 +100,17 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
       for (const roleId of roleIds) await deleteRoleIfExists(request, adminToken, roleId)
       await toggle?.restore()
     } finally {
+      await apiContext?.dispose()
       await instance?.stop()
     }
   })
 
-  test('toggle off hides the tours list and the standalone config flag', async ({ request }) => {
+  test('toggle off hides the tours list and the standalone config flag', async () => {
     expect(await toggle?.set(false)).toBe(true)
-    expect((await listTours(request, adminToken, baseUrl())).status).toBe(404)
-    const config = await readGuidedToursConfig(request, adminToken, baseUrl())
+    expect((await listTours(api(), adminToken, baseUrl())).status).toBe(404)
+    const config = await readGuidedToursConfig(api(), adminToken, baseUrl())
     expect(config?.standalone.enabled).toBe(false)
-    const put = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const put = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: adminToken,
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'pick-definition' },
       baseUrl: baseUrl(),
@@ -110,10 +118,10 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
     expect(put.status()).toBe(404)
   })
 
-  test('toggle on lists workflows.first-run for an admin with its steps', async ({ request }) => {
+  test('toggle on lists workflows.first-run for an admin with its steps', async () => {
     expect(await toggle?.set(true)).toBe(true)
-    expect((await readGuidedToursConfig(request, adminToken, baseUrl()))?.standalone.enabled).toBe(true)
-    const { status, items } = await listTours(request, adminToken, baseUrl())
+    expect((await readGuidedToursConfig(api(), adminToken, baseUrl()))?.standalone.enabled).toBe(true)
+    const { status, items } = await listTours(api(), adminToken, baseUrl())
     expect(status).toBe(200)
     const tour = items.find((item) => item.id === TOUR_ID)
     expect(tour).toBeDefined()
@@ -136,7 +144,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
       features: ['guided_tours.view', 'workflows.definitions.view'],
     })
     const restricted = await createUser(request, 'restricted', { roles: [roleName] })
-    const { status, items } = await listTours(request, restricted.token, baseUrl())
+    const { status, items } = await listTours(api(), restricted.token, baseUrl())
     expect(status).toBe(200)
     expect(items.find((item) => item.id === TOUR_ID)).toBeUndefined()
   })
@@ -144,7 +152,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
   test('PUT upserts progress and returns the state with updatedAt', async ({ request }) => {
     expect(await toggle?.set(true)).toBe(true)
     const user = await createUser(request, 'upsert', { roles: ['admin'] })
-    const first = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const first = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: user.token,
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'pick-definition' },
       baseUrl: baseUrl(),
@@ -159,7 +167,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
     })
     expect(typeof firstBody?.state.updatedAt).toBe('string')
 
-    const second = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const second = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: user.token,
       headers: { [OPTIMISTIC_LOCK_HEADER]: firstBody?.state.updatedAt ?? '' },
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'review-steps' },
@@ -169,20 +177,20 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
     const secondBody = await readJsonSafe<{ state: TourState }>(second)
     expect(secondBody?.state.stepKey).toBe('review-steps')
 
-    const listed = (await listTours(request, user.token, baseUrl())).items.find((item) => item.id === TOUR_ID)
+    const listed = (await listTours(api(), user.token, baseUrl())).items.find((item) => item.id === TOUR_ID)
     expect(listed?.state).toMatchObject({ status: 'in_progress', stepKey: 'review-steps' })
   })
 
   test('a stale optimistic lock header yields 409 optimistic_lock_conflict', async ({ request }) => {
     expect(await toggle?.set(true)).toBe(true)
     const user = await createUser(request, 'stale', { roles: ['admin'] })
-    const created = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const created = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: user.token,
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'pick-definition' },
       baseUrl: baseUrl(),
     })
     expect(created.status()).toBe(200)
-    const stale = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const stale = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: user.token,
       headers: { [OPTIMISTIC_LOCK_HEADER]: STALE_UPDATED_AT },
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'review-steps' },
@@ -193,21 +201,21 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
     expect(body?.code).toBe('optimistic_lock_conflict')
   })
 
-  test('unknown tour, unknown version and unknown step are rejected with 422', async ({ request }) => {
+  test('unknown tour, unknown version and unknown step are rejected with 422', async () => {
     expect(await toggle?.set(true)).toBe(true)
-    const unknownTour = await instanceApiRequest(request, 'PUT', '/api/guided_tours/states/not.a-real-tour', {
+    const unknownTour = await instanceApiRequest(api(), 'PUT', '/api/guided_tours/states/not.a-real-tour', {
       token: adminToken,
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'pick-definition' },
       baseUrl: baseUrl(),
     })
     expect(unknownTour.status()).toBe(422)
-    const unknownVersion = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const unknownVersion = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: adminToken,
       data: { tourVersion: 999, status: 'in_progress', stepKey: 'pick-definition' },
       baseUrl: baseUrl(),
     })
     expect(unknownVersion.status()).toBe(422)
-    const unknownStep = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const unknownStep = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: adminToken,
       data: { tourVersion: 1, status: 'in_progress', stepKey: 'no-such-step' },
       baseUrl: baseUrl(),
@@ -219,15 +227,15 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-001: standalone guided tours API', () 
     expect(await toggle?.set(true)).toBe(true)
     const owner = await createUser(request, 'owner', { roles: ['admin'] })
     const other = await createUser(request, 'other', { roles: ['admin'] })
-    const saved = await instanceApiRequest(request, 'PUT', STATE_PATH, {
+    const saved = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
       token: owner.token,
       data: { tourVersion: 1, status: 'completed' },
       baseUrl: baseUrl(),
     })
     expect(saved.status()).toBe(200)
-    const ownerTour = (await listTours(request, owner.token, baseUrl())).items.find((item) => item.id === TOUR_ID)
+    const ownerTour = (await listTours(api(), owner.token, baseUrl())).items.find((item) => item.id === TOUR_ID)
     expect(ownerTour?.state?.status).toBe('completed')
-    const otherTour = (await listTours(request, other.token, baseUrl())).items.find((item) => item.id === TOUR_ID)
+    const otherTour = (await listTours(api(), other.token, baseUrl())).items.find((item) => item.id === TOUR_ID)
     expect(otherTour).toBeDefined()
     expect(otherTour?.state).toBeNull()
   })

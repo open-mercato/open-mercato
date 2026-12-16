@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from '@playwright/test'
+import { expect, request as playwrightRequest, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   isolatedAppInstanceUnavailableReason,
@@ -78,6 +78,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-002: standalone guided tours UI', () =
   test.describe.configure({ mode: 'serial' })
 
   let instance: IsolatedAppInstance | null = null
+  let apiContext: APIRequestContext | null = null
   let adminToken = ''
   let toggle: StandaloneToggleHandle | null = null
   let definitionId: string | null = null
@@ -97,10 +98,11 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-002: standalone guided tours UI', () =
       env: { GUIDED_TOUR_ENABLED: 'true' },
     })
     console.log(`[TC-GUIDED-TOURS-STANDALONE-002] isolated instance ready in ${Date.now() - startedAt}ms at ${instance.baseUrl}`)
+    apiContext = await playwrightRequest.newContext({ baseURL: instance.baseUrl })
     adminToken = await getAuthToken(request, 'admin')
-    const config = await readGuidedToursConfig(request, adminToken, instance.baseUrl)
+    const config = await readGuidedToursConfig(apiContext, adminToken, instance.baseUrl)
     expect(config?.enabled, 'Isolated instance should have GUIDED_TOUR_ENABLED=true').toBe(true)
-    toggle = await openStandaloneToggle(request, adminToken, instance.baseUrl)
+    toggle = await openStandaloneToggle(apiContext, adminToken, instance.baseUrl)
     if (!toggle) {
       throw new Error('[internal] The guided_tours.standalone feature toggle is not seeded for this tenant')
     }
@@ -126,6 +128,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-002: standalone guided tours UI', () =
       await deleteUserIfExists(request, adminToken, userId)
       await toggle?.restore()
     } finally {
+      await apiContext?.dispose()
       await instance?.stop()
     }
   })
