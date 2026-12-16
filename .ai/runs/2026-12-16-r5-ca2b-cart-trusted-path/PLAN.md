@@ -17,8 +17,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Shared StorefrontResolutionError marker check in lib/storefrontResolutionError.ts | inline | done | a7d4f40ac1 |
-| 1 | 1.2 | cart.create trusted path: resolveForBuyer identity, absence and refusal table, pay-link guest fallback, N1, systemActor | inline | done | (this commit) |
-| 1 | 1.3 | CartLine unit_price_override MoneyColumns and basis, migration and snapshot | inline | todo | — |
+| 1 | 1.2 | cart.create trusted path: resolveForBuyer identity, absence and refusal table, pay-link guest fallback, N1, systemActor | inline | done | fd54f0f45a |
+| 1 | 1.3 | CartLine unit_price_override MoneyColumns and basis, migration and snapshot | inline | done | (this commit) |
 | 1 | 1.4 | cart.lines.add override pricing, update and undo keep it, bulkAdd refuses it | inline | todo | — |
 | 1 | 1.5 | Re-price keeps the override, evaluated at execution time | inline | todo | — |
 | 2 | 2.1 | Real-PostgreSQL TRUST-01…05 suite on the CA0b harness | inline | todo | — |
