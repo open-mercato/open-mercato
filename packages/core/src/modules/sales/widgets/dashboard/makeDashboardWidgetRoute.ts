@@ -98,6 +98,7 @@ export interface DashboardWidgetRouteConfig<TEntity extends object, TItem extend
   cacheId: string
   cacheTags: string[]
   feature: string
+  documentViewFeature?: string
   mapItem: (entity: Record<string, unknown>) => TItem
   itemSchema: z.ZodTypeAny
   openApi: {
@@ -123,9 +124,11 @@ const widgetErrorSchema = z.object({ error: z.string() })
 
 export function makeDashboardWidgetRoute<TEntity extends object, TItem extends Record<string, unknown>>(config: DashboardWidgetRouteConfig<TEntity, TItem>) {
   const cacheTags = ['widget-data', ...config.cacheTags]
+  const requireFeatures = ['dashboards.view', config.feature]
+  if (config.documentViewFeature) requireFeatures.push(config.documentViewFeature)
 
   const metadata = {
-    GET: { requireAuth: true, requireFeatures: ['dashboards.view', config.feature] },
+    GET: { requireAuth: true, requireFeatures },
   }
 
   async function GET(req: Request) {
