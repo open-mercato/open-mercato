@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 const numericQuantity = z.coerce.number().finite()
@@ -324,6 +325,7 @@ export const inventoryCycleCountSchema = scopedSchema.extend({
   lotId: uuid().optional(),
   serialNumber: z.string().trim().max(120).optional(),
   countedQuantity: nonNegativeQuantity,
+  expectedOnHand: decimalStringSchema.optional(),
   autoAdjust: z.boolean().default(true),
   reason: z.string().trim().min(1).max(500),
   referenceId: uuid(),
