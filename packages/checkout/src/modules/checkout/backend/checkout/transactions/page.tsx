@@ -4,9 +4,17 @@ import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchSt
 import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extension-points'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+<<<<<<< HEAD
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+=======
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+>>>>>>> d6b3e3a7cd (fix(checkout): scope pay links to the selected organization (#12725) (#12739))
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -73,6 +81,8 @@ export default function CheckoutTransactionsPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
   const [canViewPii, setCanViewPii] = React.useState(false)
   const [linkLabels, setLinkLabels] = React.useState<Record<string, string>>({})
 
@@ -155,6 +165,7 @@ export default function CheckoutTransactionsPage() {
 
   const loadRows = React.useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     const params = new URLSearchParams({
       page: String(page),
       pageSize: '25',
@@ -162,26 +173,39 @@ export default function CheckoutTransactionsPage() {
     })
     if (typeof filters.status === 'string' && filters.status) params.set('status', filters.status)
     if (typeof filters.linkId === 'string' && filters.linkId) params.set('linkId', filters.linkId)
-    const result = await readApiResultOrThrow<TransactionsResponse>(`/api/checkout/transactions?${params.toString()}`)
-    setRows(result.items ?? [])
-    rememberLinkOptions(
-      (result.items ?? [])
-        .map((item) => {
-          if (!item.linkId || !item.linkName) return null
-          return { value: item.linkId, label: item.linkName }
-        })
-        .filter((option): option is { value: string; label: string } => option !== null),
-    )
-    setTotal(result.total ?? 0)
-    setTotalPages(result.totalPages ?? 1)
-    setTotalIsCapped(result?.totalIsCapped === true)
-    setCanViewPii(result.canViewPii === true)
-    setLoading(false)
-  }, [filters.linkId, filters.status, page, rememberLinkOptions, search])
+    try {
+      const result = await readApiResultOrThrow<TransactionsResponse>(`/api/checkout/transactions?${params.toString()}`)
+      setRows(result.items ?? [])
+      rememberLinkOptions(
+        (result.items ?? [])
+          .map((item) => {
+            if (!item.linkId || !item.linkName) return null
+            return { value: item.linkId, label: item.linkName }
+          })
+          .filter((option): option is { value: string; label: string } => option !== null),
+      )
+      setTotal(result.total ?? 0)
+      setTotalPages(result.totalPages ?? 1)
+      setTotalIsCapped(result?.totalIsCapped === true)
+      setCanViewPii(result.canViewPii === true)
+    } catch (error) {
+      setRows([])
+      setTotal(0)
+      setTotalPages(1)
+      setTotalIsCapped(false)
+      setCanViewPii(false)
+      const { message } = normalizeCrudServerError(error)
+      const resolvedMessage = message || t('checkout.admin.transactions.flash.loadError')
+      setLoadError(resolvedMessage)
+      flash(resolvedMessage, 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [filters.linkId, filters.status, page, rememberLinkOptions, search, t])
 
   React.useEffect(() => {
     void loadRows()
-  }, [loadRows])
+  }, [loadRows, scopeVersion])
 
   const columns = React.useMemo<ColumnDef<TransactionRow>[]>(() => {
     const baseColumns: ColumnDef<TransactionRow>[] = [
@@ -235,6 +259,7 @@ export default function CheckoutTransactionsPage() {
           columns={columns}
           data={rows}
           isLoading={loading}
+          error={loadError}
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('checkout.admin.transactions.searchPlaceholder')}

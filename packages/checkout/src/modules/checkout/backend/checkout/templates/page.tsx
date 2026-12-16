@@ -5,9 +5,17 @@ import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extensi
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+<<<<<<< HEAD
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+=======
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
+>>>>>>> d6b3e3a7cd (fix(checkout): scope pay links to the selected organization (#12725) (#12739))
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -40,6 +48,8 @@ export default function CheckoutTemplatesPage() {
   const t = useT()
   const [rows, setRows] = React.useState<TemplateRow[]>([])
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
   const [filters, setFilters] = React.useState<FilterValues>({})
@@ -62,23 +72,36 @@ export default function CheckoutTemplatesPage() {
 
   const loadRows = React.useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     const params = new URLSearchParams({
       page: String(page),
       pageSize: '25',
       search,
     })
     if (typeof filters.pricingMode === 'string' && filters.pricingMode) params.set('pricingMode', filters.pricingMode)
-    const result = await readApiResultOrThrow<ListResponse>(`/api/checkout/templates?${params.toString()}`)
-    setRows(result.items ?? [])
-    setTotal(result.total ?? 0)
-    setTotalPages(result.totalPages ?? 1)
-    setTotalIsCapped(result?.totalIsCapped === true)
-    setLoading(false)
-  }, [filters.pricingMode, page, search])
+    try {
+      const result = await readApiResultOrThrow<ListResponse>(`/api/checkout/templates?${params.toString()}`)
+      setRows(result.items ?? [])
+      setTotal(result.total ?? 0)
+      setTotalPages(result.totalPages ?? 1)
+      setTotalIsCapped(result?.totalIsCapped === true)
+    } catch (error) {
+      setRows([])
+      setTotal(0)
+      setTotalPages(1)
+      setTotalIsCapped(false)
+      const { message } = normalizeCrudServerError(error)
+      const resolvedMessage = message || t('checkout.admin.templates.flash.loadError')
+      setLoadError(resolvedMessage)
+      flash(resolvedMessage, 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [filters.pricingMode, page, search, t])
 
   React.useEffect(() => {
     void loadRows()
-  }, [loadRows])
+  }, [loadRows, scopeVersion])
 
   const columns = React.useMemo<ColumnDef<TemplateRow>[]>(() => [
     { accessorKey: 'name', header: t('checkout.admin.templates.columns.name') },
@@ -119,6 +142,7 @@ export default function CheckoutTemplatesPage() {
           columns={columns}
           data={rows}
           isLoading={loading}
+          error={loadError}
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('checkout.admin.templates.searchPlaceholder')}
