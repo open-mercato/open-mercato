@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
@@ -150,9 +151,15 @@ export async function POST(req: Request) {
     id: role.id,
     name: role.name,
     slug: role.slug,
+<<<<<<< HEAD
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
   }).catch(() => undefined)
+=======
+    tenantId,
+    organizationId,
+  }, organizationEventScope({ tenantId, organizationId })).catch(() => undefined)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   return NextResponse.json({
     ok: true,

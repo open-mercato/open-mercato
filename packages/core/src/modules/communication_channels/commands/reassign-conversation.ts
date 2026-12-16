@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -163,6 +164,189 @@ export interface ReassignConversationUndoSnapshot {
 export const COMMUNICATION_CHANNELS_REASSIGN_CONVERSATION_COMMAND_ID =
   'communication_channels.conversation.reassign'
 
+<<<<<<< HEAD
+=======
+async function executeReassignment(
+  rawInput: ReassignConversationInput,
+  ctx: CommandRuntimeContext,
+  redoLog?: CommandUndoLogEntry,
+): Promise<ReassignConversationResult> {
+  const input = reassignConversationSchema.parse(rawInput) as ReassignConversationInput
+  const dscope = {
+    tenantId: input.scope.tenantId,
+    organizationId: input.scope.organizationId ?? null,
+  }
+  const redoSnapshot = redoLog ? extractRedoSnapshot(redoLog) : null
+  if (redoLog && (
+    (redoLog.tenantId != null && redoLog.tenantId.toLowerCase() !== dscope.tenantId.toLowerCase()) ||
+    (redoLog.organizationId !== undefined && redoLog.organizationId?.toLowerCase() !== dscope.organizationId?.toLowerCase()) ||
+    (redoSnapshot?.tenantId && redoSnapshot.tenantId.toLowerCase() !== dscope.tenantId.toLowerCase())
+  )) {
+    throw new CrudHttpError(404, { error: await resolveThreadNotFoundMessage() })
+  }
+
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const mapping = await findOneWithDecryption(
+    em,
+    ChannelThreadMapping,
+    {
+      messageThreadId: input.threadId,
+      ...dscope,
+      ...(redoSnapshot && { id: redoSnapshot.threadMappingId }),
+      ...(redoSnapshot?.mailbox && { channelId: redoSnapshot.mailbox.channelId }),
+    },
+    { orderBy: { createdAt: 'asc', id: 'asc' } },
+    dscope,
+  )
+  if (!mapping) {
+    return {
+      status: 'no_channel_link',
+      reason: `no ChannelThreadMapping for thread ${input.threadId}`,
+    }
+  }
+
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: mapping.channelId, tenantId: dscope.tenantId, ...channelOrgScopeWhere(dscope.organizationId) },
+    undefined,
+    dscope,
+  )
+  if (!channel) {
+    return {
+      status: 'no_channel_link',
+      reason: `no CommunicationChannel for thread ${input.threadId}`,
+    }
+  }
+  const denialReason = await checkChannelAccess(ctx, channel, input.scope)
+  if (denialReason) {
+    return { status: 'access_denied', reason: denialReason }
+  }
+
+  const nextAssignedUserId = normalizeAssignedUserId(input.assignedUserId)
+  if (redoLog && (!redoSnapshot || normalizeAssignedUserId(redoSnapshot.newAssignedUserId) !== nextAssignedUserId)) {
+    return throwReassignRedoConflict()
+  }
+
+  const applied = await em.transactional(async (tem) => {
+    const mailboxScope = { ...dscope, channelId: mapping.channelId, messageThreadId: input.threadId }
+    const assignments = await lockMailboxAssignments(tem, mailboxScope)
+    const primary = assignments?.find((assignment) => assignment.mapping.id === mapping.id)
+    if (!assignments || !primary) {
+      return {
+        status: 'no_channel_link' as const,
+        reason: `incomplete mailbox assignments for thread ${input.threadId}`,
+      }
+    }
+    if (redoSnapshot) {
+      const mailbox = redoSnapshot.mailbox
+      const previous = mailbox?.assignments ?? [{
+        threadMappingId: redoSnapshot.threadMappingId,
+        conversationId: redoSnapshot.conversationId,
+        previousMappingAssignedUserId: redoSnapshot.previousAssignedUserId,
+        previousConversationAssignedUserId: redoSnapshot.previousAssignedUserId,
+      }]
+      const byMapping = new Map(previous.map((entry) => [entry.threadMappingId, entry]))
+      if (
+        primary.mapping.id !== redoSnapshot.threadMappingId ||
+        primary.conversation.id !== redoSnapshot.conversationId ||
+        (mailbox && (mailbox.channelId !== mailboxScope.channelId ||
+          mailbox.organizationId?.toLowerCase() !== mailboxScope.organizationId?.toLowerCase() ||
+          mailbox.messageThreadId.toLowerCase() !== input.threadId.toLowerCase())) ||
+        assignments.length !== previous.length ||
+        !assignments.every(({ mapping, conversation }) => {
+          const expected = byMapping.get(mapping.id)
+          return expected?.conversationId === conversation.id &&
+            normalizeAssignedUserId(mapping.assignedUserId) === normalizeAssignedUserId(expected.previousMappingAssignedUserId) &&
+            normalizeAssignedUserId(conversation.assignedUserId) === normalizeAssignedUserId(expected.previousConversationAssignedUserId)
+        })
+      ) return throwReassignRedoConflict()
+    }
+    if (assignments.every(({ mapping, conversation }) =>
+      normalizeAssignedUserId(mapping.assignedUserId) === nextAssignedUserId &&
+      normalizeAssignedUserId(conversation.assignedUserId) === nextAssignedUserId,
+    )) {
+      return { status: 'noop' as const, reason: 'assigned user unchanged' }
+    }
+    if (input.assignedUserId) {
+      const assignee = await findOneWithDecryption(
+        tem,
+        'User' as never,
+        { id: input.assignedUserId, tenantId: dscope.tenantId, deletedAt: null } as never,
+        undefined,
+        dscope,
+      )
+      if (!assignee) {
+        return {
+          status: 'invalid_assignee' as const,
+          reason: 'assigned user is not a member of this tenant',
+        }
+      }
+    }
+
+    const undo: ReassignConversationUndoSnapshot = {
+      threadMappingId: primary.mapping.id,
+      conversationId: primary.conversation.id,
+      tenantId: dscope.tenantId,
+      previousAssignedUserId: primary.mapping.assignedUserId ?? null,
+      newAssignedUserId: input.assignedUserId,
+      mailbox: {
+        channelId: mailboxScope.channelId,
+        messageThreadId: mailboxScope.messageThreadId,
+        organizationId: mailboxScope.organizationId,
+        assignments: assignments.map(({ mapping, conversation }) => ({
+          threadMappingId: mapping.id,
+          conversationId: conversation.id,
+          previousMappingAssignedUserId: mapping.assignedUserId ?? null,
+          previousConversationAssignedUserId: conversation.assignedUserId ?? null,
+        })),
+      },
+    }
+    for (const { mapping, conversation } of assignments) {
+      mapping.assignedUserId = nextAssignedUserId
+      conversation.assignedUserId = nextAssignedUserId
+    }
+    await tem.flush()
+    return { status: 'applied' as const, undo }
+  })
+  if (applied.status !== 'applied') return applied
+  const { undo } = applied
+  const { previousAssignedUserId, conversationId } = undo
+
+  try {
+    await emitCommunicationChannelsEvent(
+      'communication_channels.conversation.reassigned',
+      {
+        conversationId,
+        channelId: mapping.channelId,
+        messageThreadId: input.threadId,
+        previousAssignedUserId,
+        assignedUserId: input.assignedUserId,
+        tenantId: input.scope.tenantId,
+        organizationId: input.scope.organizationId ?? null,
+      },
+      { persistent: true, ...organizationEventScope(input.scope) },
+    )
+  } catch (emitErr) {
+    // Best-effort lifecycle/workflow-trigger signal — a bus failure must not
+    // abort the reassignment (the rows are already committed above).
+    logger.warn(
+      'reassigned event emit failed',
+      { err: emitErr },
+    )
+  }
+
+  return {
+    status: 'reassigned',
+    threadId: input.threadId,
+    previousAssignedUserId,
+    nextAssignedUserId: input.assignedUserId,
+    conversationId,
+    undo,
+  }
+}
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 /**
  * Reassign the owning user of a channel-linked conversation.
  *

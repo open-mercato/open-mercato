@@ -184,6 +184,115 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
     expect(balance.quantityOnHand).toBe('10')
   })
 
+<<<<<<< HEAD
+=======
+  it('checks the final input and writes on the owned transaction supplied by the caller', async () => {
+    const containerEm = createEm()
+    const lockEm = createEm()
+    const lifetime = beginTransactionLifetime(lockEm as never)
+    const beforeTransactionalWrite = jest.fn()
+    const ctx = {
+      ...createCtx(containerEm), transactionalEm: lockEm, transactionLifetime: lifetime, beforeTransactionalWrite,
+    }
+    const { balance } = baseFixtures('10')
+    mockWarehouseLocationBalance(balance, () => null)
+
+    const handler = commandRegistry.get('wms.inventory.adjust')
+    const result = await handler!.execute(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        warehouseId: WAREHOUSE_ID,
+        locationId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        delta: 3,
+        reason: 'correction',
+        referenceType: 'manual',
+        referenceId: REFERENCE_ID,
+        performedBy: USER_ID,
+      },
+      ctx as never,
+    )
+
+    expect(result).toEqual({ movementId: 'generated-id' })
+    expect(beforeTransactionalWrite).toHaveBeenCalledWith(lockEm, expect.objectContaining({ delta: 3 }))
+    expect(containerEm.transactional).not.toHaveBeenCalled()
+    expect(lockEm.transactional).not.toHaveBeenCalled()
+    expect(lockEm.flush).toHaveBeenCalled()
+    await completeTransactionLifetime(lockEm as never, lifetime, 'committed')
+  })
+
+  it('queues CRUD changes on the command scope and defers the adjustment event until commit', async () => {
+    const containerEm = createEm()
+    const lockEm = createEm()
+    const lifetime = beginTransactionLifetime(lockEm as never)
+    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm, transactionLifetime: lifetime }
+    const { balance } = baseFixtures('10')
+    mockWarehouseLocationBalance(balance, () => null)
+    ;(emitWmsEvent as jest.Mock).mockClear()
+    ;(emitCrudSideEffects as jest.Mock).mockClear()
+
+    const handler = commandRegistry.get('wms.inventory.adjust')
+    const result = await handler!.execute(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        warehouseId: WAREHOUSE_ID,
+        locationId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        delta: 3,
+        reason: 'correction',
+        referenceType: 'manual',
+        referenceId: REFERENCE_ID,
+        performedBy: USER_ID,
+      },
+      ctx as never,
+    )
+
+    expect(result).toEqual({ movementId: 'generated-id' })
+    expect(emitWmsEvent).not.toHaveBeenCalled()
+    expect(emitCrudSideEffects).toHaveBeenCalledTimes(2)
+
+    await completeTransactionLifetime(lockEm as never, lifetime, 'committed')
+
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      'wms.inventory.adjusted',
+      expect.objectContaining({ movementId: 'generated-id' }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('drops the adjustment event when the ambient transaction rolls back', async () => {
+    const containerEm = createEm()
+    const lockEm = createEm()
+    const lifetime = beginTransactionLifetime(lockEm as never)
+    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm, transactionLifetime: lifetime }
+    const { balance } = baseFixtures('10')
+    mockWarehouseLocationBalance(balance, () => null)
+    ;(emitWmsEvent as jest.Mock).mockClear()
+    const handler = commandRegistry.get('wms.inventory.adjust')
+    await handler!.execute(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        warehouseId: WAREHOUSE_ID,
+        locationId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        delta: 3,
+        reason: 'correction',
+        referenceType: 'manual',
+        referenceId: REFERENCE_ID,
+        performedBy: USER_ID,
+      },
+      ctx as never,
+    )
+
+    await completeTransactionLifetime(lockEm as never, lifetime, 'rolled_back')
+
+    expect(emitWmsEvent).not.toHaveBeenCalled()
+  })
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   it('cycle-count does not skew balance when unique-constraint race returns existing movement', async () => {
     const em = createEm()
     const ctx = createCtx(em)

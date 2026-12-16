@@ -1,3 +1,4 @@
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events/types'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
@@ -63,11 +64,35 @@ export default async function handler(
     return
   }
 
-  if (shouldSkipOutboundDispatch(eventId)) return
+  if (shouldSkipOutboundDispatch(eventId) || hasDatabaseInferredTenant(ctx)) return
 
+<<<<<<< HEAD
   const tenantId = payload.tenantId as string | undefined
   const organizationId = payload.organizationId as string | undefined
   if (!tenantId) return
+=======
+  // Trusted scope only (#2440). ctx.tenantId/organizationId come from the emitter's own
+  // `options` (packages/events/AGENTS.md: "Never rely on payload-provided tenant or
+  // organization scope when trusted scope is available") — the dominant emission path,
+  // DataEngine.emitOrmEntityEvent, always sets them from the entity's own persisted
+  // identifiers, not from caller-suppliable payload fields. A command that emitted an
+  // event carrying a wrong or crafted payload.tenantId must not redirect webhook delivery
+  // to that tenant's endpoints: this decides WHICH TENANT'S webhooks fire, so it never
+  // falls back to the payload. An event with no trusted scope is skipped outright.
+  const tenantId = 'tenantId' in ctx ? ctx.tenantId : undefined
+  if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
+    if (payload.tenantId) {
+      logger.warn('Skipping outbound webhook dispatch: event carries a payload tenantId but no trusted scope', {
+        eventId,
+      })
+    }
+    return
+  }
+  const organizationId = ('organizationId' in ctx ? ctx.organizationId : undefined) ?? undefined
+  if (organizationId !== undefined && (typeof organizationId !== 'string' || organizationId.trim().length === 0)) return
+  const signInAttemptId = readStaffSignInAttemptId(eventId, payload)
+  if (signInAttemptId && (!organizationId || tenantId !== payload.tenantId || organizationId !== payload.organizationId)) return
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   if (eventId.startsWith('webhooks.')) return
   if (eventId.startsWith('query_index.')) return

@@ -73,8 +73,31 @@ function reportResetFailure(code: string): void {
   reportTelemetryError(new Error('[internal] Password reset background work failed'), { module: 'auth', code })
 }
 
+<<<<<<< HEAD
 async function processReset(email: string, resetUrlTemplate: string): Promise<void> {
   const c = await createRequestContainer()
+=======
+async function deliverReset(
+  reset: IssuedReset,
+  requestedEmail: string,
+  resetUrlTemplate: string,
+): Promise<void> {
+  const container = await createRequestContainer()
+  const { user, token } = reset
+  const userId = String(user.id)
+  const tenantId = user.tenantId ? String(user.tenantId) : null
+  const organizationId = user.organizationId ? String(user.organizationId) : null
+  const resetUrl = withTenantHintUrl(resetUrlTemplate.replace('__token__', token), tenantId)
+  const audit = emitAuthEvent('auth.password.reset.requested', {
+    id: userId,
+    tenantId,
+    organizationId,
+    at: new Date().toISOString(),
+  }, { persistent: true, tenantId, organizationId }).catch(() => {
+    reportResetFailure('Failed to emit password reset event', 'auth.reset_event_failed')
+  })
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   try {
     const auth = c.resolve<AuthService>('authService')
     const resReq = await auth.requestPasswordReset(email)

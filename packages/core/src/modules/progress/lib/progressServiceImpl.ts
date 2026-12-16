@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { raw } from '@mikro-orm/core'
 import type { EntityData, FilterQuery } from '@mikro-orm/core'
@@ -85,7 +86,7 @@ function buildJobPayload(job: ProgressJob): Record<string, unknown> {
   }
 }
 
-export function createProgressService(em: EntityManager, eventBus: { emit: (event: string, payload: Record<string, unknown>) => Promise<void> }): ProgressService {
+export function createProgressService(em: EntityManager, eventBus: { emit: (event: string, payload: Record<string, unknown>, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }): ProgressService {
   const broadcastMinIntervalMs = resolveBroadcastMinIntervalMs()
   // Per-job coalescing state, scoped to this service instance (request/worker scope).
   // The cached entity is a DETACHED snapshot (loaded with disableIdentityMap) that doubles
@@ -208,7 +209,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       ...buildJobPayload(job),
       tenantId: ctx.tenantId,
       organizationId: job.organizationId ?? null,
-    })
+    }, organizationEventScope(job))
 
     return job
   }
@@ -274,7 +275,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         ...buildJobPayload(persistedJob),
         tenantId: ctx.tenantId,
         organizationId: persistedJob.organizationId ?? null,
-      })
+      }, organizationEventScope(persistedJob))
       entry.lastBroadcastAt = now
       entry.lastBroadcastPercent = persistedJob.progressPercent
     }
@@ -282,6 +283,92 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     return persistedJob
   }
 
+<<<<<<< HEAD
+=======
+  async function failJobWith(
+    jobId: string,
+    input: FailJobInput,
+    ctx: ProgressServiceContext,
+    transactionGuard?: ProgressTransactionGuard,
+  ): Promise<ProgressJob> {
+    const job = await loadFreshJob(jobId, ctx)
+    if (!job) throw new Error(`Job ${jobId} not found`)
+    if (TERMINAL_STATUSES.includes(job.status) || (input.onlyFromPending && job.status !== 'pending')) {
+      forgetJobThrottle(jobId)
+      return job
+    }
+
+    const cachedEntry = jobUpdateThrottle.get(jobId)
+    const entry = cachedEntry && isJobWithinScope(cachedEntry.job, ctx) ? cachedEntry : undefined
+    const snapshot = entry?.job ?? job
+    const now = new Date()
+    const hasMetaUpdate = input.meta !== undefined || input.nonRestartable === true
+    const mergedMeta = hasMetaUpdate
+      ? {
+          ...(snapshot.meta ?? {}),
+          ...(input.meta ?? {}),
+          ...(input.nonRestartable ? { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true } : {}),
+        }
+      : undefined
+    const data: EntityData<ProgressJob> = {
+      status: 'failed',
+      finishedAt: now,
+      errorMessage: input.errorMessage,
+      errorStack: input.errorStack,
+      ...(input.resultSummary ? { resultSummary: input.resultSummary } : {}),
+      updatedAt: now,
+      ...(entry
+        ? {
+            totalCount: snapshot.totalCount ?? null,
+            meta: mergedMeta ?? snapshot.meta ?? null,
+            ...buildBufferedCountData(entry),
+          }
+        : mergedMeta !== undefined
+          ? { meta: mergedMeta }
+          : {}),
+    }
+
+    const failFilter = {
+      ...jobScopeFilter(jobId, ctx),
+      status: input.onlyFromPending ? 'pending' : { $in: FAIL_FROM_STATUSES as ProgressJobStatus[] },
+    } as FilterQuery<ProgressJob>
+    const affected = transactionGuard
+      ? await em.fork({ clear: true }).transactional(async (transaction) => {
+          await transactionGuard(transaction as EntityManager)
+          return transaction.nativeUpdate(ProgressJob, failFilter, data)
+        })
+      : await em.nativeUpdate(ProgressJob, failFilter, data)
+    forgetJobThrottle(jobId)
+
+    if (affected === 0) {
+      const fresh = await loadFreshJob(jobId, ctx)
+      return fresh ?? job
+    }
+
+    snapshot.status = 'failed'
+    snapshot.finishedAt = now
+    snapshot.errorMessage = input.errorMessage
+    snapshot.errorStack = input.errorStack
+    if (input.resultSummary) {
+      snapshot.resultSummary = input.resultSummary
+    }
+    if (mergedMeta !== undefined) {
+      snapshot.meta = mergedMeta
+    }
+
+    const persistedJob = (await loadFreshJob(jobId, ctx)) ?? snapshot
+
+    await eventBus.emit(PROGRESS_EVENTS.JOB_FAILED, {
+      ...buildJobPayload(persistedJob),
+      errorMessage: persistedJob.errorMessage,
+      tenantId: ctx.tenantId,
+      organizationId: persistedJob.organizationId ?? null,
+    }, organizationEventScope(persistedJob))
+
+    return persistedJob
+  }
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   return {
     async createJob(input, ctx) {
       if (Array.isArray(ctx.organizationIds)) {
@@ -315,7 +402,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         ...buildJobPayload(job),
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
-      })
+      }, organizationEventScope(job))
 
       return job
     },
@@ -502,7 +589,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         resultSummary: persistedJob.resultSummary,
         tenantId: ctx.tenantId,
         organizationId: persistedJob.organizationId ?? null,
-      })
+      }, organizationEventScope(persistedJob))
 
       return persistedJob
     },
@@ -622,7 +709,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         ...buildJobPayload(job),
         tenantId: ctx.tenantId,
         organizationId: job.organizationId ?? null,
-      })
+      }, organizationEventScope(job))
 
       return job
     },
@@ -683,7 +770,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         ...buildJobPayload(persistedJob),
         tenantId: ctx.tenantId,
         organizationId: persistedJob.organizationId ?? null,
-      })
+      }, organizationEventScope(persistedJob))
 
       return persistedJob
     },
@@ -796,7 +883,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
           tenantId: job.tenantId,
           stale: true,
           organizationId: job.organizationId ?? null,
-        })
+        }, organizationEventScope(job))
       }
 
       // Jobs stuck in `pending` (enqueue failed, worker died before startJob) have no
@@ -835,7 +922,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
           tenantId: job.tenantId,
           stale: true,
           organizationId: job.organizationId ?? null,
-        })
+        }, organizationEventScope(job))
       }
 
       return failedCount

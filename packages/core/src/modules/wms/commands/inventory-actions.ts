@@ -22,7 +22,11 @@
 // The audit log still captures the full before/after via `buildLog`, so any
 // reversing counter-action is fully traceable.
 // =============================================================================
+<<<<<<< HEAD
 import { LockMode } from '@mikro-orm/core'
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import { randomUUID } from 'crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -591,7 +595,7 @@ async function emitLowStockEventIfNeeded(
     state: lowStock.state,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  })
+  }, organizationEventScope(scope))
 }
 
 async function loadReceivedAtByBucket(
@@ -1153,7 +1157,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         quantity: toNumericString(result.quantity),
         tenantId: result.tenantId,
         organizationId: result.organizationId,
-      }).catch(() => undefined)
+      }, organizationEventScope(result)).catch(() => undefined)
       void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
@@ -1258,7 +1262,7 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       quantity: result.quantity,
       tenantId: result.tenantId,
       organizationId: result.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(result)).catch(() => undefined)
     void emitLowStockEventSafely(
       resolveEm(ctx),
       ctx,
@@ -1364,7 +1368,7 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
       quantity: result.quantity,
       tenantId: result.tenantId,
       organizationId: result.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(result)).catch(() => undefined)
     return { reservationId: result.reservationId, allocationState: result.allocationState }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -1493,6 +1497,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         movements: [{ entity: result.movementEntity, action: 'created' }],
         balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
       })
+<<<<<<< HEAD
       void emitWmsEvent('wms.inventory.adjusted', {
         id: result.movementId,
         movementId: result.movementId,
@@ -1508,6 +1513,32 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         { tenantId: result.tenantId, organizationId: result.organizationId },
         result.catalogVariantId,
       )
+=======
+      const publishAdjustEvents = () => {
+        void emitWmsEvent('wms.inventory.adjusted', {
+          id: result.movementId,
+          movementId: result.movementId,
+          warehouseId: result.warehouseId,
+          catalogVariantId: result.catalogVariantId,
+          quantity: toNumericString(result.quantity),
+          tenantId: result.tenantId,
+          organizationId: result.organizationId,
+        }, organizationEventScope(result)).catch(() => undefined)
+        void emitLowStockEventSafely(
+          resolveEm(ctx),
+          ctx,
+          { tenantId: result.tenantId, organizationId: result.organizationId },
+          result.catalogVariantId,
+        )
+      }
+      if (ambientEm) {
+        onTransactionLifetimeComplete(ambientEm, (outcome) => {
+          if (outcome === 'committed') publishAdjustEvents()
+        })
+      } else {
+        publishAdjustEvents()
+      }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     }
     return { movementId: result.movementId }
   },
@@ -1683,7 +1714,7 @@ export async function emitInventoryReceiveSideEffects(
     quantity: toNumericString(result.quantity),
     tenantId: result.tenantId,
     organizationId: result.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(result)).catch(() => undefined)
   void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
@@ -1891,7 +1922,7 @@ export async function emitInventoryMoveSideEffects(
     quantity: toNumericString(result.quantity),
     tenantId: result.tenantId,
     organizationId: result.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(result)).catch(() => undefined)
   void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
@@ -2099,7 +2130,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           adjustmentDelta: result.adjustmentDelta,
           tenantId: result.tenantId,
           organizationId: result.organizationId,
-        }).catch(() => undefined)
+        }, organizationEventScope(result)).catch(() => undefined)
         void emitLowStockEventSafely(
           resolveEm(ctx),
           ctx,

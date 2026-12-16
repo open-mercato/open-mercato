@@ -9,6 +9,7 @@
  * Functional API (no classes) following Open Mercato conventions.
  */
 
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { EntityManager } from '@mikro-orm/core'
 import {
   WorkflowInstance,
@@ -201,6 +202,7 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
     const stepDef = definition?.definition?.steps?.find((step: any) => step.stepId === stepInstance.stepId)
     const milestoneKey = typeof stepDef?.milestone === 'string' ? stepDef.milestone : null
     if (!milestoneKey) return
+<<<<<<< HEAD
     await emitWorkflowsEvent(
       'workflows.instance.milestone_reached',
       {
@@ -217,6 +219,27 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
       },
       { persistent: true },
     )
+=======
+    const payload = {
+      instanceId: instance.id,
+      workflowId: instance.workflowId,
+      milestoneKey,
+      stepId: stepInstance.stepId,
+      occurredAt: new Date().toISOString(),
+      data: stepInstance.outputData ?? null,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    }
+    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, {
+      persistent: true,
+      ...organizationEventScope(instance),
+    })
+    if (em.isInTransaction?.()) {
+      await deferAfterTransactionCommit(em as PostgreSqlEntityManager, publish)
+    } else {
+      await publish()
+    }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   } catch {
     // ignore — announcing a milestone can never fail a step that completed
   }
@@ -886,7 +909,7 @@ async function emitTaskAssignedEvent(
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
-      { persistent: true }
+      { persistent: true, ...organizationEventScope(instance) }
     )
   } catch (error) {
     logger.error('Failed to emit workflows.task.assigned', {

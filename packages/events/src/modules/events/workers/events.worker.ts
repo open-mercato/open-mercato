@@ -1,6 +1,13 @@
+import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
 import type { EventBus, QueuedDispatchResult } from '../../../types'
+=======
+import { trimToUndefined } from '@open-mercato/shared/lib/string'
+import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
+import type { EmitOptions, EventBus, QueuedDispatchResult } from '../../../types'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
 /** An `EventBus` proven at runtime to implement the optional `dispatchQueued`. */
 type DispatchCapableBus = EventBus & Required<Pick<EventBus, 'dispatchQueued'>>
@@ -20,10 +27,15 @@ export const metadata: WorkerMeta = {
 type EventJobPayload = {
   event: string
   payload: unknown
+<<<<<<< HEAD
   options?: {
     tenantId?: string | null
     organizationId?: string | null
   }
+=======
+  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'allowAllTenants'>
+  scopeProvenance?: number
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   /**
    * Producer stamp: the emitting process already ran the persistent subscribers
    * inline because single-delivery was reconciled off there. Dispatching again
@@ -114,12 +126,23 @@ export default async function handle(
   job: QueuedJob<EventJobPayload>,
   ctx: JobContext & HandlerContext
 ): Promise<void> {
-  const { event, payload, options, persistentDeliveredInline } = job.payload
+  const { event, payload, options, scopeProvenance, persistentDeliveredInline } = job.payload
   if (persistentDeliveredInline) {
     return
   }
 
   const bus = resolveEventBus(ctx, event)
+  const inferredTenant = hasDatabaseInferredTenant(options)
+  const unprovenLegacyTenant = scopeProvenance !== eventScopeProvenanceVersion
+    && !inferredTenant
+    && trimToUndefined(options?.tenantId) !== undefined
+    && trimToUndefined(options?.organizationId) === undefined
+  if (unprovenLegacyTenant) {
+    logger.warn('Outbound webhook dispatch withheld for legacy queued event without producer scope provenance', {
+      event,
+      jobId: ctx.jobId,
+    })
+  }
   // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
   // built for this job. Handing it to the bus keeps subscribers on that job's
   // `em` instead of whichever container happened to construct the bus.
@@ -127,8 +150,15 @@ export default async function handle(
     event,
     payload,
     {
+<<<<<<< HEAD
       tenantId: options?.tenantId ?? null,
       organizationId: options?.organizationId ?? null,
+=======
+      tenantId: options?.tenantId,
+      organizationId: options?.organizationId,
+      allowAllTenants: options?.allowAllTenants,
+      ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     },
     ctx.resolve,
   )

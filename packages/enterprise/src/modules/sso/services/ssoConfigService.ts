@@ -1,4 +1,9 @@
+<<<<<<< HEAD
 import type { FilterQuery, RequiredEntityData } from '@mikro-orm/core'
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { LockMode, type FilterQuery, type RequiredEntityData } from '@mikro-orm/core'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -175,6 +180,7 @@ export class SsoConfigService {
       config.clientSecretEnc = encrypted.clientSecretEnc as string
     }
 
+<<<<<<< HEAD
     await this.em.flush()
 
     void emitSsoEvent('sso.config.updated', {
@@ -182,6 +188,85 @@ export class SsoConfigService {
       tenantId: config.tenantId,
       organizationId: config.organizationId,
     }).catch((eventError) => logger.error('SSO event emit failed', { err: eventError }))
+=======
+      const config = tx.create(SsoConfig, {
+        name: input.name,
+        tenantId: tenId,
+        organizationId: orgId,
+        protocol: input.protocol,
+        issuer: input.issuer,
+        clientId: input.clientId,
+        clientSecretEnc: encrypted.clientSecretEnc as string,
+        allowedDomains: domains,
+        jitEnabled: input.jitEnabled,
+        autoLinkByEmail: input.autoLinkByEmail,
+        isActive: false,
+        ssoRequired: false,
+        appRoleMappings: input.appRoleMappings ?? {},
+        mfaAssuranceAcrValues: normalizeAssuranceValues(input.mfaAssuranceAcrValues),
+        mfaAssuranceAmrValues: normalizeAssuranceValues(input.mfaAssuranceAmrValues),
+        authorizationUserId: scope.actorUserId,
+      } as RequiredEntityData<SsoConfig>)
+
+      await tx.persist(config).flush()
+
+      return this.toPublic(config)
+    })
+
+    void emitSsoEvent('sso.config.created', {
+      id: result.id,
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+    }, organizationEventScope(result)).catch(reportSsoEventFailure)
+
+    return result
+  }
+
+  async update(scope: SsoAdminScope, id: string, input: SsoConfigAdminUpdateInput, context?: SsoConfigWriteContext): Promise<SsoConfigPublic> {
+    const result = await this.em.transactional(async (tx) => {
+      const config = await this.resolveConfig(scope, id, tx, true)
+      await this.authorizeConfiguration(tx, {
+        ...config,
+        appRoleMappings: input.appRoleMappings ?? config.appRoleMappings,
+      } as SsoConfig, scope)
+      await enforceConfigVersion(config, context)
+
+      if (input.jitEnabled === true && await tx.count(ScimToken, { ssoConfigId: id, isActive: true }) > 0) {
+        throw new SsoConfigError('Cannot enable JIT provisioning while SCIM directory sync is active. Revoke all SCIM tokens first.', 409, { key: 'sso.errors.jitBlockedByScim' })
+      }
+
+      config.authorizationUserId = scope.actorUserId
+      if (input.name !== undefined) config.name = input.name
+      if (input.protocol !== undefined) config.protocol = input.protocol
+      if (input.issuer !== undefined) config.issuer = input.issuer
+      if (input.clientId !== undefined) config.clientId = input.clientId
+      if (input.jitEnabled !== undefined) config.jitEnabled = input.jitEnabled
+      if (input.autoLinkByEmail !== undefined) config.autoLinkByEmail = input.autoLinkByEmail
+      if (input.appRoleMappings !== undefined) config.appRoleMappings = input.appRoleMappings
+      if (input.mfaAssuranceAcrValues !== undefined) config.mfaAssuranceAcrValues = normalizeAssuranceValues(input.mfaAssuranceAcrValues)
+      if (input.mfaAssuranceAmrValues !== undefined) config.mfaAssuranceAmrValues = normalizeAssuranceValues(input.mfaAssuranceAmrValues)
+
+      if (input.clientSecret !== undefined) {
+        const encrypted = await this.tenantEncryptionService.encryptEntityPayload(
+          'SsoConfig',
+          { clientSecretEnc: input.clientSecret },
+          config.tenantId,
+          config.organizationId,
+        )
+        config.clientSecretEnc = encrypted.clientSecretEnc as string
+      }
+
+      await tx.flush()
+
+      return this.toPublic(config)
+    })
+
+    void emitSsoEvent('sso.config.updated', {
+      id: result.id,
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+    }, organizationEventScope(result)).catch(reportSsoEventFailure)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
     return this.toPublic(config)
   }
@@ -200,7 +285,11 @@ export class SsoConfigService {
       id: config.id,
       tenantId: config.tenantId,
       organizationId: config.organizationId,
+<<<<<<< HEAD
     }).catch((eventError) => logger.error('SSO event emit failed', { err: eventError }))
+=======
+    }, organizationEventScope(config)).catch(reportSsoEventFailure)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   }
 
   async activate(scope: SsoAdminScope, id: string, active: boolean): Promise<SsoConfigPublic> {
@@ -232,13 +321,21 @@ export class SsoConfigService {
           id: config.id,
           tenantId: config.tenantId,
           organizationId: config.organizationId,
+<<<<<<< HEAD
         }).catch((eventError) => logger.error('SSO event emit failed', { err: eventError }))
+=======
+        }, organizationEventScope(config)).catch(reportSsoEventFailure)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       } else if (!active && wasActive) {
         void emitSsoEvent('sso.config.deactivated', {
           id: config.id,
           tenantId: config.tenantId,
           organizationId: config.organizationId,
+<<<<<<< HEAD
         }).catch((eventError) => logger.error('SSO event emit failed', { err: eventError }))
+=======
+        }, organizationEventScope(config)).catch(reportSsoEventFailure)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       }
 
       return this.toPublic(config)
@@ -279,7 +376,11 @@ export class SsoConfigService {
         tenantId: config.tenantId,
         organizationId: config.organizationId,
         domain: normalized,
+<<<<<<< HEAD
       }).catch((eventError) => logger.error('SSO event emit failed', { err: eventError }))
+=======
+      }, organizationEventScope(config)).catch(reportSsoEventFailure)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
       return this.toPublic(config)
     })
@@ -297,7 +398,11 @@ export class SsoConfigService {
       tenantId: config.tenantId,
       organizationId: config.organizationId,
       domain: normalized,
+<<<<<<< HEAD
     }).catch((eventError) => logger.error('SSO event emit failed', { err: eventError }))
+=======
+    }, organizationEventScope(result)).catch(reportSsoEventFailure)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
     return this.toPublic(config)
   }

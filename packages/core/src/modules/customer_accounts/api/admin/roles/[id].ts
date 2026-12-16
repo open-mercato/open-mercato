@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -139,9 +140,14 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   void emitCustomerAccountsEvent('customer_accounts.role.updated', {
     id: role.id,
     name: updates.name as string || role.name,
+<<<<<<< HEAD
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
   }).catch(() => undefined)
+=======
+    ...target.scope,
+  }, organizationEventScope(target.scope)).catch(() => undefined)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
 }
@@ -215,9 +221,14 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     id: role.id,
     name: role.name,
     slug: role.slug,
+<<<<<<< HEAD
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
   }).catch(() => undefined)
+=======
+    ...target.scope,
+  }, organizationEventScope(target.scope)).catch(() => undefined)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   return NextResponse.json({ ok: true })
 }

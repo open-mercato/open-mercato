@@ -37,6 +37,235 @@ const mockIngestEmit = emitCommunicationChannelsEvent as jest.MockedFunction<
   typeof emitCommunicationChannelsEvent
 >
 
+<<<<<<< HEAD
+=======
+describe('ingestInboundMessageCommand email admission', () => {
+  const input: IngestInboundMessageInput = {
+    channelId: '550e8400-e29b-41d4-a716-446655440040',
+    providerKey: 'gmail',
+    channelType: 'email',
+    scope: {
+      tenantId: '550e8400-e29b-41d4-a716-446655440020',
+      organizationId: '550e8400-e29b-41d4-a716-446655440030',
+    },
+    message: {
+      externalMessageId: 'provider-message',
+      externalConversationId: 'provider-conversation',
+      senderIdentifier: 'sender@example.com',
+      subject: 'Inbound email',
+      body: 'Email body',
+      bodyFormat: 'text',
+      timestamp: new Date('2026-11-20T10:00:00Z'),
+      channelPayload: {},
+      channelContentType: 'email/mime',
+      channelMetadata: {},
+    },
+  }
+
+  function setup(withConversation = false, withThread = false) {
+    const conversation = { id: 'conversation-id', lastMessageAt: new Date('2026-11-19T10:00:00Z') }
+    const mapping = { id: 'mapping-id', messageThreadId: 'provider-mapped-thread' }
+    const entityManager = {
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'created-id', ...data })),
+      persist: jest.fn(),
+      flush: jest.fn(async () => undefined),
+      fork: () => entityManager,
+      getConnection: () => ({ execute: jest.fn(async () => []) }),
+    }
+    const execute = jest.fn(async () => ({ result: { id: 'platform-message', threadId: 'crm-thread' } }))
+    const lookup = jest.fn<Promise<string | undefined>, [string, IngestInboundMessageInput['scope']]>()
+    const services = {
+      em: entityManager,
+      channelAdapterRegistry: { get: () => ({ providerKey: 'gmail', capabilities: {} }) },
+      commandBus: { execute },
+      inboundEmailContactLookup: lookup,
+    }
+    const context = {
+      container: { resolve: (name: keyof typeof services) => services[name] },
+    } as unknown as Parameters<typeof ingestInboundMessageCommand.execute>[1]
+    mockIngestFindOne.mockReset().mockImplementation(async (_em, entity) => {
+      if (entity === CommunicationChannel) return { id: input.channelId, isActive: true, channelType: 'email' } as never
+      if (entity === ExternalConversation && withConversation) return conversation as never
+      if (entity === ChannelThreadMapping && withThread) return mapping as never
+      return null
+    })
+    mockMatchThread.mockReset().mockResolvedValue(null)
+    mockIngestEmit.mockClear()
+    return { entityManager, execute, lookup, context, conversation }
+  }
+
+  it('admits a verified CRM person in the exact receiving scope', async () => {
+    const { entityManager, execute, lookup, context } = setup()
+    lookup.mockResolvedValue('crm-person')
+
+    const result = await ingestInboundMessageCommand.execute(input, context)
+
+    expect(lookup).toHaveBeenCalledWith('sender@example.com', input.scope)
+    expect(result).toMatchObject({ status: 'created', messageId: 'platform-message', contactPersonId: 'crm-person' })
+    expect(execute).toHaveBeenCalledWith('messages.messages.compose', expect.anything())
+    expect(entityManager.create.mock.calls.map(([entity]) => entity)).toEqual([
+      ExternalConversation, ChannelThreadMapping, ExternalMessage, MessageChannelLink,
+    ])
+    expect(mockIngestEmit).toHaveBeenCalledWith('communication_channels.contact.resolved', expect.objectContaining({
+      contactPersonId: 'crm-person', ...input.scope,
+    }), { persistent: true, ...input.scope })
+  })
+
+  it('consumes repeat skips without composing, writing, updating a conversation, or emitting', async () => {
+    const { entityManager, execute, lookup, context, conversation } = setup(true)
+    lookup.mockResolvedValue(undefined)
+    const misleadingInput = {
+      ...input,
+      channelType: 'chat',
+      syncOrigin: COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
+    }
+
+    await expect(ingestInboundMessageCommand.execute(misleadingInput, context)).resolves.toEqual({ status: 'skipped' })
+    await expect(ingestInboundMessageCommand.execute(input, context)).resolves.toEqual({ status: 'skipped' })
+
+    expect(conversation.lastMessageAt).toEqual(new Date('2026-11-19T10:00:00Z'))
+    expect(entityManager.create).not.toHaveBeenCalled()
+    expect(entityManager.persist).not.toHaveBeenCalled()
+    expect(entityManager.flush).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockIngestEmit).not.toHaveBeenCalled()
+    expect(mockIngestFindOne).toHaveBeenCalledWith(entityManager, ChannelThreadMapping, {
+      channelId: input.channelId,
+      externalConversationId: 'conversation-id',
+      ...input.scope,
+    }, undefined, input.scope)
+  })
+
+  it('admits an unknown sender when the scoped reply matcher finds a thread', async () => {
+    const { execute, lookup, context } = setup()
+    lookup.mockRejectedValue(new Error('contact lookup is unavailable'))
+    mockMatchThread.mockResolvedValue({ messageThreadId: 'matched-thread', matchedBy: 'jwz-headers', confidence: 'medium' })
+    const reply = { ...input, message: { ...input.message, replyToExternalId: 'parent@example.com' } }
+
+    await expect(ingestInboundMessageCommand.execute(reply, context)).resolves.toMatchObject({ status: 'created' })
+
+    expect(mockMatchThread).toHaveBeenCalledWith(expect.objectContaining({
+      ...input.scope, channelId: input.channelId, inReplyTo: 'parent@example.com',
+    }), expect.anything())
+    expect(lookup).toHaveBeenCalledWith('sender@example.com', input.scope)
+    expect(execute).toHaveBeenCalledWith('messages.messages.compose', expect.objectContaining({
+      input: expect.objectContaining({ parentMessageId: 'matched-thread' }),
+    }))
+  })
+
+  it('admits and attributes a provider-thread reply with no matching RFC headers', async () => {
+    const { execute, lookup, context } = setup(true, true)
+    lookup.mockResolvedValue('crm-person')
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).resolves.toMatchObject({
+      status: 'created', contactPersonId: 'crm-person',
+    })
+
+    expect(execute).toHaveBeenCalledWith('messages.messages.compose', expect.objectContaining({
+      input: expect.objectContaining({ parentMessageId: 'provider-mapped-thread' }),
+    }))
+  })
+
+  it('falls back to a verified provider thread when the layered matcher fails', async () => {
+    const { execute, context } = setup(true, true)
+    mockMatchThread.mockRejectedValueOnce(new Error('matcher failed'))
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).resolves.toMatchObject({ status: 'created' })
+    expect(execute).toHaveBeenCalledWith('messages.messages.compose', expect.objectContaining({
+      input: expect.objectContaining({ parentMessageId: 'provider-mapped-thread' }),
+    }))
+  })
+
+  it.each([null, { name: 'Display name only' }])('does not use the mailbox fallback for From %j', async (from) => {
+    const { lookup, context } = setup()
+    lookup.mockResolvedValue('mailbox-is-a-crm-person')
+    const withoutFrom = { ...input, message: { ...input.message, channelPayload: { from } } }
+
+    await expect(ingestInboundMessageCommand.execute(withoutFrom, context)).resolves.toEqual({ status: 'skipped' })
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('keeps CRM and thread lookup failures retryable before any writes', async () => {
+    const { entityManager, lookup, context } = setup()
+    lookup.mockRejectedValue(new Error('lookup failed'))
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
+
+    mockMatchThread.mockRejectedValueOnce(new Error('matcher failed'))
+    await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(entityManager.flush).not.toHaveBeenCalled()
+    expect(mockIngestEmit).not.toHaveBeenCalled()
+  })
+
+  it('keeps a provider conversation lookup failure retryable', async () => {
+    const { entityManager, context } = setup()
+    mockIngestFindOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: input.channelId, isActive: true, channelType: 'email' })
+      .mockRejectedValueOnce(new Error('conversation read failed'))
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
+    expect(entityManager.flush).not.toHaveBeenCalled()
+  })
+
+  it('retries admission without a current contact key and admits the message after recovery', async () => {
+    const { entityManager, execute, lookup, context } = setup()
+    const readKey = {
+      tenantId: input.scope.tenantId,
+      key: Buffer.alloc(32, 71).toString('base64'),
+      fetchedAt: Date.now(),
+    }
+    const currentKey = jest.fn().mockResolvedValueOnce(null).mockResolvedValue(readKey)
+    lookup.mockImplementation(createInboundEmailContactLookup(entityManager as unknown as EntityManager, {
+      getEncryptedFieldNames: async () => ['primary_email'],
+      getReadDeks: async () => [readKey],
+      getCurrentReadDek: currentKey,
+    }))
+    const sender = { id: 'crm-person', primaryEmail: input.message.senderIdentifier }
+    jest.mocked(findWithDecryption)
+      .mockResolvedValueOnce([{
+        ...sender,
+        primaryEmail: encryptWithAesGcm(sender.primaryEmail, readKey.key).value,
+      }] as never)
+      .mockResolvedValueOnce([sender] as never)
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
+    expect(entityManager.persist).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).resolves.toMatchObject({
+      status: 'created',
+      contactPersonId: sender.id,
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a concurrent conversation insert before composing the message', async () => {
+    const { entityManager, execute, lookup, context } = setup()
+    lookup.mockResolvedValue('crm-person')
+    entityManager.flush.mockRejectedValueOnce(Object.assign(new Error('conversation already exists'), {
+      code: '23505',
+      constraint: 'external_conversations_channel_external_uq',
+    }))
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockIngestEmit).not.toHaveBeenCalled()
+  })
+
+  it('admits operator-requested history without requiring a CRM match', async () => {
+    const { lookup, context } = setup()
+
+    await expect(ingestInboundMessageCommand.execute(input, {
+      ...context,
+      syncOrigin: COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
+    })).resolves.toMatchObject({ status: 'created' })
+    expect(lookup).not.toHaveBeenCalled()
+  })
+})
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 describe('ingestInboundMessageCommand metadata', () => {
   it('exports the canonical command id', () => {
     expect(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID).toBe(

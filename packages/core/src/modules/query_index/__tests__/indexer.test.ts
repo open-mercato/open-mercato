@@ -558,6 +558,118 @@ describe('Indexer', () => {
     expect(del.table).toBe('entity_indexes')
   })
 
+<<<<<<< HEAD
+=======
+  test('markDeleted deletes entity_indexes before search_tokens when given a shared transaction', async () => {
+    const fake = createFakeKysely({
+      baseTable: 'todos',
+      baseRows: [],
+      cfValues: [],
+      indexRows: [{ entity_type: 'example:todo', entity_id: '1', organization_id: 'org1', deleted_at: null }],
+    })
+    const em: any = { getKysely: () => fake.db }
+    await markDeleted(em, {
+      entityType: 'example:todo',
+      recordId: '1',
+      organizationId: 'org1',
+      trx: fake.db,
+    })
+    expect(fake.deletes.map((entry) => entry.table)).toEqual(['entity_indexes', 'search_tokens'])
+  })
+
+  test('delete subscriber preserves the projection for retry when token cleanup fails', async () => {
+    const failure = new Error('token cleanup unavailable')
+    const fake = createFakeKysely({
+      baseTable: 'todos', baseRows: [], cfValues: [],
+      indexRows: [{ deleted_at: null }], tokenDeleteError: failure,
+    })
+    const metadata = {
+      className: 'Todo', tableName: 'todos',
+      properties: {
+        tenantId: { fieldNames: ['tenant_id'] },
+        organizationId: { fieldNames: ['organization_id'] },
+      },
+    }
+    const em = {
+      getKysely: () => fake.db,
+      getMetadata: () => ({ getAll: () => new Map([['Todo', metadata]]) }),
+    }
+    const emitEvent = jest.fn(async () => undefined)
+    const ctx = {
+      resolve: <Service>(name: string): Service => {
+        if (name === 'em') return em as Service
+        if (name === 'eventBus') return { emitEvent } as Service
+        throw new Error(`[internal] Unexpected service: ${name}`)
+      },
+    }
+    const previousEntityIds = getEntityIds(false)
+    registerEntityIds({ example: { todo: 'example:todo' } })
+    const payload = {
+      entityType: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1',
+      suppressCoverage: true, coverageBaseDelta: 0, coverageIndexDelta: 0,
+    }
+    try {
+      await expect(handleDeleteOne(payload, ctx)).rejects.toBe(failure)
+      expect(recordIndexerError).toHaveBeenCalledWith({ em }, expect.objectContaining({
+        handler: 'event:query_index.delete_one', error: failure, tenantId: 't1', organizationId: 'org1',
+      }))
+      expect(emitEvent).not.toHaveBeenCalled()
+      expect(fake.deletes.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+
+      fake.clearTokenDeleteError()
+      await handleDeleteOne(payload, ctx)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      expect(fake.deletes.map((entry) => entry.table)).toEqual(['search_tokens', 'search_tokens', 'entity_indexes'])
+      expect(emitEvent).toHaveBeenCalledWith('search.delete_record', {
+        entityId: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1',
+      }, { organizationId: null, tenantId: null })
+    } finally {
+      registerEntityIds(previousEntityIds)
+    }
+  })
+
+  test.each([false, true])('reports best-effort token maintenance failures with missing source %s', async (missingSource) => {
+    const failure = new Error('token cleanup unavailable')
+    const fake = createFakeKysely({
+      baseTable: 'todos',
+      baseRows: missingSource ? [] : [{ id: '1', title: 'Private title' }],
+      cfValues: [],
+      indexRows: [{ deleted_at: null }],
+      tokenDeleteError: failure,
+    })
+    const em = { getKysely: () => fake.db } as unknown as EntityManager
+    const scope = { entityType: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1' }
+
+    await expect(upsertIndexRow(em, scope)).resolves.toBeDefined()
+    expect(recordIndexerError).toHaveBeenCalledWith({ em }, expect.objectContaining({
+      source: 'query_index',
+      error: failure,
+      ...scope,
+    }))
+    expect(jest.mocked(recordIndexerError).mock.calls[0][1]).not.toHaveProperty('payload')
+    expect(reportTelemetryError).toHaveBeenCalledWith(failure, expect.objectContaining({
+      module: 'query_index', code: 'query_index.search_token_maintenance_failed',
+    }))
+  })
+
+  test('transactional token maintenance errors propagate without best-effort error writes', async () => {
+    const failure = new Error('token cleanup unavailable')
+    const fake = createFakeKysely({
+      baseTable: 'todos',
+      baseRows: [{ id: '1', title: 'Private title' }],
+      cfValues: [],
+      tokenDeleteError: failure,
+    })
+    const em = { getKysely: () => fake.db } as unknown as EntityManager
+
+    await expect(upsertIndexRow(em, {
+      entityType: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1', trx: fake.db,
+    })).rejects.toBe(failure)
+    expect(recordIndexerError).not.toHaveBeenCalled()
+  })
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   test('markDeleted reuses an injected transaction for projection and token deletion', async () => {
     const fake = createFakeKysely({
       baseTable: 'todos',

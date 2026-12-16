@@ -71,6 +71,34 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     registerApiInterceptors([])
     jest.clearAllMocks()
     mockTenantLookup.mockResolvedValue({ id: tenantId })
+<<<<<<< HEAD
+=======
+    jest.mocked(checkAuthRateLimit).mockImplementation(async ({ compoundConfig }) => ({
+      error: null,
+      compoundKey: compoundConfig ? 'login-key' : null,
+    }))
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  test.each([undefined, 'false'])('preserves legacy login events with durable enrichment set to %s', async (setting) => {
+    if (setting === undefined) delete process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS
+    else process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = setting
+    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
+    const login = () => POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Example browser' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+
+    expect((await login()).status).toBe(200)
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    expect((await login()).status).toBe(401)
+    expect(jest.mocked(emitAuthEvent).mock.calls).toEqual([
+      ['auth.login.success', { id: expect.any(String), email: 'user@example.com', tenantId, organizationId: orgId }, { tenantId, organizationId: orgId }],
+      ['auth.login.failed', { email: 'user@example.com', reason: 'invalid_password' }],
+    ])
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   })
 
   test.each(['inactive', 'soft-deleted', 'missing'])('rejects a correct password for an %s tenant with the generic 401', async () => {
@@ -218,6 +246,12 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     const setCookie = res.headers.get('set-cookie') ?? ''
     expect(setCookie).toContain('auth_token=jwt-token')
     expect(setCookie).toContain('session_token=session-token')
+    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ id: '1', email: 'user@example.com', tenantId, organizationId: orgId }),
+      { tenantId, organizationId: orgId, persistent: true, skipPersistentSubscribersInline: true },
+    )
   })
 
   test('rejects raw // bypass in the redirect parameter (issue #1560)', async () => {
@@ -501,9 +535,14 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(body.refreshToken).toBeUndefined()
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
+<<<<<<< HEAD
     const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
     expect(emitAuthEvent as jest.Mock).not.toHaveBeenCalledWith('auth.login.success', expect.anything())
     expect(emitAuthEvent as jest.Mock).toHaveBeenCalledWith(
+=======
+    expect(jest.mocked(emitAuthEvent).mock.calls.map(([eventId]) => eventId)).not.toContain('auth.login.success')
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       'auth.login.failed',
       expect.objectContaining({ email: 'user@example.com', reason: 'after_interceptor_failed' }),
     )
