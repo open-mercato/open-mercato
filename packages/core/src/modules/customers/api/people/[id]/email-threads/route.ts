@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -59,6 +61,10 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   }
   const organizationId = (person as { organizationId?: string | null }).organizationId ?? null
   if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId })) {
+    return NextResponse.json({ error: 'Person not found' }, { status: 404 })
+  }
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_entity, personId))) {
     return NextResponse.json({ error: 'Person not found' }, { status: 404 })
   }
 

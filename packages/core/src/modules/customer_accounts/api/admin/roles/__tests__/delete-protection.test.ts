@@ -35,6 +35,13 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId: string; tenantId: string } }) => ({
+    selectedId: auth.orgId,
+    tenantId: auth.tenantId,
+  }),
+}))
+
 function deleteRequest() {
   return new Request(`http://localhost/api/customer_accounts/admin/roles/${ROLE_ID}`, {
     method: 'DELETE',

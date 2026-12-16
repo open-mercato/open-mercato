@@ -103,7 +103,7 @@ export function RunFilesCard({ runId }: { runId: string }) {
                     </p>
                   </div>
                   <a
-                    href={`/api/agent_orchestrator/artifacts/file/${encodeURIComponent(row.id)}?download=1`}
+                    href={`/api/agent_orchestrator/artifacts/file/${encodeURIComponent(row.id)}`}
                     className="shrink-0 rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
                     aria-label={t('agent_orchestrator.artifacts.download')}
                   >

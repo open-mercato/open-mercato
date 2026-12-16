@@ -153,6 +153,7 @@ function gateResult(): EvalGateResult {
 describe('agent_orchestrator eval-set CLI', () => {
   let workDir: string
   let errors: string[]
+  let warnings: string[]
   let logs: string[]
   let stdout: string[]
   const originalEnv = { ...process.env }
@@ -164,10 +165,14 @@ describe('agent_orchestrator eval-set CLI', () => {
     mockCreateRequestContainer.mockClear()
     mockCommandExecute.mockReset()
     errors = []
+    warnings = []
     logs = []
     stdout = []
     jest.spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
       errors.push(parts.map(String).join(' '))
+    })
+    jest.spyOn(console, 'warn').mockImplementation((...parts: unknown[]) => {
+      warnings.push(parts.map(String).join(' '))
     })
     jest.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
       logs.push(parts.map(String).join(' '))
@@ -388,6 +393,27 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(output).toContain('Created:     2 case(s), 1 assertion(s)')
       expect(output).toContain('Updated:     0 case(s), 1 assertion(s)')
       expect(output).toContain('drafts')
+      expect(warnings).toEqual([])
+    })
+
+    it('prints warnings when imported cases contain file-only fixtures or mocks', async () => {
+      mockCommandExecute.mockResolvedValue({
+        result: {
+          ...importResult(),
+          omitted: { fixtures: ['banned-phrase-01'], mocks: ['clean-01'] },
+          warnings: [
+            { code: 'fixtures_omitted', caseKeys: ['banned-phrase-01'], message: '1 case(s) declare file-only fixtures' },
+            { code: 'mocks_omitted', caseKeys: ['clean-01'], message: '1 case(s) declare file-only mocks' },
+          ],
+        },
+      })
+      const filePath = writeFile('regression.yaml', stringifyEvalSetFile(sampleFile(), 'yaml'))
+      const code = await run('eval-set', ['import', filePath, ...scopeArgs])
+      expect(code).toBeUndefined()
+      expect(warnings).toEqual([
+        'Warning: 1 case(s) declare file-only fixtures',
+        'Warning: 1 case(s) declare file-only mocks',
+      ])
     })
 
     it('approves with --approve true and --user, and accepts --file', async () => {

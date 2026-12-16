@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockReadJsonSafe = jest.fn()
@@ -48,6 +49,7 @@ const mockSyncRunService = {
 }
 
 const mockProgressService = {}
+const mockAttachmentService = { describeScoped: jest.fn() }
 
 const mockCredentialsService = {
   save: jest.fn(async (
@@ -69,6 +71,7 @@ const mockContainer = {
     if (token === 'em') return mockEm
     if (token === 'dataSyncRunService') return mockSyncRunService
     if (token === 'progressService') return mockProgressService
+    if (token === 'attachmentService') return mockAttachmentService
     if (token === 'integrationCredentialsService') return mockCredentialsService
     if (token === 'integrationStateService') return mockIntegrationStateService
     return undefined
@@ -121,6 +124,7 @@ describe('sync_excel import route', () => {
     mockIntegrationStateService.upsert.mockResolvedValue(undefined)
     mockUpload.status = 'uploaded'
     mockUpload.syncRunId = null
+    mockAttachmentService.describeScoped.mockResolvedValue({ id: mockUpload.attachmentId })
     mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
@@ -152,14 +156,6 @@ describe('sync_excel import route', () => {
     })
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, criteria: Record<string, unknown>) => {
       if (criteria?.id === mockUpload.id) return mockUpload
-      if (criteria?.id === mockUpload.attachmentId) {
-        return {
-          id: mockUpload.attachmentId,
-          partitionCode: 'privateAttachments',
-          storagePath: 'org/org/Leads.csv',
-          storageDriver: 'local',
-        }
-      }
       if (criteria?.integrationId === 'sync_excel' && criteria?.entityType === 'customers.person') {
         return mockExistingMapping
       }
@@ -182,6 +178,22 @@ describe('sync_excel import route', () => {
     const response = await postHandler(new Request('http://localhost/api/sync_excel/import', { method: 'POST' }))
 
     expect(response.status).toBe(401)
+  })
+
+  it('refuses to queue an import when the linked attachment fails owner access', async () => {
+    mockAttachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Attachment not found' }))
+
+    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', { method: 'POST' }))
+
+    expect(response.status).toBe(404)
+    expect(mockAttachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: mockUpload.attachmentId,
+      expectedOwner: { entityId: 'sync_excel:upload', recordId: mockUpload.id },
+      expectedPartitionCode: 'privateAttachments',
+      requirePrivatePartition: true,
+      auth: expect.objectContaining({ sub: 'user-1' }),
+    }))
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
   })
 
   it('starts a sync run, persists mapping, and updates the upload status', async () => {

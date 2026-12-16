@@ -1,3 +1,4 @@
+import { describeActiveFulltextProvider, type ActiveFulltextProvider } from '../../fulltext/provider'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
@@ -17,12 +18,14 @@ import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { SearchService } from '../../service'
 import type { SearchIndexer } from '../../indexer/search-indexer'
+import type { VectorStoreResolver } from '../../vector/provider'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { FULLTEXT_INDEXING_QUEUE_NAME, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
 import { createSearchWorkerHandler } from './lib/worker-database'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { searchIndexAccessSubject } from '../../lib/search-access'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type CliProgressBar = {
@@ -256,10 +259,44 @@ async function statusCommand(): Promise<void> {
       console.log('')
     }
 
+    // Vector Store section
+    try {
+      const vectorStoreResolver = container.resolve<VectorStoreResolver>('vectorStoreResolver')
+      if (vectorStoreResolver) {
+        const activeStore = await vectorStoreResolver.getActiveStoreDescriptor()
+        const enabledCapabilities = Object.entries(activeStore.capabilities)
+          .filter(([, supported]) => supported)
+          .map(([name]) => name)
+        console.log('Vector Store:')
+        console.log('-------------')
+        console.log(`  Provider: ${activeStore.id}`)
+        console.log(`  Label: ${activeStore.label}`)
+        console.log(`  Status: ${activeStore.status.toUpperCase()}`)
+        if (activeStore.reasonCode) {
+          console.log(`  Reason: ${activeStore.reasonCode}`)
+        }
+        console.log(`  Capabilities: ${enabledCapabilities.length > 0 ? enabledCapabilities.join(', ') : '(none)'}`)
+        console.log('')
+      }
+    } catch {
+      // Vector store resolver not registered in this container
+    }
+
     // Check environment variables
     console.log('Environment:')
     console.log('------------')
-    console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ?? '(not set)'}`)
+    console.log(`  FULLTEXT_DRIVER: ${process.env.FULLTEXT_DRIVER?.trim() || '(unset)'}`)
+    console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ? '(set)' : '(not set)'}`)
+    if (container.hasRegistration('activeFulltextProvider')) {
+      const active = container.resolve<ActiveFulltextProvider>('activeFulltextProvider')
+      const { activeDriver, selection } = await describeActiveFulltextProvider(active)
+      const enabledCapabilities = Object.entries(activeDriver.capabilities)
+        .filter(([, supported]) => supported === true)
+        .map(([name]) => name)
+      console.log(`  Full-text provider: ${activeDriver.id} (${selection.source}, ${activeDriver.reasonCode ?? activeDriver.status})`)
+      console.log(`  Full-text capabilities: ${enabledCapabilities.length > 0 ? enabledCapabilities.join(', ') : '(none)'}`)
+    }
+    console.log(`  VECTOR_STORE_PROVIDER: ${process.env.VECTOR_STORE_PROVIDER ?? 'open-mercato/pgvector (default)'}`)
     console.log(`  MEILISEARCH_API_KEY: ${process.env.MEILISEARCH_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OPENAI_API_KEY: ${process.env.OPENAI_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OM_SEARCH_ENABLED: ${process.env.OM_SEARCH_ENABLED ?? 'true (default)'}`)
@@ -309,6 +346,7 @@ async function indexCommand(rest: string[]): Promise<void> {
       filters: { id: recordId },
       includeCustomFields: true,
       page: { page: 1, pageSize: 1 },
+      accessSubject: searchIndexAccessSubject(tenantId),
     })
 
     const record = result.items[0]
@@ -359,34 +397,31 @@ async function testMeilisearchCommand(): Promise<void> {
     return
   }
 
-  console.log(`Host: ${host}`)
+  console.log('Host: (configured)')
   console.log(`API Key: ${apiKey ? '(configured)' : '(not set)'}`)
   console.log('')
 
   try {
-    const { Meilisearch } = await import('meilisearch')
-    const client = new Meilisearch({ host, apiKey })
-
-    console.log('Testing connection...')
-    const health = await client.health()
-    console.log(`Health: ${health.status}`)
-
-    console.log('\nListing indexes...')
-    const indexes = await client.getIndexes()
-
-    if (indexes.results.length === 0) {
-      console.log('No indexes found.')
-    } else {
-      console.log(`Found ${indexes.results.length} index(es):`)
-      for (const index of indexes.results) {
-        const stats = await client.index(index.uid).getStats()
-        console.log(`  - ${index.uid}: ${stats.numberOfDocuments} documents`)
-      }
+    const { testMeilisearchConnection } = await import('@open-mercato/fulltext-meilisearch')
+    const result = await testMeilisearchConnection({ host, apiKey })
+    console.log(`Health: ${result.health}`)
+    console.log(`Found ${result.indexes.length} index(es):`)
+    for (const index of result.indexes) {
+      console.log(`  - ${index.uid}: ${index.numberOfDocuments} documents`)
     }
 
     console.log('\nMeilisearch connection successful!')
-  } catch (error) {
-    console.error('Connection failed:', error instanceof Error ? error.message : error)
+  } catch (error: unknown) {
+    const status = typeof error === 'object' && error
+      ? (Reflect.get(error, 'statusCode') ?? Reflect.get(error, 'httpStatus'))
+      : undefined
+    const name = error instanceof Error ? error.name : ''
+    const category = status === 401 || status === 403
+      ? 'auth_failed'
+      : name === 'AbortError' || name === 'TimeoutError'
+        ? 'timeout'
+        : 'unavailable'
+    console.error(`Connection failed (${category}).`)
   }
 }
 

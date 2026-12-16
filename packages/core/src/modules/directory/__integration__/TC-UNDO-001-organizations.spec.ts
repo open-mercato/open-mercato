@@ -31,7 +31,7 @@ type DirectoryFixture = {
 }
 
 const test = base.extend<{ directory: DirectoryFixture }>({
-  directory: async ({ request, playwright, baseURL }, use) => {
+  directory: async ({ request, playwright, baseURL }, provideFixture) => {
     const token = await getAuthToken(request, 'superadmin')
     const tenantId = expectId(getTokenContext(token).tenantId, 'superadmin has a tenant')
     const stamp = randomUUID().replaceAll('-', '')
@@ -68,7 +68,7 @@ const test = base.extend<{ directory: DirectoryFixture }>({
         baseURL,
         extraHTTPHeaders: { Cookie: `om_selected_org=${rootId}` },
       })
-      await use({
+      await provideFixture({
         token,
         tenantId,
         rootId,

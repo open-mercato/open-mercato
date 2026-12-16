@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { hashToken, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
@@ -15,14 +15,10 @@ import { TokenSearchStrategy } from '../strategies/token.strategy'
 jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => {
   const { sql: rawSql } = jest.requireActual('kysely') as typeof import('kysely')
   return {
-    resolveQueryIndexSearchScope: async () => ({ tenantGlobalEntityTypes: [], blockedEntityTypes: [] }),
+    resolveQueryIndexSearchScope: async () => ({ tenantGlobalEntityTypes: ['feature_toggles:feature_toggle'], blockedEntityTypes: [] }),
     buildQueryIndexSearchScopePredicate: () => rawSql<boolean>`true`,
   }
 })
-
-jest.mock('@open-mercato/core/modules/query_index/lib/search-entity-policy', () => ({
-  listSearchTokenExcludedEntityTypes: () => [],
-}))
 
 const databaseUrl = process.env.OM_SEARCH_TOKENS_PG_URL
 const describePostgres = databaseUrl ? describe : describe.skip
@@ -58,6 +54,10 @@ describePostgres('TokenSearchStrategy partial-match fallback against PostgreSQL 
     await sql`create table search_tokens (
       entity_type text not null, entity_id text not null, field text not null, token_hash text not null,
       tenant_id uuid, organization_id uuid
+    )`.execute(db)
+    await sql`create table entity_indexes (
+      entity_type text not null, entity_id text not null, tenant_id uuid, organization_id uuid,
+      doc jsonb not null, deleted_at timestamptz
     )`.execute(db)
     const rows = records.flatMap(([name, fields]) => {
       const id = randomUUID()
@@ -119,5 +119,43 @@ describePostgres('TokenSearchStrategy partial-match fallback against PostgreSQL 
     expect(visible.map((result) => byName.get(result.recordId)).sort()).toEqual(['partial-1', 'partial-2', 'partial-3', 'partial-4'])
     expect(visible.every((result) => result.partialMatch === true)).toBe(true)
     expect(preferFullMatches(results).map((result) => byName.get(result.recordId)).sort()).toEqual(['full-1', 'full-2'])
+  })
+
+  it('deduplicates single-hash field postings before paging within tenant and catalogue scope', async () => {
+    const catalogue = 'feature_toggles:feature_toggle'
+    const tokenHash = hashToken('needle', config)
+    const postings = [
+      { entityType: ENTITY_TYPE, id: 'visible', field: 'name', tenant: TENANT, org: ORG },
+      { entityType: ENTITY_TYPE, id: 'visible', field: 'notes', tenant: TENANT, org: ORG },
+      { entityType: ENTITY_TYPE, id: 'foreign-tenant', field: 'name', tenant: randomUUID(), org: ORG },
+      { entityType: ENTITY_TYPE, id: 'foreign-org', field: 'name', tenant: TENANT, org: randomUUID() },
+      { entityType: catalogue, id: 'global', field: 'name', tenant: null, org: null },
+      { entityType: catalogue, id: 'global', field: 'notes', tenant: null, org: null },
+    ]
+    for (const posting of postings) {
+      await sql`insert into search_tokens (entity_type, entity_id, field, token_hash, tenant_id, organization_id)
+        values (${posting.entityType}, ${posting.id}, ${posting.field}, ${tokenHash}, ${posting.tenant}, ${posting.org})`.execute(db)
+    }
+    const strategy = new TokenSearchStrategy(db as never)
+    const options = { tenantId: TENANT, organizationId: ORG, limit: 1 }
+
+    await expect(strategy.search('Needle', options)).resolves.toEqual([
+      { entityId: ENTITY_TYPE, recordId: 'visible', organizationId: ORG, source: 'tokens', score: 1 },
+    ])
+    await expect(strategy.search('Needle', { ...options, offset: 1 })).resolves.toEqual([
+      { entityId: catalogue, recordId: 'global', organizationId: null, source: 'tokens', score: 1 },
+    ])
+    await expect(strategy.search('Needle', { ...options, offset: 2 })).resolves.toEqual([])
+
+    await sql`insert into entity_indexes (entity_type, entity_id, tenant_id, organization_id, doc) values
+      (${ENTITY_TYPE}, 'visible', ${TENANT}, ${ORG}, '{"eligible": false}'::jsonb),
+      (${ENTITY_TYPE}, 'visible', ${randomUUID()}, ${ORG}, '{"eligible": true}'::jsonb),
+      (${catalogue}, 'global', null, null, '{"eligible": true}'::jsonb)`.execute(db)
+    await expect(strategy.search('Needle', {
+      ...options,
+      indexDocFilter: { anyOf: [[{ op: 'eq', key: 'eligible', value: true }]] },
+    })).resolves.toEqual([
+      { entityId: catalogue, recordId: 'global', organizationId: null, source: 'tokens', score: 1 },
+    ])
   })
 })

@@ -1,6 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 
@@ -28,7 +28,9 @@ export type AttachmentRequestScope = {
  * RBAC-validated for ALL users, falling back to the home org when the selection
  * is absent or inaccessible). Attachments must do the same so uploaded files
  * land under — and are read back from — the currently selected organization
- * rather than the uploader's home organization (#3765).
+ * rather than the uploader's home organization (#3765). Without a selection, the
+ * home organization is used only when the caller may access it; otherwise the
+ * organization the API dispatcher checked the route's features in is used.
  */
 export async function resolveAttachmentRequestScope(
   container: AwilixContainer,
@@ -36,9 +38,9 @@ export async function resolveAttachmentRequestScope(
   request: Request,
 ): Promise<AttachmentRequestScope> {
   if (!auth) return { denied: false, organizationId: null }
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request })
   if (isExplicitlyEmptyOrganizationScope(scope)) return { denied: true, organizationId: null }
-  return { denied: false, organizationId: scope?.selectedId ?? auth.orgId ?? null }
+  return { denied: false, organizationId }
 }
 
 /**

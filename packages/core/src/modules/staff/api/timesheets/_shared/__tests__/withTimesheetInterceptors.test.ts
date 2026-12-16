@@ -208,7 +208,7 @@ describe('runTimesheetInterceptors', () => {
       targetRoute: 'staff/timesheets/reports/*',
       methods: ['GET'],
       async after() {
-        return { merge: { filename: 'invoice.csv' } }
+        return { merge: { filename: 'invoice.csv' }, headers: { 'x-export-trace': 't-1' } }
       },
     }
     registerApiInterceptors([{ moduleId: 'test', interceptors: [interceptor] }])
@@ -221,7 +221,11 @@ describe('runTimesheetInterceptors', () => {
 
     if (!run.ok) throw new Error('[internal] expected the run to succeed')
     const shaped = await run.session.respondWithDescriptor({ filename: 'report.csv', rowCount: 3 })
-    expect(shaped).toEqual({ ok: true, descriptor: { filename: 'invoice.csv', rowCount: 3 } })
+    expect(shaped).toEqual({
+      ok: true,
+      descriptor: { filename: 'invoice.csv', rowCount: 3 },
+      headers: { 'x-export-trace': 't-1' },
+    })
   })
 
   it('skips a feature-gated interceptor the caller cannot trigger', async () => {

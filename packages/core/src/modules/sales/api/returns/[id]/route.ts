@@ -12,6 +12,8 @@ import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/l
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesReturn, SalesReturnLine } from '../../../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('sales')
 
@@ -51,6 +53,14 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     if (!header || !header.order) {
       throw notFound(translate('sales.returns.notFound', 'Return not found.'))
     }
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const headerOrderId = typeof header.order === 'string' ? header.order : header.order.id
+    if (
+      !(await recordAccess.canRead(E.sales.sales_return, header.id))
+      || !(await recordAccess.canRead(E.sales.sales_order, headerOrderId))
+    ) {
+      throw notFound(translate('sales.returns.notFound', 'Return not found.'))
+    }
 
     const lines = await findWithDecryption(
       em,
@@ -68,23 +78,25 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
       { net: toDecimal(0), gross: toDecimal(0) },
     )
 
+    const returnRecord = await recordAccess.projectRecord(E.sales.sales_return, {
+      id: header.id,
+      orderId: headerOrderId,
+      returnNumber: header.returnNumber,
+      statusEntryId: header.statusEntryId ?? null,
+      status: header.status ?? null,
+      reason: header.reason ?? null,
+      notes: header.notes ?? null,
+      returnedAt: header.returnedAt ? header.returnedAt.toISOString() : null,
+      createdAt: header.createdAt ? header.createdAt.toISOString() : null,
+      updatedAt: header.updatedAt ? header.updatedAt.toISOString() : null,
+      totalNetAmount: decimalToNumber(totals.net),
+      totalNetAmountExact: decimalToString(totals.net),
+      totalGrossAmount: decimalToNumber(totals.gross),
+      totalGrossAmountExact: decimalToString(totals.gross),
+    })
+
     return NextResponse.json({
-      return: {
-        id: header.id,
-        orderId: typeof header.order === 'string' ? header.order : header.order.id,
-        returnNumber: header.returnNumber,
-        statusEntryId: header.statusEntryId ?? null,
-        status: header.status ?? null,
-        reason: header.reason ?? null,
-        notes: header.notes ?? null,
-        returnedAt: header.returnedAt ? header.returnedAt.toISOString() : null,
-        createdAt: header.createdAt ? header.createdAt.toISOString() : null,
-        updatedAt: header.updatedAt ? header.updatedAt.toISOString() : null,
-        totalNetAmount: decimalToNumber(totals.net),
-        totalNetAmountExact: decimalToString(totals.net),
-        totalGrossAmount: decimalToNumber(totals.gross),
-        totalGrossAmountExact: decimalToString(totals.gross),
-      },
+      return: returnRecord,
       lines: lines.map((line) => ({
         id: line.id,
         orderLineId: typeof line.orderLine === 'string' ? line.orderLine : line.orderLine?.id ?? null,

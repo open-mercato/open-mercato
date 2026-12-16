@@ -83,7 +83,7 @@ describe('security MFA commands', () => {
       } as never,
     )
 
-    expect(mfaService.removeMethod).toHaveBeenCalledWith('user-1', '5f9be724-3382-4e44-9039-54fb5b3a0d00')
+    expect(mfaService.removeMethod).toHaveBeenCalledWith({ type: 'user', id: 'user-1' }, '5f9be724-3382-4e44-9039-54fb5b3a0d00')
   })
 
   test('remove command maps MFA service errors to CrudHttpError', async () => {
@@ -238,6 +238,57 @@ describe('security MFA commands', () => {
     )).resolves.toEqual({
       ok: true,
       recoveryCodes: ['AAAAA11111', 'BBBBB22222'],
+    })
+  })
+  test('remove command targets the customer principal when the portal passes a customer auth context', async () => {
+    const handler = commandRegistry.get('security.mfa.method.remove')
+    const mfaService = { removeMethod: jest.fn().mockResolvedValue(undefined) }
+    const em = { findOne: jest.fn().mockResolvedValue(null) }
+    const ctx = {
+      auth: { sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1', principalType: 'customer_user' },
+      container: {
+        resolve: (name: string) => {
+          if (name === 'mfaService') return mfaService
+          if (name === 'em') return em
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    } as never
+
+    await handler!.prepare?.({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, ctx)
+    await handler!.execute({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, ctx)
+
+    expect(em.findOne).toHaveBeenCalledWith(UserMfaMethod, expect.objectContaining({
+      userId: 'customer-1',
+      principalType: 'customer_user',
+    }), undefined)
+    expect(mfaService.removeMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: 'customer-1' },
+      '5f9be724-3382-4e44-9039-54fb5b3a0d00',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  test('regenerate command generates codes for the customer principal and never records a staff actor', async () => {
+    const handler = commandRegistry.get('security.mfa.recovery_codes.regenerate')
+    const mfaService = { generateRecoveryCodes: jest.fn().mockResolvedValue(['CCCCC33333']) }
+    const ctx = {
+      auth: { sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1', principalType: 'customer_user' },
+      container: {
+        resolve: (name: string) => {
+          if (name === 'mfaService') return mfaService
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    } as never
+
+    const result = await handler!.execute({}, ctx)
+    const log = await handler!.buildLog?.({ input: {}, result, ctx, snapshots: {} } as never)
+
+    expect(mfaService.generateRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: 'customer-1' })
+    expect(log).toMatchObject({
+      actorUserId: null,
+      payload: { principalType: 'customer_user', customerUserId: 'customer-1' },
     })
   })
 })
