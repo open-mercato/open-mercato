@@ -64,8 +64,8 @@ Resolve all open GitHub Dependabot alerts (#625, #626, #627, #629), open CodeQL 
 
 ### Phase 1: Dependabot and CodeQL remediation
 
-- [ ] 1.1 Upgrade semver and css-what to patched versions with regression tests
-- [ ] 1.2 Fix CodeQL ReDoS alerts #284/#285 and incomplete-sanitization alerts #248/#249
+- [x] 1.1 Upgrade semver and css-what to patched versions with regression tests — 98dc2bcffb
+- [x] 1.2 Fix CodeQL ReDoS alerts #284/#285 and incomplete-sanitization alerts #248/#249 — cdd1624270, 21c07405ff
 
 ### Phase 2: Shared exporters and MCP API interceptors
 
