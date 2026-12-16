@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-=======
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -147,11 +143,6 @@ export async function POST(req: Request) {
     if (isTransactionNotFound(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
-<<<<<<< HEAD
-    const message = err instanceof Error ? err.message : 'Failed to refresh status'
-    return NextResponse.json({ error: message }, { status: 502 })
-=======
-    if (isEncryptionUnavailableError(err)) return crudHttpErrorResponse(err)
     const authoredError = isCrudHttpError(err) && err.status >= 400 && err.status < 500
     return toRouteErrorResponse(err, {
       request: req,
@@ -160,7 +151,6 @@ export async function POST(req: Request) {
       status: 502,
       body: authoredError ? () => ({ error: err.message }) : undefined,
     })
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
   }
 }
 
