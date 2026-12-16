@@ -16,7 +16,7 @@
 | 1 | 1.1 | Credit ACL features, employee grant and auth labels | inline | done | 1346aacafb |
 | 1 | 1.2 | Credit-account request, list and ledger query schemas | inline | done | b5b4918e37 |
 | 1 | 1.3 | Audited credit_account.update command with undo | inline | done | 3867e74fcb |
-| 2 | 2.1 | Credit-account list, detail, provisioning and command-bound PUT route | inline | todo | — |
+| 2 | 2.1 | Credit-account list, detail, provisioning and command-bound PUT route | inline | done | 08fdb69564 |
 | 2 | 2.2 | Read-only credit ledger route | inline | todo | — |
 | 2 | 2.3 | Record-locks decision and reserve-keeps-updated_at proof | inline | todo | — |
 | 3 | 3.1 | TC-CGRP-035 credit-account isolation and guards | dispatch | todo | — |
