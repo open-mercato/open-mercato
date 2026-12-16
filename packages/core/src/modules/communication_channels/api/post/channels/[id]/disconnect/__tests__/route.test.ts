@@ -1,0 +1,72 @@
+import { POST } from '../route'
+
+const tenantId = '11111111-1111-4111-8111-111111111111'
+const organizationId = '22222222-2222-4222-8222-222222222222'
+const userId = '33333333-3333-4333-8333-333333333333'
+const channelId = '44444444-4444-4444-8444-444444444444'
+const execute = jest.fn()
+const afterSuccess = jest.fn()
+const guard = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: async () => ({ resolve: () => ({ execute }) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
+
+jest.mock('../../../../../../commands/disconnect-channel', () => ({
+  COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID: 'communication_channels.channel.disconnect',
+}))
+
+jest.mock('../../../../../../lib/route-mutation-guard', () => ({
+  validateRouteMutationGuard: (...args: unknown[]) => guard(...args),
+}))
+
+function disconnect() {
+  return POST(new Request('http://localhost', { method: 'POST' }), { params: { id: channelId } })
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  guard.mockResolvedValue({ afterSuccess })
+})
+
+it('runs the disconnect command in the signed-in owner’s scope', async () => {
+  execute.mockResolvedValue({ result: { status: 'disconnected' } })
+
+  expect((await disconnect()).status).toBe(204)
+  expect(execute).toHaveBeenCalledWith('communication_channels.channel.disconnect', expect.objectContaining({
+    input: { channelId, userId, scope: { tenantId, organizationId } },
+  }))
+  expect(afterSuccess).toHaveBeenCalledTimes(1)
+})
+
+it('treats a repeated disconnect as a successful no-op', async () => {
+  execute.mockResolvedValue({ result: { status: 'noop', reason: 'channel is already disconnected' } })
+
+  expect((await disconnect()).status).toBe(204)
+  expect(afterSuccess).not.toHaveBeenCalled()
+})
+
+it.each([
+  { status: 'not_owner', reason: 'channel is not owned by the current user' },
+  { status: 'noop', reason: 'channel not found' },
+])('uses the same 404 for an unavailable channel ($status)', async (result) => {
+  execute.mockResolvedValue({ result })
+
+  expect((await disconnect()).status).toBe(404)
+  expect(afterSuccess).not.toHaveBeenCalled()
+})
+
+it('runs the mutation guard before dispatching the command', async () => {
+  guard.mockResolvedValue({ response: new Response(null, { status: 422 }) })
+
+  expect((await disconnect()).status).toBe(422)
+  expect(execute).not.toHaveBeenCalled()
+})
