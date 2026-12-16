@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
 import { evaluateRequestGates } from '@open-mercato/shared/lib/runtime/request-gate'
+import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
 import {
   ensureWarmUp,
   getSharedCustomDomainRouter,
@@ -70,7 +71,10 @@ export async function proxy(req: NextRequest) {
     env: process.env,
     ...stripeContentSecurityPolicy,
     connectOrigins: [...stripeContentSecurityPolicy.connectOrigins, ...resolveDocumentsCollaborationCspOrigins()],
-    frameAncestorOrigins: process.env.OM_DEV_SERVER_LOOPBACK_FRAMING === '1' ? devServerLoopbackFrameAncestorOrigins : [],
+    frameAncestorOrigins: [
+      ...(process.env.OM_DEV_SERVER_LOOPBACK_FRAMING === '1' ? devServerLoopbackFrameAncestorOrigins : []),
+      ...resolveGuidedTourFrameAncestors(process.env),
+    ],
   })
   function withContentSecurityPolicy(response: NextResponse) {
     response.headers.set('Content-Security-Policy', contentSecurityPolicy)

@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
 import { evaluateRequestGates, hasRequestGates } from '@open-mercato/shared/lib/runtime/request-gate'
+import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
 import {
   createContentSecurityPolicyRequestHeaders,
   devServerLoopbackFrameAncestorOrigins,
@@ -13,7 +14,10 @@ export function proxy(req: NextRequest): NextResponse | Promise<NextResponse> {
     env: process.env,
     ...stripeContentSecurityPolicy,
     connectOrigins: [...stripeContentSecurityPolicy.connectOrigins, ...resolveDocumentsCollaborationCspOrigins()],
-    frameAncestorOrigins: process.env.OM_DEV_SERVER_LOOPBACK_FRAMING === '1' ? devServerLoopbackFrameAncestorOrigins : [],
+    frameAncestorOrigins: [
+      ...(process.env.OM_DEV_SERVER_LOOPBACK_FRAMING === '1' ? devServerLoopbackFrameAncestorOrigins : []),
+      ...resolveGuidedTourFrameAncestors(process.env),
+    ],
   })
   const passThrough = () => {
     requestHeaders.set('x-next-url', req.nextUrl.pathname)
