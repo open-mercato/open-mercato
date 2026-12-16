@@ -1371,6 +1371,15 @@ async function applyDocumentUpdate({
     typeof (entity as any).status === "string" ? (entity as any).status : null;
   const { translate } = await resolveTranslations();
 
+  const hasCustomerInput = input.customerEntityId !== undefined;
+  const previousCustomerId = entity.customerEntityId ?? null;
+  const nextCustomerEntityId = hasCustomerInput
+    ? (input.customerEntityId ?? null)
+    : previousCustomerId;
+  const customerChanged =
+    hasCustomerInput &&
+    (nextCustomerEntityId?.toLowerCase() ?? null) !==
+      (previousCustomerId?.toLowerCase() ?? null);
   const wantsCustomerChange =
     input.customerEntityId !== undefined ||
     input.customerContactId !== undefined ||
@@ -1381,8 +1390,13 @@ async function applyDocumentUpdate({
     input.billingAddressId !== undefined ||
     input.shippingAddressSnapshot !== undefined ||
     input.billingAddressSnapshot !== undefined ||
-    hasPrimaryAddressCustomEdit(input);
-  const previousCustomerId = entity.customerEntityId ?? null;
+    hasPrimaryAddressCustomEdit(input) ||
+    (customerChanged &&
+      (entity.billingAddressId != null ||
+        entity.shippingAddressId != null ||
+        entity.billingAddressSnapshot != null ||
+        entity.shippingAddressSnapshot != null ||
+        entity.addressCustomValues != null));
   const previousAddresses = {
     billingAddressId: entity.billingAddressId,
     shippingAddressId: entity.shippingAddressId,
@@ -1432,17 +1446,8 @@ async function applyDocumentUpdate({
     (entity as SalesQuote).quoteNumber = input.quoteNumber;
   }
 
-  const hasCustomerInput = input.customerEntityId !== undefined;
   const hasContactInput = input.customerContactId !== undefined;
   if (hasCustomerInput || hasContactInput) {
-    const previousCustomerId = entity.customerEntityId ?? null;
-    const nextCustomerEntityId = hasCustomerInput
-      ? (input.customerEntityId ?? null)
-      : previousCustomerId;
-    const customerChanged =
-      hasCustomerInput &&
-      (nextCustomerEntityId?.toLowerCase() ?? null) !==
-        (previousCustomerId?.toLowerCase() ?? null);
     const previousContactId = entity.customerContactId ?? null;
     const nextContactId = hasContactInput
       ? (input.customerContactId ?? null)
