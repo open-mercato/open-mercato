@@ -402,6 +402,18 @@ describe('PrivacyRequestService', () => {
       expect(denied.status).toBe(403)
     })
 
+    it('includes both allowed organizations in all-organizations mode for a restricted staff user', async () => {
+      setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId])
+      selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      const page = await PrivacyRequestsInboxPage()
+      expect(page.props.initialTotal).toBe(3)
+      const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherOrgReceipt}`)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ total: 1, items: [{ receipt: otherOrgReceipt }] })
+      const foreign = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherTenantReceipt}`)
+      expect(await foreign.json()).toMatchObject({ total: 0, items: [] })
+    })
+
     it('does not query beyond a superadmin session without a tenant', async () => {
       setup({ sub: staffUserId, tenantId: null, orgId: null, isSuperAdmin: true })
       const page = await PrivacyRequestsInboxPage()

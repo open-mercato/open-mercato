@@ -287,8 +287,7 @@ export async function resolvePrivacyInboxOrganization(
   if (outsideScope || scope.selectionRejected || scope.filterIds?.length === 0 || allowedOrganizationIds?.length === 0) {
     return null
   }
-  const allOrganizations = scope.selectedId === null
-    && isAllOrganizationsSelection(getSelectedOrganizationFromRequest(request))
+  const allOrganizations = isAllOrganizationsSelection(getSelectedOrganizationFromRequest(request))
   return { organizationId: allOrganizations ? null : organizationId }
 }
 
