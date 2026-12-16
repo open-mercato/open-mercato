@@ -794,34 +794,23 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       return
     }
 
-<<<<<<< HEAD
-=======
-    // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
-    const apiKeyRecord = await authenticateHttpApiKey(
-      () => container.resolve<EntityManager>('em'),
-      providedApiKey,
-      res,
-      req.headers['accept-language'],
-      {
-        onReject: (reason) => {
-          logTransportAuthRejection({
-            reason,
-            keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
-            remoteAddress,
-            correlationId,
-            mcpServer: 'http',
-          })
-        },
-      },
-    )
-    if (!apiKeyRecord) return
-
->>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
     try {
       // Validate API key against database (prefix lookup + bcrypt verify + expiry check)
       const em = container.resolve<EntityManager>('em')
       const apiKeyRecord = await findApiKeyBySecret(em, providedApiKey)
-      if (!apiKeyRecord || !await isStaffTenantActive(em, apiKeyRecord.tenantId)) {
+      const rejectReason = !apiKeyRecord
+        ? 'invalid_or_expired'
+        : !await isStaffTenantActive(em, apiKeyRecord.tenantId)
+          ? 'tenant_inactive'
+          : null
+      if (!apiKeyRecord || rejectReason) {
+        logTransportAuthRejection({
+          reason: rejectReason ?? 'invalid_or_expired',
+          keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+          remoteAddress,
+          correlationId,
+          mcpServer: 'http',
+        })
         res.writeHead(401, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
         return
@@ -842,12 +831,7 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
         exposureConfig,
         headers[SESSION_TOKEN_HEADER],
         await isConfiguredDelegationKey(providedApiKey),
-<<<<<<< HEAD
-        resolveCorrelationId(headers[CORRELATION_ID_HEADER])
-=======
-        correlationId,
-        headers['accept-language'],
->>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
+        correlationId
       )
       if (!mcpServer) {
         await recordMcpTransportAuthFailure(container, {

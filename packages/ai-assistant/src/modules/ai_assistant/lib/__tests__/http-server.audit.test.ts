@@ -16,7 +16,6 @@ import { z } from 'zod'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
-import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { createMcpHttpRequestHandler } from '../http-server'
 import { DEFAULT_MCP_EXPOSURE_CONFIG, type McpExposureConfig } from '../mcp-exposure'
 import {
@@ -767,37 +766,6 @@ describe('MCP HTTP server — tools/call audit', () => {
         }),
       )
       expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain(malformedSecret)
-    })
-
-    it('keeps the 429 response unchanged and emits a warn line when API key verification is throttled', async () => {
-      mockFindApiKeyBySecret.mockRejectedValueOnce(new ApiKeyVerificationRateLimitError(2500))
-      const baseUrl = await startHandler()
-      const response = await fetch(`${baseUrl}/mcp`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json, text/event-stream',
-          'x-api-key': `omk_0123abcd.${'cd'.repeat(24)}`,
-          'x-correlation-id': 'corr-throttled',
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-      })
-
-      expect(response.status).toBe(429)
-      expect(response.headers.get('retry-after')).toBe('3')
-      expect(response.headers.get('x-om-api-key-verification-throttled')).toBe('1')
-      expect(accessLogEntries).toHaveLength(0)
-      expect(loggerMock.warn).toHaveBeenCalledTimes(1)
-      expect(loggerMock.warn).toHaveBeenCalledWith(
-        'MCP transport authentication rejected',
-        expect.objectContaining({
-          reason: 'throttled',
-          mcpServer: 'http',
-          keyPrefix: 'omk_0123abcd',
-          correlationId: 'corr-throttled',
-        }),
-      )
-      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('cd'.repeat(24))
     })
 
     it('records one tenant-scoped access-log row without the token when x-om-session-token is invalid', async () => {

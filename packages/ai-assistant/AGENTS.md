@@ -1394,7 +1394,6 @@ MUST use `.passthrough()` — without it, `_sessionToken` gets stripped by Zod v
 
 ### Apply Per-Tool ACL Checks
 
-<<<<<<< HEAD
 Each tool call MUST validate permissions using the session's ACL:
 
 ```typescript
@@ -1416,9 +1415,6 @@ if (tool.requiredFeatures?.length) {
   }
 }
 ```
-=======
-Each tool call MUST check `hasRequiredFeatures(tool.requiredFeatures, effectiveContext.userFeatures, effectiveContext.isSuperAdmin)` and return `isError: true` with `code: 'UNAUTHORIZED'` on denial.
->>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
 
 ### Exposure, List Filtering, Audit and Approval Mode
 
@@ -1427,7 +1423,7 @@ Full reference: [`mcp.mdx`](../../apps/docs/docs/framework/ai-assistant/mcp.mdx)
 - MUST resolve exposure via `resolveMcpExposureConfig` (CLI > `OM_MCP_*` > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers.
 - `mcp:serve-http` registers per request only tools passing exposure + list-principal ACL (`x-om-session-token`, else API key ACL), so `tools/list` == callable set; per-call ACL still runs.
 - MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, kind `ai_assistant.mcp_tool_call`): best-effort, bounded, arg names only, `x-correlation-id` echoed as `_meta.correlationId`.
-- MUST record MCP HTTP transport auth rejections (`lib/mcp-audit.ts`): bad `x-om-session-token` on a valid API key writes a bounded tenant-scoped `access_logs` row via `recordMcpTransportAuthFailure` (kind `ai_assistant.mcp_transport_auth`, never logging the token); missing/bad/throttled API keys emit a rate-limited `warn` + metric via `logTransportAuthRejection` (`keyPrefix` only when matching `^omk_[0-9a-f]{8}$`, no pre-auth DB writes).
+- MUST record MCP HTTP transport auth rejections (`lib/mcp-audit.ts`): bad `x-om-session-token` on a valid API key writes a bounded tenant-scoped `access_logs` row via `recordMcpTransportAuthFailure` (kind `ai_assistant.mcp_transport_auth`, never logging the token); missing/bad API keys emit a rate-limited `warn` + metric via `logTransportAuthRejection` (`keyPrefix` only when matching `^omk_[0-9a-f]{8}$`, no pre-auth DB writes).
 - MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues `ai_pending_actions` (`channel` `mcp`/`tools-api`) without running the handler; confirm re-checks exposure, approver and requester (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and runs as approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
 
 ### Agent Tools

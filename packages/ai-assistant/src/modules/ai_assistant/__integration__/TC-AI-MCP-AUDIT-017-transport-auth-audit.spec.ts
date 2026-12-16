@@ -6,7 +6,6 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
-import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch';
 import {
   ACCESS_LOGS_PATH,
   CORRELATION_ID_HEADER,
@@ -73,7 +72,7 @@ test.describe('TC-AI-MCP-AUDIT-017: MCP transport auth audit rows', () => {
       serverKeyId = serverKey.id;
       server = await startMcpHttpServer(serverKey.secret);
 
-      const rejected = await fetchWithApiKeyVerificationRetry(server.url, {
+      const rejected = await fetch(server.url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
