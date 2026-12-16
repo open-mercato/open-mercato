@@ -15,7 +15,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | salesDocumentLookupService: status entry ids, documents by external reference, payment by operation key, DI key and unit tests | inline | done | bfeb01532a |
 | 1 | 1.2 | Real-Postgres proof of the lookup against the real command bus | inline | done | ab283d3833 |
-| 1 | 1.3 | Upgrade note fragment and spec changelog entry | inline | done | 4d70ce1981 |
+| 1 | 1.3 | Upgrade note fragment and spec changelog entry | inline | done | b023e744b1 |
+| 2 | 2.1-review-fix | Review fixes: a missing amount column throws instead of reading as zero; a soft-deleted line proven absent on real PG | inline | todo | — |
 
 ## Goal
 
@@ -86,3 +87,9 @@ No reference to port (R1 does not apply): #8268 read `sales` tables from checkou
 
 #### Step 1.3 — Upgrade note fragment and spec changelog entry
 - `upgrade-notes/unreleased/2026-12-16-sales-document-lookup-service.md`; checkout spec §21 "2026-12-16 — SA4a implemented" (wording from the part file's Docs prerequisites).
+
+### Phase 2 — review fixes
+
+#### Step 2.1-review-fix — Review fixes: a missing amount column throws instead of reading as zero; a soft-deleted line proven absent on real PG
+- Independent review (COMMENT, nits only): `toDecimalString` mapped a missing amount to `'0'`, which CH4's totals comparison would read as a real zero; it now throws an `[internal]` error naming the field (unit case added). The real-PG order case soft-deletes one line and expects the two live lines.
+- Not taken: separate order/quote totals types (nit; additive narrowing, can land with SA4b); the decimal-string money waiver stays as owner decision 2.

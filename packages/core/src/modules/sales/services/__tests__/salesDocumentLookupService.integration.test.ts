@@ -14,7 +14,7 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { parseDecimal } from '@open-mercato/shared/lib/decimal'
 import * as salesEntities from '../../data/entities'
-import { SalesOrder, SalesQuote } from '../../data/entities'
+import { SalesOrder, SalesOrderLine, SalesQuote } from '../../data/entities'
 import type { SalesDocumentCalculationResult } from '../../lib/types'
 import { DefaultSalesCalculationService } from '../salesCalculationService'
 import { createSalesDocumentLookupService, type SalesLookupDocument } from '../salesDocumentLookupService'
@@ -236,6 +236,7 @@ describeWithPostgres('salesDocumentLookupService against PostgreSQL', () => {
       })
       expect(document!.lines.map((line) => line.cartLineId)).toEqual(['cart-line-a', null, 'cart-line-c'])
       expect(new Set(document!.lines.map((line) => line.id)).size).toBe(3)
+      const [firstLine, plainLine, lastLine] = document!.lines
       expectTotalsMatchCalculation(document!, [
         'subtotalNetAmount',
         'subtotalGrossAmount',
@@ -250,6 +251,10 @@ describeWithPostgres('salesDocumentLookupService against PostgreSQL', () => {
         'refundedTotalAmount',
         'outstandingAmount',
       ])
+
+      await orm.em.fork().nativeUpdate(SalesOrderLine, { id: plainLine.id }, { deletedAt: new Date() })
+      const withoutDeletedLine = await lookup().findOrderByExternalReference({ ...scope, externalReference })
+      expect(withoutDeletedLine!.lines).toEqual([firstLine, lastLine])
     }, 60_000)
 
     it('reads back a quote created by sales.quotes.create', async () => {

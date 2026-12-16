@@ -219,6 +219,15 @@ describe('salesDocumentLookupService', () => {
       )
     })
 
+    it('refuses to report a missing amount column as zero', async () => {
+      stubReads({
+        headers: (entity, where) => (entity === SalesOrder ? (where.id ? orderHeader({ outstandingAmount: null }) : { id: ORDER_ID }) : null),
+      })
+      const service = createSalesDocumentLookupService({ em })
+      await expect(service.findOrderByExternalReference({ ...scope, externalReference: 'ref' }))
+        .rejects.toThrow('[internal] salesDocumentLookupService read no amount for outstandingAmount')
+    })
+
     it('returns null when no live document matches', async () => {
       stubReads({})
       const service = createSalesDocumentLookupService({ em })

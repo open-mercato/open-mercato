@@ -86,10 +86,10 @@ function readCartLineId(metadata: Record<string, unknown> | null | undefined): s
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-function toDecimalString(value: unknown): string {
+function toDecimalString(field: SalesDocumentAmountField, value: unknown): string {
   if (typeof value === 'string') return value
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return '0'
+  throw new Error(`[internal] salesDocumentLookupService read no amount for ${field}`)
 }
 
 function pickTotals(
@@ -97,7 +97,7 @@ function pickTotals(
   fields: readonly SalesDocumentAmountField[],
 ): Partial<Record<SalesDocumentAmountField, string>> {
   const totals: Partial<Record<SalesDocumentAmountField, string>> = {}
-  for (const field of fields) totals[field] = toDecimalString(document[field])
+  for (const field of fields) totals[field] = toDecimalString(field, document[field])
   return totals
 }
 
