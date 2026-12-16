@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -26,7 +27,6 @@ import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
-import { resolveTaskTitle } from './taskTitle'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { useInteractions, type InteractionCreatePayload } from './hooks/useInteractions'
