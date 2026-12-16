@@ -83,9 +83,9 @@ Consolidate four maintainer-approved security and data-integrity rework PRs clea
 
 ### Phase 4: Storage S3 tenant credential isolation (#9793 / #9112)
 
-- [ ] 4.1 Add strict tenant S3 schema, credential builder, mutation guard, UI schema/form updates, and 5-locale i18n
-- [ ] 4.2 Enforce fail-closed tenant_integration checks across driver, enhancer, health, routes, and worker while preserving operator IAM/ambient partitions
-- [ ] 4.3 Add/update storage-s3, integrations, and app route tests and add storage-s3 upgrade-notes fragments
+- [x] 4.1 Add strict tenant S3 schema, credential builder, mutation guard, UI schema/form updates, and 5-locale i18n — 287d538060
+- [x] 4.2 Enforce fail-closed tenant_integration checks across driver, enhancer, health, routes, and worker while preserving operator IAM/ambient partitions — 181ac02df8
+- [x] 4.3 Add/update storage-s3, integrations, and app route tests and add storage-s3 upgrade-notes fragments — 785c599aed
 
 ### Phase 5: Validation, PR finalization, and review
 
