@@ -70,3 +70,13 @@ it('runs the mutation guard before dispatching the command', async () => {
   expect((await disconnect()).status).toBe(422)
   expect(execute).not.toHaveBeenCalled()
 })
+
+it('maps command interceptor rejections to their HTTP status', async () => {
+  const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+  execute.mockRejectedValue(new CrudHttpError(422, { error: 'Blocked by interceptor' }))
+
+  const response = await disconnect()
+  expect(response.status).toBe(422)
+  expect(await response.json()).toEqual({ error: 'Blocked by interceptor' })
+  expect(afterSuccess).not.toHaveBeenCalled()
+})

@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -52,19 +54,32 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   if ('response' in guard) return guard.response
 
   const commandBus = container.resolve<CommandBus>('commandBus')
-  const { result } = await commandBus.execute<DisconnectChannelInput, DisconnectChannelResult>(
-    COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
-    {
-      input: { channelId: id, userId: auth.sub, scope: { tenantId: auth.tenantId, organizationId } },
-      ctx: {
-        container,
-        auth,
-        organizationScope: null,
-        selectedOrganizationId: organizationId,
-        organizationIds: organizationId ? [organizationId] : null,
+  let result: DisconnectChannelResult
+  try {
+    const executed = await commandBus.execute<DisconnectChannelInput, DisconnectChannelResult>(
+      COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
+      {
+        input: { channelId: id, userId: auth.sub, scope: { tenantId: auth.tenantId, organizationId } },
+        ctx: {
+          container,
+          auth,
+          organizationScope: null,
+          selectedOrganizationId: organizationId,
+          organizationIds: organizationId ? [organizationId] : null,
+        },
       },
-    },
-  )
+    )
+    result = executed.result
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status })
+    }
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
+    throw err
+  }
 
   if (result.status === 'disconnected') {
     await guard.afterSuccess()
