@@ -202,6 +202,26 @@ describe('production bootstrap superadmin credentials', () => {
 })
 
 describe('full-app Compose bootstrap defaults', () => {
+  it.each(['starters/docker/compose.fullapp.dev.yml', 'docker-compose.fullapp.dev.yml', 'packages/create-app/template/docker-compose.fullapp.dev.yml'])(
+    '%s distinguishes automatic demo credentials from explicitly configured owners', (composePath) => {
+      const compose = readFileSync(path.resolve(__dirname, '../../../../..', composePath), 'utf8')
+      expect(compose).toMatch(/OM_INIT_SUPERADMIN_PASSWORD: \$\{OM_INIT_SUPERADMIN_PASSWORD:-\}/)
+      const fallback = compose.match(/OM_INIT_DEV_FALLBACK_PASSWORD: \$\{OM_INIT_DEV_FALLBACK_PASSWORD:-(.*?)\}/)?.[1]
+      expect(fallback).toBeDefined()
+      const env = { NODE_ENV: 'development', OM_INIT_SUPERADMIN_PASSWORD: '', OM_INIT_DEV_FALLBACK_PASSWORD: fallback }
+      const credentials = resolveInitSuperadminCredentials([], env)
+      expect(credentials).toMatchObject({ password: fallback, isDemoOwner: true })
+      expect(resolveStandaloneDevSuperadminWarning(credentials, env)).toBeNull()
+      const starterEnv = { ...env, OM_INIT_DEV_FALLBACK_EMAIL: 'owner@example.test', OM_INIT_DEV_FALLBACK_PASSWORD: 'starter-demo-fixture' }
+      expect(resolveInitSuperadminCredentials([], starterEnv)).toMatchObject({
+        email: starterEnv.OM_INIT_DEV_FALLBACK_EMAIL, password: starterEnv.OM_INIT_DEV_FALLBACK_PASSWORD, isDemoOwner: true,
+      })
+      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_PASSWORD: fallback }).isDemoOwner).toBe(false)
+      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_EMAIL: credentials.email }).isDemoOwner).toBe(false)
+      expect(() => resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production' })).toThrow('requires a unique superadmin password')
+    },
+  )
+
   it.each(['starters/docker/compose.fullapp.yml', 'packages/create-app/template/docker-compose.fullapp.yml'])(
     '%s cannot bootstrap predictable production credentials', (composePath) => {
       const compose = readFileSync(path.resolve(__dirname, '../../../../..', composePath), 'utf8')

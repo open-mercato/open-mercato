@@ -207,6 +207,8 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
       SELF_SERVICE_ONBOARDING_ENABLED: 'true',
       OM_INIT_FLOW: 'true',
       OM_INIT_SUPERADMIN_EMAIL: '',
+      OM_INIT_DEV_FALLBACK_EMAIL: isDemo ? email : '',
+      DEMO_MODE: 'false',
       TENANT_DATA_ENCRYPTION: encryption,
     }
     try {

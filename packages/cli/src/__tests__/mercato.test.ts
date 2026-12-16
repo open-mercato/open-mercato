@@ -1834,11 +1834,18 @@ describe('init command failure output', () => {
     consoleLogSpy.mockRestore()
   })
 
-  it.each([false, true])('marks only fallback init credentials as demo (explicit owner %s)', async (explicitOwner) => {
+  it.each([
+    { explicitOwner: false, wrapper: false },
+    { explicitOwner: true, wrapper: false },
+    { explicitOwner: false, wrapper: true },
+    { explicitOwner: true, wrapper: true },
+  ])('marks only fallback init credentials as demo (explicit owner $explicitOwner, development wrapper $wrapper)', async ({ explicitOwner, wrapper }) => {
     const previousEnv = process.env
     process.env = { ...previousEnv, NODE_ENV: 'test' }
     delete process.env.OM_INIT_SUPERADMIN_EMAIL
     delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    process.env.OM_INIT_DEV_FALLBACK_EMAIL = wrapper ? 'wrapper-owner@example.test' : ''
+    process.env.OM_INIT_DEV_FALLBACK_PASSWORD = wrapper ? 'wrapper-demo-fixture' : ''
     jest.spyOn(console, 'error').mockImplementation()
     jest.spyOn(console, 'log').mockImplementation()
     const authSetup = jest.fn().mockResolvedValue(undefined)
@@ -1847,7 +1854,7 @@ describe('init command failure output', () => {
     try {
       const { BOOTSTRAP_DEMO_OWNER } = await import('@open-mercato/shared/lib/auth/bootstrapDemoOwner')
       const { resolveInitSuperadminCredentials } = await import('../lib/init-secrets')
-      const fallback = resolveInitSuperadminCredentials([], {})
+      const fallback = resolveInitSuperadminCredentials([], process.env)
       const mercato = await import('../mercato')
       const explicitArguments = explicitOwner ? [`--email=${fallback.email}`, `--password=${fallback.password}`] : []
       expect(await mercato.run(['node', 'mercato', 'init', ...explicitArguments])).toBe(0)

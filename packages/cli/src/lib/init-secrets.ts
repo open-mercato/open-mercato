@@ -79,9 +79,10 @@ export function resolveInitDerivedSecrets(options: {
 export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.ProcessEnv = process.env) {
   const argValue = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) || undefined
   const suppliedEmail = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL')
-  const email = suppliedEmail ?? DEFAULT_SUPERADMIN_EMAIL
   const suppliedPassword = argValue('--password') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD')
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+  const fallbackEmail = isProduction ? undefined : readEnvValue(env, 'OM_INIT_DEV_FALLBACK_EMAIL')
+  const email = suppliedEmail ?? fallbackEmail ?? DEFAULT_SUPERADMIN_EMAIL
   const skipPolicyArg = args.find((arg) =>
     arg === '--skip-password-policy' || arg.startsWith('--skip-password-policy=') ||
     arg === '--allow-weak-password' || arg.startsWith('--allow-weak-password='),
@@ -100,7 +101,8 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
     }
   }
   const isDemoOwner = !isProduction && suppliedEmail === undefined && suppliedPassword === undefined
-  return { email, password: suppliedPassword ?? DEFAULT_SUPERADMIN_PASSWORD, skipPasswordPolicy, isDemoOwner }
+  const password = suppliedPassword ?? readEnvValue(env, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
+  return { email, password, skipPasswordPolicy, isDemoOwner }
 }
 
 export function resolveStandaloneDevSuperadminWarning(
@@ -110,9 +112,8 @@ export function resolveStandaloneDevSuperadminWarning(
   if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') return null
 
   const variables: string[] = []
-  const devEmail = readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
+  const { email: devEmail, password: devPassword } = resolveInitSuperadminCredentials([], env)
   if (email !== devEmail) variables.push('OM_INIT_SUPERADMIN_EMAIL')
-  const devPassword = readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
   if (password !== devPassword) variables.push('OM_INIT_SUPERADMIN_PASSWORD')
 
   if (variables.length === 0) return null

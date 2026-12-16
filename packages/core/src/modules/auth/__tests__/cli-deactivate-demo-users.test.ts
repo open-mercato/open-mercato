@@ -44,6 +44,7 @@ const ENV_KEYS = [
   'SELF_SERVICE_ONBOARDING_ENABLED',
   'OM_INIT_FLOW',
   'OM_INIT_SUPERADMIN_EMAIL',
+  'OM_INIT_DEV_FALLBACK_EMAIL',
   'DEMO_MODE',
   'OM_INIT_ADMIN_EMAIL',
   'OM_INIT_EMPLOYEE_EMAIL',
@@ -168,10 +169,10 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
     },
   )
 
-  it('D — keeps ALL demo users (not just superadmin) when shouldKeepDemoSuperadminDuringInit() fires', async () => {
+  it.each(['OM_INIT_SUPERADMIN_EMAIL', 'OM_INIT_DEV_FALLBACK_EMAIL'])('keeps demo users in demo mode when %s is configured', async (ownerEmailKey) => {
     process.env.SELF_SERVICE_ONBOARDING_ENABLED = '1'
     process.env.OM_INIT_FLOW = 'true'
-    process.env.OM_INIT_SUPERADMIN_EMAIL = 'customized-super@example.com'
+    process.env[ownerEmailKey] = 'customized-super@example.com'
     // DEMO_MODE unset → isDemoModeEnabled() returns true by default
 
     const { em, findOne, flush } = buildEm([

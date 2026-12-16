@@ -619,7 +619,7 @@ function isDemoModeEnabled(): boolean {
 
 function shouldKeepDemoSuperadminDuringInit(): boolean {
   if (process.env.OM_INIT_FLOW !== 'true') return false
-  if (!readEnvValue('OM_INIT_SUPERADMIN_EMAIL')) return false
+  if (!readEnvValue('OM_INIT_SUPERADMIN_EMAIL') && !readEnvValue('OM_INIT_DEV_FALLBACK_EMAIL')) return false
   return isDemoModeEnabled()
 }
 
