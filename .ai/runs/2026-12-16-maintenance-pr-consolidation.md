@@ -42,7 +42,22 @@ Non-goals: merging into main, changing release/pipeline policy, changing product
 - Validation follows the operator lean settings: relevant tests and scoped typechecks only; no full-repository test/typecheck gate without explicit authorization. Browser QA is headless and provisioned through om-prepare-test-env.
 - Incomplete QA or blocked claims leave the affected originals open and the replacement draft; report the exact blocker instead of fabricating readiness.
 
+## First basket: regression-test reliability
+
+The first deliverable is #12850, limited to #11429, #11980 and #12501. These unclaimed sources form a coherent regression-test basket. Their complete functional commits are retained with original author metadata and cherry-pick references:
+
+| Original | Source commit | Consolidated commit | Scope |
+|---|---|---|---|
+| #11429 | 516f659737e8a682c5931a5dec5967b83ff1d88d | b909279994 | Exact Microsoft 365 refresh call/scopes assertion; resolved against newer main assertion. |
+| #11980 | 2b274baae0a38b4294ee7faea3c932492d6f6daa | 76b8dc1270 | Literal Money-checker path assertions and metacharacter fixtures. |
+| #12501 | b1fc7492f3629fabb4268a5e296b4af35b47ca56 | 56facba983 | Webhook scoped response, stale-save recovery and localized inspector tests; preserve current lessons index. |
+
+All three original commits are authored by `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>`. Existing source plans, merge bookkeeping and old validation reports are not presented as new verification evidence. Remaining backlog lanes still require analysis/claim resolution and their own replacement PRs.
+
+Runner: local. The 33 Money-checker tests and 67 Microsoft 365 adapter tests passed. Webhook collection, scoped typing and live QA are pending. Full-repository tests/typecheck are excluded by the operator lean settings. No original has closed.
+
 ## Progress
+PR: #12850
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
