@@ -25,7 +25,18 @@ export class SudoRequiredError extends Error {
 }
 
 export function isSudoRequiredError(error: unknown): error is SudoRequiredError {
-  return error instanceof SudoRequiredError
+  if (
+    !error || typeof error !== 'object'
+    || !('name' in error) || error.name !== 'SudoRequiredError'
+    || !('message' in error) || typeof error.message !== 'string'
+    || !('statusCode' in error) || error.statusCode !== 403
+    || !('body' in error) || !error.body || typeof error.body !== 'object'
+  ) return false
+
+  const { body } = error
+  return 'error' in body && body.error === 'sudo_required'
+    && 'message' in body && typeof body.message === 'string'
+    && 'challengeUrl' in body && body.challengeUrl === '/api/security/sudo/challenge'
 }
 
 export async function requireSudo(
