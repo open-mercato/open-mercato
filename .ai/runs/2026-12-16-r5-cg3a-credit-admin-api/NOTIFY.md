@@ -18,3 +18,6 @@
 - TC-CGRP-035 first run failed on fixture user creation (11-char password under the 12-char policy); fixed as 3.4-gate-fix, re-run green. TC-CGRP-036 green.
 - Interpretation: a second tenant's "detail" is the list with ?id= and answers 200 with no rows (makeCrudRoute has no 404 detail); PUT and ledger answer 404.
 - yarn test failures are outside customer_groups (locale, load, harness env); module-facts.bc-guard CPU bound fails at 107–129 s on this loaded machine, cap not raised.
+
+## 2026-12-16T14:31:02Z — run end
+- om-auto-review-pr: nits only, posted as a comment review (self-approval blocked). PR marked ready: https://github.com/open-mercato/open-mercato/pull/12743
