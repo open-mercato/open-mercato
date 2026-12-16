@@ -26,7 +26,7 @@ export function register(container: AppContainer): void {
     ).scoped().proxy(),
     elevenLabsConversationsPrivacyHandler: asFunction(
       ({ em }: { em: EntityManager }) => createElevenLabsConversationsPrivacyHandler(em),
-    ).scoped(),
+    ).scoped().proxy(),
   })
 }
 

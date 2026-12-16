@@ -41,7 +41,7 @@ type ExampleDefinition = {
  */
 function buildDefinition(stamp: number, bindingKey: string): ExampleDefinition {
   const example = JSON.parse(
-    readFileSync(join(__dirname, '..', 'examples', 'waitlist-recovery.workflow.json'), 'utf8'),
+    readFileSync(join(__dirname, '..', '..', '..', '..', 'examples', 'waitlist-recovery.workflow.json'), 'utf8'),
   ) as ExampleDefinition
   const call = example.definition.steps.find((step) => step.stepId === 'call_waitlisted')
   const activity = call?.activities?.find((entry) => entry.activityType === 'INVOKE_AGENT')

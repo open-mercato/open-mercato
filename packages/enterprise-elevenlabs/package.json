@@ -7,6 +7,7 @@
   "files": [
     "dist",
     "src",
+    "examples",
     "!src/**/__tests__",
     "!src/**/__integration__",
     "LICENSE.md"

@@ -21,7 +21,7 @@ import {
 import { conversationListQuerySchema } from '../lib/conversations/read'
 import injectionTable from '../widgets/injection-table'
 import workflowCallStatusWidget from '../widgets/injection/workflow-call-status/widget'
-import { bookOfferedSlotStubTool } from '../examples/booking-tool.stub'
+import { bookOfferedSlotStubTool } from '../../../../examples/booking-tool.stub'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => {
@@ -41,7 +41,7 @@ type ExampleDefinition = {
 }
 
 function readExample(): ExampleDefinition {
-  return JSON.parse(readFileSync(join(__dirname, '..', 'examples', 'waitlist-recovery.workflow.json'), 'utf8')) as ExampleDefinition
+  return JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', 'examples', 'waitlist-recovery.workflow.json'), 'utf8')) as ExampleDefinition
 }
 
 describe('call phases on run.progress', () => {

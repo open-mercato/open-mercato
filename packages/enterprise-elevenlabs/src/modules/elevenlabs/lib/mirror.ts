@@ -97,7 +97,7 @@ export function readSecurityPosture(agent: RemoteAgent): SecurityPosture {
   const overrides = isRecord(platform.overrides) ? platform.overrides : {}
   const enabledOverrides: string[] = []
   collectEnabledLeaves(overrides.conversation_config_override, [], enabledOverrides)
-  return { authEnabled: auth.enable_auth === true, enabledOverrides: enabledOverrides.sort() }
+  return { authEnabled: auth.enable_auth === true, enabledOverrides: enabledOverrides.sort((left, right) => left.localeCompare(right)) }
 }
 
 export function computeDrift(

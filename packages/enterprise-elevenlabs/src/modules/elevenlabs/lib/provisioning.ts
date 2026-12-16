@@ -192,7 +192,7 @@ export function buildDisabledOverrides(existing: unknown): { overrides: Record<s
     setPath(overrides, leaf.path, false)
   }
   for (const path of KNOWN_OVERRIDE_LEAVES) setPath(overrides, path, false)
-  return { overrides, previouslyEnabled: previouslyEnabled.sort() }
+  return { overrides, previouslyEnabled: previouslyEnabled.sort((left, right) => left.localeCompare(right)) }
 }
 
 export function readAgentToolIds(agent: RemoteAgent): string[] {
@@ -264,7 +264,7 @@ export function planProvisioning(params: {
     overridesToDisable: previouslyEnabled,
     enableAuth: auth.enable_auth !== true,
     webhook: params.webhook,
-    warnings: [...warnings].sort(),
+    warnings: [...warnings].sort((left, right) => left.localeCompare(right)),
     errors,
   }
 }

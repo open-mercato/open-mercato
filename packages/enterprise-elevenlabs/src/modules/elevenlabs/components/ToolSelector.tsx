@@ -53,7 +53,7 @@ export function ToolSelector({ value, onChange, disabled }: Props) {
     const next = new Set(selected)
     if (checked) next.add(name)
     else next.delete(name)
-    onChange([...next].sort())
+    onChange([...next].sort((left, right) => left.localeCompare(right)))
   }
 
   return (

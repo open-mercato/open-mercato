@@ -234,7 +234,7 @@ conditional transitions decide directly.
 ### Sample: waitlist recovery
 
 A visit was cancelled; the workflow calls a waitlisted customer and offers the freed slot. The package ships
-the definition as `src/modules/elevenlabs/examples/waitlist-recovery.workflow.json`: import it in the workflow
+the definition as `examples/waitlist-recovery.workflow.json`: import it in the workflow
 Studio (Code view) or `POST /api/workflows/definitions`, then enable it. Its flow:
 
 ```text
@@ -251,7 +251,7 @@ It expects a binding with key `waitlist-recovery` whose variable mapping sends `
 `customerId` (a person id), `offeredSlotId` and `offeredSlotLabel`.
 
 The booking itself happens **during** the call, through a tool. Open Mercato has no booking domain yet, so the
-package ships a clearly marked **stub** in `src/modules/elevenlabs/examples/booking-tool.stub.ts`. It is not
+package ships a clearly marked **stub** in `examples/booking-tool.stub.ts`. It is not
 registered anywhere and books nothing; copy it into your module's `ai-tools.ts` and replace the handler:
 
 ```ts

@@ -114,7 +114,7 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
   const [diff, setDiff] = React.useState<ProvisioningDiff | null>(null)
   const [pending, setPending] = React.useState<'preview' | 'provision' | 'remove' | null>(null)
   const base = `/api/elevenlabs/bindings/${encodeURIComponent(bindingId)}`
-  const provisionedNames = Object.keys(provisionedTools).sort()
+  const provisionedNames = Object.keys(provisionedTools).sort((left, right) => left.localeCompare(right))
 
   const preview = React.useCallback(async () => {
     setPending('preview')
