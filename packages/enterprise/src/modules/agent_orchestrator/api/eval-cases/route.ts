@@ -1,15 +1,16 @@
-import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { AgentEvalCase } from '../../data/entities'
 import {
   evalCaseCreateSchema,
   evalCaseListQuerySchema,
+  evalCaseSourceTypeSchema,
   evalCaseUpdateSchema,
   type EvalCaseCreateInput,
   type EvalCaseUpdateInput,
 } from '../../data/validators'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { canonicalInputKey } from '../../lib/eval/canonicalInputKey'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -28,6 +29,7 @@ export const EVAL_CASE_LIST_FIELDS = [
   'status',
   'source_type',
   'source_id',
+  'external_key',
   'agent_definition_id',
   'created_at',
   'updated_at',
@@ -41,6 +43,58 @@ export function buildEvalCaseListFilters(
   if (query.agentDefinitionId) filters.agent_definition_id = { $eq: query.agentDefinitionId }
   if (query.sourceType) filters.source_type = { $eq: query.sourceType }
   return filters
+}
+
+/**
+ * A hand-authored case: `manual`, with no source row to point at. Its golden-match
+ * key is computed now, so a live run reproducing the input is recognized from the
+ * moment the case exists. Authored cases still start as `draft`.
+ */
+export function buildManualEvalCase(
+  input: EvalCaseCreateInput,
+  scope: { tenantId: string; organizationId: string },
+) {
+  return {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    sourceType: 'manual' as const,
+    sourceId: null,
+    agentDefinitionId: input.agentDefinitionId,
+    processType: input.processType ?? null,
+    input: input.input ?? null,
+    inputKey: canonicalInputKey(input.input ?? {}),
+    expected: input.expected ?? null,
+    assertions: input.assertions ?? null,
+    status: 'draft' as const,
+  }
+}
+
+/** Applies an edit; a new `input` recomputes the golden-match key in the same write. */
+export function applyEvalCaseUpdate(row: AgentEvalCase, input: EvalCaseUpdateInput): void {
+  const contentChanged =
+    (input.agentDefinitionId !== undefined && input.agentDefinitionId !== row.agentDefinitionId) ||
+    (input.input !== undefined && JSON.stringify(input.input ?? null) !== JSON.stringify(row.input ?? null)) ||
+    (input.expected !== undefined && JSON.stringify(input.expected ?? null) !== JSON.stringify(row.expected ?? null)) ||
+    (input.assertions !== undefined && JSON.stringify(input.assertions ?? null) !== JSON.stringify(row.assertions ?? null))
+
+  if (input.agentDefinitionId !== undefined) row.agentDefinitionId = input.agentDefinitionId
+  if (input.processType !== undefined) row.processType = input.processType ?? null
+  if (input.input !== undefined) {
+    row.input = input.input ?? null
+    row.inputKey = canonicalInputKey(input.input ?? {})
+  }
+  if (input.expected !== undefined) row.expected = input.expected ?? null
+  if (input.assertions !== undefined) row.assertions = input.assertions ?? null
+
+  // Rewriting what an APPROVED case asserts demotes it back to draft. Without
+  // this, someone whose change is failing the gate could edit the blocking
+  // case's `expected` to match the new behaviour — the row would stay
+  // `approved`, keep the original reviewer's `approvedByUserId`, and remain
+  // eligible for the next gate run. Metadata-only edits do not demote.
+  if (contentChanged && row.status === 'approved') {
+    row.status = 'draft'
+    row.approvedByUserId = null
+  }
 }
 
 const routeMetadata = {
@@ -84,51 +138,14 @@ const crud = makeCrudRoute<EvalCaseCreateInput, EvalCaseUpdateInput, z.infer<typ
       if (!organizationId || !tenantId) {
         throw new CrudHttpError(400, { error: '[internal] organization and tenant context required' })
       }
-      return {
-        tenantId,
-        organizationId,
-        // A hand-authored case is a golden run whose source IS itself: there is no
-        // originating correction or production run to point at.
-        sourceType: 'golden_run' as const,
-        sourceId: randomUUID(),
-        agentDefinitionId: input.agentDefinitionId,
-        processType: input.processType ?? null,
-        input: input.input ?? null,
-        expected: input.expected ?? null,
-        assertions: input.assertions ?? null,
-        // Authored cases still require review before they can gate anything.
-        status: 'draft' as const,
-      }
+      return buildManualEvalCase(input, { tenantId, organizationId })
     },
     response: (entity) => ({ id: String((entity as { id: string }).id) }),
   },
   update: {
     schema: evalCaseUpdateSchema,
     getId: (input) => input.id,
-    applyToEntity: (entity, input) => {
-      const row = entity as AgentEvalCase
-      const contentChanged =
-        (input.agentDefinitionId !== undefined && input.agentDefinitionId !== row.agentDefinitionId) ||
-        (input.input !== undefined && JSON.stringify(input.input ?? null) !== JSON.stringify(row.input ?? null)) ||
-        (input.expected !== undefined && JSON.stringify(input.expected ?? null) !== JSON.stringify(row.expected ?? null)) ||
-        (input.assertions !== undefined && JSON.stringify(input.assertions ?? null) !== JSON.stringify(row.assertions ?? null))
-
-      if (input.agentDefinitionId !== undefined) row.agentDefinitionId = input.agentDefinitionId
-      if (input.processType !== undefined) row.processType = input.processType ?? null
-      if (input.input !== undefined) row.input = input.input ?? null
-      if (input.expected !== undefined) row.expected = input.expected ?? null
-      if (input.assertions !== undefined) row.assertions = input.assertions ?? null
-
-      // Rewriting what an APPROVED case asserts demotes it back to draft. Without
-      // this, someone whose change is failing the gate could edit the blocking
-      // case's `expected` to match the new behaviour — the row would stay
-      // `approved`, keep the original reviewer's `approvedByUserId`, and remain
-      // eligible for the next gate run. Metadata-only edits do not demote.
-      if (contentChanged && row.status === 'approved') {
-        row.status = 'draft'
-        row.approvedByUserId = null
-      }
-    },
+    applyToEntity: (entity, input) => applyEvalCaseUpdate(entity as AgentEvalCase, input),
     response: (entity) => {
       const updatedAt = (entity as AgentEvalCase).updatedAt
       return { ok: true, updatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : null }
@@ -144,8 +161,9 @@ const evalCaseListItemSchema = z.object({
   id: z.string().uuid(),
   name: z.string().nullable().optional(),
   status: z.string(),
-  source_type: z.string(),
-  source_id: z.string().uuid(),
+  source_type: evalCaseSourceTypeSchema,
+  source_id: z.string().uuid().nullable().optional(),
+  external_key: z.string().nullable().optional(),
   agent_definition_id: z.string(),
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),

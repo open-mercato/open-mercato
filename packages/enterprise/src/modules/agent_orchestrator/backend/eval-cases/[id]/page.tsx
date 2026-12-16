@@ -19,16 +19,17 @@ import { formatDateTime } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 
 type EvalCaseStatus = 'draft' | 'approved' | 'archived'
-type EvalCaseSourceType = 'correction' | 'golden_run' | 'file'
+type EvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
 
 const SOURCE_TYPE_LABEL_KEY: Record<EvalCaseSourceType, string> = {
   correction: 'agent_orchestrator.evalCases.sourceType.correction',
   golden_run: 'agent_orchestrator.evalCases.sourceType.goldenRun',
   file: 'agent_orchestrator.evalCases.sourceType.file',
+  manual: 'agent_orchestrator.evalCases.sourceType.manual',
 }
 
 function parseSourceType(raw: string | null): EvalCaseSourceType {
-  return raw === 'correction' || raw === 'file' ? raw : 'golden_run'
+  return raw === 'correction' || raw === 'file' || raw === 'manual' ? raw : 'golden_run'
 }
 
 const STATUS_TONE: StatusMap<EvalCaseStatus> = {
@@ -47,7 +48,7 @@ type EvalCaseDetail = {
   id: string
   status: EvalCaseStatus
   sourceType: EvalCaseSourceType
-  sourceId: string
+  sourceId: string | null
   agentDefinitionId: string
   processType: string | null
   input: unknown
