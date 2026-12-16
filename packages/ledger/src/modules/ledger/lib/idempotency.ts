@@ -253,8 +253,9 @@ export async function sweepIdempotencyReceipts(em: EntityManager): Promise<{ pur
     )
     const deleted = await tem.execute<{ affectedRows?: number }>(
       `delete from ledger_idempotency_receipts
-        where status = 'completed' and reserved_at < now() - (? || ' days')::interval`,
-      [String(IDEMPOTENCY_SPENT_RETENTION_DAYS)],
+        where status = 'completed' and reserved_at < now() - (? || ' days')::interval
+          and key_issue_date < (now() at time zone 'utc')::date - ?::integer`,
+      [String(IDEMPOTENCY_SPENT_RETENTION_DAYS), IDEMPOTENCY_ISSUE_HORIZON_DAYS],
       'run',
     )
     return { purged: Number(purged.affectedRows ?? 0), deleted: Number(deleted.affectedRows ?? 0) }

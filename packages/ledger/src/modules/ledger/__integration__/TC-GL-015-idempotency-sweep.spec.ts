@@ -14,7 +14,7 @@ import { createAccountTypeFixture, mintLedgerIdempotencyKey } from '@open-mercat
  * Spec: .ai/specs/2026-09-09-general-ledger-account-balances.md, "Approved
  * account-create migration". Covers: the sweep drops the stored response of a
  * completed receipt older than the 24-hour replay window and keeps its outcome
- * reference, deletes a completed receipt older than the 31-day retention,
+ * reference, deletes a completed receipt past both retention and admission,
  * never touches a pending receipt or a fresh one, and a second run changes
  * nothing. A client that restarts and retries with its saved key after the
  * sweep gets 409 `idempotency_key_expired` with the outcome reference, never a
@@ -74,12 +74,13 @@ test.describe('TC-GL-015: idempotency receipt sweep', () => {
             )
           ).rows[0] ?? null,
         );
-      const age = (outcomeRef: string, interval: string) =>
+      const age = (outcomeRef: string, interval: string, issueDaysAgo?: number) =>
         withClient((client) =>
           client.query(
-            `update ledger_idempotency_receipts set reserved_at = reserved_at - $4::interval, attempt_started_at = attempt_started_at - $4::interval
+            `update ledger_idempotency_receipts set reserved_at = reserved_at - $4::interval, attempt_started_at = attempt_started_at - $4::interval,
+                    key_issue_date = coalesce((now() at time zone 'utc')::date - $5::integer, key_issue_date)
               where tenant_id = $1 and organization_id = $2 and outcome_ref = $3`,
-            [tenantId, organizationId, outcomeRef, interval],
+            [tenantId, organizationId, outcomeRef, interval, issueDaysAgo ?? null],
           ),
         );
       const countAccounts = (number: string) =>
@@ -99,17 +100,23 @@ test.describe('TC-GL-015: idempotency receipt sweep', () => {
         deleted: await mintLedgerIdempotencyKey(request, token, headers),
         fresh: await mintLedgerIdempotencyKey(request, token, headers),
       };
+      const [epoch, issueDate, nonce] = (await mintLedgerIdempotencyKey(request, token, headers)).split('.');
+      const tomorrow = new Date(issueDate + 'T00:00:00Z');
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      const skewedKey = [epoch, tomorrow.toISOString().slice(0, 10), nonce].join('.');
+      const skewedCreate = await create('101-4', skewedKey);
       const purgedCreate = await create('101-1', keys.purged);
       const deletedCreate = await create('101-2', keys.deleted);
       const freshCreate = await create('101-3', keys.fresh);
-      for (const created of [purgedCreate, deletedCreate, freshCreate]) {
+      for (const created of [purgedCreate, deletedCreate, freshCreate, skewedCreate]) {
         expect(created.status, JSON.stringify(created.body)).toBe(201);
         accountIds.push(created.body.id as string);
       }
-      const [purgedId, deletedId, freshId] = accountIds;
+      const [purgedId, deletedId, freshId, skewedId] = accountIds;
 
       await age(purgedId, '25 hours');
-      await age(deletedId, '32 days');
+      await age(deletedId, '32 days', 31);
+      await age(skewedId, '31 days 1 minute', 30);
       const pendingAttempt = randomUUID();
       await withClient((client) =>
         client.query(
@@ -148,6 +155,11 @@ test.describe('TC-GL-015: idempotency receipt sweep', () => {
       expect(await receipt(freshId)).toEqual(afterFirst.fresh);
       expect(await pendingCount()).toBe(1);
 
+      expect(await receipt(skewedId)).toMatchObject({ status: 'completed', response_body: null });
+      const changed = await create('101-5', skewedKey);
+      if (changed.body.id) accountIds.push(changed.body.id);
+      expect(changed).toMatchObject({ status: 422, body: { error: 'idempotency_key_mismatch' } });
+      expect(await countAccounts('101-5')).toBe(0);
       const restarted = await create('101-1', keys.purged);
       expect(restarted.status).toBe(409);
       expect(restarted.body).toMatchObject({ error: 'idempotency_key_expired', outcome: { status: 201, reference: purgedId } });
