@@ -528,7 +528,7 @@ describe('POST /api/customer_accounts/login — password work profile across rej
       expect(res.headers.get('retry-after')).toBe('1')
       expect(res.headers.get('cache-control')).toBe('no-store')
       expect(res.headers.get('set-cookie')).toBeNull()
-      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.busy' })
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
       expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
     },
   )

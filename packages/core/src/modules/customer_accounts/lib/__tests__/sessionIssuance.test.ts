@@ -190,7 +190,7 @@ describe('issueCustomerSessionResponse', () => {
       expect(res.headers.get('retry-after')).toBe('1')
       expect(res.headers.get('cache-control')).toBe('no-store')
       expect(res.headers.get('set-cookie')).toBeNull()
-      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.busy' })
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
       expect(onSessionCreated).not.toHaveBeenCalled()
       expect(onSessionUnavailable).toHaveBeenCalledTimes(1)
       expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
@@ -202,6 +202,8 @@ describe('issueCustomerSessionResponse', () => {
     async (reason) => {
       mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
       const onSessionUnavailable = jest.fn(async () => undefined)
+      const translate = jest.fn((key: string) => `translated:${key}`)
+      mockResolveTranslations.mockReturnValue({ translate })
 
       const res = await issueCustomerSessionResponse({
         request: makeRequest(),
@@ -216,6 +218,7 @@ describe('issueCustomerSessionResponse', () => {
       expect(res.headers.get('retry-after')).toBeNull()
       expect(res.headers.get('cache-control')).toBe('no-store')
       expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.busy' })
       expect(onSessionUnavailable).toHaveBeenCalledTimes(1)
       expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
     },

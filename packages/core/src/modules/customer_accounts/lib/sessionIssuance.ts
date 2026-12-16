@@ -55,13 +55,17 @@ export async function sessionIssuanceUnavailableResponse(
   const headers = new Headers({ 'Cache-Control': 'no-store' })
   if (retry === 'same-request') headers.set('Retry-After', '1')
 
-  return NextResponse.json({
-    ok: false,
-    error: translate(
+  const message = retry === 'same-request'
+    ? translate(
+      'customer_accounts.errors.secondFactorUnavailable',
+      'Sign-in is temporarily unavailable. Please try again later.',
+    )
+    : translate(
       'customer_accounts.errors.busy',
       'Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.',
-    ),
-  }, { status: 503, headers })
+    )
+
+  return NextResponse.json({ ok: false, error: message }, { status: 503, headers })
 }
 
 function resolveServices(input: IssueCustomerSessionResponseInput): CustomerSessionIssuanceServices {
