@@ -449,7 +449,7 @@ async function findCancelledPutawayForReceipt(
   return findOneWithDecryption(
     em,
     PutawayTask,
-    { id, deletedAt: null, status: 'cancelled' },
+    { id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null, status: 'cancelled' },
     undefined,
     scope,
   )
