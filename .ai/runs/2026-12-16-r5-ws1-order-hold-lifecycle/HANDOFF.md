@@ -1,23 +1,24 @@
 # Handoff — 2026-12-16-r5-ws1-order-hold-lifecycle
 
-**Last updated:** 2026-12-16T13:23:20Z
+**Last updated:** 2026-12-16T15:40:57Z
 **Branch:** feat/r5-ws1-order-hold-lifecycle
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** b7e80d24e6 — docs(specs): order lifecycle inverses for stock holds (D-R5-RM3)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12775
+**Current phase/step:** complete (all Tasks rows done)
+**Last commit:** 9e3cf4584f — fix(wms_sales): report a failed order-hold lock rollback
 
 ## What just happened
-- WS1-0 spec text committed as the first commit (owner instruction); run folder created.
+- Steps 0.1–1.6 and review fix 1.6-review-fix landed. Final gate recorded in `final-gate-checks.md`: all gate commands pass except pre-existing lint/test failures outside this diff.
+- Self-review (om-auto-review-pr --autofix): one finding fixed (rollback catch now calls reportError); no other actionable findings.
 
 ## Next concrete action
-- Step 1.1: the lock helper and the split bodies in `wms_sales/lib/salesOrderInventoryAutomation.ts`.
+- None for this run. CI runs once the PR is ready. Merge after #12644 is not required (soft dependency); WS1 must merge before AV2b. If AV1 #12744 merges first, merge origin/main and resolve the spec §18 changelog mechanically.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: no UI in this step
+- Dev runtime runnable: ephemeral only (yarn test:integration:ephemeral)
+- Browser / UI checks: no UI in this change
 - Database/migration state: clean (no migration)
 
 ## Worktree

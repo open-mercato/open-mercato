@@ -21,7 +21,7 @@
 | 1 | 1.4 | Real-Postgres lifecycle suite and wms_sales in test:pg-integration | inline | done | 22a6c5b8e1 |
 | 1 | 1.5 | Playwright TC-WMS-045 order delete and revive holds | inline | done | d0fb7c2050 |
 | 1 | 1.6 | Upgrade note and spec changelog | inline | done | 4ff51a5e10 |
-| 1 | 1.6-review-fix | Report a failed lock rollback to telemetry | inline | done | (this commit) |
+| 1 | 1.6-review-fix | Report a failed lock rollback to telemetry | inline | done | 9e3cf4584f |
 
 ## Goal
 
