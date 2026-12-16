@@ -1,0 +1,9 @@
+{
+  "ledger_dimensions.audit.set": "Set journal entry line dimension",
+  "ledger_dimensions.errors.duplicateDimensionIds": "The same dimension cannot be listed more than once.",
+  "ledger_dimensions.errors.fiscalPeriodLocked": "The fiscal period covering this journal entry is locked. Post a correcting entry with its own dimensions instead.",
+  "ledger_dimensions.errors.lineNotFound": "Journal entry line not found.",
+  "ledger_dimensions.errors.noFiscalPeriodForOperationDate": "No fiscal period covers the operation date of this journal entry, so its dimensions cannot be changed.",
+  "ledger_dimensions.errors.scopeRequired": "Tenant and organization context is required to change journal entry line dimensions.",
+  "ledger_dimensions.errors.writtenByAnotherWriter": "This dimension on the journal entry line is already set by another module ({writer})."
+}

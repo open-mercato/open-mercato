@@ -1,7 +1,7 @@
-// Support helpers for the `journal_entry_line_dimensions` BDD scenarios.
+// Support helpers for the `ledger_dimensions` BDD scenarios.
 //
 // Same approach as `ledger/__bdd__/support/world.ts`: the REAL
-// `journal_entry_line_dimensions.dimensions.set` handler runs through the
+// `ledger_dimensions.dimensions.set` handler runs through the
 // REAL `CommandBus` against a hand-written in-memory `EntityManager` that
 // covers only what this command touches — `findOne` (line, entry, covering
 // fiscal period), `find` (the pair's rows), `nativeDelete`, the raw

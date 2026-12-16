@@ -16,6 +16,13 @@ export const RENAMED_MODULES: RenamedModuleManifest = Object.freeze([
     since: '0.11.0',
     earliestRemoval: '0.13.0',
   },
+  {
+    from: 'journal_entry_line_dimensions',
+    to: 'ledger_dimensions',
+    package: '@open-mercato/ledger',
+    since: '0.11.0',
+    earliestRemoval: '0.13.0',
+  },
 ])
 
 const MODULE_ID_PATTERN = /^[a-z][a-z0-9_]*$/
@@ -54,6 +61,10 @@ export function mapRenamedFeatureId(featureId: string, manifest: RenamedModuleMa
     if (featureId.startsWith(`${rename.from}.`)) return `${rename.to}${featureId.slice(rename.from.length)}`
   }
   return featureId
+}
+
+export function resolveRenamedCommandId(commandId: string, manifest: RenamedModuleManifest = RENAMED_MODULES): string {
+  return mapRenamedFeatureId(commandId, manifest)
 }
 
 export function mapRenamedFeatureList(features: readonly string[], manifest: RenamedModuleManifest = RENAMED_MODULES): string[] {

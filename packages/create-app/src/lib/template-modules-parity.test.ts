@@ -82,7 +82,7 @@ const OPT_IN_MOVED_CORE_PACKAGES: Record<string, string> = {
   assisted_selling: '@open-mercato/assisted-selling',
   ledger: '@open-mercato/ledger',
   ledger_invoices: '@open-mercato/ledger',
-  journal_entry_line_dimensions: '@open-mercato/ledger',
+  ledger_dimensions: '@open-mercato/ledger',
 }
 
 test('opt-in eCommerce registrations do not install their inactive packages', () => {

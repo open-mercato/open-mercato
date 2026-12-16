@@ -73,7 +73,7 @@ function resolveScope(
   if (!tenantId || !organizationId) {
     throw notFound(
       translate(
-        'journal_entry_line_dimensions.errors.scopeRequired',
+        'ledger_dimensions.errors.scopeRequired',
         'Tenant and organization context is required to change journal entry line dimensions.',
       ),
     )
@@ -131,7 +131,7 @@ async function requireJournalEntryLine(
   )
   if (!line) {
     throw notFound(
-      translate('journal_entry_line_dimensions.errors.lineNotFound', 'Journal entry line not found.'),
+      translate('ledger_dimensions.errors.lineNotFound', 'Journal entry line not found.'),
     )
   }
   return line
@@ -163,7 +163,7 @@ async function requireUnlockedPeriodForLine(
   })
   if (!entry) {
     throw notFound(
-      translate('journal_entry_line_dimensions.errors.lineNotFound', 'Journal entry line not found.'),
+      translate('ledger_dimensions.errors.lineNotFound', 'Journal entry line not found.'),
     )
   }
   const period = await em.findOne(
@@ -180,7 +180,7 @@ async function requireUnlockedPeriodForLine(
   if (!period) {
     throw new CrudHttpError(422, {
       error: translate(
-        'journal_entry_line_dimensions.errors.noFiscalPeriodForOperationDate',
+        'ledger_dimensions.errors.noFiscalPeriodForOperationDate',
         'No fiscal period covers the operation date of this journal entry, so its dimensions cannot be changed.',
       ),
     })
@@ -188,7 +188,7 @@ async function requireUnlockedPeriodForLine(
   if (period.isLocked) {
     throw new CrudHttpError(422, {
       error: translate(
-        'journal_entry_line_dimensions.errors.fiscalPeriodLocked',
+        'ledger_dimensions.errors.fiscalPeriodLocked',
         'The fiscal period covering this journal entry is locked. Post a correcting entry with its own dimensions instead.',
       ),
     })
@@ -228,7 +228,7 @@ function assertWriterOwnsPair(
   if (foreign) {
     throw conflict(
       translate(
-        'journal_entry_line_dimensions.errors.writtenByAnotherWriter',
+        'ledger_dimensions.errors.writtenByAnotherWriter',
         'This dimension on the journal entry line is already set by another module ({writer}).',
         { writer: foreign.writer },
       ),
@@ -299,7 +299,7 @@ async function applyPairWrite(
 }
 
 const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDimensionInput, SetDimensionResult> = {
-  id: 'journal_entry_line_dimensions.dimensions.set',
+  id: 'ledger_dimensions.dimensions.set',
   prepareSnapshotInsideTransaction: true,
 
   async prepare(rawInput, ctx) {
@@ -348,8 +348,8 @@ const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDim
     const scope = resolveScope(ctx, input, translate)
     const before = (snapshots.before as string[] | undefined) ?? []
     return {
-      actionLabel: translate('journal_entry_line_dimensions.audit.set', 'Set journal entry line dimension'),
-      resourceKind: 'journal_entry_line_dimensions.dimension',
+      actionLabel: translate('ledger_dimensions.audit.set', 'Set journal entry line dimension'),
+      resourceKind: 'ledger_dimensions.dimension',
       resourceId: `${result.journalEntryLineId}:${result.dimensionType}`,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,

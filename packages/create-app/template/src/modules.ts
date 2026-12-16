@@ -185,7 +185,7 @@ export const enabledModules: ModuleEntry[] = [
   // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
   // divergence, not drift. To enable it in an app, first run
   // yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },
+  // { id: 'ledger_dimensions', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },

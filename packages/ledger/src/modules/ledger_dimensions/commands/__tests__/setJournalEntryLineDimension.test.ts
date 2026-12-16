@@ -247,7 +247,7 @@ async function withStrictOrganizationScope<T>(run: () => Promise<T>): Promise<T>
 }
 
 function getHandler(): CommandHandler {
-  const handler = commandRegistry.get('journal_entry_line_dimensions.dimensions.set')
+  const handler = commandRegistry.get('ledger_dimensions.dimensions.set')
   if (!handler) throw new Error('command not registered')
   return handler
 }
@@ -259,7 +259,7 @@ const baseInput = {
   dimensionIds: ['cc-new'],
 }
 
-describe('journal_entry_line_dimensions.dimensions.set', () => {
+describe('ledger_dimensions.dimensions.set', () => {
   it('runs execute and undo on ctx.transactionalEm when the caller supplies one, without forking the container em', async () => {
     const { em: callerEm, dimensionRows } = makeFakeEm({ dimensionRows: [dimRow('CostCenter', 'cc-old', 'posting_rules')] })
     const { em: containerEm } = makeFakeEm({})
@@ -629,7 +629,7 @@ describe('journal_entry_line_dimensions.dimensions.set', () => {
       container.register({ em: asValue(em), actionLogService: asValue({ log }) })
       const ctx: CommandRuntimeContext = { ...makeCtx(em, TENANT_A, ORG_A), container }
 
-      await new CommandBus().execute('journal_entry_line_dimensions.dimensions.set', { input: baseInput, ctx })
+      await new CommandBus().execute('ledger_dimensions.dimensions.set', { input: baseInput, ctx })
       expect(dimensionRows.map((r) => r.dimensionId)).toEqual(['cc-new'])
 
       const logEntry = log.mock.calls[0][0] as unknown as CommandUndoLogEntry
@@ -735,7 +735,7 @@ describe('setJournalEntryLineDimensionSchema', () => {
     expect(issue).toMatchObject({
       path: ['dimensionIds'],
       params: {
-        i18nKey: 'journal_entry_line_dimensions.errors.duplicateDimensionIds',
+        i18nKey: 'ledger_dimensions.errors.duplicateDimensionIds',
         i18nFallback: 'The same dimension cannot be listed more than once.',
       },
     })
@@ -762,11 +762,11 @@ describe('setJournalEntryLineDimensionSchema', () => {
   })
 })
 
-describe('journal_entry_line_dimensions i18n', () => {
+describe('ledger_dimensions i18n', () => {
   it.each(['en', 'pl', 'de', 'es', 'ko'])('%s carries the duplicate-ids and scope-required messages', (locale) => {
     const messages = JSON.parse(readFileSync(join(__dirname, '..', '..', 'i18n', `${locale}.json`), 'utf8')) as Record<string, string>
 
-    expect(messages['journal_entry_line_dimensions.errors.duplicateDimensionIds']).toEqual(expect.any(String))
-    expect(messages['journal_entry_line_dimensions.errors.scopeRequired']).toEqual(expect.any(String))
+    expect(messages['ledger_dimensions.errors.duplicateDimensionIds']).toEqual(expect.any(String))
+    expect(messages['ledger_dimensions.errors.scopeRequired']).toEqual(expect.any(String))
   })
 })

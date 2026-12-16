@@ -23,7 +23,7 @@ export const DIMENSION_WRITERS = ['posting_rules', 'fixed_assets'] as const
 export type DimensionWriter = (typeof DIMENSION_WRITERS)[number]
 
 /**
- * Input schema for the `journal_entry_line_dimensions.dimensions.set`
+ * Input schema for the `ledger_dimensions.dimensions.set`
  * command. Replaces only the rows for one `(journalEntryLineId,
  * dimensionType)` pair on behalf of one `writer` — every other dimension
  * type already set on the same line is left untouched.
@@ -64,7 +64,7 @@ export const setJournalEntryLineDimensionSchema = z
     message: 'The same dimension cannot be listed more than once.',
     path: ['dimensionIds'],
     params: {
-      i18nKey: 'journal_entry_line_dimensions.errors.duplicateDimensionIds',
+      i18nKey: 'ledger_dimensions.errors.duplicateDimensionIds',
       i18nFallback: 'The same dimension cannot be listed more than once.',
     },
   })

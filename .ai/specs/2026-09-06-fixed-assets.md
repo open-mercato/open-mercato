@@ -533,8 +533,8 @@ rare, annual event (wycena majątku — asset appraisal); transfer to a cost
 centre (MPK) is waiting on the dimension table
 (`2026-09-06-journal-entry-line-dimension.md`) anyway, which is itself
 being built as a separate, earlier step ahead of Fixed Assets Phase 2.
-Phase 2's `transferAsset` will declare `requires: ['journal_entry_line_dimensions']`
-and write through that module's own `journal_entry_line_dimensions.dimensions.set` command — the same integration shape
+Phase 2's `transferAsset` will declare `requires: ['ledger_dimensions']`
+and write through that module's own `ledger_dimensions.dimensions.set` command — the same integration shape
 `posting_rules` already documents for the same table
 (`2026-09-06-posting-rules-engine.md` → Design Decisions) — not by
 reading its entities directly. `transferAsset` writes with `writer: 'fixed_assets'`. The dimension
@@ -3168,6 +3168,10 @@ gates, not defects in this document.
   maintainer decision.
 
 ## Changelog
+
+### 2026-12-16 — `ledger_dimensions` module id
+
+- Phase 2 `transferAsset` dependency and command id follow the renamed module: `requires: ['ledger_dimensions']`, `ledger_dimensions.dimensions.set` (`.ai/specs/2026-12-16-module-id-rename.md`). The `journal_entry_line_dimensions` table keeps its name.
 
 ### 2026-11-20 — schedule completion, posting dates and catch-up outcomes (PR #9786)
 

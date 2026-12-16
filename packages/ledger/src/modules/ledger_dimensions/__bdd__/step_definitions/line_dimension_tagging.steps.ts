@@ -1,7 +1,7 @@
 // Step definitions for `../features/line_dimension_tagging.feature`.
 //
 // Every write goes through the REAL `CommandBus` and the REAL
-// `journal_entry_line_dimensions.dimensions.set` handler (imported below,
+// `ledger_dimensions.dimensions.set` handler (imported below,
 // which registers it), so `prepareSnapshotInsideTransaction`, `prepare`,
 // `buildLog` and `undo` run exactly as in production. Redo replays the
 // logged input through the bus, which is what the bus does for a handler
@@ -21,7 +21,7 @@ import {
   TENANT_ID,
 } from '../support/world'
 
-const COMMAND_ID = 'journal_entry_line_dimensions.dimensions.set'
+const COMMAND_ID = 'ledger_dimensions.dimensions.set'
 
 function statusOf(err: unknown): number | null {
   if (err && typeof err === 'object' && 'status' in err && typeof (err as { status: unknown }).status === 'number') {

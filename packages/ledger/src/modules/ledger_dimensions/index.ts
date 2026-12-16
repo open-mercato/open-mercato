@@ -1,7 +1,7 @@
 import type { ModuleInfo } from '@open-mercato/shared/modules/registry'
 
 export const metadata: ModuleInfo = {
-  name: 'journal_entry_line_dimensions',
+  name: 'ledger_dimensions',
   title: 'Journal Entry Line Dimensions',
   version: '0.1.0',
   description:

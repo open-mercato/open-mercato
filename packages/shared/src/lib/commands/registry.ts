@@ -1,6 +1,7 @@
 import type { ZodTypeAny } from 'zod'
 import type { CommandHandler } from './types'
 import { createLogger } from '../logger'
+import { resolveRenamedCommandId } from '../modules/renamed-modules'
 
 const logger = createLogger('shared').child({ component: 'commands' })
 
@@ -90,11 +91,13 @@ class CommandRegistry {
   }
 
   get<TInput = unknown, TResult = unknown>(id: string): CommandHandler<TInput, TResult> | null {
-    return (this.handlers.get(id) as CommandHandler<TInput, TResult> | undefined) ?? null
+    const handler = this.handlers.get(id) ?? this.handlers.get(resolveRenamedCommandId(id))
+    return (handler as CommandHandler<TInput, TResult> | undefined) ?? null
   }
 
   has(id: string): boolean {
-    return this.handlers.has(id) || this.loadersById.has(id)
+    const renamedId = resolveRenamedCommandId(id)
+    return this.handlers.has(id) || this.loadersById.has(id) || this.handlers.has(renamedId) || this.loadersById.has(renamedId)
   }
 
   /**
@@ -115,9 +118,13 @@ class CommandRegistry {
     return Array.from(new Set([...this.handlers.keys(), ...this.loadersById.keys()]))
   }
 
-  async load(commandId: string): Promise<CommandHandler | null> {
-    const existing = this.get(commandId)
+  async load(requestedCommandId: string): Promise<CommandHandler | null> {
+    const existing = this.get(requestedCommandId)
     if (existing) return existing
+
+    const commandId = this.handlers.has(requestedCommandId) || this.loadersById.has(requestedCommandId)
+      ? requestedCommandId
+      : resolveRenamedCommandId(requestedCommandId)
 
     const moduleId = commandId.split('.')[0]
     const exact = this.loadersById.get(commandId)

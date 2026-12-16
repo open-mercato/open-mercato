@@ -83,7 +83,7 @@ cross-section (who/where/which project), independently of that hierarchy.
 
 ## Proposed Solution
 
-A new, small, standalone module (`journal_entry_line_dimensions`) that
+A new, small, standalone module (`ledger_dimensions`) that
 owns exactly one entity. Writes go through one Command, scoped to a
 single dimension type at a time, and each consumer tags only lines of
 entries it posted itself (see Design Decisions, "Writes are scoped per
@@ -241,7 +241,7 @@ row-identity-idempotent: nothing today reads a dimension row's own
 yet — Posting Rules Engine calls `setJournalEntryLineDimension`
 synchronously as part of its own reclassification flow and needs no
 notification. Adding
-`journal_entry_line_dimensions.line_dimension_set` now, with zero
+`ledger_dimensions.line_dimension_set` now, with zero
 subscribers, would be speculative (YAGNI, same reasoning already used
 elsewhere in this document family for cross-organization sharing and
 async contractor verification). Revisit if a real asynchronous
@@ -349,7 +349,7 @@ postable account at all. Fowler's own closing line states the exact
 tradeoff this document made explicitly: "whenever we are trying to
 represent an aspect of an entry, we have a choice between an attribute
 of the entry or a new account level... If it is simply the reporting
-side, we can use an attribute." `journal_entry_line_dimensions` is
+side, we can use an attribute." `ledger_dimensions` is
 precisely that attribute-based path, generalized to more than one
 simultaneous attribute per line — the closest structural match to this
 document's design found anywhere in either book.
@@ -484,7 +484,7 @@ mechanism (`packages/shared/src/modules/registry.ts`), already used by
 import type { ModuleInfo } from '@open-mercato/shared/modules/registry'
 
 export const metadata: ModuleInfo = {
-  name: 'journal_entry_line_dimensions',
+  name: 'ledger_dimensions',
   title: 'Journal Entry Line Dimensions',
   version: '0.1.0',
   description:
@@ -522,7 +522,7 @@ no structural change needed.
 ### Commands (Command Pattern, `commands/`)
 
 - `setJournalEntryLineDimension` (command id
-  `journal_entry_line_dimensions.dimensions.set`, the repo's
+  `ledger_dimensions.dimensions.set`, the repo's
   `module.entity.action` shape; handler file
   `commands/setJournalEntryLineDimension.ts`) — replaces the dimension
   rows for one `(journalEntryLineId, dimensionType)` pair on behalf of
@@ -608,13 +608,13 @@ consumers read.
   command.
 - **Consumers (`posting_rules` now, `fixed_assets` later) — hard
   dependencies on this module.** A consumer declares `requires:
-  ['journal_entry_line_dimensions']` (alongside whatever else it
+  ['ledger_dimensions']` (alongside whatever else it
   needs). For writes, it calls
-  `container.resolve('commandBus').execute('journal_entry_line_dimensions.dimensions.set',
+  `container.resolve('commandBus').execute('ledger_dimensions.dimensions.set',
   { input, ctx })` — the same generic mechanism `workflows`'
   `UPDATE_ENTITY` already uses for a hard-dependency call by string
   `commandId`. For reads, it imports `JournalEntryLineDimension` from
-  `journal_entry_line_dimensions/data/entities` and queries it directly
+  `ledger_dimensions/data/entities` and queries it directly
   with its own `entityManager` (scoped by `tenantId`/`organizationId`),
   matching the real, verified precedent of `sales` reading `catalog`'s
   `CatalogProduct` the same way. No degradation to design for either
@@ -622,7 +622,7 @@ consumers read.
   functional meaning without it, exactly like AP without `ledger`.
 - **This module never imports or resolves anything belonging to its
   consumers.** One-way dependency direction (consumer →
-  `journal_entry_line_dimensions`), matching `packages/core/AGENTS.md`'s
+  `ledger_dimensions`), matching `packages/core/AGENTS.md`'s
   "upstream module MUST NOT import, resolve, or hard-require the
   consumer."
 
@@ -747,7 +747,7 @@ immediately actionable on its own.
 ## File Manifest
 
 ```
-packages/core/src/modules/journal_entry_line_dimensions/
+packages/ledger/src/modules/ledger_dimensions/
 ├── index.ts
 ├── acl.ts                          (empty features array)
 ├── setup.ts
@@ -847,7 +847,7 @@ packages/core/src/modules/journal_entry_line_dimensions/
   lifecycle bug here. A row written by direct SQL or a future code path
   that bypasses the command is outside this guarantee.
 - **Severity**: Low
-- **Affected area**: `journal_entry_line_dimensions` only
+- **Affected area**: `ledger_dimensions` only
 - **Mitigation**: line-existence check in the command; ledger's
   immutability for the rest
 - **Residual risk**: none for command-written rows
@@ -898,7 +898,7 @@ packages/core/src/modules/journal_entry_line_dimensions/
   A consumer that re-tags a line another consumer already tagged would
   replace that tag with no conflict policy and no error.
 - **Severity**: Medium — silent loss of another module's tag
-- **Affected area**: `journal_entry_line_dimensions` and every report
+- **Affected area**: `ledger_dimensions` and every report
   that reads `CostCenter` tags
 - **Mitigation**: the ownership claim enforced by the command (Design
   Decisions, "Writers and line ownership"): rows carry `writer`, and a
@@ -915,7 +915,7 @@ packages/core/src/modules/journal_entry_line_dimensions/
   same time (same writer), or two different writers claim the same
   untagged pair at once.
 - **Severity**: Low
-- **Affected area**: `journal_entry_line_dimensions` only — no
+- **Affected area**: `ledger_dimensions` only — no
   financial data, no ledger balance is affected
 - **Mitigation**: inside its transaction the command first takes a
   transaction-scoped advisory lock keyed on `(journalEntryLineId,
@@ -1037,7 +1037,7 @@ from the external review are tracked in the PR #5972 thread, not here.
 
 ### Verdict
 
-This file is the design of the `journal_entry_line_dimensions` module.
+This file is the design of the `ledger_dimensions` module.
 Review status and the resolution of each finding live in the PR #5972
 thread; the Changelog below records what changed in the design and why.
 
@@ -1415,3 +1415,7 @@ heads (#5663, #6015, #6014) before editing:
   dimension would duplicate it. The 2026-09-25 m4 entry above that gives the
   header as the reason is kept as history and superseded by this one.
 - No change to the data model, the commands or the `CostCenter` writers.
+
+### 2026-12-16 — Module id renamed to `ledger_dimensions`
+
+- Module id `journal_entry_line_dimensions` → `ledger_dimensions` (folder `packages/ledger/src/modules/ledger_dimensions/`, `metadata.name`, command id `ledger_dimensions.dimensions.set`, i18n keys). The `journal_entry_line_dimensions` table, its index and constraint names, the migration and the advisory lock key keep their names. The legacy command id stays resolvable through the command registry until 0.13.0, so undo and redo of existing audit log entries keep working; `db migrate` renames `mikro_orm_migrations_journal_entry_line_dimensions`. See `.ai/specs/2026-12-16-module-id-rename.md`.

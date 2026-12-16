@@ -27,7 +27,7 @@ import {
 } from '@open-mercato/core/helpers/integration/ledgerFixtures';
 
 /**
- * TC-JELD-001: `journal_entry_line_dimensions.dimensions.set` against a real
+ * TC-JELD-001: `ledger_dimensions.dimensions.set` against a real
  * database — tagging a ledger line, undoing the change, and organization
  * isolation.
  *
@@ -40,7 +40,7 @@ import {
  * tenant with two organizations, removed in `afterAll`.
  */
 
-const COMMAND_ID = 'journal_entry_line_dimensions.dimensions.set';
+const COMMAND_ID = 'ledger_dimensions.dimensions.set';
 
 type Fixture = {
   tenantId: string;

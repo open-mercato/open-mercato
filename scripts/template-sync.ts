@@ -428,14 +428,14 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
   // { id: 'ledger_invoices', from: '@open-mercato/ledger' },`,
   },
-  journal_entry_line_dimensions: {
-    source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
+  ledger_dimensions: {
+    source: `  { id: 'ledger_dimensions', from: '@open-mercato/ledger' },`,
     template: `  // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
   // ledger, so it stays disabled here while ledger is. Tracked in
   // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
   // divergence, not drift. To enable it in an app, first run
   // yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
+  // { id: 'ledger_dimensions', from: '@open-mercato/ledger' },`,
   },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,
