@@ -62,11 +62,11 @@ Consolidate 12 validated older `open-mercato-maintenance[bot]` Commerce & WMS bu
 
 ### Phase 1: Checkout, Sales, Availability & Catalog/Cart
 
-- [ ] 1.1 Port #9546 checkout payer fields and publish error translation
-- [ ] 1.2 Port #11005 sales order address policy on customer changes
-- [ ] 1.3 Port #11124 availability catalog target validation on policy update undo
-- [ ] 1.4 Port #11363 and #11364 catalog and cart negative tax rate and overflow guards
-- [ ] 1.5 Port #11914 sales payment commands type checking and UI gating
+- [x] 1.1 Port #9546 checkout payer fields and publish error translation — f0df1b3eae
+- [x] 1.2 Port #11005 sales order address policy on customer changes — 8f345989b5
+- [x] 1.3 Port #11124 availability catalog target validation on policy update undo — ba8844a25b
+- [x] 1.4 Port #11363 and #11364 catalog and cart negative tax rate and overflow guards — 4c27290407
+- [x] 1.5 Port #11914 sales payment commands type checking and UI gating — 50563b2d57
 
 ### Phase 2: WMS Core Inventory, Availability & Cycle Count
 
