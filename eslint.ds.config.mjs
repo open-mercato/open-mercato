@@ -88,6 +88,14 @@ export default [
     plugins,
     rules: { 'om-ds/no-legacy-alert-variant': 'warn' },
   },
+  {
+    files: ['apps/mercato/src/modules/finance_previews/**/*.{ts,tsx}'],
+    ignores: ['**/__tests__/**', '**/__integration__/**'],
+    linterOptions,
+    languageOptions,
+    plugins,
+    rules: Object.fromEntries(Object.keys(omDs.configs.recommended.rules).map((rule) => [rule, 'error'])),
+  },
   // Spacing standard (.ai/specs/2026-11-25-component-spacing-standard.md):
   // primitives and blocks carry no half-step or arbitrary spacing. Structural
   // geometry (switch track, file-format artwork, avatar overlap) opts out per
