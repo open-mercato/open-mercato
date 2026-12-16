@@ -7,15 +7,17 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { salesOrderWarehouseAssignBodySchema } from '@open-mercato/core/modules/wms/data/validators'
+import { salesOrderWarehouseAssignBodySchema, salesOrderWarehouseUnassignSchema } from '@open-mercato/core/modules/wms/data/validators'
 import { loadSalesOrderWarehouseAssignmentView } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
 import { executeWmsCustomPostRoute } from '@open-mercato/core/modules/wms/api/inventory/helpers'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { assertCommandFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
 
 const logger = createLogger('wms')
 
@@ -49,6 +51,8 @@ const assignSuccessSchema = z.object({
 
 const okSchema = z.object({ ok: z.literal(true) })
 const errorSchema = z.object({ error: z.string() })
+const readQuerySchema = z.object({ organizationId: z.string().uuid().optional() })
+const unassignBodySchema = salesOrderWarehouseUnassignSchema.pick({ organizationId: true }).partial()
 
 export const metadata = {
   path: '/wms/sales-orders/[salesOrderId]/warehouse-assignment',
@@ -79,8 +83,8 @@ async function resolveCommandContext(request: Request): Promise<CommandRuntimeCo
   }
 }
 
-function resolveScope(ctx: CommandRuntimeContext) {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+function resolveScope(ctx: CommandRuntimeContext, requestedOrganizationId?: string) {
+  const organizationId = requestedOrganizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   const tenantId = ctx.auth?.tenantId ?? null
   if (!organizationId || !tenantId) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
@@ -95,7 +99,13 @@ export async function GET(
   try {
     const parsedParams = paramsSchema.parse(params)
     const ctx = await resolveCommandContext(request)
-    const scope = resolveScope(ctx)
+    const query = new URL(request.url).searchParams
+    const { organizationId } = readQuerySchema.parse({ organizationId: query.get('organizationId') ?? undefined })
+    const scope = resolveScope(ctx, organizationId)
+    if (organizationId) {
+      ensureOrganizationScope(ctx, scope.organizationId)
+      await assertCommandFeatures(ctx, [['wms.view']], scope)
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const assignment = await loadSalesOrderWarehouseAssignmentView(
       em,
@@ -177,7 +187,11 @@ export async function DELETE(
   try {
     const parsedParams = paramsSchema.parse(routeContext.params)
     const ctx = await resolveCommandContext(request)
-    const scope = resolveScope(ctx)
+    const body = (await readJsonSafe<Record<string, unknown>>(request.clone(), {})) ?? {}
+    const { organizationId } = unassignBodySchema.parse(body)
+    const scope = resolveScope(ctx, organizationId)
+    ensureOrganizationScope(ctx, scope.organizationId)
+    await assertCommandFeatures(ctx, [['wms.manage_reservations']], scope)
     const resource = {
       resourceKind: 'wms.sales_order_warehouse_assignment',
       resourceId: parsedParams.salesOrderId,
@@ -262,12 +276,14 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Get warehouse assignment for sales order',
       description:
         'Returns the explicit WMS warehouse assignment for a sales order, or null when none is set.',
+      query: readQuerySchema,
       responses: [
         { status: 200, description: 'Assignment state', schema: assignmentResponseSchema },
       ],
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Organization scope denied', schema: errorSchema },
       ],
     },
     PUT: {
@@ -282,7 +298,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 404, description: 'Warehouse not found', schema: errorSchema },
+        { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
         { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
       ],
     },
@@ -294,14 +310,17 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
       ],
     },
     DELETE: {
       summary: 'Remove warehouse assignment from sales order',
-      description: 'Clears the explicit assignment so enricher and automation fall back again.',
+      description: 'Clears the explicit assignment. An optional JSON body can specify an allowed organizationId.',
       responses: [{ status: 200, description: 'Assignment removed', schema: okSchema }],
       errors: [
+        { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Organization scope denied', schema: errorSchema },
       ],
     },
   },

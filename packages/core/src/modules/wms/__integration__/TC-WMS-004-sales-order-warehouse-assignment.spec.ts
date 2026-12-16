@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
+import {
+  apiRequestWithSelectedOrg,
+  createOrganizationFixture,
+  deleteOrganizationIfExists,
+} from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   deleteGeneralEntityIfExists,
   expectId,
@@ -230,6 +236,118 @@ test.describe('TC-WMS-004 sales order warehouse assignment', () => {
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
       await restoreSalesOrderToggle()
       await restoreAdminAcl()
+    }
+  })
+
+  test('uses the child order organization for the stock widget while the parent is selected', async ({ page, request }) => {
+    test.setTimeout(120_000)
+    const adminToken = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const { tenantId, organizationId: homeOrganizationId } = getTokenScope(adminToken)
+    const stamp = randomUUID().slice(0, 8)
+    const parentName = `WMS Parent ${stamp}`
+    const childName = `WMS Child ${stamp}`
+    const warehouseSearch = `WMS Fixture ${stamp}`
+    const childWarehouseName = `${warehouseSearch} Child`
+    const parentWarehouseName = `${warehouseSearch} Parent`
+    let parentId: string | null = null
+    let childId: string | null = null
+    let orderId: string | null = null
+    let childWarehouseId: string | null = null
+    let parentWarehouseId: string | null = null
+
+    const selectOrganization = async (name: string) => {
+      await page.getByRole('button', { name: /^Organization:/ }).first().click()
+      await page.getByRole('button', { name, exact: true }).click()
+      await expect(page.getByRole('button', { name: `Organization: ${name}`, exact: true })).toBeVisible()
+    }
+
+    try {
+      parentId = await createOrganizationFixture(request, superadminToken, {
+        name: parentName,
+        tenantId,
+        parentId: homeOrganizationId,
+      })
+      childId = await createOrganizationFixture(request, superadminToken, {
+        name: childName,
+        tenantId,
+        parentId,
+      })
+      await login(page, 'admin')
+      await selectOrganization(childName)
+      orderId = await createSalesOrderFixture(page.request, adminToken)
+      childWarehouseId = await createCrudFixture(page.request, adminToken, '/api/wms/warehouses', {
+        organizationId: childId,
+        tenantId,
+        name: childWarehouseName,
+        code: `QA-WH-CHILD-${stamp}`,
+        isActive: true,
+      })
+      await selectOrganization(parentName)
+      parentWarehouseId = await createCrudFixture(page.request, adminToken, '/api/wms/warehouses', {
+        organizationId: parentId,
+        tenantId,
+        name: parentWarehouseName,
+        code: `QA-WH-PARENT-${stamp}`,
+        isActive: true,
+      })
+
+      await page.goto(`/backend/sales/orders/${orderId}`)
+      const picker = page.getByPlaceholder('Select a warehouse')
+      await expect(picker).toBeEnabled()
+      await picker.fill(warehouseSearch)
+      const childOption = page.getByRole('option', { name: childWarehouseName, exact: true })
+      await expect(childOption).toBeVisible()
+      await expect(page.getByRole('option', { name: parentWarehouseName, exact: true })).toHaveCount(0)
+
+      const assignmentPath = `/api/wms/sales-orders/${orderId}/warehouse-assignment`
+      const putResponse = page.waitForResponse((response) =>
+        response.url().endsWith(assignmentPath) && response.request().method() === 'PUT')
+      await childOption.click()
+      expect((await putResponse).ok()).toBe(true)
+
+      await page.reload()
+      await expect(picker).toHaveValue(childWarehouseName)
+      const deleteResponse = page.waitForResponse((response) =>
+        response.url().endsWith(assignmentPath) && response.request().method() === 'DELETE')
+      await picker.locator('..').getByRole('button', { name: 'Clear value', exact: true }).click()
+      expect((await deleteResponse).ok()).toBe(true)
+
+      await page.reload()
+      await expect(picker).toBeEnabled()
+      await expect(picker).toHaveValue('')
+      const rerunPath = `/api/wms/sales-orders/${orderId}/re-run-reservation`
+      const rerunResponse = page.waitForResponse((response) =>
+        response.url().endsWith(rerunPath) && response.request().method() === 'POST')
+      await page.getByRole('button', { name: 'Re-run reservation', exact: true }).click()
+      const rerun = await rerunResponse
+      expect(rerun.ok()).toBe(true)
+      expect(rerun.request().postDataJSON()).toMatchObject({ organizationId: childId })
+    } finally {
+      if (childId && orderId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/wms/sales-orders/${orderId}/warehouse-assignment`, {
+          token: adminToken,
+          selectedOrgId: childId,
+        })
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/sales/orders?id=${orderId}`, {
+          token: adminToken,
+          selectedOrgId: childId,
+        })
+      }
+      if (childId && childWarehouseId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/wms/warehouses?id=${childWarehouseId}`, {
+          token: adminToken,
+          selectedOrgId: childId,
+        })
+      }
+      if (parentId && parentWarehouseId) {
+        await apiRequestWithSelectedOrg(request, 'DELETE', `/api/wms/warehouses?id=${parentWarehouseId}`, {
+          token: adminToken,
+          selectedOrgId: parentId,
+        })
+      }
+      await deleteOrganizationIfExists(request, superadminToken, childId)
+      await deleteOrganizationIfExists(request, superadminToken, parentId)
     }
   })
 })
