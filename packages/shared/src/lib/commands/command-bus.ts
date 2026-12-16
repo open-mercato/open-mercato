@@ -74,6 +74,32 @@ import {
 
 const logger = createLogger('shared').child({ component: 'commands' })
 
+type RedoReplayClaim = {
+  complete(): Promise<boolean>
+  release(): Promise<boolean>
+}
+
+function hasOwnLegacyRedoOverride(service: CommandActionLogService): boolean {
+  const proto = Object.getPrototypeOf(service)
+  if (!proto || proto === Object.prototype) return false
+  let beginOwner: object | null = service
+  while (beginOwner && !Object.prototype.hasOwnProperty.call(beginOwner, 'beginRedoReplay')) {
+    beginOwner = Object.getPrototypeOf(beginOwner)
+  }
+  if (!beginOwner) return true
+  let cursor: object | null = service
+  while (cursor && cursor !== beginOwner) {
+    if (
+      Object.prototype.hasOwnProperty.call(cursor, 'claimForRedo')
+      || Object.prototype.hasOwnProperty.call(cursor, 'releaseRedoClaim')
+    ) {
+      return true
+    }
+    cursor = Object.getPrototypeOf(cursor)
+  }
+  return false
+}
+
 const unscopedAuthlessCommandWarnings = new Set<string>()
 
 function readInputTenantId(input: unknown): string | null {
@@ -259,6 +285,9 @@ type CommandActionLogService = {
   markUndone(id: string, traceInput?: ActionLogCreateInput, transactionalEm?: EntityManager): Promise<ActionLog | null | void>
   claimForRedo(id: string, transactionalEm?: EntityManager): Promise<boolean>
   releaseRedoClaim?(id: string, transactionalEm?: EntityManager): Promise<boolean>
+  beginRedoReplay?(id: string, transactionalEm?: EntityManager): Promise<RedoReplayClaim | null>
+  completeRedoReplay?(id: string, transactionalEm?: EntityManager): Promise<boolean>
+  markRedone?(id: string): Promise<ActionLog | null | void>
   log(input: ActionLogCreateInput, transactionalEm?: EntityManager): Promise<ActionLog | null>
 }
 
@@ -750,6 +779,25 @@ export class CommandBus {
       await store.set(updated)
     }
 
+    if (existing.mode === 'redo' && existing.sourceLogId) {
+      try {
+        const service = ctx.container.resolve('actionLogService') as CommandActionLogService
+        if (typeof service?.completeRedoReplay === 'function') {
+          await service.completeRedoReplay(existing.sourceLogId)
+        } else if (typeof service?.markRedone === 'function') {
+          await service.markRedone(existing.sourceLogId)
+        }
+      } catch (settleErr) {
+        logger.error('Failed to finalize stranded redo claim during reconciliation', {
+          commandId: existing.commandId,
+          operationId: existing.operationId,
+          sourceLogId: existing.sourceLogId,
+          err: settleErr,
+        })
+        throw settleErr
+      }
+    }
+
     if (!updated.cacheInvalidated && !updated.skipCacheInvalidation) {
       await this.invalidateCacheAfterExecute(existing.commandId, syntheticOptions, updated.result, updated.logMetadata ?? null)
       updated.cacheInvalidated = true
@@ -1132,12 +1180,12 @@ export class CommandBus {
         }], { transaction: true, label: `${commandId}.redo` })
         replaySourceFinalized = !ambientReplay.joinsAmbient
       } else if (replayLogEntry?.id) {
-        const redoClaimRelease = await this.claimRedoSource(effectiveOptions.ctx, commandId, replayLogEntry.id)
+        const redoClaim = await this.claimRedoSource(effectiveOptions.ctx, commandId, replayLogEntry.id)
         try {
           coreResult = await executeCore(effectiveOptions)
         } catch (err) {
           if (!domainCommitted) {
-            await redoClaimRelease?.()
+            await redoClaim?.release()
             this.drainPendingSideEffects(effectiveOptions.ctx.container)
             await operationStore.set({
               operationId,
@@ -1152,7 +1200,51 @@ export class CommandBus {
           }
           throw err
         }
-        replaySourceFinalized = redoClaimRelease !== null
+        if (redoClaim) {
+          let settled = false
+          let settleErr: unknown = null
+          try {
+            settled = await redoClaim.complete()
+          } catch (err) {
+            settleErr = err
+          }
+          if (!settled) {
+            const failure = settleErr ?? new Error('[internal] Redo source claim could not be finalized')
+            const drainedEffects = this.drainPendingSideEffects(effectiveOptions.ctx.container)
+            await operationStore.set({
+              operationId,
+              commandId,
+              mode: 'redo',
+              status: 'logged',
+              tenantId: coreResult.mergedMeta?.tenantId ?? effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
+              organizationId: coreResult.mergedMeta?.organizationId ?? effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
+              sourceLogId: replayLogEntry.id,
+              result: coreResult.result,
+              logEntryId: coreResult.logEntry?.id ?? null,
+              logEntry: coreResult.logEntry,
+              logMetadata: coreResult.mergedMeta,
+              input: recoveryIdentifiers(effectiveOptions.input),
+              pendingEffects: drainedEffects,
+              cacheInvalidated: false,
+              effectsDispatched: false,
+              skipLog: Boolean(coreResult.mergedMeta?.skipLog),
+              skipCacheInvalidation: Boolean(effectiveOptions.skipCacheInvalidation),
+              bulkImport: effectiveOptions.ctx.bulkImport,
+              failureStage: 'post_commit',
+              lastError: failure instanceof Error ? failure.message : String(failure),
+              updatedAt: new Date().toISOString(),
+            })
+            throw new CommandWriteRecoveryError({
+              operationId,
+              commandId,
+              mode: 'redo',
+              stage: 'post_commit',
+              sourceLogId: replayLogEntry.id,
+              cause: failure,
+            })
+          }
+        }
+        replaySourceFinalized = redoClaim !== null
       } else if (isAtomicWrite) {
         const rootEm = effectiveOptions.ctx.transactionalEm ?? (effectiveOptions.ctx.container.resolve('em') as EntityManager)
         const txEm = isInTransaction(rootEm) ? rootEm : (typeof rootEm.fork === 'function' ? rootEm.fork() : rootEm)
@@ -1699,36 +1791,50 @@ export class CommandBus {
     ctx: CommandRuntimeContext,
     commandId: string,
     sourceLogId: string,
-  ): Promise<(() => Promise<void>) | null> {
+  ): Promise<RedoReplayClaim | null> {
     let service: CommandActionLogService | null = null
     try {
       service = ctx.container.resolve('actionLogService') as CommandActionLogService
     } catch {
       service = null
     }
-    if (!service || typeof service.claimForRedo !== 'function' || typeof service.releaseRedoClaim !== 'function') {
+    const transactionalEm = ctx.transactionalEm
+    let claim: RedoReplayClaim | null
+    if (service && typeof service.beginRedoReplay === 'function' && !hasOwnLegacyRedoOverride(service)) {
+      claim = await service.beginRedoReplay(sourceLogId, transactionalEm)
+    } else if (service && typeof service.claimForRedo === 'function' && typeof service.releaseRedoClaim === 'function') {
+      const releaseClaim = service.releaseRedoClaim.bind(service)
+      const claimed = transactionalEm
+        ? await service.claimForRedo(sourceLogId, transactionalEm)
+        : await service.claimForRedo(sourceLogId)
+      claim = claimed
+        ? {
+            complete: async () => true,
+            release: () => (transactionalEm ? releaseClaim(sourceLogId, transactionalEm) : releaseClaim(sourceLogId)),
+          }
+        : null
+    } else {
       logger.warn('Redo source claim unavailable; replaying without an atomic claim', { commandId, sourceLogId })
       return null
     }
-    const releaseClaim = service.releaseRedoClaim.bind(service)
-    const transactionalEm = ctx.transactionalEm
-    const claimed = transactionalEm
-      ? await service.claimForRedo(sourceLogId, transactionalEm)
-      : await service.claimForRedo(sourceLogId)
-    if (!claimed) throw new Error('[internal] Redo source already consumed')
-    return async () => {
-      try {
-        const released = transactionalEm
-          ? await releaseClaim(sourceLogId, transactionalEm)
-          : await releaseClaim(sourceLogId)
-        if (!released) logger.warn('Redo source claim was not held at release', { commandId, sourceLogId })
-      } catch (releaseErr) {
-        logger.error('Failed to release redo source claim', { commandId, sourceLogId, err: releaseErr })
-        getTelemetryRuntime()?.reportError(releaseErr, {
-          module: 'shared',
-          code: 'shared.redo_claim_release_failed',
-        })
-      }
+    if (!claim) throw new Error('[internal] Redo source already consumed')
+    const activeClaim = claim
+    return {
+      complete: () => activeClaim.complete(),
+      release: async () => {
+        try {
+          const released = await activeClaim.release()
+          if (!released) logger.warn('Redo source claim was not held at release', { commandId, sourceLogId })
+          return released
+        } catch (releaseErr) {
+          logger.error('Failed to release redo source claim', { commandId, sourceLogId, err: releaseErr })
+          getTelemetryRuntime()?.reportError(releaseErr, {
+            module: 'shared',
+            code: 'shared.redo_claim_release_failed',
+          })
+          return false
+        }
+      },
     }
   }
 

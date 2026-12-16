@@ -948,6 +948,31 @@ describe('ActionLogService API-key replay freshness queries', () => {
     { ...query, encryptionEnabled: true, storage: 'encrypted' },
   ])
 
+  it.each(queryCases)('$name ($storage) keeps an in-flight entry in scoped history until it settles', async ({ encryptionEnabled, executionState, invoke }) => {
+    const inFlightState = executionState === 'done' ? 'undoing' : 'redoing'
+    const settledState = executionState === 'done' ? 'undone' : 'redone'
+    const undoToken = executionState === 'done' ? 'token' : null
+    const inFlight = row('in-flight', {
+      executionState: inFlightState,
+      undoToken,
+      ...(executionState === 'done'
+        ? { createdAt: new Date(baseTime.getTime() + 1_000) }
+        : { updatedAt: new Date(baseTime.getTime() + 1_000) }),
+    })
+    const { service } = buildActionLogQueryHarness([
+      row('eligible', { executionState, undoToken }),
+      inFlight,
+      { ...inFlight, id: 'different-organization', organizationId: 'other-organization' },
+      { ...inFlight, id: 'different-tenant', tenantId: 'other-tenant' },
+      { ...inFlight, id: 'different-actor', actorUserId: 'other-actor' },
+      { ...inFlight, id: 'deleted', deletedAt: baseTime },
+    ], { encryptionEnabled })
+
+    await expect(invoke(service)).resolves.toMatchObject({ id: 'in-flight', executionState: inFlightState })
+    inFlight.executionState = settledState
+    await expect(invoke(service)).resolves.toMatchObject({ id: 'eligible', executionState })
+  })
+
   it.each(queryCases)('$name ($storage) keeps canonical key history ahead of newer same-UUID user and malformed rows', async ({ encryptionEnabled, executionState, invoke }) => {
     const undoToken = executionState === 'done' ? 'token' : null
     const rows = [
@@ -1107,6 +1132,104 @@ describe('ActionLogService.claimForUndo / releaseUndoClaim (TOCTOU guard)', () =
     const [, filter, update] = transactionalUpdate.mock.calls[0]
     expect(filter).toMatchObject({ id: 'log-1', executionState: 'undone', deletedAt: null })
     expect(update).toEqual({ executionState: 'redone', undoToken: null })
+  })
+
+  it.each([
+    ['complete', 'redone'],
+    ['release', 'undone'],
+  ] as const)('can %s an in-flight redo claim', async (settle, executionState) => {
+    const { service, nativeUpdate } = buildServiceWithNativeUpdate(1)
+    const transactionalUpdate = jest.fn(async () => 1)
+    const transactionalEm = { nativeUpdate: transactionalUpdate } as never
+
+    const claim = await service.beginRedoReplay('log-1', transactionalEm)
+    expect(transactionalUpdate).toHaveBeenNthCalledWith(
+      1,
+      ActionLog,
+      { id: 'log-1', executionState: 'undone', strippedAt: null, deletedAt: null },
+      expect.objectContaining({ executionState: 'redoing', undoToken: null, updatedAt: expect.any(Date) }),
+    )
+    await expect(claim?.[settle]()).resolves.toBe(true)
+    expect(transactionalUpdate).toHaveBeenNthCalledWith(
+      2,
+      ActionLog,
+      { id: 'log-1', executionState: 'redoing', deletedAt: null },
+      expect.objectContaining({ executionState, updatedAt: expect.any(Date) }),
+    )
+    expect(nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('recoverStrandedRedoClaim completes a stranded redoing row when a committed redo successor exists', async () => {
+    const nativeUpdate = jest.fn(async () => 1)
+    const entry = {
+      id: 'log-source',
+      executionState: 'redoing',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      actorUserId: 'user-1',
+      updatedAt: new Date(),
+      deletedAt: null,
+    }
+    const successor = {
+      id: 'log-successor',
+      executionState: 'done',
+      contextJson: { historyAction: 'redo', sourceLogId: 'log-source' },
+      deletedAt: null,
+    }
+    const fakeEm = {
+      isInTransaction: () => false,
+      fork: jest.fn(),
+      findOne: jest.fn(async () => entry),
+      find: jest.fn(async () => [successor]),
+      nativeUpdate,
+    }
+    fakeEm.fork.mockReturnValue(fakeEm)
+    const service = new ActionLogService(fakeEm as never)
+
+    await expect(service.recoverStrandedRedoClaim('log-source')).resolves.toBe('completed')
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      ActionLog,
+      { id: 'log-source', executionState: 'redoing', deletedAt: null },
+      expect.objectContaining({ executionState: 'redone', updatedAt: expect.any(Date) }),
+    )
+  })
+
+  it('recoverStrandedRedoClaim keeps active claims blocked and releases stale crashed claims without a successor', async () => {
+    const nativeUpdate = jest.fn(async () => 1)
+    const now = new Date('2026-12-16T12:00:00.000Z')
+    const freshEntry = {
+      id: 'log-fresh',
+      executionState: 'redoing',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      actorUserId: 'user-1',
+      updatedAt: new Date('2026-12-16T11:58:00.000Z'),
+      deletedAt: null,
+    }
+    const staleEntry = {
+      ...freshEntry,
+      id: 'log-stale',
+      updatedAt: new Date('2026-12-16T11:50:00.000Z'),
+    }
+    const fakeEm = {
+      isInTransaction: () => false,
+      fork: jest.fn(),
+      findOne: jest.fn(async (_entity: unknown, filter: { id: string }) => (filter.id === 'log-fresh' ? freshEntry : staleEntry)),
+      find: jest.fn(async () => []),
+      nativeUpdate,
+    }
+    fakeEm.fork.mockReturnValue(fakeEm)
+    const service = new ActionLogService(fakeEm as never)
+
+    await expect(service.recoverStrandedRedoClaim('log-fresh', { now, staleAfterMs: 5 * 60 * 1000 })).resolves.toBe('active')
+    expect(nativeUpdate).not.toHaveBeenCalled()
+
+    await expect(service.recoverStrandedRedoClaim('log-stale', { now, staleAfterMs: 5 * 60 * 1000 })).resolves.toBe('released')
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      ActionLog,
+      { id: 'log-stale', executionState: 'redoing', updatedAt: staleEntry.updatedAt, deletedAt: null },
+      { executionState: 'undone', updatedAt: now },
+    )
   })
 
   it('releaseRedoClaim reverts only a redone source back to undone on a forked EntityManager', async () => {
