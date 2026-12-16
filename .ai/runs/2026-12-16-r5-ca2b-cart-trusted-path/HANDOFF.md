@@ -2,7 +2,7 @@
 
 **Last updated:** 2026-12-16T13:39:12Z
 **Branch:** feat/r5-ca2b-cart-trusted-path
-**PR:** https://github.com/open-mercato/open-mercato/pull/12746
+**PR:** https://github.com/open-mercato/open-mercato/pull/12746 (ready for review)
 **Current phase/step:** complete — every Tasks row done
 **Last code commit:** 85a0c8038e (Step 3.1-review-fix)
 

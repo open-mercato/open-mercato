@@ -21,3 +21,7 @@
 - Review (`om-auto-review-pr --autofix`, independent reviewer subagent): changes requested — M1 override lines stored one unit side only, so promotions read the other as `0`; m2 override privilege not scoped to the cart's tenant/org. Fixed in Step 3.1-review-fix; re-review approved.
 - Decision: `cart.merge` dropping an override (review m1) is deferred to CH3 — refusing non-storefront merge sources vs carrying the override over is a merge-contract choice outside this slice; recorded in the spec changelog rev 10.12.
 - Subagent delegation: one independent code reviewer (review + delta re-review).
+
+## 2026-12-16T13:40:29Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/12746 marked ready; labels `merge-queue`, `feature`, `needs-qa`, `priority-medium`, `risk-high`. Summary comment 7772661500, manual QA comment 7772654222.
+- Lock released after this commit.
