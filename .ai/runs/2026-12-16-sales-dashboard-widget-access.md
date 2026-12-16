@@ -27,12 +27,14 @@ Custom roles using the widgets should have their corresponding document read gra
 
 ## Progress
 
+PR: #12812
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Authorization and coverage
 
-- [ ] 1.1 Align both widget and API feature gates.
-- [ ] 1.2 Cover the authorization change.
+- [x] 1.1 Align both widget and API feature gates. — 6180ba32f4a9
+- [x] 1.2 Cover the authorization change. — 6180ba32f4a9
 
 ### Phase 2: Verification
 
