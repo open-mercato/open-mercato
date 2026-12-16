@@ -86,6 +86,8 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'sales', from: '@open-mercato/core' },
   { id: 'warranty_claims', from: '@open-mercato/core' },
   { id: 'wms', from: '@open-mercato/core' },
+  { id: 'wms_sales', from: '@open-mercato/core' },
+  { id: 'wms_customers', from: '@open-mercato/core' },
   // Availability contract, policy module, and provider registry (Phase 1+2).
   // Not installed by the scaffold and stays commented out in the template until
   // standalone-harness coverage lands: no case in
@@ -122,8 +124,10 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'workflows', from: '@open-mercato/core' },
   { id: 'search', from: '@open-mercato/search' },
   { id: 'currencies', from: '@open-mercato/core' },
-  { id: 'ledger', from: '@open-mercato/core' },
-  { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },
+  { id: 'finance_previews', from: '@app' },
+  { id: 'ledger', from: '@open-mercato/ledger' },
+  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },
+  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -181,6 +185,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'carrier_inpost', from: '@open-mercato/carrier-inpost' },
   { id: 'eudr', from: '@open-mercato/core' },
   { id: 'webhooks', from: '@open-mercato/webhooks' },
+  { id: 'guided_tours', from: '@open-mercato/guided-tours' },
   // Same-origin OTLP proxy for browser RUM spans; inert unless
   // TELEMETRY_BROWSER_ENABLED is set alongside an active telemetry backend.
   { id: 'telemetry', from: '@open-mercato/telemetry' },
@@ -252,16 +257,6 @@ if (parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)) {
   enabledModules.push({ id: 'storage_s3', from: '@open-mercato/storage-s3' })
 }
 
-/**
- * Marketing automation Phase 1a: the opt-in schema and module vocabulary.
- *
- * Registers 23 tables, metadata, ACL, events, notifications and translations.
- * Campaign execution, public routes and token configuration arrive in later phases.
- */
-if (parseBooleanWithDefault(process.env.OM_ENABLE_MARKETING_AUTOMATION, false)) {
-  enabledModules.push({ id: 'marketing_automation', from: '@open-mercato/marketing-automation' })
-}
-
 const enterpriseModulesEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
 const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO, false)
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
@@ -278,6 +273,7 @@ if (enterpriseModulesEnabled) {
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
     { id: 'database_usage', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
+    { id: 'branding_profiles', from: '@open-mercato/enterprise' },
   )
 }
 
@@ -303,6 +299,10 @@ if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_EN
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT, true)) {
   enabledModules.push({ id: 'data_exit', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_PRIVACY, true)) {
+  enabledModules.push({ id: 'privacy', from: '@open-mercato/enterprise' })
 }
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ENCRYPTION_KEYS, true)) {

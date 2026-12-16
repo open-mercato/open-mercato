@@ -69,6 +69,7 @@ export async function POST(req: Request) {
       tenantId: user.tenantId,
       container,
       emailVerified: true,
+      sessionUnavailableRetry: 'fresh-sign-in',
     })
   })
   return response ?? NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
@@ -102,7 +103,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
-    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
+    { status: 503, description: 'Second-factor check or session issuance is temporarily unavailable', schema: errorSchema },
   ],
 }
 

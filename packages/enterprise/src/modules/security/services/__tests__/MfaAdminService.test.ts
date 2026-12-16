@@ -208,6 +208,7 @@ describe('MfaAdminService', () => {
         targetUserId: 'user-1',
         reason: 'security incident',
       }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 
@@ -276,6 +277,7 @@ describe('MfaAdminService', () => {
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.reset',
       expect.objectContaining({ adminId: 'root-1', targetUserId: 'user-1' }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 
@@ -681,7 +683,7 @@ describe('MfaAdminService', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
         reason: 'lost device',
-      }))
+      }), scope)
     })
 
     test('rejects a blank reason without touching factors', async () => {
@@ -720,7 +722,7 @@ describe('MfaAdminService', () => {
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
         principalType: 'user',
         methodCount: 1,
-      }))
+      }), { tenantId: 'tenant-1', organizationId: 'org-1' })
     })
   })
 })

@@ -16,7 +16,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import { CustomerInteraction, CustomerTodoLink } from '../../data/entities'
-import { todoLinkWithTodoCreateSchema } from '../../data/validators'
+import { interactionInjectedFieldsSchema, todoLinkWithTodoCreateSchema } from '../../data/validators'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
 import { resolveCustomersRequestContext } from '../../lib/interactionRequestContext'
@@ -32,8 +32,12 @@ import {
   paginateTodoRows,
   sortTodoRows,
   resolveLegacyTodoDetails,
+  type CustomerTodoRow,
 } from '../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
+import { E } from '#generated/entities.ids.generated'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('customers')
@@ -49,7 +53,7 @@ const querySchema = z.object({
 const todoCreateBodySchema = todoLinkWithTodoCreateSchema.omit({
   tenantId: true,
   organizationId: true,
-}).passthrough()
+}).extend({ injectedFields: interactionInjectedFieldsSchema }).passthrough()
 
 const todoUpdateBodySchema = z
   .object({
@@ -58,6 +62,7 @@ const todoUpdateBodySchema = z
     title: z.string().trim().min(1).max(200).optional(),
     isDone: z.boolean().optional(),
     is_done: z.boolean().optional(),
+    injectedFields: interactionInjectedFieldsSchema,
     customFields: z.record(z.string(), z.unknown()).optional(),
     customValues: z.record(z.string(), z.unknown()).optional(),
   })
@@ -263,6 +268,9 @@ export async function GET(request: Request): Promise<Response> {
     }
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     const search = normalizeTodoSearch(query.search)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
+    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
 
     if (flags.unified) {
       const canonical = await listCanonicalTodoRows(
@@ -276,15 +284,27 @@ export async function GET(request: Request): Promise<Response> {
           pagination: exportAll ? null : { page: query.page, pageSize: query.pageSize },
           searchText: search,
           isUnrestricted,
+          accessScope: interactionAccessScope,
         },
       )
-      const total = canonical.total
+      const readableItems = await filterRowsByCustomerParents(
+        recordAccess,
+        await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          E.customers.customer_interaction,
+          canonical.items,
+          (row) => row.todoId,
+        ),
+        readTodoParents,
+      )
+      const total = canonical.total - (canonical.items.length - readableItems.length)
       return withAdapterHeaders(
         NextResponse.json({
-          items: canonical.items,
+          items: readableItems,
           total,
           page: exportAll ? 1 : query.page,
-          pageSize: exportAll ? canonical.items.length : query.pageSize,
+          pageSize: exportAll ? readableItems.length : query.pageSize,
           totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
         }),
       )
@@ -317,7 +337,12 @@ export async function GET(request: Request): Promise<Response> {
       ...legacyRows.filter((row) => !canonicalRows.bridgeIds.has(row.todoId)),
       ...canonicalRows.items,
     ]
-    const filteredRows = filterTodoRows(sortTodoRows(mergedRows), search)
+    const readableRows = await filterRowsByCustomerParents(
+      recordAccess,
+      await filterReadableCanonicalTodoRows(recordAccess, mergedRows),
+      readTodoParents,
+    )
+    const filteredRows = filterTodoRows(sortTodoRows(readableRows), search)
     const paged = paginateTodoRows(filteredRows, query.page, query.pageSize, exportAll)
 
     return withAdapterHeaders(
@@ -388,6 +413,7 @@ export async function POST(request: Request): Promise<Response> {
         title: body.title,
         status: body.is_done === true || body.isDone === true ? 'done' : 'planned',
         source: CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
+        ...(body.injectedFields !== undefined ? { injectedFields: body.injectedFields } : {}),
         ...(customValues ? {
           customValues,
           priority: typeof customValues.priority === 'number' ? customValues.priority : null,
@@ -500,6 +526,7 @@ export async function PUT(request: Request): Promise<Response> {
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
+        ...(body.injectedFields !== undefined ? { injectedFields: body.injectedFields } : {}),
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(nextDone !== undefined ? { status: nextDone ? 'done' : 'planned' } : {}),
         ...(customValues ? {

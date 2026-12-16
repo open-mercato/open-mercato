@@ -89,4 +89,33 @@ describe('native ephemeral PostgreSQL loopback publication', () => {
     await expect(createContainer().verifyBindings(container, ports)).rejects.toThrow('must be published only on IPv4 loopback')
     expect(stop).toHaveBeenCalledTimes(1)
   })
+
+  it('retries up to 3 times on Testcontainers host port binding timeout', async () => {
+    const container = { stop: jest.fn() } as unknown as StartedTestContainer
+    jest.mocked(getContainerRuntimeClient).mockResolvedValue({
+      info: { containerRuntime: { host: 'localhost' } },
+    } as Awaited<ReturnType<typeof getContainerRuntimeClient>>)
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation()
+    const start = jest
+      .spyOn(GenericContainer.prototype, 'start')
+      .mockRejectedValueOnce(new Error('Timed out waiting for container ports to be bound to the host'))
+      .mockRejectedValueOnce(new Error('Timed out waiting for container ports to be bound to the host'))
+      .mockResolvedValueOnce(container)
+
+    await expect(createContainer().start()).resolves.toBe(container)
+    expect(start).toHaveBeenCalledTimes(3)
+    expect(warnSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry unrelated container startup failures', async () => {
+    jest.mocked(getContainerRuntimeClient).mockResolvedValue({
+      info: { containerRuntime: { host: 'localhost' } },
+    } as Awaited<ReturnType<typeof getContainerRuntimeClient>>)
+    const start = jest
+      .spyOn(GenericContainer.prototype, 'start')
+      .mockRejectedValueOnce(new Error('No space left on device'))
+
+    await expect(createContainer().start()).rejects.toThrow('No space left on device')
+    expect(start).toHaveBeenCalledTimes(1)
+  })
 })

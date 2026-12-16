@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
+import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -10,26 +11,33 @@ import { resolveDealsOrganizationIds } from '../../../lib/dealsOrganizationScope
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
 import type { ExchangeRateService, RateResult } from '@open-mercato/core/modules/currencies/services/exchangeRateService'
 import { convertSumsToBase } from '../../../lib/dealsMetrics'
+import { fetchDealIdsMatchingListFilters } from '../../../lib/dealFilterIds'
 import { compareDecimals, decimalToNumber, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   buildCollectionTags,
   debugCrudCache,
   isCrudCacheEnabled,
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
-import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildDealTimingSql } from '../../../lib/stuckDeals'
+import { prepareDealListFieldPolicy } from '../../../lib/dealListFieldPolicy'
 import { expandDealStatusAliases } from '../../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
+import { buildDealListFilters, dealListQuerySchema } from '../route'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { compileRowAccessPredicatePositional, resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
 const DEALS_AGGREGATE_CACHE_RESOURCE = 'customers.deal'
@@ -53,6 +61,7 @@ const querySchema = z.object({
   companyId: z.array(z.string().uuid()).optional(),
   isStuck: optionalBooleanParam,
   isOverdue: optionalBooleanParam,
+  needsAttention: dealListQuerySchema.shape.needsAttention,
   expectedCloseAtFrom: z.string().optional(),
   expectedCloseAtTo: z.string().optional(),
 })
@@ -152,6 +161,7 @@ const aggregateResponseSchema = z.object({
 
 const aggregateErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -161,7 +171,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Per-stage counts and currency totals for kanban lane headers',
       description:
-        'Returns per-stage counts and totals for deals, with values converted to the tenant base currency where rates are available. Used to power kanban lane headers without loading every deal.',
+        'Returns per-stage counts and totals for deals, with values converted to the tenant base currency where rates are available. Supports the deals list advanced filter query parameters (filter[...]) and needsAttention.',
       query: querySchema,
       responses: [
         { status: 200, description: 'Per-stage aggregate payload', schema: aggregateResponseSchema },
@@ -169,9 +179,29 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid query parameters', schema: aggregateErrorSchema },
         { status: 401, description: 'Unauthorized', schema: aggregateErrorSchema },
+        { status: 403, description: 'Aggregated deal fields are not readable for the caller', schema: aggregateErrorSchema },
       ],
     },
   },
+}
+
+async function canAggregateDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
+  const fieldHook = recordAccess.access.fieldHook
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
+  if (!recordAccess.subject) return false
+  try {
+    await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
+      filter: [],
+      sort: [],
+      group: ['pipeline_stage_id', 'value_currency'],
+      aggregate: ['value_amount'],
+      search: [],
+    })
+    return true
+  } catch (err) {
+    if (isAccessFieldQueryDeniedError(err)) return false
+    throw err
+  }
 }
 
 function readArrayParam(searchParams: URLSearchParams, key: string): string[] | null {
@@ -179,7 +209,7 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
-function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
+function restrictToIds(where: string[], values: Array<string | number | boolean | null>, ids: string[]) {
   if (ids.length === 0) {
     where.push('customer_deals.id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
@@ -208,13 +238,14 @@ export async function GET(req: Request) {
     pipelineId: params.get('pipelineId') ?? undefined,
     search: params.get('search') ?? undefined,
     status: readArrayParam(params, 'status') ?? undefined,
-    dealType: dealTypes.tokens,
+    dealType: dealTypes.tokens.length ? dealTypes.tokens : undefined,
     dealTypeEmpty: emptyFlags.length > 1 ? emptyFlags : emptyFlags[0],
     ownerUserId: readArrayParam(params, 'ownerUserId') ?? undefined,
     personId: readArrayParam(params, 'personId') ?? undefined,
     companyId: readArrayParam(params, 'companyId') ?? undefined,
     isStuck: params.get('isStuck') ?? undefined,
     isOverdue: params.get('isOverdue') ?? undefined,
+    needsAttention: params.get('needsAttention') ?? undefined,
     expectedCloseAtFrom: params.get('expectedCloseAtFrom') ?? undefined,
     expectedCloseAtTo: params.get('expectedCloseAtTo') ?? undefined,
   })
@@ -240,7 +271,18 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
-  const aggregateCache = isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  if (!(await canAggregateDealFields(recordAccess))) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { status: 403 },
+    )
+  }
+  const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
+  const treeParams = Object.entries(buildQueryParams(params)).filter(([key]) => key.startsWith('filter['))
+  const useListFilters = treeParams.length > 0 || parsed.data.needsAttention === true
+  const aggregateCache = accessPredicate === null && !useListFilters && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null
   const aggregateCacheKey = aggregateCache
@@ -295,108 +337,139 @@ export async function GET(req: Request) {
     `customer_deals.organization_id IN (${orgPlaceholders})`,
     'customer_deals.deleted_at IS NULL',
   ]
-  const values: Array<string | number | null> = [effectiveTenantId, ...orgFilterIds]
-
-  if (parsed.data.pipelineId) {
-    where.push('pipeline_id = ?')
-    values.push(parsed.data.pipelineId)
+  const values: Array<string | number | boolean | null> = [effectiveTenantId, ...orgFilterIds]
+  if (accessPredicate) {
+    const accessFragment = compileRowAccessPredicatePositional(accessPredicate, (em as unknown as PgEntityManager).getKysely())
+    where.push(`(${accessFragment.sql})`)
+    values.push(...accessFragment.parameters)
   }
-  const search = parsed.data.search?.trim()
-  if (search) {
-    const searchCtx: CrudCtx = {
+
+  if (useListFilters) {
+    const ctx: CrudCtx = {
       container,
-      auth,
+      auth: { ...auth, tenantId: effectiveTenantId, orgId: scope.selectedId },
       organizationScope: scope,
-      selectedOrganizationId: orgFilterIds[0],
+      selectedOrganizationId: scope.selectedId,
       organizationIds: orgFilterIds,
       request: req,
     }
-    const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
-      ctx: searchCtx,
-      query: search,
-      sources: [
-        {
-          entityType: E.customers.customer_deal,
-          fields: [
-            'title',
-            'description',
-            'status',
-            'pipeline_stage',
-            'source',
-            'value_amount',
-            'value_currency',
-            'cf:competitive_risk',
-            'cf:implementation_complexity',
-          ],
-        },
-      ],
+    const query = dealListQuerySchema.parse({
+      ...Object.fromEntries(treeParams),
+      ...parsed.data,
+      search: parsed.data.search?.trim() || undefined,
     })
-    if (matchingIds !== null && matchingIds.length > 0) {
-      restrictToIds(where, values, matchingIds)
-    } else if (isTenantDataEncryptionEnabled()) {
-      // `customers:customer_deal.title` and `.description` are declared in
-      // `encryption.ts` as encrypted columns. A raw `ILIKE` over the ciphertext would
-      // silently match nothing on encrypted tenants and produce misleading lane totals,
-      // so we collapse the result to zero rows instead — consistent with the list
-      // endpoint's behavior when the token index has nothing to offer.
-      restrictToIds(where, values, [])
-    } else {
-      const searchPattern = `%${escapeLikePattern(search)}%`
-      where.push("(title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')")
-      values.push(searchPattern, searchPattern)
+    try {
+      ctx.listFieldPolicy = await prepareDealListFieldPolicy(query, ctx, em)
+      const filters = await buildDealListFilters(query, ctx)
+      const matchingIds = await fetchDealIdsMatchingListFilters(ctx, filters)
+      where.push('customer_deals.id = ANY(?::uuid[])')
+      values.push(`{${matchingIds.join(',')}}`)
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
     }
-  }
-  if (parsed.data.status && parsed.data.status.length) {
-    // Non-empty input always expands to a non-empty set, so this always narrows.
-    const expandedStatuses = expandDealStatusAliases(parsed.data.status)
-    const placeholders = expandedStatuses.map(() => '?').join(',')
-    where.push(`status IN (${placeholders})`)
-    values.push(...expandedStatuses)
-  }
-  if (dealTypes.tokens.length > 0) {
-    const placeholders = dealTypes.tokens.map(() => '?').join(',')
-    where.push(`deal_type IN (${placeholders})`)
-    values.push(...dealTypes.tokens)
-  } else if (parsed.data.dealTypeEmpty !== undefined) {
-    where.push(parsed.data.dealTypeEmpty ? 'deal_type IS NULL' : 'deal_type IS NOT NULL')
-  }
-  if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
-    const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')
-    where.push(`owner_user_id IN (${placeholders})`)
-    values.push(...parsed.data.ownerUserId)
-  }
-  if (parsed.data.expectedCloseAtFrom) {
-    where.push('expected_close_at >= ?')
-    values.push(parsed.data.expectedCloseAtFrom)
-  }
-  if (parsed.data.expectedCloseAtTo) {
-    where.push('expected_close_at <= ?')
-    values.push(parsed.data.expectedCloseAtTo)
-  }
-  if (parsed.data.isOverdue) {
-    // Mirror the list route's precedence: the caller-supplied status filter wins, and
-    // status='open' is injected only when none was provided.
-    const hasCallerStatus = !!parsed.data.status?.length
-    if (hasCallerStatus) {
-      where.push('expected_close_at < CURRENT_DATE')
-    } else {
-      where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
+  } else {
+    if (parsed.data.pipelineId) {
+      where.push('pipeline_id = ?')
+      values.push(parsed.data.pipelineId)
     }
-  }
-  if (parsed.data.personId && parsed.data.personId.length) {
-    const placeholders = parsed.data.personId.map(() => '?').join(',')
-    where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
-    values.push(...parsed.data.personId)
-  }
-  if (parsed.data.companyId && parsed.data.companyId.length) {
-    const placeholders = parsed.data.companyId.map(() => '?').join(',')
-    where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
-    values.push(...parsed.data.companyId)
+    const search = parsed.data.search?.trim()
+    if (search) {
+      const searchCtx: CrudCtx = {
+        container,
+        auth,
+        organizationScope: scope,
+        selectedOrganizationId: orgFilterIds[0],
+        organizationIds: orgFilterIds,
+        request: req,
+      }
+      const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
+        ctx: searchCtx,
+        query: search,
+        sources: [
+          {
+            entityType: E.customers.customer_deal,
+            fields: [
+              'title',
+              'description',
+              'status',
+              'pipeline_stage',
+              'source',
+              'value_amount',
+              'value_currency',
+              'cf:competitive_risk',
+              'cf:implementation_complexity',
+            ],
+          },
+        ],
+      })
+      if (matchingIds !== null && matchingIds.length > 0) {
+        restrictToIds(where, values, matchingIds)
+      } else if (isTenantDataEncryptionEnabled()) {
+        // `customers:customer_deal.title` and `.description` are declared in
+        // `encryption.ts` as encrypted columns. A raw `ILIKE` over the ciphertext would
+        // silently match nothing on encrypted tenants and produce misleading lane totals,
+        // so we collapse the result to zero rows instead — consistent with the list
+        // endpoint's behavior when the token index has nothing to offer.
+        restrictToIds(where, values, [])
+      } else {
+        const searchPattern = `%${escapeLikePattern(search)}%`
+        where.push("(title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')")
+        values.push(searchPattern, searchPattern)
+      }
+    }
+    if (parsed.data.status && parsed.data.status.length) {
+      // Non-empty input always expands to a non-empty set, so this always narrows.
+      const expandedStatuses = expandDealStatusAliases(parsed.data.status)
+      const placeholders = expandedStatuses.map(() => '?').join(',')
+      where.push(`status IN (${placeholders})`)
+      values.push(...expandedStatuses)
+    }
+    if (dealTypes.tokens.length > 0) {
+      const placeholders = dealTypes.tokens.map(() => '?').join(',')
+      where.push(`deal_type IN (${placeholders})`)
+      values.push(...dealTypes.tokens)
+    } else if (parsed.data.dealTypeEmpty !== undefined) {
+      where.push(parsed.data.dealTypeEmpty ? 'deal_type IS NULL' : 'deal_type IS NOT NULL')
+    }
+    if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
+      const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')
+      where.push(`owner_user_id IN (${placeholders})`)
+      values.push(...parsed.data.ownerUserId)
+    }
+    if (parsed.data.expectedCloseAtFrom) {
+      where.push('expected_close_at >= ?')
+      values.push(parsed.data.expectedCloseAtFrom)
+    }
+    if (parsed.data.expectedCloseAtTo) {
+      where.push('expected_close_at <= ?')
+      values.push(parsed.data.expectedCloseAtTo)
+    }
+    if (parsed.data.isOverdue) {
+      // Mirror the list route's precedence: the caller-supplied status filter wins, and
+      // status='open' is injected only when none was provided.
+      const hasCallerStatus = !!parsed.data.status?.length
+      if (hasCallerStatus) {
+        where.push('expected_close_at < CURRENT_DATE')
+      } else {
+        where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
+      }
+    }
+    if (parsed.data.personId && parsed.data.personId.length) {
+      const placeholders = parsed.data.personId.map(() => '?').join(',')
+      where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
+      values.push(...parsed.data.personId)
+    }
+    if (parsed.data.companyId && parsed.data.companyId.length) {
+      const placeholders = parsed.data.companyId.map(() => '?').join(',')
+      where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
+      values.push(...parsed.data.companyId)
+    }
   }
 
   // The legacy aggregate checks stuck only in the first resolved organization.
   const firstOrganizationId = orgFilterIds[0]
-  const timing = parsed.data.isStuck ? buildDealTimingSql({
+  const timing = !useListFilters && parsed.data.isStuck ? buildDealTimingSql({
     mode: 'stuck',
     groupedHistoryScope: parsed.data.pipelineId ? undefined : {
       tenantId: effectiveTenantId,

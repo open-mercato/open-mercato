@@ -57,6 +57,8 @@ const movedModules = [
   { moduleId: 'customer_groups', packageName: '@open-mercato/customer-groups' },
   { moduleId: 'availability', packageName: '@open-mercato/availability' },
   { moduleId: 'assisted_selling', packageName: '@open-mercato/assisted-selling' },
+  { moduleId: 'ledger', packageName: '@open-mercato/ledger' },
+  { moduleId: 'sales_invoices_gl_posting', packageName: '@open-mercato/ledger' },
 ]
 
 const identitySubpaths = [
@@ -67,6 +69,8 @@ const identitySubpaths = [
   'customer_groups/events',
   'availability/events',
   'ecommerce/lib/constants',
+  'ledger/data/entities',
+  'sales_invoices_gl_posting/data/validators',
 ]
 
 describe('moved eCommerce modules keep their deprecated @open-mercato/core import paths', () => {

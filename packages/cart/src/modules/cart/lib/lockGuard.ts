@@ -19,6 +19,17 @@ import type { Cart } from '../data/entities'
 // shared `lib/` helper over duplicating this check inline in three-plus places
 // (`lib/visibility.ts`, `lib/rateLimit.ts`), so it lives here rather than as three
 // near-identical inline `if` statements.
+/**
+ * §8.1 (rev 10.9, slice CA0b; re-landing decision RL-14): the re-check a promotion write or
+ * `cart.reprice` runs once it holds the cart lock. Any status other than `active` —
+ * `locked` included — answers `409 cart_not_active` with the cart's `status`; the `423`
+ * above stays the pre-check's answer, before the lock.
+ */
+export function assertCartActiveUnderLock(cart: Pick<Cart, 'status'>): void {
+  if (cart.status === 'active') return
+  throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
+}
+
 export function assertCartNotLocked(cart: Pick<Cart, 'status' | 'checkoutSessionId'>): void {
   if (cart.status !== 'locked') return
   throw new CrudHttpError(423, {

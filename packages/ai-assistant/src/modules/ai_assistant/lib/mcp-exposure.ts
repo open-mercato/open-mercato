@@ -39,7 +39,7 @@ export function isMcpMutationMode(value: unknown): value is McpMutationMode {
 export const DEFAULT_MCP_EXPOSURE_CONFIG: Readonly<McpExposureConfig> = Object.freeze({
   allow: null,
   deny: [],
-  mutationMode: 'direct',
+  mutationMode: 'approval',
   includeAgentTools: true,
 })
 
@@ -69,8 +69,16 @@ function parseMutationMode(raw: unknown): McpMutationMode | undefined {
   return isMcpMutationMode(normalized) ? normalized : 'deny'
 }
 
-function isProductionEnvironment(env: McpExposureEnv): boolean {
-  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+export type BroadMcpListCallerCheck = {
+  isBroad: boolean
+  isSuperAdmin: boolean
+  hasWildcard: boolean
+}
+
+export function inspectMcpListCallerBreadth(caller: McpExposureCaller): BroadMcpListCallerCheck {
+  const isSuperAdmin = caller.isSuperAdmin === true
+  const hasWildcard = caller.features.some((feature) => feature.trim() === '*')
+  return { isBroad: isSuperAdmin || hasWildcard, isSuperAdmin, hasWildcard }
 }
 
 export function findMcpExposureConfigError(
@@ -134,13 +142,10 @@ export function resolveMcpExposureConfig(
   const configuredMode =
     parseMutationMode(readCliValue(cliArgs, ['mutation-mode', 'mutationMode'])) ??
     parseMutationMode(env.OM_MCP_MUTATION_MODE)
-  const defaultMutationMode: McpMutationMode = isProductionEnvironment(env)
-    ? 'approval'
-    : DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode
   return {
     allow,
     deny,
-    mutationMode: configuredMode ?? defaultMutationMode,
+    mutationMode: configuredMode ?? DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode,
     includeAgentTools: resolveIncludeAgentTools(env, cliArgs),
     ...(configuredMode === 'direct' ? { explicitDirectMode: true } : {}),
   }

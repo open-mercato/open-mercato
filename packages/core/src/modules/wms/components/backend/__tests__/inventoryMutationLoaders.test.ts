@@ -7,11 +7,46 @@ import {
   BalanceLookupError,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
+  loadAssigneeOptions,
+  loadLocationOptions,
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
+  loadStagingLocationOptions,
+  resolveAssigneeLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
+
+describe('optional assignee directory lookups', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('handles a directory 403 without triggering global forbidden feedback', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: null,
+      cacheStatus: null,
+    })
+
+    await expect(loadAssigneeOptions(undefined, { userId: 'current-user', label: 'Me' }))
+      .resolves.toEqual({ canListUsers: false, options: [{ value: 'current-user', label: 'Me' }] })
+    await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+    expect(mockApiCall.mock.calls).toEqual([
+      ['/api/auth/users?page=1&pageSize=50', { headers: { 'x-om-forbidden-redirect': '0' } }],
+      ['/api/auth/users?page=1&pageSize=1&id=other-user', { headers: { 'x-om-forbidden-redirect': '0' } }],
+    ])
+  })
+
+  it('fails closed when the optional directory request rejects', async () => {
+    mockApiCall.mockRejectedValue(new Error('[internal] Directory unavailable'))
+
+    await expect(loadAssigneeOptions()).resolves.toEqual({ canListUsers: false, options: [] })
+    await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+  })
+})
 
 describe('fetchBalanceOnHand', () => {
   beforeEach(() => {
@@ -311,5 +346,105 @@ describe('loadPutawayTargetLocationOptions', () => {
   it('rejects a malformed successful response instead of reporting an empty warehouse', async () => {
     mockApiCall.mockResolvedValue({ ok: true, status: 200, result: null, response: new Response(), cacheStatus: null })
     await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+
+  it('excludes inactive locations from putaway targets (#12066)', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-active', code: 'B1', type: 'bin', is_active: true },
+          { id: 'loc-inactive', code: 'B2', type: 'bin', is_active: false },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadPutawayTargetLocationOptions('wh-1')
+    expect(options).toEqual([{ value: 'loc-active', label: 'B1' }])
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('isActive=true')
+  })
+})
+
+describe('loadLocationOptions and loadStagingLocationOptions inactive handling (#12066)', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('requests isActive=true and excludes inactive locations when activeOnly is true', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-active', code: 'BIN-A', is_active: true },
+          { id: 'loc-inactive', code: 'BIN-OLD', is_active: false },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadLocationOptions('wh-1', 'BIN', { activeOnly: true })
+
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('isActive=true')
+    expect(options).toEqual([{ value: 'loc-active', label: 'BIN-A' }])
+  })
+
+  it('keeps inactive locations available for source/bidirectional pickers and marks them when inactiveLabel is given', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-active', code: 'BIN-A', is_active: true },
+          { id: 'loc-inactive', code: 'BIN-OLD', is_active: false },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadLocationOptions('wh-1', undefined, { inactiveLabel: 'Inactive' })
+
+    expect(String(mockApiCall.mock.calls[0][0])).not.toContain('isActive=')
+    expect(options).toEqual([
+      { value: 'loc-active', label: 'BIN-A' },
+      { value: 'loc-inactive', label: 'BIN-OLD (Inactive)' },
+    ])
+  })
+
+  it('filters staging/dock options to active locations only', async () => {
+    mockApiCall
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          items: [
+            { id: 'stg-1', code: 'STG-1', type: 'staging', is_active: true },
+            { id: 'stg-old', code: 'STG-OLD', type: 'staging', is_active: false },
+          ],
+        },
+        status: 200,
+        response: new Response(),
+        cacheStatus: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { items: [{ id: 'dock-1', code: 'DOCK-1', type: 'dock', is_active: true }] },
+        status: 200,
+        response: new Response(),
+        cacheStatus: null,
+      })
+
+    const options = await loadStagingLocationOptions('wh-1')
+
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('isActive=true')
+    expect(String(mockApiCall.mock.calls[1][0])).toContain('isActive=true')
+    expect(options).toEqual([
+      { value: 'stg-1', label: 'STG-1' },
+      { value: 'dock-1', label: 'DOCK-1' },
+    ])
   })
 })

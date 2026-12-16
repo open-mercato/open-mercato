@@ -11,7 +11,7 @@ import {
   readProcessOutcome,
 } from '../lib/tasks/outcome'
 import { resolveOutcomeHref, type OutcomeModuleLike } from '../lib/tasks/outcomeLink'
-import { readSquashMigrationSql } from './helpers/squashMigration'
+import { readMigrationsSql } from './helpers/migrations'
 
 jest.mock('../events', () => ({ emitAgentOrchestratorEvent: jest.fn(async () => {}) }))
 
@@ -187,13 +187,15 @@ function fakeExecution(overrides: Partial<FakeExecution> = {}): FakeExecution {
 
 /** No proposals, no runs — the projection under test here is the terminal stamp. */
 function fakeEm(execution: FakeExecution | null) {
-  return {
+  const em = {
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(execution),
     create: jest.fn(),
     persist: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
+    transactional: jest.fn(async <T,>(work: (tx: unknown) => Promise<T>): Promise<T> => work(em)),
   }
+  return em
 }
 
 function fakeResolver(instance: unknown) {
@@ -291,8 +293,8 @@ describe('the outcome is written ON COMPLETION, and is nullable', () => {
   })
 })
 
-describe('the squashed migration carries the outcome columns', () => {
-  const migration = readSquashMigrationSql()
+describe('the module migrations carry the outcome columns', () => {
+  const migration = readMigrationsSql('up')
 
   it('declares all three as nullable on the execution read model', () => {
     expect(migration).toContain('"outcome_type" varchar(150) null')

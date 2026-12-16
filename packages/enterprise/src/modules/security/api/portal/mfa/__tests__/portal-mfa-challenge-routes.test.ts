@@ -309,6 +309,7 @@ describe('pending token authentication', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET', { cookie: null }))
 
     expect(response.status).toBe(401)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await readBody(response)).toEqual({ ok: false, error: 'Your sign-in has expired. Please sign in again.' })
     expect(harness.mfaVerificationService.getChallengeForPrincipal).not.toHaveBeenCalled()
   })
@@ -370,6 +371,7 @@ describe('pending token authentication', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
 
     expect(response.status).toBe(404)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
   })
 
   test('returns a generic 401 when the customer user is no longer active', async () => {
@@ -390,6 +392,7 @@ describe('GET /portal/mfa/challenge', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await readBody(response)).toEqual({
       challengeId: CHALLENGE_ID,
       step: 'challenge',
@@ -436,6 +439,7 @@ describe('GET /portal/mfa/challenge', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET', { cookie: pendingCookie({ step: 'enroll', flow: 'invitation' }) }))
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     const body = await readBody(response)
     expect(body.step).toBe('enroll')
     expect(body.flow).toBe('invitation')
@@ -454,6 +458,7 @@ describe('GET /portal/mfa/challenge', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
 
     expect(response.status).toBe(410)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect((await readBody(response)).ok).toBe(false)
   })
 
@@ -547,7 +552,11 @@ describe('POST /portal/mfa/verify', () => {
     )
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
     expect(mockFailureLimiter.reset).toHaveBeenCalledWith({ tenantId: TENANT_ID, customerUserId: CUSTOMER_ID })
-    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.login.success', expect.objectContaining({ id: CUSTOMER_ID }))
+    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      expect.objectContaining({ id: CUSTOMER_ID }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
     const cookies = setCookieHeader(response)
     expect(cookies).toContain('customer_auth_token=customer-jwt')
     expect(cookies).toContain('customer_session_token=raw-session-token')

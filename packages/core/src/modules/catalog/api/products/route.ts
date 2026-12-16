@@ -25,7 +25,6 @@ import { E } from "#generated/entities.ids.generated";
 import * as F from "#generated/entities/catalog_product";
 import { sanitizeSearchTerm } from "../helpers";
 import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
-import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import {
   resolvePriceChannelId,
   resolvePriceOfferId,
@@ -35,8 +34,7 @@ import {
   type PriceRow,
 } from "../../lib/pricing";
 import type { CatalogPricingService } from "../../services/catalogPricingService";
-import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
-import { isSalesModuleAvailable } from "../../lib/salesModuleAvailability";
+import { resolveCatalogCommerceLookup } from "../../services/catalogCommerceLookup";
 import {
   createCatalogCrudOpenApi,
   createPagedListResponseSchema,
@@ -52,6 +50,8 @@ import { omnibusBlockSchema, type OmnibusBlock } from "../../lib/omnibusTypes";
 import {
   buildProductFilters,
   catalogProductFilterQuerySchema,
+  compareProductSearchRelevance,
+  hasExplicitProductSort,
   parseIdList,
   scoreProductSearchRelevance,
   type CatalogProductFilterQuery,
@@ -63,7 +63,10 @@ const logger = createLogger('catalog')
 const rawBodySchema = z.object({}).passthrough();
 const driversWithParallelProductReads = new WeakSet<object>();
 
-const listSchema = catalogProductFilterQuerySchema;
+const listSchema = catalogProductFilterQuerySchema.extend({
+  exactOrganizationId: z.string().uuid().optional(),
+  exactTenantId: z.string().uuid().optional(),
+});
 
 type ProductsQuery = CatalogProductFilterQuery;
 
@@ -198,22 +201,19 @@ async function loadProductDecorationReads(
             ),
         ),
       );
-      if (channelIds.length && isSalesModuleAvailable(em, SalesChannel)) {
-        const scopedChannelsWhere = buildScopedWhere(
-          { id: { $in: channelIds } },
-          {
-            organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-            organizationIds: Array.isArray(ctx.organizationIds)
-              ? ctx.organizationIds
-              : undefined,
-            tenantId: ctx.auth?.tenantId ?? null,
-          },
-        );
-        return findWithDecryption(em, SalesChannel, scopedChannelsWhere, {
-          fields: ["id", "name", "code"],
-        });
-      }
-      return [];
+      if (!channelIds.length) return [];
+      const lookup = resolveCatalogCommerceLookup(ctx.container);
+      const loaded = await lookup?.loadChannelLabels(
+        em,
+        {
+          ...scope,
+          organizationIds: Array.isArray(ctx.organizationIds)
+            ? ctx.organizationIds
+            : undefined,
+        },
+        channelIds,
+      );
+      return loaded ?? [];
     };
 
     const readCategoryAssignments = async () =>
@@ -631,14 +631,9 @@ async function decorateProductsAfterList(
   }
 
   const searchTerm = ctx.query.search ? sanitizeSearchTerm(ctx.query.search) : null;
-  if (searchTerm && !ctx.query.sortField && Array.isArray(payload.items)) {
+  if (searchTerm && !hasExplicitProductSort(ctx.query) && Array.isArray(payload.items)) {
     const needle = searchTerm.toLowerCase();
-    payload.items.sort((a, b) => {
-      const scoreA = scoreProductSearchRelevance(needle, a.title, a.sku);
-      const scoreB = scoreProductSearchRelevance(needle, b.title, b.sku);
-      if (scoreA !== scoreB) return scoreA - scoreB;
-      return (a.title ?? "").localeCompare(b.title ?? "");
-    });
+    payload.items.sort((a, b) => compareProductSearchRelevance(needle, a, b));
   }
 }
 
@@ -710,6 +705,8 @@ const crud = makeCrudRoute({
       "order_qty_increment",
       "requires_shipping",
       "is_quote_only",
+      "omnibus_exempt",
+      "first_listed_at",
       "seo_title",
       "seo_description",
       "canonical_url",
@@ -727,7 +724,16 @@ const crud = makeCrudRoute({
       updatedAt: F.updated_at,
       updated_at: F.updated_at,
     },
-    buildFilters: buildProductFilters,
+    buildFilters: async (query, ctx) => {
+      const filters = await buildProductFilters(query, ctx);
+      if (query.exactOrganizationId) {
+        filters.organization_id = { $eq: query.exactOrganizationId };
+      }
+      if (query.exactTenantId) {
+        filters.tenant_id = { $eq: query.exactTenantId };
+      }
+      return filters;
+    },
     transformItem: (item: ProductListItem | null | undefined) => {
       if (!item) return item;
       const normalized = { ...item };
@@ -885,6 +891,8 @@ const productListItemSchema = z.object({
   order_qty_increment: z.number().nullable().optional(),
   requires_shipping: z.boolean().nullable().optional(),
   is_quote_only: z.boolean().nullable().optional(),
+  omnibus_exempt: z.boolean().nullable().optional(),
+  first_listed_at: z.string().nullable().optional(),
   seo_title: z.string().nullable().optional(),
   seo_description: z.string().nullable().optional(),
   canonical_url: z.string().nullable().optional(),

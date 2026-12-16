@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import ts from 'typescript-js'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveInstalledPackageRootWithRequire } from './module-package'
+import { assertModuleNotGatedOff, ModuleGatedOffError } from './modules-config'
+import { inferLegacyWmsIntegrations } from './legacy-wms-integrations'
 import { redirectMovedCoreModules } from './moved-core-modules'
 
 export { MOVED_CORE_MODULES } from './moved-core-modules'
@@ -602,6 +604,38 @@ function loadEnabledModulesFromConfig(appDir: string): ModuleEntry[] {
   return scannedModules
 }
 
+const reportedLegacyWmsIntegrations = new Set<string>()
+
+function resolveLegacyWmsIntegrations(
+  enabled: ModuleEntry[],
+  appDir: string,
+  coreModulesDir: string,
+): ModuleEntry[] {
+  const configPath = path.join(appDir, 'src', 'modules.ts')
+  const integrationEntries = inferLegacyWmsIntegrations(
+    enabled,
+    (id) => {
+      try {
+        assertModuleNotGatedOff(configPath, id)
+        return false
+      } catch (error) {
+        if (error instanceof ModuleGatedOffError) return true
+        throw error
+      }
+    },
+    (id) => ['index.ts', 'index.js'].some((file) => fs.existsSync(path.join(coreModulesDir, id, file))),
+  )
+  for (const { id, from } of integrationEntries) {
+    const warningKey = `${configPath}:${id}`
+    if (!reportedLegacyWmsIntegrations.has(warningKey)) {
+      reportedLegacyWmsIntegrations.add(warningKey)
+      console.warn(`[resolver] Enabled ${id} for a legacy WMS configuration. Add { id: '${id}', from: '${from}' } to src/modules.ts before the compatibility bridge is retired.`)
+    }
+  }
+
+  return integrationEntries
+}
+
 function discoverPackagesInMonorepo(rootDir: string): PackageInfo[] {
   const packagesDir = path.join(rootDir, 'packages')
   if (!fs.existsSync(packagesDir)) return []
@@ -795,7 +829,12 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
         : discoverPackagesInNodeModules(rootDir)
     },
 
-    loadEnabledModules: () => redirectMovedCoreModules(loadEnabledModulesFromConfig(appDir), resolver),
+    loadEnabledModules: () => {
+      const enabled = loadEnabledModulesFromConfig(appDir)
+      const coreModulesDir = pkgDirFor(rootDir, '@open-mercato/core', _isMonorepo, appDir)
+      const integrations = resolveLegacyWmsIntegrations(enabled, appDir, coreModulesDir)
+      return redirectMovedCoreModules([...enabled, ...integrations], resolver)
+    },
 
     getModulePaths: (entry: ModuleEntry) => {
       const appBase = path.resolve(appDir, 'src/modules', entry.id)

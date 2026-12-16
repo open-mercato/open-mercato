@@ -10,14 +10,14 @@
  * Atomicity:
  * - The `pending → confirmed` and `confirmed → executing` transitions go
  *   through the repository's `em.transactional` boundary. If the process
- *   crashes between steps, the row is left in an intermediate terminal
- *   state (`executing` or `confirmed`) that the operator can recover —
- *   NEVER in a partially-applied state that hides the crash.
+ *   crashes between steps, the unresolved claim remains in place until
+ *   the outcome can be reconciled.
  * - The tool handler itself runs OUTSIDE the repo transaction so that a
  *   long-running write does not hold an `ai_pending_actions` row lock.
  *   The handler's own transaction boundary (typically a command) is the
  *   unit of atomicity for the underlying data change.
  */
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { AiPendingActionStateError } from './pending-action-types'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -101,9 +101,7 @@ type ConfirmedEmitter = (
 ) => Promise<void>
 
 const defaultConfirmedEmitter: ConfirmedEmitter = async (eventId, payload) => {
-  await emitAiAssistantEvent(eventId, payload as unknown as Record<string, unknown>, {
-    persistent: true,
-  })
+  await emitAiAssistantEvent(eventId, payload as unknown as Record<string, unknown>, { persistent: true, ...organizationEventScope(payload) })
 }
 
 async function emitConfirmed(
@@ -480,7 +478,7 @@ export async function executePendingActionConfirm(
       cause: error,
     }
   }
-  const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, { now: clock })
+  const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, { expectedStatus: 'confirmed', now: clock })
 
   const ambientCorrelation = buildPendingActionAmbientCorrelation(action)
   const handlerContext = toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions)
@@ -494,6 +492,8 @@ export async function executePendingActionConfirm(
       error: buildHandlerErrorFromThrown(error, plan.input),
     }
     const failedRow = await repo.setStatus(executingRow.id, 'failed', scope, {
+      expectedStatus: 'executing',
+      resolvedByUserId: ctx.userId,
       executionResult: failureResult,
       now: clock,
     })
@@ -525,6 +525,8 @@ export async function executePendingActionConfirm(
     droppedDuplicateFailedRecords,
   )
   const confirmedExtra: Record<string, unknown> = {
+    expectedStatus: 'executing',
+    resolvedByUserId: ctx.userId,
     executionResult: successResult,
     now: clock,
   }

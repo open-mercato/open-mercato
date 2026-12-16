@@ -5,6 +5,8 @@ const events = [
   { id: 'payment_gateways.session.expired', label: 'Payment Session Expired', category: 'lifecycle', entity: 'session' },
   { id: 'payment_gateways.payment.authorized', label: 'Payment Authorized', category: 'lifecycle', entity: 'payment' },
   { id: 'payment_gateways.payment.captured', label: 'Payment Captured', category: 'lifecycle', entity: 'payment' },
+  { id: 'payment_gateways.payment.partially_captured', label: 'Payment Partially Captured', category: 'lifecycle', entity: 'payment' },
+  { id: 'payment_gateways.payment.partially_refunded', label: 'Payment Partially Refunded', category: 'lifecycle', entity: 'payment' },
   { id: 'payment_gateways.payment.failed', label: 'Payment Failed', category: 'lifecycle', entity: 'payment' },
   { id: 'payment_gateways.payment.refunded', label: 'Payment Refunded', category: 'lifecycle', entity: 'payment' },
   { id: 'payment_gateways.payment.cancelled', label: 'Payment Cancelled', category: 'lifecycle', entity: 'payment' },

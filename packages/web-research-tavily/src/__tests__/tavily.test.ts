@@ -1,3 +1,4 @@
+import { describeOptionsSchema } from '@open-mercato/web-research'
 import { createStubHttpClient, createTestContext, describeAdapterContract } from '@open-mercato/web-research/testing'
 import { createTavilyAdapter, tavilyAdapterModule } from '../adapter'
 
@@ -81,3 +82,12 @@ describeAdapterContract(
   },
   { describe, it, expect: expect as never },
 )
+
+describe('tavily settings defaults', () => {
+  it('declares the default each unset boolean and enum option resolves to', () => {
+    const declared = describeOptionsSchema(tavilyAdapterModule as never)
+      .filter((field) => field.kind === 'boolean' || field.kind === 'enum')
+      .map((field) => [field.name, field.default])
+    expect(declared).toEqual([['searchDepth', 'basic'], ['includeContent', false]])
+  })
+})

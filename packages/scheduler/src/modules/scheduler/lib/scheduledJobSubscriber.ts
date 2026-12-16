@@ -177,7 +177,7 @@ export class ScheduledJobSubscriber implements EventSubscriber<ScheduledJob> {
         // Skip BullMQ sync when only execution timestamps changed (lastRunAt/nextRunAt).
         // The worker updates these after every run — the repeatable job config hasn't changed.
         if (changeSet.type === 'update' && changeSet.payload) {
-          const runTimeOnly = ['lastRunAt', 'nextRunAt', 'updatedAt']
+          const runTimeOnly = ['lastRunAt', 'nextRunAt', 'updatedAt', 'triggerRevision']
           const changedFields = Object.keys(changeSet.payload)
           if (changedFields.length > 0 && changedFields.every(f => runTimeOnly.includes(f))) {
             continue

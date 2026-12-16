@@ -42,6 +42,10 @@ An npm package can replace the stock strategies deployment-wide. Docs: `apps/doc
 - **Provider rules** — keys/tags arrive tenant-scoped; fence by `context.namespace`; `helpers.decode` throws → miss; `deleteByTags`/`cleanup`/`clear` count physical records; apply `context.defaultTtl`.
 - **Verify** with `defineCacheProviderConformance` (`@open-mercato/cache/testing`); reference `fixtures/cache-provider-fixture` + `src/__tests__/provider-fixture.packed.test.ts`.
 
+## Shared Redis (`REDIS_KEY_PREFIX`)
+
+- Any new Redis key the framework writes MUST go through `prefixRedisKey(key)` (`@open-mercato/cache/redisConnection`, re-exported from `@open-mercato/shared/lib/redis/keyPrefix`); unset means the key is unchanged. The legacy Redis strategy prefixes its `cache:`/`tag:` roots; Redis-protocol providers instead default `CACHE_PROVIDER_NAMESPACE` from the prefix. Runbook: `apps/docs/docs/deployment/shared-redis.mdx`.
+
 ## Always
 
 1. **MUST resolve via DI** — always use `container.resolve('cache')`, never instantiate cache directly. The DI token is `cache` (registered in `packages/core/src/bootstrap.ts`); there is no `cacheService` registration.

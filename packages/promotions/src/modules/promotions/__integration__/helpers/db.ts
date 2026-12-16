@@ -107,3 +107,27 @@ export async function codeReservationExistsInDb(input: { codeId: string; cartId:
     return Number(result.rows[0]?.count ?? '0') > 0;
   });
 }
+
+export async function readCodeUsageRevertedAtForOrder(input: { codeId: string; orderId: string }): Promise<Array<string | null>> {
+  return withClient(async (client) => {
+    const result = await client.query<{ reverted_at: string | null }>(
+      'select reverted_at from promotion_code_usages where code_id = $1 and order_id = $2 order by id',
+      [input.codeId, input.orderId],
+    );
+    return result.rows.map((row) => row.reverted_at);
+  });
+}
+
+export async function readSalesOrderStatusInDb(orderId: string): Promise<string | null> {
+  return withClient(async (client) => {
+    const result = await client.query<{ status: string | null }>('select status from sales_orders where id = $1', [orderId]);
+    return result.rows[0]?.status ?? null;
+  });
+}
+
+export async function deleteNotificationsForSourceInDb(input: { type: string; sourceEntityId: string | null }): Promise<void> {
+  if (!input.sourceEntityId) return;
+  await withClient(async (client) => {
+    await client.query('delete from notifications where type = $1 and source_entity_id = $2', [input.type, input.sourceEntityId]);
+  });
+}

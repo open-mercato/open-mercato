@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient, type IntegrationDbClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -387,7 +388,7 @@ test.describe('catalog price removal maintains the list and index', () => {
       expect((await listPrices(request, token, productId)).map((price) => price.id)).toEqual(
         [productPrice.id, variantPrice.id].sort(),
       )
-      const cacheEnabled = process.env.ENABLE_CRUD_API_CACHE === 'true'
+      const cacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true
       if (cacheEnabled) await listPrices(request, token, productId, true)
 
       await undoOk(request, token, priceCreate.undoToken, 'catalog.prices.create undo')

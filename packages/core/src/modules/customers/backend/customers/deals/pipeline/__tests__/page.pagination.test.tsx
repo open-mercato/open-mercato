@@ -28,7 +28,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
     '@open-mercato/shared/lib/i18n/translate',
   )
   const translate = createTranslator(translations)
-  return { useT: () => translate, useOptionalLocale: () => 'en' }
+  return { useT: () => translate, useLocale: () => 'en', useOptionalLocale: () => 'en' }
 })
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,
@@ -197,6 +197,17 @@ describe('Deals Kanban', () => {
   afterEach(() => {
     cleanup()
     window.history.replaceState(null, '', '/')
+  })
+
+  it('keeps the scroll rails in the board stacking context', async () => {
+    renderBoard()
+
+    const previousStage = await screen.findByRole('button', { name: 'Scroll to previous stage' })
+    const nextStage = screen.getByRole('button', { name: 'Scroll to next stage' })
+    const board = previousStage.closest('.isolate')
+
+    expect(board).toContainElement(nextStage)
+    expect(board).toContainElement(document.querySelector('[data-kanban-scroller]'))
   })
 
   it('writes the selected pipeline into the current URL and restores it when the board remounts', async () => {
