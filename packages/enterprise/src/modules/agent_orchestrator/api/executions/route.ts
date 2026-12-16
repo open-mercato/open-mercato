@@ -9,6 +9,7 @@ import {
 } from '../../data/validators'
 import { readProcessOutcome, type ProcessOutcomeColumns } from '../../lib/tasks/outcome'
 import { resolveOutcomeHref } from '../../lib/tasks/outcomeLink'
+import { readSubjectFacets } from '../../lib/processes/subjectFacets'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -151,7 +152,11 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
      */
     transformItem: (item: ProcessOutcomeColumns & Record<string, unknown>) => {
       const outcome = readProcessOutcome(item)
-      return { ...item, outcome_href: outcome ? resolveOutcomeHref(outcome) : null }
+      return {
+        ...item,
+        subject_facets: readSubjectFacets(item.subject_facets),
+        outcome_href: outcome ? resolveOutcomeHref(outcome) : null,
+      }
     },
   },
 })

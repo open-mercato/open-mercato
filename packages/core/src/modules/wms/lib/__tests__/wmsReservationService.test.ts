@@ -418,6 +418,55 @@ describe('WmsReservationService.releaseInTransaction', () => {
     expect(reservation.metadata).toEqual(releasedMetadata)
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  function mockCheckoutRow() {
+    const reservation = makeReservation({ sourceType: 'checkout', sourceId: 'checkout-session-1' })
+    const originalMetadata = JSON.parse(JSON.stringify(reservation.metadata))
+    const balanceA = makeBalance({ id: BALANCE_ID_A, location: { id: LOCATION_A }, quantityReserved: '5' })
+    const balanceB = makeBalance({ id: BALANCE_ID_B, location: { id: LOCATION_B }, quantityReserved: '3' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID_A) return balanceA
+        if (where?.id === BALANCE_ID_B) return balanceB
+      }
+      return null
+    })
+    return { reservation, originalMetadata, balanceA, balanceB }
+  }
+
+  it('refuses an active checkout row with 400 under the row lock when rejectSourceTypes names it, and writes nothing', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const { reservation, originalMetadata, balanceA, balanceB } = mockCheckoutRow()
+
+    await expect(
+      service.releaseInTransaction(em, createCtx(em), makeReleaseInput(), { rejectSourceTypes: ['checkout'] }),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'checkout_reservation_is_system_only' } })
+
+    const reservationLock = findOneWithDecryption.mock.calls.find(([, entity]) => entity === InventoryReservation)
+    expect(reservationLock?.[3]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(findOneWithDecryption.mock.calls.some(([, entity]) => entity === InventoryBalance)).toBe(false)
+    expect(reservation.status).toBe('active')
+    expect(reservation.metadata).toEqual(originalMetadata)
+    expect(balanceA.quantityReserved).toBe('5')
+    expect(balanceB.quantityReserved).toBe('3')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('releases the same checkout row when no options are passed, which is availability\'s own path', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const { reservation, balanceA, balanceB } = mockCheckoutRow()
+
+    const result = await service.releaseInTransaction(em, createCtx(em), makeReleaseInput())
+
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID, alreadyReleased: false })
+    expect(reservation.status).toBe('released')
+    expect(Number(balanceA.quantityReserved)).toBe(0)
+    expect(Number(balanceB.quantityReserved)).toBe(0)
+    expect(em.flush).toHaveBeenCalled()
+  })
 })
 
 describe('WmsReservationService scope enforcement', () => {
