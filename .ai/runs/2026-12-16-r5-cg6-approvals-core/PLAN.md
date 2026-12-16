@@ -26,7 +26,8 @@
 | 2 | 2.4 | Spec changelog: CG6 implemented | inline | done | 5514663e95 |
 | 2 | 2.5-gate-fix | Declare `scheduler` as an optional module (module-coupling gate) | inline | done | caf718f1c6 |
 | 2 | 2.6-review-fix | Regenerate the RLS table inventory with `customer_purchase_approvals` | inline | done | 64bc16c725 |
-| 2 | 2.7-review-fix | requestApproval: requester company check, future expiresAt, bounded retry on a vanished conflict | inline | done | (this commit) |
+| 2 | 2.7-review-fix | requestApproval: requester company check, future expiresAt, bounded retry on a vanished conflict | inline | done | c26b2854cd |
+| 2 | 2.8-gate-fix | Mirror the customer_groups locales and migration snapshot into the core compat copies | inline | done | (this commit) |
 
 ## Goal
 
