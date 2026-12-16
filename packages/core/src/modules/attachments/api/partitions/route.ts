@@ -586,7 +586,7 @@ export async function DELETE(req: Request) {
   }
   const lockConflict = checkPartitionOptimisticLock(req, entry.updatedAt)
   if (lockConflict) return lockConflict
-  if (DEFAULT_CODES.has(entry.code) || RESERVED_SYSTEM_PARTITION_CODES.has(entry.code)) {
+  if (DEFAULT_CODES.has(entry.code) || (RESERVED_SYSTEM_PARTITION_CODES.has(entry.code) && entry.tenantId == null)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('attachments.errors.reservedDelete') }, { status: 400 })
   }

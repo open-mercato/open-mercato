@@ -8,7 +8,7 @@ import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mer
 import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-test('TC-ATT-12644: reserved partition codes cannot be claimed, exposed or deleted', async ({ request }) => {
+test('TC-ATT-12644: reserved partition codes cannot be claimed or exposed, and unused organization rows can be removed', async ({ request }) => {
   const token = await getAuthToken(request, 'superadmin')
   const { tenantId } = getTokenContext(token)
   const id = randomUUID()
@@ -63,12 +63,17 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed, exposed or delet
       token, data: { id, code: 'data_exit', title, isPublic: true },
     })
     expect(publish.status()).toBe(locked ? 403 : 400)
-    expect((await apiRequest(request, 'DELETE', `${path}?id=${id}`, { token })).status()).toBe(locked ? 403 : 400)
     const result = await withClient((client) => client.query(
       'select is_public from attachment_partitions where id = $1 and tenant_id = $2 and organization_id = $3',
       [id, tenantId, organizationId],
     ))
     expect(result.rows).toEqual([{ is_public: false }])
+    expect((await apiRequest(request, 'DELETE', `${path}?id=${id}`, { token })).status()).toBe(locked ? 403 : 200)
+    const remaining = await withClient((client) => client.query(
+      'select id from attachment_partitions where id = $1',
+      [id],
+    ))
+    expect(remaining.rows).toHaveLength(locked ? 1 : 0)
   } finally {
     await withClient((client) => client.query('delete from attachment_partitions where id = any($1::uuid[])', [cleanupIds]))
     await deleteOrganizationIfExists(request, token, organizationId)

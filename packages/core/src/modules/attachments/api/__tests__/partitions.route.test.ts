@@ -366,6 +366,45 @@ describe('attachment partitions API — tenant scoping', () => {
     expect(mockEm.remove).not.toHaveBeenCalled()
   })
 
+  it('DELETE removes an unused organization-scoped row of a reserved system code', async () => {
+    store.partitions.push({
+      id: '44444444-4444-4444-8444-444444444444',
+      code: 'data_exit',
+      title: 'Legacy org data exit',
+      storageDriver: 'local',
+      isPublic: false,
+      requiresOcr: false,
+      tenantId: 'tenantA',
+      organizationId: 'orgA',
+      createdAt: new Date('2025-04-01'),
+      updatedAt: new Date('2025-04-01'),
+    })
+    const { DELETE: del } = await loadHandlers()
+    const res = await del(buildRequest('DELETE', null, '?id=44444444-4444-4444-8444-444444444444'))
+    expect(res.status).toBe(200)
+    expect(store.partitions.some((p) => p.id === '44444444-4444-4444-8444-444444444444')).toBe(false)
+  })
+
+  it('DELETE keeps the global row of a reserved system code', async () => {
+    currentAuth = { sub: 'admin', tenantId: 'tenantA', orgId: 'orgA', isSuperAdmin: true }
+    store.partitions.push({
+      id: '55555555-5555-4555-8555-555555555555',
+      code: 'data_exit',
+      title: 'Data exit archives',
+      storageDriver: 'local',
+      isPublic: false,
+      requiresOcr: false,
+      tenantId: null,
+      organizationId: null,
+      createdAt: new Date('2025-04-01'),
+      updatedAt: new Date('2025-04-01'),
+    })
+    const { DELETE: del } = await loadHandlers()
+    const res = await del(buildRequest('DELETE', null, '?id=55555555-5555-4555-8555-555555555555'))
+    expect(res.status).toBe(400)
+    expect(mockEm.remove).not.toHaveBeenCalled()
+  })
+
   it('POST stamps tenant scope on insert', async () => {
     const { POST } = await loadHandlers()
     const res = await POST(

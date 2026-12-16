@@ -20,6 +20,7 @@
   "attachments.errors.storageConfigurationInvalid": "Konfiguracja magazynu załączników jest niedostępna.",
   "attachments.errors.storageFailed": "Nie udało się zapisać pliku załącznika w magazynie.",
   "attachments.errors.storagePathExists": "Docelowa ścieżka przechowywania już istnieje.",
+  "attachments.errors.systemPartitionUpload": "Ta partycja magazynu jest zarezerwowana do użytku systemowego i nie przyjmuje przesyłanych plików.",
   "attachments.errors.uploadFailed": "Przesyłanie załącznika nie powiodło się.",
   "attachments.errors.uploadServiceUnavailable": "Usługa przesyłania załączników jest niedostępna.",
   "attachments.library.actions.chooseReplacement": "Wybierz plik zastępczy",

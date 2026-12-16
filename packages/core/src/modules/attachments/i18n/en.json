@@ -20,6 +20,7 @@
   "attachments.errors.storageConfigurationInvalid": "Attachment storage configuration is unavailable.",
   "attachments.errors.storageFailed": "Failed to store the attachment file.",
   "attachments.errors.storagePathExists": "The target storage path already exists.",
+  "attachments.errors.systemPartitionUpload": "This storage partition is reserved for system use and cannot receive uploads.",
   "attachments.errors.uploadFailed": "Attachment upload failed.",
   "attachments.errors.uploadServiceUnavailable": "The attachment upload service is not available.",
   "attachments.library.actions.chooseReplacement": "Choose replacement file",
