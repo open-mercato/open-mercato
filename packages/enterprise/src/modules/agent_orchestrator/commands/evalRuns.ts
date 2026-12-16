@@ -276,6 +276,7 @@ export type CompleteEvalRunCommandResult = {
 }
 
 const TERMINAL_SUITE_STATUSES = ['completed', 'cancelled'] as const
+const UNFINISHED_CASE_RUN_STATUSES = ['pending', 'running'] as const
 
 function isTerminalSuiteStatus(status: string): boolean {
   return (TERMINAL_SUITE_STATUSES as readonly string[]).includes(status)
@@ -321,6 +322,18 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
     // `result.safetyRegressions.length` throw, or fail OPEN under optional
     // chaining, for any caller that raced the worker to the same suite.
     if (isTerminalSuiteStatus(suiteRun.status)) return finishedSuiteRunResult(suiteRun)
+
+    // A case run claimed by another worker may still be in flight. Completing now
+    // would aggregate without it and emit `completed` with a partial score, so the
+    // suite stays open and the worker that finishes the last case completes it.
+    // Each worker commits its case before this read, so two workers finishing at
+    // once cannot both see the other's case unfinished.
+    const unfinishedCaseRuns = await em.count(AgentEvalCaseRun, {
+      suiteRunId: suiteRun.id,
+      ...scope,
+      status: { $in: [...UNFINISHED_CASE_RUN_STATUSES] },
+    })
+    if (unfinishedCaseRuns > 0) return finishedSuiteRunResult(suiteRun)
 
     const aggregate = await aggregateSuiteRun(em, suiteRun.id, scope)
 

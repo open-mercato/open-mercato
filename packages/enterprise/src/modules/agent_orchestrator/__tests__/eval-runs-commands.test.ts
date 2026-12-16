@@ -110,6 +110,9 @@ function createFakeEm(seed: {
       for (const row of rows) Object.assign(row, data)
       return rows.length
     },
+    async count(entity: unknown, where: Record<string, unknown>) {
+      return storeFor(entity).filter((row) => matches(row, where)).length
+    },
     async find(
       entity: unknown,
       where: Record<string, unknown>,
@@ -368,6 +371,52 @@ describe('evalRuns — cancel wins over a concurrent complete', () => {
     const second = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
 
     expect(second.status).toBe('completed')
+    expect(emitted()).toHaveLength(1)
+  })
+})
+
+describe('evalRuns.complete — case runs still in flight', () => {
+  const emitted = () =>
+    (emitAgentOrchestratorEvent as jest.Mock).mock.calls.filter(
+      ([eventId]) => eventId === 'agent_orchestrator.eval_suite_run.completed',
+    )
+
+  beforeEach(() => {
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+  })
+
+  it.each(['running', 'pending'])('leaves the suite open while a case run is %s', async (inFlight) => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: inFlight },
+      ],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('running')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('running')
+    expect(storeFor(AgentEvalSuiteRun)[0].outcome).toBeUndefined()
+    expect(emitted()).toHaveLength(0)
+  })
+
+  it('completes with every case counted once the last case run finishes', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'running' },
+      ],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    storeFor(AgentEvalCaseRun)[1].status = 'error'
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('completed')
+    expect(result.errorCount).toBe(1)
     expect(emitted()).toHaveLength(1)
   })
 })

@@ -384,6 +384,34 @@ maybe('agent_orchestrator write races on PostgreSQL', () => {
       expect(caseRun?.status).toBe('skipped')
     })
 
+    test('a worker finishing while another case is still in flight leaves completion to the last one', async () => {
+      const { suiteRunId } = await seedSuiteRun('running', 'passed')
+      const em = orm.em.fork()
+      const secondCaseRun = em.create(AgentEvalCaseRun, {
+        ...scope,
+        suiteRunId,
+        evalCaseId: randomUUID(),
+        status: 'running',
+      } as never) as AgentEvalCaseRun
+      await em.flush()
+      const otherWorker = await holdOpen(async (tx) => {
+        await tx.nativeUpdate(AgentEvalCaseRun, { id: secondCaseRun.id }, { status: 'error', errorMessage: 'boom' })
+      })
+
+      const early = await completeEvalRunCommand.execute({ ...scope, suiteRunId }, commandCtx())
+      expect(early.status).toBe('running')
+      expect((await storedSuiteRun(suiteRunId))?.status).toBe('running')
+      expect(emittedEvents('agent_orchestrator.eval_suite_run.completed')).toHaveLength(0)
+
+      await otherWorker.commit()
+      const last = await completeEvalRunCommand.execute({ ...scope, suiteRunId }, commandCtx())
+      expect(last.status).toBe('completed')
+      expect(last.errorCount).toBe(1)
+      const stored = await orm.em.fork().findOne(AgentEvalSuiteRun, { id: suiteRunId }, { fields: ['id', 'status', 'errorCount'] })
+      expect(stored).toMatchObject({ status: 'completed', errorCount: 1 })
+      expect(emittedEvents('agent_orchestrator.eval_suite_run.completed')).toHaveLength(1)
+    })
+
     test('a case run claimed by another worker is left alone', async () => {
       const { caseRunId } = await seedSuiteRun('running', 'pending')
       const otherWorker = await holdOpen(async (tx) => {
