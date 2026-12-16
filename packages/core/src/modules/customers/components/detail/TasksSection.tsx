@@ -26,6 +26,7 @@ import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
+import { resolveTaskTitle } from './taskTitle'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { useInteractions, type InteractionCreatePayload } from './hooks/useInteractions'
@@ -115,7 +116,7 @@ function coerceStatusBadgeVariant(tone: ReturnType<typeof mapDictionaryColorToTo
 function buildInitialFormValues(task: TodoLinkSummary | null): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
-    title: task.title ?? '',
+    title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
     status: task.status ?? 'planned',
     description: task.description ?? '',
