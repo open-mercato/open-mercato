@@ -18,6 +18,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { beginTransactionLifetime, completeTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
@@ -352,4 +354,39 @@ describe('customer_groups.credit_account.update', () => {
     expect(changedAccount.creditLimit.amount).toBe('300')
     expect(harness.flush).not.toHaveBeenCalled()
   })
+})
+
+describe('credit account denied organization scope', () => {
+  it('does not regain the home organization when the resolved scope is explicitly empty', async () => {
+    const harness = makeHarness({ organizationIds: [] })
+    await expectHttpError(updateCreditAccountCommand.execute({ id: ACCOUNT_ID }, harness.ctx), 404)
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(harness.flush).not.toHaveBeenCalled()
+  })
+
+  it('does not regain the home organization when selection was rejected', async () => {
+    const harness = makeHarness()
+    harness.ctx.organizationScope = { ...harness.ctx.organizationScope!, selectionRejected: true }
+    await expectHttpError(updateCreditAccountCommand.execute({ id: ACCOUNT_ID }, harness.ctx), 404)
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  })
+})
+
+
+it.each(['committed', 'rolled_back'] as const)('publishes credit side effects only after a committed transaction (%s)', async (outcome) => {
+  const harness = makeHarness()
+  const account = makeAccount()
+  findOneWithDecryptionMock.mockResolvedValue(account)
+  const transactionalEm = { flush: harness.flush } as unknown as EntityManager
+  harness.ctx.transactionalEm = transactionalEm
+  const lifetime = beginTransactionLifetime(transactionalEm)
+  try {
+    await updateCreditAccountCommand.execute({ id: ACCOUNT_ID, isOnHold: false }, harness.ctx)
+    expect(harness.markOrmEntityChange).not.toHaveBeenCalled()
+    expect(invalidateCrudCacheMock).not.toHaveBeenCalled()
+  } finally {
+    await completeTransactionLifetime(transactionalEm, lifetime, outcome)
+  }
+  expect(harness.markOrmEntityChange).toHaveBeenCalledTimes(outcome === 'committed' ? 1 : 0)
+  expect(invalidateCrudCacheMock).toHaveBeenCalledTimes(outcome === 'committed' ? 1 : 0)
 })

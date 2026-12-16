@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { getTransactionLifetime, onTransactionLifetimeComplete, registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -121,8 +122,11 @@ async function loadSnapshotInScope(
   ctx: CommandRuntimeContext,
   id: string,
 ): Promise<CreditAccountSnapshot | null> {
-  const em = (ctx.container.resolve('em') as EntityManager).fork()
-  const account = await findCreditAccountInScope(em, id, creditAccountScopeFromContext(ctx))
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  const account = await findCreditAccountInScope(
+    em, id, creditAccountScopeFromContext(ctx),
+    ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
+  )
   return account ? snapshotCreditAccount(account) : null
 }
 
@@ -152,8 +156,28 @@ function markIndexed(ctx: CommandRuntimeContext, account: CustomerCreditAccount,
   return undo ? emitCrudUndoSideEffects(args) : emitCrudSideEffects(args)
 }
 
+async function finishCreditAccountWrite(
+  ctx: CommandRuntimeContext,
+  account: CustomerCreditAccount,
+  undo: boolean,
+): Promise<void> {
+  const publish = async () => {
+    await markIndexed(ctx, account, undo)
+    await invalidateCreditAccountCache(ctx, account, `command:${CREDIT_ACCOUNT_UPDATE_COMMAND_ID}:${undo ? 'undo' : 'execute'}`)
+  }
+  if (ctx.transactionalEm && getTransactionLifetime(ctx.transactionalEm)) {
+    onTransactionLifetimeComplete(ctx.transactionalEm, async (outcome) => {
+      if (outcome === 'committed') await publish()
+    })
+    return
+  }
+  await publish()
+}
+
 const updateCreditAccountCommand: CommandHandler<CreditAccountUpdateCommandInput, { creditAccountId: string }> = {
   id: CREDIT_ACCOUNT_UPDATE_COMMAND_ID,
+  atomicWrite: true,
+  atomicReplay: true,
   async prepare(rawInput, ctx) {
     const parsed = creditAccountUpdateCommandSchema.parse(rawInput)
     const snapshot = await loadSnapshotInScope(ctx, parsed.id)
@@ -162,8 +186,12 @@ const updateCreditAccountCommand: CommandHandler<CreditAccountUpdateCommandInput
   async execute(rawInput, ctx) {
     const parsed = creditAccountUpdateCommandSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const account = await findCreditAccountInScope(em, parsed.id, creditAccountScopeFromContext(ctx))
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    await ctx.beforeTransactionalWrite?.(em, parsed)
+    const account = await findCreditAccountInScope(
+      em, parsed.id, creditAccountScopeFromContext(ctx),
+      ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
+    )
     if (!account) throw creditAccountNotFound(translate)
     ensureTenantScope(ctx, account.tenantId)
     ensureOrganizationScope(ctx, account.organizationId)
@@ -196,8 +224,7 @@ const updateCreditAccountCommand: CommandHandler<CreditAccountUpdateCommandInput
     account.updatedByUserId = actorUserIdFromContext(ctx)
     await em.flush()
 
-    await markIndexed(ctx, account, false)
-    await invalidateCreditAccountCache(ctx, account, `command:${CREDIT_ACCOUNT_UPDATE_COMMAND_ID}:execute`)
+    await finishCreditAccountWrite(ctx, account, false)
     return { creditAccountId: account.id }
   },
   captureAfter: async (_input, result, ctx) => loadSnapshotInScope(ctx, result.creditAccountId),
@@ -235,12 +262,12 @@ const updateCreditAccountCommand: CommandHandler<CreditAccountUpdateCommandInput
     const { translate } = await resolveTranslations()
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const account = await findOneWithDecryption(
       em,
       CustomerCreditAccount,
       { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId, deletedAt: null },
-      undefined,
+      ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
       { tenantId: before.tenantId, organizationId: before.organizationId },
     )
     if (!account) throw creditAccountNotFound(translate)
@@ -255,8 +282,7 @@ const updateCreditAccountCommand: CommandHandler<CreditAccountUpdateCommandInput
     account.updatedByUserId = actorUserIdFromContext(ctx)
     await em.flush()
 
-    await markIndexed(ctx, account, true)
-    await invalidateCreditAccountCache(ctx, account, `command:${CREDIT_ACCOUNT_UPDATE_COMMAND_ID}:undo`)
+    await finishCreditAccountWrite(ctx, account, true)
   },
 }
 

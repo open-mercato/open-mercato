@@ -148,3 +148,13 @@ describe('GET credit-accounts/:id/ledger', () => {
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
   })
 })
+
+
+it('rejects explicit empty scope even when the caller has a home organization', async () => {
+  resolveOrganizationScopeMock.mockResolvedValue({ selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID })
+  findOneWithDecryptionMock.mockResolvedValue(account())
+  const response = await GET(request(), { params: { id: ACCOUNT_ID } })
+  expect(response.status).toBe(404)
+  expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  expect(findAndCountWithDecryptionMock).not.toHaveBeenCalled()
+})

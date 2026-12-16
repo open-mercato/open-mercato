@@ -1,3 +1,5 @@
+import type { LockMode } from '@mikro-orm/core'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -22,7 +24,9 @@ export function creditAccountScopeFromContext(ctx: CreditAccountScopeSource): Cr
   const fallbackOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   return {
     tenantId: ctx.auth?.tenantId ?? null,
-    organizationIds: organizationIdsFromScope(ctx.organizationScope, fallbackOrganizationId),
+    organizationIds: ctx.organizationScope?.selectionRejected || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
+      ? []
+      : organizationIdsFromScope(ctx.organizationScope, fallbackOrganizationId),
   }
 }
 
@@ -30,12 +34,13 @@ export async function findCreditAccountInScope(
   em: EntityManager,
   id: string,
   scope: CreditAccountScope,
+  options?: { lockMode: LockMode },
 ): Promise<CustomerCreditAccount | null> {
   if (!scope.tenantId) return null
   if (Array.isArray(scope.organizationIds) && scope.organizationIds.length === 0) return null
   const where: Record<string, unknown> = { id, tenantId: scope.tenantId, deletedAt: null }
   if (Array.isArray(scope.organizationIds)) where.organizationId = { $in: scope.organizationIds }
-  return findOneWithDecryption(em, CustomerCreditAccount, where, undefined, { tenantId: scope.tenantId })
+  return findOneWithDecryption(em, CustomerCreditAccount, where, options, { tenantId: scope.tenantId })
 }
 
 export function creditAccountNotFound(translate: Translate): CrudHttpError {
