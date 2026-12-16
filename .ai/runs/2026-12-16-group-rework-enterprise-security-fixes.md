@@ -52,9 +52,9 @@ PR: #12786
 
 ### Phase 2: Custom Domains TXT Proof, Payment Reconciliation & Mutation Guards
 
-- [ ] 2.1 Port #9971 (customer_accounts/ecommerce): legacy custom domain TXT proof + review fixes + notes
-- [ ] 2.2 Port #10186 (payment_gateways): actionable capture reconciliation + A04/QA fixes + upgrade note
-- [ ] 2.3 Port #11646 (crud/customers/dictionaries): mutation guards on dictionary and bulk deal writes + review fixes
+- [x] 2.1 Port #9971 (customer_accounts/ecommerce): legacy custom domain TXT proof + review fixes + notes — dc83462afc
+- [x] 2.2 Port #10186 (payment_gateways): actionable capture reconciliation + A04/QA fixes + upgrade note — 572320d40d
+- [x] 2.3 Port #11646 (crud/customers/dictionaries): mutation guards on dictionary and bulk deal writes + review fixes — 0c84d7e672
 
 ### Phase 3: Data Sync Overlap, WMS Org Scoping & Platform Hardening
 
