@@ -183,7 +183,10 @@ export function buildAlgoliaDriver(settings: AlgoliaSettings, createClient: Clie
       try {
         await ensureReady()
         return true
-      } catch {
+      } catch (error) {
+        if (error instanceof FulltextProviderError && (error.code === 'auth_failed' || error.code === 'timeout')) {
+          throw error
+        }
         return false
       }
     },
@@ -236,7 +239,7 @@ export function buildAlgoliaDriver(settings: AlgoliaSettings, createClient: Clie
       const keys = [...new Set(ids.map(({ recordId }) => objectId(recordId)))]
       for (let offset = 0; offset < keys.length; offset += batchSize) {
         const requests = keys.slice(offset, offset + batchSize).map((objectID) => ({ indexName, objectID }))
-        const response = await request(() => reader.getObjects<AlgoliaRecord | null>({ requests }))
+        const response = await request(() => reader.getObjects<AlgoliaRecord | null>({ requests }), { results: [] })
         for (const record of response.results) {
           if (record?._tenantId === tenantId && wanted.has(JSON.stringify([record._entityId, record.objectID]))) {
             hits.set(`${record._entityId}:${record.objectID}`, toHit(record, 0))

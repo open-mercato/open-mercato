@@ -157,7 +157,7 @@ PostgreSQL token indexing has a separate policy. Use the [token index blocklist]
 
 All search strategies enforce tenant isolation:
 
-- **Meilisearch**: Separate indexes per tenant (prefixed with tenant ID)
+- **Full-text**: Per-tenant indexes (Meilisearch, Algolia, Amazon OpenSearch) or mandatory tenant filtering and composite document keys on shared indexes/data stores (Azure AI Search, Vertex AI Search)
 - **Vector**: Filtered by tenant_id in queries
 - **Tokens**: Scoped by tenant_id in the tokens table
 

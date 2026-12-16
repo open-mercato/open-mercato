@@ -16,7 +16,10 @@ async function eventually(assertion: () => Promise<void>): Promise<void> {
   }
 }
 
-test('the stock package opens existing indexes and keeps tenant and organization boundaries', async () => {
+const runContainerTests = process.env.OM_SEARCH_MEILISEARCH_CONTAINER_TEST === '1'
+const testMeilisearchContainer = runContainerTests ? test : test.skip
+
+testMeilisearchContainer('the stock package opens existing indexes and keeps tenant and organization boundaries', async () => {
   const container = await new GenericContainer('getmeili/meilisearch:v1.11')
     .withEnvironment({ MEILI_NO_ANALYTICS: 'true' })
     .withExposedPorts(7700)

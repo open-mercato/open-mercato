@@ -6,7 +6,7 @@ Commercial full-text provider for Open Mercato. See [license terms](LICENSE.md) 
 
 1. Enable the Discovery Engine API. Provision a structured search data store, branch, and search serving configuration in the same location. Apply [the schema](structured-schema.json) to each data store. Confirm the search serving configuration returns the retrievable scope and presentation fields. [Google Cloud schema documentation](https://docs.cloud.google.com/generative-ai-app-builder/docs/provide-schema)
 2. Configure Application Default Credentials via the workload identity of the web and indexing worker processes. Give search-only workloads Discovery Engine Viewer and indexing workloads Discovery Engine Editor at the narrowest supported scope. For a custom worker role, include document get, list, create, update, import, and delete, operations get, and data store get. Dedicated wildcard clear also requires document purge. [Discovery Engine permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/discoveryengine)
-3. Add the commercial package dependency to the application. Export its registration from the app-owned `providers/fulltext.ts`, retaining any other registrations the app uses.
+3. Add the commercial package dependency to the application. Export its registration from the app-owned `src/providers/fulltext.ts`, retaining any other registrations the app uses.
 
    ```ts
    import { createGcpVertexAiSearchFulltextRegistration } from '@open-mercato/enterprise-search-gcp-vertex-ai-search/registration'

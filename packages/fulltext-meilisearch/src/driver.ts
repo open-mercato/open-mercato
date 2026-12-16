@@ -381,7 +381,7 @@ export function createMeilisearchDriver(
 
         const recordIds = ids.map((id) => id.recordId)
         const documents = await index.getDocuments({
-          filter: `_id IN [${recordIds.map((id) => `"${id}"`).join(', ')}]`,
+          filter: `_id IN [${recordIds.map((id) => `"${escapeFilterValue(id)}"`).join(', ')}]`,
           limit: recordIds.length,
         })
 

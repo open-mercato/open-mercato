@@ -4,6 +4,7 @@ import { createContainer } from 'awilix'
 import {
   defineFulltextProvider,
   FulltextProviderError,
+  isFulltextProviderError,
   initializeFulltextProviders,
   prepareFulltextProvider,
   prepareLegacyFulltextProvider,
@@ -54,7 +55,7 @@ function fixture(edition: 'oss' | 'enterprise' = 'oss') {
     close,
   })
   const registration = {
-    packageMetadata: { version: '1.0.0', openMercato: { fulltextDriver: { contractVersion: 1, id, edition } } },
+    packageMetadata: { name: 'example-provider', version: '1.0.0', openMercato: { fulltextDriver: { contractVersion: 1, id, edition } } },
     load: jest.fn().mockResolvedValue(definition),
     settings: jest.fn().mockReturnValue({ apiKey: 'secret' }),
   } satisfies FulltextProviderRegistration
@@ -117,6 +118,101 @@ test('legacy DI shares one adapter and closes it at process shutdown', async () 
   }
 })
 
+test('rejects reserved open-mercato/ namespace from third-party packages', async () => {
+  const { registration } = fixture()
+  const spoofed: FulltextProviderRegistration = {
+    ...registration,
+    packageMetadata: {
+      name: 'third-party-search',
+      version: '1.0.0',
+      openMercato: { fulltextDriver: { contractVersion: 1, id: 'open-mercato/algolia', edition: 'oss' } },
+    },
+  }
+  await expect(resolveFulltextProvider([spoofed], { FULLTEXT_DRIVER: 'open-mercato/algolia' })).rejects.toMatchObject({
+    code: 'contract_mismatch',
+  })
+})
+
+test('resolves declared legacyAliases and rejects alias collisions', async () => {
+  const { registration, driver } = fixture()
+  const aliased: FulltextProviderRegistration = {
+    ...registration,
+    packageMetadata: {
+      ...registration.packageMetadata,
+      openMercato: {
+        fulltextDriver: { contractVersion: 1, id, edition: 'oss', legacyAliases: ['legacy-example'] },
+      },
+    },
+  }
+  const active = await resolveFulltextProvider([aliased], { FULLTEXT_DRIVER: 'legacy-example' })
+  expect(active?.driver).toBe(driver)
+  expect(active?.source).toBe('explicit')
+
+  const colliding: FulltextProviderRegistration = {
+    ...registration,
+    packageMetadata: {
+      name: 'other-provider',
+      version: '1.0.0',
+      openMercato: {
+        fulltextDriver: { contractVersion: 1, id: 'other/provider', edition: 'oss', legacyAliases: ['legacy-example'] },
+      },
+    },
+  }
+  await expect(resolveFulltextProvider([aliased, colliding], { FULLTEXT_DRIVER: 'legacy-example' })).rejects.toMatchObject({
+    code: 'contract_mismatch',
+  })
+})
+
+test('rejects capability-to-method mismatch and invalid MEILISEARCH_REQUEST_TIMEOUT_MS values', async () => {
+  const { registration } = fixture()
+  const brokenCapabilities = { ...capabilities, supportsClearIndex: true }
+  const brokenDef = defineFulltextProvider({
+    contractVersion: 1,
+    packageVersion: '1.0.0',
+    id,
+    edition: 'oss',
+    label: 'Example',
+    fields: ['EXAMPLE_API_KEY'],
+    capabilities: brokenCapabilities,
+    settingsSchema: z.strictObject({ apiKey: z.string().min(1) }),
+    create: () => fixture().driver,
+  })
+  await expect(
+    resolveFulltextProvider([{ ...registration, load: jest.fn().mockResolvedValue(brokenDef) }], { FULLTEXT_DRIVER: id }),
+  ).rejects.toMatchObject({ code: 'contract_mismatch' })
+
+  for (const badTimeout of ['0', '-5', 'abc', '10ms']) {
+    await expect(
+      resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_REQUEST_TIMEOUT_MS: badTimeout }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
+  }
+})
+
+test('isFulltextProviderError identifies branded and cross-realm errors', () => {
+  expect(isFulltextProviderError(new FulltextProviderError('auth_failed', { retryable: false }))).toBe(true)
+  expect(isFulltextProviderError({ name: 'FulltextProviderError', code: 'timeout', retryable: true })).toBe(true)
+  expect(isFulltextProviderError(new Error('other'))).toBe(false)
+})
+
+test('FullTextSearchStrategy.bulkIndex resolves encryption maps once per unique entityId and rejects unsupported maintenance ops', async () => {
+  const { driver } = fixture()
+  const bulkIndex = jest.fn().mockResolvedValue(undefined)
+  const encryptionMapResolver = jest.fn().mockResolvedValue([])
+  const strategy = new FullTextSearchStrategy(
+    { ...driver, bulkIndex },
+    { encryptionMapResolver },
+    capabilities,
+  )
+  await strategy.bulkIndex([
+    { entityId: 'customers:person', recordId: '1', tenantId: 't1', organizationId: 'o1', fields: { name: 'A' } },
+    { entityId: 'customers:person', recordId: '2', tenantId: 't1', organizationId: 'o1', fields: { name: 'B' } },
+    { entityId: 'sales:order', recordId: '3', tenantId: 't1', organizationId: 'o1', fields: { name: 'C' } },
+  ])
+  expect(encryptionMapResolver).toHaveBeenCalledTimes(2)
+  await expect(strategy.clearIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
+  await expect(strategy.recreateIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
+})
+
 test('purges only IDs from the scoped cursor stream, including pages without matching IDs', async () => {
   const { driver } = fixture()
   const strategy = new FullTextSearchStrategy(driver, undefined, capabilities)
@@ -154,4 +250,99 @@ test('initializeFulltextProviders validates registrations and hands off a single
     if (original === undefined) delete process.env.FULLTEXT_DRIVER
     else process.env.FULLTEXT_DRIVER = original
   }
+})
+
+test('rejects reserved open-mercato/ namespace from third-party packages', async () => {
+  const { registration } = fixture()
+  const spoofed: FulltextProviderRegistration = {
+    ...registration,
+    packageMetadata: {
+      name: 'third-party-search',
+      version: '1.0.0',
+      openMercato: { fulltextDriver: { contractVersion: 1, id: 'open-mercato/algolia', edition: 'oss' } },
+    },
+  }
+  await expect(resolveFulltextProvider([spoofed], { FULLTEXT_DRIVER: 'open-mercato/algolia' })).rejects.toMatchObject({
+    code: 'contract_mismatch',
+  })
+})
+
+test('resolves declared legacyAliases and rejects alias collisions', async () => {
+  const { registration, driver } = fixture()
+  const aliased: FulltextProviderRegistration = {
+    ...registration,
+    packageMetadata: {
+      ...registration.packageMetadata,
+      openMercato: {
+        fulltextDriver: { contractVersion: 1, id, edition: 'oss', legacyAliases: ['legacy-example'] },
+      },
+    },
+  }
+  const active = await resolveFulltextProvider([aliased], { FULLTEXT_DRIVER: 'legacy-example' })
+  expect(active?.driver).toBe(driver)
+  expect(active?.source).toBe('explicit')
+
+  const colliding: FulltextProviderRegistration = {
+    ...registration,
+    packageMetadata: {
+      name: 'other-provider',
+      version: '1.0.0',
+      openMercato: {
+        fulltextDriver: { contractVersion: 1, id: 'other/provider', edition: 'oss', legacyAliases: ['legacy-example'] },
+      },
+    },
+  }
+  await expect(resolveFulltextProvider([aliased, colliding], { FULLTEXT_DRIVER: 'legacy-example' })).rejects.toMatchObject({
+    code: 'contract_mismatch',
+  })
+})
+
+test('rejects capability-to-method mismatch and invalid MEILISEARCH_REQUEST_TIMEOUT_MS values', async () => {
+  const { registration } = fixture()
+  const brokenCapabilities = { ...capabilities, supportsClearIndex: true }
+  const brokenDef = defineFulltextProvider({
+    contractVersion: 1,
+    packageVersion: '1.0.0',
+    id,
+    edition: 'oss',
+    label: 'Example',
+    fields: ['EXAMPLE_API_KEY'],
+    capabilities: brokenCapabilities,
+    settingsSchema: z.strictObject({ apiKey: z.string().min(1) }),
+    create: () => fixture().driver,
+  })
+  await expect(
+    resolveFulltextProvider([{ ...registration, load: jest.fn().mockResolvedValue(brokenDef) }], { FULLTEXT_DRIVER: id }),
+  ).rejects.toMatchObject({ code: 'contract_mismatch' })
+
+  for (const badTimeout of ['0', '-5', 'abc', '10ms']) {
+    await expect(
+      resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_REQUEST_TIMEOUT_MS: badTimeout }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
+  }
+})
+
+test('isFulltextProviderError identifies branded and cross-realm errors', () => {
+  expect(isFulltextProviderError(new FulltextProviderError('auth_failed', { retryable: false }))).toBe(true)
+  expect(isFulltextProviderError({ name: 'FulltextProviderError', code: 'timeout', retryable: true })).toBe(true)
+  expect(isFulltextProviderError(new Error('other'))).toBe(false)
+})
+
+test('FullTextSearchStrategy.bulkIndex resolves encryption maps once per unique entityId and rejects unsupported maintenance ops', async () => {
+  const { driver } = fixture()
+  const bulkIndex = jest.fn().mockResolvedValue(undefined)
+  const encryptionMapResolver = jest.fn().mockResolvedValue([])
+  const strategy = new FullTextSearchStrategy(
+    { ...driver, bulkIndex },
+    { encryptionMapResolver },
+    capabilities,
+  )
+  await strategy.bulkIndex([
+    { entityId: 'customers:person', recordId: '1', tenantId: 't1', organizationId: 'o1', fields: { name: 'A' } },
+    { entityId: 'customers:person', recordId: '2', tenantId: 't1', organizationId: 'o1', fields: { name: 'B' } },
+    { entityId: 'sales:order', recordId: '3', tenantId: 't1', organizationId: 'o1', fields: { name: 'C' } },
+  ])
+  expect(encryptionMapResolver).toHaveBeenCalledTimes(2)
+  await expect(strategy.clearIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
+  await expect(strategy.recreateIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
 })

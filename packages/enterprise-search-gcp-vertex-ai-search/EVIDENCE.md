@@ -18,4 +18,4 @@ yarn workspace @open-mercato/enterprise-search-gcp-vertex-ai-search build
 yarn workspace @open-mercato/enterprise-search-gcp-vertex-ai-search test --runInBand
 ```
 
-The mock suite checks the driver directly because the shared kit at the implementation base does not provide the proposed reusable conformance harness.
+The mock suite checks the driver directly alongside the shared `@open-mercato/enterprise-search-kit/testing` conformance contract (`describeFulltextProviderContract`).

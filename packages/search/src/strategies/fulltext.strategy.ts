@@ -6,7 +6,7 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import { extractSearchableFields, FulltextProviderError, type FulltextProviderCapabilities, type FullTextSearchDriverConfig } from '@open-mercato/shared/lib/search/fulltext-provider'
+import { extractSearchableFields, FulltextProviderError, type EncryptionMapEntry, type FulltextProviderCapabilities, type FullTextSearchDriverConfig } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
 import type {
   FullTextSearchDriver,
@@ -80,15 +80,19 @@ export class FullTextSearchStrategy implements SearchStrategy {
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
+    const encryptedFieldsByEntity = await this.resolveEncryptedFieldsForBatch(records)
     if (!this.driver.bulkIndex) {
       // Fallback to sequential indexing
       for (const record of records) {
-        await this.index(record)
+        const doc = await this.mapRecordToDocument(record, encryptedFieldsByEntity)
+        await this.driver.index(doc)
       }
       return
     }
 
-    const docs = await Promise.all(records.map((record) => this.mapRecordToDocument(record)))
+    const docs = await Promise.all(
+      records.map((record) => this.mapRecordToDocument(record, encryptedFieldsByEntity)),
+    )
     return this.driver.bulkIndex(docs)
   }
 
@@ -110,7 +114,9 @@ export class FullTextSearchStrategy implements SearchStrategy {
     if (this.driver.purge) {
       return this.driver.purge(entityId, tenantId, organizationId)
     }
-    if (!this.driver.listDocumentIds && !this.driver.listDocumentIdsPage) return
+    if (!this.driver.listDocumentIds && !this.driver.listDocumentIdsPage) {
+      throw new FulltextProviderError('unsupported_operation', { retryable: false })
+    }
     const recordIds = await this.listAllDocumentIds(entityId, tenantId, organizationId ?? null)
     for (const recordId of recordIds) {
       await this.driver.delete(recordId, tenantId)
@@ -157,8 +163,8 @@ export class FullTextSearchStrategy implements SearchStrategy {
   // These delegate to optional driver methods
 
   async clearIndex(tenantId: string): Promise<void> {
-    if (!this.driver.clearIndex) {
-      return
+    if ((this.capabilities && !this.capabilities.supportsClearIndex) || !this.driver.clearIndex) {
+      throw new FulltextProviderError('unsupported_operation', { retryable: false })
     }
     return this.driver.clearIndex(tenantId)
   }
@@ -175,8 +181,8 @@ export class FullTextSearchStrategy implements SearchStrategy {
   }
 
   async recreateIndex(tenantId: string): Promise<void> {
-    if (!this.driver.recreateIndex) {
-      return
+    if ((this.capabilities && !this.capabilities.supportsRecreateIndex) || !this.driver.recreateIndex) {
+      throw new FulltextProviderError('unsupported_operation', { retryable: false })
     }
     return this.driver.recreateIndex(tenantId)
   }
@@ -242,11 +248,29 @@ export class FullTextSearchStrategy implements SearchStrategy {
     }
   }
 
-  private async mapRecordToDocument(record: IndexableRecord): Promise<FullTextSearchDocument> {
+  private async resolveEncryptedFieldsForBatch(
+    records: IndexableRecord[],
+  ): Promise<Map<EntityId, EncryptionMapEntry[]> | undefined> {
+    const resolver = this.projection?.encryptionMapResolver
+    if (!resolver || records.length === 0) return undefined
+    const uniqueEntityIds = [...new Set(records.map((record) => record.entityId))]
+    const entries = await Promise.all(
+      uniqueEntityIds.map(async (entityId) => [entityId, await resolver(entityId)] as const),
+    )
+    return new Map(entries)
+  }
+
+  private async mapRecordToDocument(
+    record: IndexableRecord,
+    encryptedFieldsByEntity?: Map<EntityId, EncryptionMapEntry[]>,
+  ): Promise<FullTextSearchDocument> {
     const resolver = this.projection?.encryptionMapResolver
     const plaintext = plaintextSearchFields(record)
+    const encryptedFields = encryptedFieldsByEntity?.has(record.entityId)
+      ? encryptedFieldsByEntity.get(record.entityId)
+      : await resolver?.(record.entityId)
     const fields = this.projection ? extractSearchableFields(plaintext, {
-      encryptedFields: await resolver?.(record.entityId),
+      encryptedFields,
       fieldPolicy: this.projection.fieldPolicyResolver?.(record.entityId),
     }) : plaintext
     const presenter = resolver && record.presenter

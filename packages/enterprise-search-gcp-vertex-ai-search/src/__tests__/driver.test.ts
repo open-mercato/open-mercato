@@ -88,25 +88,28 @@ test('filters tenant, entity and organization before ranking and rejects out-of-
   ]])
   await expect(driver.search('result', {
     tenantId: fixture.tenantId, organizationIds: [organizationId], entityTypes: [fixture.entityId], limit: 4,
-  })).resolves.toEqual([expect.objectContaining({ recordId: fixture.recordId, score: 0.75, presenter: fixture.presenter })])
+  })).resolves.toEqual([expect.objectContaining({ recordId: fixture.recordId, score: 1, presenter: fixture.presenter })])
   expect(clients.search.search).toHaveBeenCalledWith(expect.objectContaining({
     filter: `tenant_id: ANY("tenant-a") AND entity_id: ANY("module:entity") AND organization_id: ANY(${JSON.stringify(organizationId)})`,
     branch: sharedBranch,
     servingConfig: `${collection}/dataStores/shared/servingConfigs/default_search`,
   }), { timeout: 30_000, autoPaginate: false })
   await expect(driver.search('result', { tenantId: fixture.tenantId, organizationIds: [] })).resolves.toEqual([])
+  await expect(driver.search('result', { tenantId: fixture.tenantId, organizationId: 'org-b', organizationIds: ['org-a'] })).resolves.toEqual([])
+  await expect(driver.search('result', { tenantId: fixture.tenantId, organizationId: 'org-b', organizationIds: [] })).resolves.toEqual([])
   expect(clients.search.search).toHaveBeenCalledTimes(1)
 })
 
 test('uses a stable ranked query across paginated SDK responses', async () => {
   const { driver, clients } = setup()
   clients.search.search
-    .mockResolvedValueOnce([[{ document: stored() }], { pageToken: 'next' }])
+    .mockResolvedValueOnce([[{ document: stored({ tenantId: 'tenant-b' }) }, { document: stored() }], { pageToken: 'next' }])
     .mockResolvedValueOnce([[{ document: stored({ recordId: 'second' }) }]])
   const hits = await driver.search('result', { tenantId: fixture.tenantId, limit: 2, offset: 3 })
   expect(hits.map(({ recordId, score }) => [recordId, score])).toEqual([[fixture.recordId, 1], ['second', 0.5]])
   const [[request], [continuation]] = clients.search.search.mock.calls
-  expect(continuation).toEqual({ ...request, pageToken: 'next' })
+  expect(request).toMatchObject({ offset: 3, pageSize: 2 })
+  expect(continuation).toEqual({ ...request, offset: undefined, pageSize: 1, pageToken: 'next' })
 })
 
 test('preserves a cursor through a page containing no scoped records', async () => {
@@ -138,6 +141,8 @@ test('checks tenant, entity and exact record on direct lookup and tolerates miss
   const hits = await driver.getDocuments?.(items, fixture.tenantId)
   expect([...hits!.keys()]).toEqual([`${fixture.entityId}:${fixture.recordId}`])
   await expect(driver.delete(fixture.recordId, fixture.tenantId)).resolves.toBeUndefined()
+  await expect(driver.deleteAndWait?.(fixture.recordId, fixture.tenantId)).resolves.toBeUndefined()
+  expect(clients.documents.deleteDocument).toHaveBeenCalledTimes(2)
 })
 
 test('shared purge and clear only issue deletes for verified tenant documents', async () => {
@@ -220,10 +225,14 @@ test('surfaces an LRO timeout and suppresses raw health and auth errors', async 
   operation.promise.mockReturnValueOnce(new Promise(() => {}))
   await expect(driver.bulkIndex?.([fixture])).rejects.toMatchObject({ code: 'timeout', retryable: true })
   clients.stores.getDataStore.mockRejectedValue({ code: 16, message: 'Bearer secret' })
-  await expect(driver.isHealthy()).resolves.toBe(false)
+  await expect(driver.isHealthy()).rejects.toMatchObject({
+    code: 'auth_failed', retryable: false, message: 'Full-text provider: auth_failed',
+  })
   await expect(driver.ensureReady()).rejects.toMatchObject({
     code: 'auth_failed', retryable: false, message: 'Full-text provider: auth_failed',
   })
+  clients.stores.getDataStore.mockRejectedValueOnce({ code: 14, message: 'service unavailable' })
+  await expect(driver.isHealthy()).resolves.toBe(false)
 })
 
 test('validates key custody on the open file descriptor', async () => {

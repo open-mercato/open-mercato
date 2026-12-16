@@ -41,11 +41,11 @@ export function getFulltextProvider(settings: Settings) {
   })
 }
 
-export function createAwsOpenSearchFulltextRegistration(options?: { settings?: () => unknown }) {
-  const getSettings = options?.settings ?? readSettings
+export function createAwsOpenSearchFulltextRegistration(options?: { settings?: (env?: NodeJS.ProcessEnv) => unknown }) {
+  const getSettings = options?.settings ?? ((env?: NodeJS.ProcessEnv) => readSettings(env))
   return defineEnterpriseFulltextRegistration({
     packageMetadata,
-    settings: getSettings,
+    settings: (env) => getSettings(env),
     async load() {
       const parsed = settingsSchema.safeParse(getSettings())
       if (!parsed.success) throw new FulltextProviderError('invalid_settings', { retryable: false })

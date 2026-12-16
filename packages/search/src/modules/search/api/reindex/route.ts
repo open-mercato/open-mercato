@@ -296,8 +296,8 @@ async function runReindex(container: AwilixContainer, {
           source: 'fulltext',
           handler: 'api:search.reindex',
           message: entityId
-            ? `Starting Meilisearch reindex for ${entityId}`
-            : `Starting Meilisearch reindex for all entities (${enabledEntities.join(', ')})`,
+            ? `Starting full-text reindex for ${entityId}`
+            : `Starting full-text reindex for all entities (${enabledEntities.join(', ')})`,
           entityType: entityId ?? null,
           tenantId: tenantId,
           organizationId: orgId,
@@ -318,7 +318,7 @@ async function runReindex(container: AwilixContainer, {
             searchDebug('search.reindex', 'Progress', progress)
           },
         })
-        searchDebug('search.reindex', 'Reindexed entity to Meilisearch', {
+        searchDebug('search.reindex', 'Reindexed entity to full-text index', {
           entityId,
           tenantId: tenantId,
           recordsIndexed: result.recordsIndexed,
@@ -333,8 +333,8 @@ async function runReindex(container: AwilixContainer, {
             source: 'fulltext',
             handler: 'api:search.reindex',
             message: useQueue
-              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for Meilisearch reindex of ${entityId}`
-              : `Reindexed ${result.recordsIndexed} records to Meilisearch for ${entityId}`,
+              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for full-text reindex of ${entityId}`
+              : `Reindexed ${result.recordsIndexed} records to full-text index for ${entityId}`,
             entityType: entityId,
             tenantId: tenantId,
             organizationId: orgId,
@@ -374,7 +374,7 @@ async function runReindex(container: AwilixContainer, {
             searchDebug('search.reindex', 'Progress', progress)
           },
         })
-        searchDebug('search.reindex', 'Reindexed all entities to Meilisearch', {
+        searchDebug('search.reindex', 'Reindexed all entities to full-text index', {
           tenantId: tenantId,
           entitiesProcessed: result.entitiesProcessed,
           recordsIndexed: result.recordsIndexed,
@@ -389,8 +389,8 @@ async function runReindex(container: AwilixContainer, {
             source: 'fulltext',
             handler: 'api:search.reindex',
             message: useQueue
-              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for Meilisearch reindex of all entities`
-              : `Reindexed ${result.recordsIndexed} records to Meilisearch for ${result.entitiesProcessed} entities`,
+              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for full-text reindex of all entities`
+              : `Reindexed ${result.recordsIndexed} records to full-text index for ${result.entitiesProcessed} entities`,
             tenantId: tenantId,
             organizationId: orgId,
             details: {
@@ -498,7 +498,7 @@ async function runReindex(container: AwilixContainer, {
         {
           source: 'fulltext',
           handler: 'api:search.reindex',
-          message: `Purged entity ${entityId} from Meilisearch`,
+          message: `Purged entity ${entityId} from full-text index`,
           entityType: entityId,
           tenantId: tenantId,
           organizationId: organizationId,
@@ -515,7 +515,7 @@ async function runReindex(container: AwilixContainer, {
           {
             source: 'fulltext',
             handler: 'api:search.reindex',
-            message: 'Cleared all documents from Meilisearch index',
+            message: 'Cleared all documents from full-text index',
             tenantId: tenantId,
             organizationId: organizationId,
           },
@@ -532,7 +532,7 @@ async function runReindex(container: AwilixContainer, {
           {
             source: 'fulltext',
             handler: 'api:search.reindex',
-            message: 'Recreated Meilisearch index',
+            message: 'Recreated full-text index',
             tenantId: tenantId,
             organizationId: organizationId,
           },

@@ -510,11 +510,11 @@ export const globalSearchSettingsOpenApi: OpenApiRouteDoc = {
 export const reindexOpenApi: OpenApiRouteDoc = {
   tag: 'Search',
   summary: 'Trigger fulltext reindex',
-  description: 'Starts a fulltext (Meilisearch) reindex operation. Can clear, recreate, or fully reindex.',
+  description: 'Starts a full-text reindex operation. Can clear, recreate, or fully reindex.',
   methods: {
     POST: {
       summary: 'Trigger fulltext reindex',
-      description: 'Starts a fulltext (Meilisearch) reindex operation. Can clear, recreate, or fully reindex.',
+      description: 'Starts a full-text reindex operation. Can clear, recreate, or fully reindex.',
       tags: ['Search'],
       requestBody: { schema: reindexRequestSchema },
       responses: [
@@ -586,11 +586,11 @@ export const indexOpenApi: OpenApiRouteDoc = {
 export const fulltextSettingsOpenApi: OpenApiRouteDoc = {
   tag: 'Search',
   summary: 'Get fulltext search configuration',
-  description: 'Returns Meilisearch configuration status and index statistics.',
+  description: 'Returns full-text provider configuration status, capabilities, and diagnostics.',
   methods: {
     GET: {
       summary: 'Get fulltext search configuration',
-      description: 'Returns Meilisearch configuration status and index statistics.',
+      description: 'Returns full-text provider configuration status, capabilities, and diagnostics.',
       tags: ['Search'],
       responses: [
         { status: 200, description: 'Fulltext settings', schema: fulltextSettingsResponseSchema },

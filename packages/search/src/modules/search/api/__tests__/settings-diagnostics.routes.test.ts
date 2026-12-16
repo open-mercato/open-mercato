@@ -104,7 +104,7 @@ test('a custom selection shows redacted provider diagnostics with Meilisearch un
     tenancyModes: ['shared-index'] as const,
   }
   const active = await resolveFulltextProvider([{
-    packageMetadata: { version: '1.0.0', openMercato: { fulltextDriver: { contractVersion: 1, id, edition: 'oss' } } },
+    packageMetadata: { name: 'fixture-provider', version: '1.0.0', openMercato: { fulltextDriver: { contractVersion: 1, id, edition: 'oss' } } },
     settings: () => ({ token: process.env.QA_FULLTEXT_TOKEN }),
     async load() {
       return {

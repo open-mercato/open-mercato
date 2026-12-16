@@ -3,6 +3,7 @@ import {
   encodeAzureKey,
   projectSearchDocument,
   requireEnterpriseSearch,
+  resolveOrganizationScope,
   sanitizeIndexSegment,
   scrubSearchProviderError,
 } from '@open-mercato/enterprise-search-kit'
@@ -65,11 +66,15 @@ function scopeFilter(options: Scope): string {
   validateTenant(options.tenantId)
   const filters = [`tenantId eq ${literal(options.tenantId)}`]
   if (options.entityTypes?.length) filters.push(oneOf('entityId', options.entityTypes))
-  if (options.organizationId != null) {
-    filters.push(`organizationId eq ${literal(options.organizationId)}`)
-  } else if (options.organizationIds) {
-    const ids = options.organizationIds.filter((id) => id.trim().length > 0)
-    filters.push(ids.length ? oneOf('organizationId', ids) : 'false')
+  const orgScope = resolveOrganizationScope(options.organizationId, options.organizationIds)
+  if (orgScope.empty) {
+    filters.push('false')
+  } else if (orgScope.organizationIds) {
+    filters.push(
+      orgScope.organizationIds.length === 1 && options.organizationId?.trim()
+        ? `organizationId eq ${literal(orgScope.organizationIds[0])}`
+        : oneOf('organizationId', orgScope.organizationIds),
+    )
   }
   return filters.join(' and ')
 }
@@ -143,12 +148,21 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
   const initializing = new Map<string, Promise<void>>()
   const initialized = new Set<string>()
 
-  async function request<Result>(operation: (abortSignal: AbortSignal) => Promise<Result>): Promise<Result> {
+  async function request<Result>(
+    operation: (abortSignal: AbortSignal) => Promise<Result>,
+    options: { missing: Result },
+  ): Promise<Result>
+  async function request<Result>(operation: (abortSignal: AbortSignal) => Promise<Result>): Promise<Result>
+  async function request<Result>(
+    operation: (abortSignal: AbortSignal) => Promise<Result>,
+    options?: { missing: Result },
+  ): Promise<Result> {
     const signal = AbortSignal.timeout(settings.timeoutMs)
     try {
       return await operation(signal)
     } catch (error) {
       if (signal.aborted) throw new FulltextProviderError('timeout', { retryable: true })
+      if (options && isStatus(error, 404)) return options.missing
       throw scrubSearchProviderError(error)
     }
   }
@@ -211,10 +225,8 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
     return new SearchClient<AzureDocument>(settings.endpoint, name, queryOnly ? queryCredential : credential, sdkOptions)
   }
 
-  async function tenantClient(tenantId: string, queryOnly = false) {
-    const name = indexName(tenantId)
-    await ensureIndex(name)
-    return searchClient(name, queryOnly)
+  function tenantClient(tenantId: string, queryOnly = false) {
+    return searchClient(indexName(tenantId), queryOnly)
   }
 
   async function probe(): Promise<void> {
@@ -270,12 +282,12 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
   async function deleteKeys(client: SearchClient<AzureDocument>, keys: string[]) {
     await request(async (abortSignal) => {
       assertBatch(await client.deleteDocuments('id', keys, { abortSignal, throwOnAnyFailure: false }), keys)
-    })
+    }, { missing: undefined })
   }
 
   async function deleteRecord(recordId: string, tenantId: string) {
     const id = key(recordId, tenantId)
-    await deleteKeys(await tenantClient(tenantId), [id])
+    await deleteKeys(tenantClient(tenantId), [id])
   }
 
   async function scanPage(
@@ -296,7 +308,7 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
         if (rows.length === limit) break
       }
       return { rows, nextCursor: rows.length === limit ? rows[rows.length - 1].id : null }
-    })
+    }, { missing: { rows: [], nextCursor: null } })
   }
 
   async function* scan(client: SearchClient<AzureDocument>, scope: Scope) {
@@ -309,7 +321,7 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
   }
 
   async function removeScope(scope: Scope) {
-    const client = await tenantClient(scope.tenantId)
+    const client = tenantClient(scope.tenantId)
     for await (const rows of scan(client, scope)) {
       if (rows.length) await deleteKeys(client, rows.map(({ id }) => id))
     }
@@ -333,14 +345,15 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
       }
     },
     async search(query, options) {
-      const filter = scopeFilter(options)
+      validateTenant(options.tenantId)
       const offset = options.offset ?? 0
       const limit = Math.min(maxBatch, options.limit ?? 20)
       if (!Number.isInteger(offset) || offset < 0 || offset > 100_000 || !Number.isInteger(limit)) {
         throw invalidSettings()
       }
-      if (limit <= 0 || (options.organizationId == null && options.organizationIds?.length === 0)) return []
-      const client = await tenantClient(options.tenantId, true)
+      if (limit <= 0 || resolveOrganizationScope(options.organizationId, options.organizationIds).empty) return []
+      const filter = scopeFilter(options)
+      const client = tenantClient(options.tenantId, true)
       return request(async (abortSignal) => {
         const response = await client.search(query, {
           filter, skip: offset, top: limit, select: [...hitFields], searchFields: ['searchText'], abortSignal,
@@ -351,7 +364,7 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
           if (hits.length === limit) break
         }
         return hits
-      })
+      }, { missing: [] })
     },
     index: (doc) => bulkIndex([doc]),
     bulkIndex,
@@ -369,7 +382,7 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
       const limit = Math.min(maxBatch, options?.limit ?? maxBatch)
       if (!Number.isInteger(limit) || limit < 1) throw invalidSettings()
       const scope = { tenantId, entityTypes: [entityId], organizationId: options?.organizationId }
-      const page = await scanPage(await tenantClient(tenantId, true), scope, options?.cursor ?? null, limit)
+      const page = await scanPage(tenantClient(tenantId, true), scope, options?.cursor ?? null, limit)
       return { ids: page.rows.map(({ recordId }) => recordId), nextCursor: page.nextCursor }
     },
     async listDocumentIds(entityId, tenantId, options) {
@@ -380,7 +393,7 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
       if (limit === 0) return []
       const ids: string[] = []
       let seen = 0
-      for await (const rows of scan(await tenantClient(tenantId, true), scope)) {
+      for await (const rows of scan(tenantClient(tenantId, true), scope)) {
         for (const { recordId } of rows) {
           if (seen++ < offset) continue
           ids.push(recordId)
@@ -392,7 +405,7 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
     async getDocuments(ids, tenantId) {
       const hits = new Map<string, FullTextSearchHit>()
       if (!ids.length) return hits
-      const client = await tenantClient(tenantId, true)
+      const client = tenantClient(tenantId, true)
       const lookups = new Map<string, Set<string>>()
       for (const { recordId, entityId } of ids) {
         const id = key(recordId, tenantId)
@@ -413,12 +426,12 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
               hits.set(`${document.entityId}:${document.recordId}`, toHit(document, 0))
             }
           }
-        })
+        }, { missing: undefined })
       }
       return hits
     },
     async getIndexStats(tenantId) {
-      const client = await tenantClient(tenantId, true)
+      const client = tenantClient(tenantId, true)
       return request(async (abortSignal) => {
         const numberOfDocuments = shared
           ? (await client.search('*', {
@@ -426,17 +439,17 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
           })).count ?? 0
           : await client.getDocumentsCount({ abortSignal })
         return { numberOfDocuments, isIndexing: false, fieldDistribution: {} }
-      })
+      }, { missing: null })
     },
     async getEntityCounts(tenantId) {
-      const client = await tenantClient(tenantId, true)
+      const client = tenantClient(tenantId, true)
       return request(async (abortSignal) => {
         const response = await client.search('*', {
           filter: scopeFilter({ tenantId }), facets: ['entityId,count:1000'], top: 0, abortSignal,
         })
         return Object.fromEntries((response.facets?.entityId ?? [])
           .filter(({ value }) => typeof value === 'string').map(({ value, count }) => [value, count ?? 0]))
-      })
+      }, { missing: null })
     },
   }
 }

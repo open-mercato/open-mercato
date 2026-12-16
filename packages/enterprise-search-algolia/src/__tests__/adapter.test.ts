@@ -206,12 +206,15 @@ test('health and stats use non-mutating index listing while counts use facets', 
 
 test('provider errors are sanitized, missing indexes return empty results, and pending tasks time out', async () => {
   const denied = mockSdk(() => ({ data: { message: 'private key and endpoint' }, status: 403 }))
-  assert.equal(await denied.driver.isHealthy(), false)
+  await assert.rejects(denied.driver.isHealthy(), {
+    code: 'auth_failed', message: 'Full-text provider: auth_failed', retryable: false,
+  })
   await assert.rejects(denied.driver.search('query', document), {
     code: 'auth_failed', message: 'Full-text provider: auth_failed', retryable: false,
   })
   const absent = mockSdk(() => ({ data: { message: 'Missing index' }, status: 404 }))
   assert.deepEqual(await absent.driver.search('query', document), [])
+  assert.equal((await absent.driver.getDocuments?.([{ entityId: document.entityId, recordId: document.recordId }], document.tenantId))?.size, 0)
   const pending = mockSdk(({ path }) =>
     ({ data: path.includes('/task/') ? { status: 'notPublished' } : { taskID: 7 } }), { timeoutMs: 20 })
   await assert.rejects(pending.driver.clearIndex!(document.tenantId), { code: 'timeout', retryable: true })

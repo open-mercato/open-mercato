@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   encodeRfc1034DocumentId,
   projectSearchDocument,
+  resolveOrganizationScope,
   scrubSearchProviderError,
 } from '@open-mercato/enterprise-search-kit'
 import {
@@ -219,15 +220,17 @@ export function createDriver(settings: VertexSettings, clients: Clients): FullTe
       try {
         await health()
         return true
-      } catch {
+      } catch (error) {
+        if (error instanceof FulltextProviderError && (error.code === 'auth_failed' || error.code === 'timeout')) {
+          throw error
+        }
         return false
       }
     },
     async search(query, request) {
-      const organizations = request.organizationId?.trim()
-        ? [request.organizationId.trim()]
-        : request.organizationIds?.map((value) => value.trim()).filter(Boolean)
-      if (organizations?.length === 0) return []
+      const orgScope = resolveOrganizationScope(request.organizationId, request.organizationIds)
+      if (orgScope.empty) return []
+      const organizations = orgScope.organizationIds
       const entities = request.entityTypes?.length ? request.entityTypes : undefined
       const scope = { tenantId: request.tenantId, entities, organizations }
       const filters = [filter('tenant_id', [scope.tenantId])]
@@ -242,24 +245,28 @@ export function createDriver(settings: VertexSettings, clients: Clients): FullTe
       let pageToken: string | undefined
       let rank = 0
       do {
+        const remaining = limit - hits.length
         const [results, next, response] = await rpc(() => clients.search.search({
           query,
           servingConfig,
           branch,
           filter: filters.join(' AND '),
-          pageSize: Math.min(pageLimit, limit),
-          offset: request.offset,
+          pageSize: Math.min(pageLimit, remaining),
+          offset: pageToken ? undefined : request.offset,
           pageToken,
         }, { ...options, autoPaginate: false }))
         for (const result of results) {
-          if (rank >= limit) break
-          const hit = toHit(result.document, scope, (limit - rank++) / limit)
-          if (hit) hits.push(hit)
+          if (hits.length >= limit) break
+          const hit = toHit(result.document, scope, (limit - rank) / limit)
+          if (hit) {
+            hits.push(hit)
+            rank++
+          }
         }
         pageToken = next?.pageToken || response?.nextPageToken || undefined
         if (pageToken && seen.has(pageToken)) throw new FulltextProviderError('partial_failure', { retryable: true })
         if (pageToken) seen.add(pageToken)
-      } while (pageToken && rank < limit)
+      } while (pageToken && hits.length < limit)
       return hits
     },
     async index(source) {
@@ -292,6 +299,7 @@ export function createDriver(settings: VertexSettings, clients: Clients): FullTe
       }
     },
     delete: (recordId, tenantId) => remove(documentName(recordId, tenantId)),
+    deleteAndWait: (recordId, tenantId) => remove(documentName(recordId, tenantId)),
     async getDocuments(ids, tenantId) {
       const hits = new Map<string, FullTextSearchHit>()
       for (let offset = 0; offset < ids.length; offset += parallelism) {

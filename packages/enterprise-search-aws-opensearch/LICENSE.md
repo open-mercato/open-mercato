@@ -18,4 +18,4 @@ You may not:
 
 A valid commercial license is required for production or commercial use.
 
-For licensing terms, the `packages/enterprise-*` package naming convention, included Enterprise packages, permissions, and partnership model details, see [`README.md`](README.md) and [`TERMS.md`](TERMS.md).
+For licensing terms, the `packages/enterprise-*` package naming convention, included Enterprise packages, permissions, and partnership model details, see [`../enterprise/README.md`](../enterprise/README.md) and [`../enterprise/TERMS.md`](../enterprise/TERMS.md).

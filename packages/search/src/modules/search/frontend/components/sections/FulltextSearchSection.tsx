@@ -42,7 +42,12 @@ export type FulltextConfigResponse = {
     label: string
     status: 'ready' | 'unavailable' | 'checking'
     reasonCode: string | null
-    capabilities: { supportsClearIndex: boolean; supportsRecreateIndex: boolean; supportsPurge: boolean }
+    capabilities: {
+      supportsClearIndex: boolean
+      supportsRecreateIndex: boolean
+      supportsPurge: boolean
+      supportsIndexStats?: boolean
+    }
   } | null
   selection?: { source: 'legacy' | 'explicit' | 'none' }
   drivers?: Array<{ id: string; settings: Array<{ name: string; set: boolean }> }>
@@ -303,6 +308,9 @@ export function FulltextSearchSection({
                 <div>
                   <p className="font-medium">
                     {t('search.settings.fulltext.driver', 'Current Driver')}: {active?.label ?? (fulltextConfig?.driver === 'meilisearch' ? 'Meilisearch' : fulltextConfig?.driver) ?? t('search.settings.fulltext.noDriver', 'None')}
+                    {fulltextConfig?.selection?.source && fulltextConfig.selection.source !== 'none' && (
+                      <code className="ml-2 text-xs text-muted-foreground">{fulltextConfig.selection.source}</code>
+                    )}
                   </p>
                   <p className={`text-sm ${
                     ready
@@ -467,13 +475,13 @@ export function FulltextSearchSection({
                   <p className="text-sm text-muted-foreground">{t('search.settings.documentsLabel', 'Documents')}</p>
                   <p className="text-2xl font-bold">{fulltextStats.numberOfDocuments.toLocaleString()}</p>
                 </div>
-              ) : (
+              ) : ready && capabilities?.supportsIndexStats !== false ? (
                 <div className="p-3 rounded-md bg-muted/50">
                   <p className="text-sm text-muted-foreground">
                     {t('search.settings.noIndexMessage', "No index found for this tenant. Click 'Full Reindex' to create one.")}
                   </p>
                 </div>
-              )}
+              ) : null}
 
               {/* Active reindex lock banner */}
               {fulltextReindexLock && (
@@ -543,6 +551,7 @@ export function FulltextSearchSection({
                       </span>
                     </div>
                 )}
+                {(!capabilities || capabilities.supportsRecreateIndex || capabilities.supportsClearIndex || capabilities.supportsPurge) && (
                 <div className="flex flex-col">
                   <Button
                     type="button"
@@ -564,6 +573,7 @@ export function FulltextSearchSection({
                     {t('search.settings.fullReindexDescription', 'Recreate index and re-index all data from database')}
                   </span>
                 </div>
+                )}
               </div>
             </div>
           )}

@@ -436,6 +436,7 @@ export function SearchSettingsPageClient() {
         saving={globalSearchSaving}
         strategies={globalSearchStrategies}
         fulltextConfigured={settings?.fulltextConfigured ?? false}
+        fulltextAvailable={fulltextConfig?.activeDriver ? fulltextConfig.activeDriver.status === 'ready' : undefined}
         vectorConfigured={settings?.vectorConfigured ?? false}
         vectorAvailable={settings?.vectorAvailable}
         onToggleStrategy={toggleGlobalSearchStrategy}

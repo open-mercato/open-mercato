@@ -3,9 +3,11 @@ import { z } from 'zod'
 import {
   projectSearchDocument,
   requireEnterpriseSearch,
+  resolveOrganizationScope,
   sanitizeIndexSegment,
   scrubSearchProviderError,
 } from '@open-mercato/enterprise-search-kit'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   FulltextProviderError,
   type FullTextSearchDocument,
@@ -58,12 +60,17 @@ function failure(code: FulltextProviderError['code'], retryable = false) {
 }
 
 function scopedQuery(entityTypes: string[] | undefined, organizationId?: string | null, organizationIds?: string[] | null) {
-  const org = organizationId?.trim()
-  const orgs = organizationIds?.map((value) => value.trim()).filter(Boolean)
+  const orgScope = resolveOrganizationScope(organizationId, organizationIds)
+  const orgFilter = orgScope.empty
+    ? [{ match_none: {} }]
+    : orgScope.organizationIds
+      ? [organizationId?.trim()
+        ? { term: { _organizationId: orgScope.organizationIds[0] } }
+        : { terms: { _organizationId: orgScope.organizationIds } }]
+      : []
   const filter = [
     ...(entityTypes?.length ? [{ terms: { _entityId: entityTypes } }] : []),
-    ...(org ? [{ term: { _organizationId: org } }]
-      : orgs ? [orgs.length ? { terms: { _organizationId: orgs } } : { match_none: {} }] : []),
+    ...orgFilter,
   ]
   return { bool: { filter } }
 }
@@ -229,8 +236,12 @@ export function createDriver(settings: Settings, transport: Transport): FullText
   async function closePit(pit: string) {
     try {
       await request({ method: 'DELETE', path: '/_search/point_in_time', body: { pit_id: [pit] } }, { missing: true })
-    } catch {
+    } catch (error) {
       // The short keep-alive bounds resource retention when the close request fails.
+      getTelemetryRuntime()?.reportError(scrubSearchProviderError(error), {
+        module: 'search',
+        code: 'search.opensearch_close_pit_failed',
+      })
     }
   }
 
@@ -320,14 +331,21 @@ export function createDriver(settings: Settings, transport: Transport): FullText
     },
     async isHealthy() {
       try {
-        await request(managed ? { method: 'HEAD', path: '/' }
-          : { method: 'GET', path: `/_cat/indices/${settings.indexPrefix}_*` })
+        if (managed) {
+          const exists = await request<boolean>({ method: 'HEAD', path: '/' })
+          return exists !== false && exists !== null
+        }
+        await request({ method: 'GET', path: `/_cat/indices/${settings.indexPrefix}_*` })
         return true
-      } catch {
+      } catch (error) {
+        if (error instanceof FulltextProviderError && (error.code === 'auth_failed' || error.code === 'timeout')) {
+          throw error
+        }
         return false
       }
     },
     async search(query: string, options: FullTextSearchQuery) {
+      if (resolveOrganizationScope(options.organizationId, options.organizationIds).empty) return []
       const filter = scopedQuery(options.entityTypes, options.organizationId, options.organizationIds)
       const result = await searchPage(`/${indexName(options.tenantId)}/_search`, {
         query: { bool: { ...filter.bool, must: [{ multi_match: {

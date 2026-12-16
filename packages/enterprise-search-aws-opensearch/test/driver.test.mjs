@@ -106,11 +106,13 @@ for (const mode of ['managed', 'serverless']) {
       { terms: { _entityId: [record.entityId] } },
       { terms: { _organizationId: [record.organizationId] } },
     ])
-    await driver.search('query', { ...options, organizationIds: [] })
-    assert.deepEqual(calls[2].body.query.bool.filter.at(-1), { match_none: {} })
+    assert.deepEqual(await driver.search('query', { ...options, organizationIds: [] }), [])
+    assert.deepEqual(await driver.search('query', { ...options, organizationId: 'org-unauthorized' }), [])
+    assert.deepEqual(await driver.search('query', { ...options, organizationId: 'org-unauthorized', organizationIds: [] }), [])
+    assert.equal(calls.length, 2)
     const ids = await driver.getDocuments([record], record.tenantId)
     assert.equal(ids.get(`${record.entityId}:${record.recordId}`).recordId, record.recordId)
-    assert.ok(calls[3].path.endsWith(mode === 'managed' ? '/_mget' : '/_search'))
+    assert.ok(calls[2].path.endsWith(mode === 'managed' ? '/_mget' : '/_search'))
     assert.equal((await driver.getDocuments([{ ...record, entityId: 'sales:order' }], record.tenantId)).size, 0)
   })
 }
@@ -182,7 +184,11 @@ test('bulk item failures and transport errors expose only scrubbed diagnostics',
   await assert.rejects(unauthorized.driver.getIndexStats(record.tenantId), {
     code: 'auth_failed', retryable: false, message: 'Full-text provider: auth_failed',
   })
-  assert.equal(await unauthorized.driver.isHealthy(), false)
+  await assert.rejects(unauthorized.driver.isHealthy(), {
+    code: 'auth_failed', retryable: false, message: 'Full-text provider: auth_failed',
+  })
+  const missingRoot = mock({ mode: 'managed' }, ({ method }) => method === 'HEAD' ? false : {})
+  assert.equal(await missingRoot.driver.isHealthy(), false)
 })
 
 test('missing index is empty on reads and deletion without performing index creation', async () => {

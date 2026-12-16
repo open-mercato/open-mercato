@@ -15,14 +15,25 @@ export type FulltextProviderErrorCode =
   | 'partial_failure'
   | 'unsupported_operation'
 
+const FULLTEXT_PROVIDER_ERROR_BRAND = Symbol.for('open-mercato.fulltext-provider.error')
+const FULLTEXT_MANIFEST_LOADER_KEY = Symbol.for('open-mercato.fulltext-provider.manifest-loader')
+
 export class FulltextProviderError extends Error {
   readonly retryable: boolean
+  readonly [FULLTEXT_PROVIDER_ERROR_BRAND] = true
 
   constructor(readonly code: FulltextProviderErrorCode, options: { retryable: boolean }) {
     super(`Full-text provider: ${code}`)
     this.name = 'FulltextProviderError'
     this.retryable = options.retryable
   }
+}
+
+export function isFulltextProviderError(error: unknown): error is FulltextProviderError {
+  if (error instanceof FulltextProviderError) return true
+  if (typeof error !== 'object' || error === null) return false
+  return Reflect.get(error, FULLTEXT_PROVIDER_ERROR_BRAND) === true
+    || (Reflect.get(error, 'name') === 'FulltextProviderError' && typeof Reflect.get(error, 'code') === 'string')
 }
 
 export type FulltextProviderCapabilities = {
@@ -56,7 +67,7 @@ export function defineFulltextProvider<Settings>(definition: FulltextProviderDef
 
 export type FulltextProviderRegistration = {
   packageMetadata: {
-    name?: string
+    name: string
     version: string
     openMercato: { fulltextDriver: { contractVersion: number; id: string; edition: string; legacyAliases?: readonly string[] } }
   }
@@ -69,12 +80,12 @@ export function defineFulltextProviderRegistration(registration: FulltextProvide
 }
 
 export type FulltextProviderManifestLoader = () => Promise<{ fulltextProviders: readonly FulltextProviderRegistration[] }>
-let loadManifest: FulltextProviderManifestLoader | undefined
 
 export function setFulltextProviderManifestLoader(loader: FulltextProviderManifestLoader): void {
-  loadManifest = loader
+  ;(globalThis as Record<PropertyKey, unknown>)[FULLTEXT_MANIFEST_LOADER_KEY] = loader
 }
 
 export function readFulltextProviderManifest() {
-  return loadManifest?.()
+  const loader = (globalThis as Record<PropertyKey, unknown>)[FULLTEXT_MANIFEST_LOADER_KEY] as FulltextProviderManifestLoader | undefined
+  return loader?.()
 }

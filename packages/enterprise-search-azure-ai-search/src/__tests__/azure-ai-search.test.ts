@@ -173,7 +173,24 @@ it('passes tenant, entity and escaped organization filters before ranking and ha
   expect(mockClient).toHaveBeenCalledWith(endpoint, 'om-documents', { key: 'fixture-query' }, expect.any(Object))
   expect(result).toMatchObject([{ recordId: '_record', score: 0.75, presenter: { title: 'Visible' } }])
   await expect(driver.search('term', { tenantId: 'tenant-a', organizationIds: [] })).resolves.toEqual([])
+  await expect(driver.search('term', { tenantId: 'tenant-a', organizationId: 'org-b', organizationIds: ['org-a'] })).resolves.toEqual([])
+  await expect(driver.search('term', { tenantId: 'tenant-a', organizationId: 'org-b', organizationIds: [] })).resolves.toEqual([])
   expect(mockSearch).toHaveBeenCalledTimes(1)
+})
+
+it('does not create indexes on reads/stats/deletes and treats missing tenant indexes (404) as empty', async () => {
+  const { driver } = await resolve({ ...settings, autoCreateIndex: true, tenancyMode: 'per-tenant-index' })
+  mockSearch.mockRejectedValue({ statusCode: 404 })
+  mockCount.mockRejectedValue({ statusCode: 404 })
+  mockDelete.mockRejectedValue({ statusCode: 404 })
+  await expect(driver.search('term', { tenantId: 'tenant-unindexed' })).resolves.toEqual([])
+  await expect(driver.listDocumentIdsPage?.(entityId, 'tenant-unindexed')).resolves.toEqual({ ids: [], nextCursor: null })
+  await expect(driver.getDocuments?.([{ entityId, recordId: 'missing' }], 'tenant-unindexed')).resolves.toEqual(new Map())
+  await expect(driver.getIndexStats?.('tenant-unindexed')).resolves.toBeNull()
+  await expect(driver.getEntityCounts?.('tenant-unindexed')).resolves.toBeNull()
+  await expect(driver.delete('missing', 'tenant-unindexed')).resolves.toBeUndefined()
+  expect(mockGetIndex).not.toHaveBeenCalled()
+  expect(mockCreateIndex).not.toHaveBeenCalled()
 })
 
 it('matches only requested lookup entity and tenant, and keeps shared stats scoped', async () => {
@@ -273,6 +290,11 @@ it('probes without mutating and sanitizes authentication and timeout errors', as
   await expect(driver.isHealthy()).rejects.toMatchObject({ code: 'auth_failed' })
 
   mockSearch.mockRejectedValueOnce(Object.assign(new Error('fixture-secret'), { statusCode: 403 }))
+  await expect(driver.search('term', { tenantId: 'tenant-a' })).rejects.toMatchObject({
+    code: 'auth_failed', retryable: false, message: 'Full-text provider: auth_failed',
+  })
+  const credError = Object.assign(new Error('DefaultAzureCredential failed'), { name: 'CredentialUnavailableError' })
+  mockSearch.mockRejectedValueOnce(credError)
   await expect(driver.search('term', { tenantId: 'tenant-a' })).rejects.toMatchObject({
     code: 'auth_failed', retryable: false, message: 'Full-text provider: auth_failed',
   })

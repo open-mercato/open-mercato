@@ -264,7 +264,8 @@ function createSearchServices(
       try {
         const em = container.resolve<EntityManager>('em')
         encryptionMapResolver = createEncryptionMapResolver(em.getKysely())
-      } catch {
+      } catch (error) {
+        reportSearchError('SearchModule', error, 'search.encryption_map_resolver_unavailable')
         encryptionMapResolver = createUnavailableEncryptionMapResolver()
       }
     }

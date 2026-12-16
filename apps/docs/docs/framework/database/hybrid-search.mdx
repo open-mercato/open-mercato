@@ -234,10 +234,10 @@ Wraps a pluggable `FullTextSearchDriver` resolved from `src/providers/fulltext.t
 ```ts
 // Register providers in src/providers/fulltext.ts (generated into .mercato/generated/fulltext-providers.generated.ts)
 // Direct legacy construction remains supported for standalone callers:
-import { createFulltextDriver } from '@open-mercato/search/fulltext/drivers'
+import { createMeilisearchDriver } from '@open-mercato/search/fulltext'
 
-const driver = createFulltextDriver({
-  host: process.env.MEILISEARCH_HOST,
+const driver = createMeilisearchDriver({
+  host: process.env.MEILISEARCH_HOST!,
   apiKey: process.env.MEILISEARCH_API_KEY,
 })
 const strategy = new FullTextSearchStrategy(driver)

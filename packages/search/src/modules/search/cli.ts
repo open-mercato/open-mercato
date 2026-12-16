@@ -411,8 +411,17 @@ async function testMeilisearchCommand(): Promise<void> {
     }
 
     console.log('\nMeilisearch connection successful!')
-  } catch {
-    console.error('Connection failed.')
+  } catch (error: unknown) {
+    const status = typeof error === 'object' && error
+      ? (Reflect.get(error, 'statusCode') ?? Reflect.get(error, 'httpStatus'))
+      : undefined
+    const name = error instanceof Error ? error.name : ''
+    const category = status === 401 || status === 403
+      ? 'auth_failed'
+      : name === 'AbortError' || name === 'TimeoutError'
+        ? 'timeout'
+        : 'unavailable'
+    console.error(`Connection failed (${category}).`)
   }
 }
 

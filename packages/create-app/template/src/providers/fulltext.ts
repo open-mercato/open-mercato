@@ -17,10 +17,12 @@ export const fulltextProviders = [
     packageMetadata,
     load: () => import('@open-mercato/fulltext-meilisearch').then(({ fulltextProvider }) => fulltextProvider),
     settings: (env = process.env) => ({
-      host: env.MEILISEARCH_HOST,
-      apiKey: env.MEILISEARCH_API_KEY,
-      indexPrefix: env.MEILISEARCH_INDEX_PREFIX,
-      timeoutMs: Number.parseInt(env.MEILISEARCH_REQUEST_TIMEOUT_MS ?? '', 10) || undefined,
+      host: env.MEILISEARCH_HOST?.trim(),
+      apiKey: env.MEILISEARCH_API_KEY?.trim() || undefined,
+      indexPrefix: env.MEILISEARCH_INDEX_PREFIX?.trim() || undefined,
+      timeoutMs: env.MEILISEARCH_REQUEST_TIMEOUT_MS?.trim()
+        ? Number(env.MEILISEARCH_REQUEST_TIMEOUT_MS.trim())
+        : undefined,
     }),
   }),
 ]
