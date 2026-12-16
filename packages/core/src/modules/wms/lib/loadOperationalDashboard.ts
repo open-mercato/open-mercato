@@ -9,7 +9,7 @@ import {
   ProductInventoryProfile,
   Warehouse,
 } from '../data/entities'
-import { evaluateLowStock } from './inventoryPolicy'
+import { evaluateLowStock, isBalanceLocationReservable } from './inventoryPolicy'
 import { addUtcDays, EXPIRING_SOON_DAYS, startOfUtcDay } from './expiry'
 
 const AGING_RESERVATION_DAYS = 7
@@ -297,10 +297,11 @@ export function computeLowStockCounts(
 ): { lowStockCount: number; reorderCriticalCount: number } {
   const availableByVariantWarehouse = new Map<string, number>()
   for (const balance of balances) {
-    const onHand = toOperationalDashboardNumber(balance.quantityOnHand)
-    const reserved = toOperationalDashboardNumber(balance.quantityReserved)
-    const allocated = toOperationalDashboardNumber(balance.quantityAllocated)
-    const available = onHand - reserved - allocated
+    const available = isBalanceLocationReservable(balance)
+      ? toOperationalDashboardNumber(balance.quantityOnHand)
+        - toOperationalDashboardNumber(balance.quantityReserved)
+        - toOperationalDashboardNumber(balance.quantityAllocated)
+      : 0
     const key = `${balance.catalogVariantId}::${balance.warehouse.id}`
     availableByVariantWarehouse.set(key, (availableByVariantWarehouse.get(key) ?? 0) + available)
   }
@@ -320,18 +321,18 @@ export function computeLowStockCounts(
 
     for (const scopedWarehouseId of warehouseIds) {
       const key = `${variantId}::${scopedWarehouseId}`
-      const available = availableByVariantWarehouse.get(key) ?? 0
+      const available = availableByVariantWarehouse.get(key)
+      if (available === undefined) continue
       const evaluation = evaluateLowStock(
         { reorderPoint: profile.reorderPoint, safetyStock: profile.safetyStock },
         available,
       )
-      if (!evaluation) continue
+      const isReorderCritical = safetyStock > 0 && available <= safetyStock
+      if (!evaluation && !isReorderCritical) continue
       if (seenLowStockKeys.has(key)) continue
       seenLowStockKeys.add(key)
-      lowStockCount += 1
-      if (evaluation.state === 'below_safety_stock') {
-        reorderCriticalCount += 1
-      }
+      if (evaluation) lowStockCount += 1
+      if (isReorderCritical) reorderCriticalCount += 1
     }
   }
 
