@@ -4,7 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, Package } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -131,14 +131,9 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
   )
 
   const tasksQuery = useQuery({
-<<<<<<< HEAD
-    queryKey,
-    queryFn: async () => {
-=======
     queryKey: [...queueQueryKey, page, statusFilter, sorting],
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
->>>>>>> a4d392b009 (fix(wms): refresh the putaway queue on organization switch (#12727) (#12760))
       const sortCol = sorting[0]
       const base = {
         page: String(page),
@@ -623,7 +618,7 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
               embedded
               columns={columns}
               data={tasksQuery.data.items}
-              isLoading={tasksQuery.isLoading}
+              isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
               entityId={E.wms.putaway_task}
               sortable
               manualSorting

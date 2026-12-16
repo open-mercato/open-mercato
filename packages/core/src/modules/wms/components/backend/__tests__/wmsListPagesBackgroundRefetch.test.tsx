@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { emitOrganizationScopeChanged, getCurrentOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
@@ -30,12 +30,6 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-<<<<<<< HEAD
-  DataTable: (props: { isLoading?: boolean; data: unknown[]; emptyState?: React.ReactNode }) => {
-    dataTableLoadingStates.push(Boolean(props.isLoading))
-    return (
-      <div data-testid="data-table" data-loading={props.isLoading ? 'true' : 'false'}>
-=======
   DataTable: (props: {
     isLoading?: boolean
     data: Array<{ id: string }>
@@ -43,9 +37,6 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     onSortingChange?: (sorting: Array<{ id: string; desc: boolean }>) => void
     pagination?: { onPageChange: (page: number) => void }
   }) => {
-    React.useEffect(() => {
-      dataTableMountCount += 1
-    }, [])
     dataTableLoadingStates.push(Boolean(props.isLoading))
     return (
       <div data-testid="data-table" data-loading={props.isLoading ? 'true' : 'false'}>
@@ -58,7 +49,6 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
         </button>
         <button type="button" onClick={() => props.pagination?.onPageChange(2)}>Next page</button>
         {props.data.map((row) => <span key={row.id}>{row.id}</span>)}
->>>>>>> a4d392b009 (fix(wms): refresh the putaway queue on organization switch (#12727) (#12760))
         {props.isLoading ? 'Loading table' : props.data.length === 0 ? props.emptyState : null}
       </div>
     )
