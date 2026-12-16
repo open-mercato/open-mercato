@@ -39,7 +39,15 @@ describe('SignInActivityService device recognition', () => {
       count: jest.fn(async (_entity: unknown, where: { tenantId: string; userId: string }) =>
         [...knownDevices.values()].filter((d) => d.tenantId === where.tenantId && d.userId === where.userId).length,
       ),
-      execute: jest.fn(async (_sql: string, params: unknown[]) => {
+      execute: jest.fn(async (sql: string, params: unknown[]) => {
+        if (sql.trim().startsWith('update')) {
+          const [newKey, seenAt, tId, uId, legacyKey] = params as [string, Date, string, string, string]
+          const legacy = knownDevices.get(`${tId}:${uId}:${legacyKey}`)
+          if (!legacy) return []
+          knownDevices.delete(`${tId}:${uId}:${legacyKey}`)
+          knownDevices.set(`${tId}:${uId}:${newKey}`, { ...legacy, deviceKey: newKey, lastSeenAt: seenAt })
+          return [{ id: legacy.id }]
+        }
         const [tId, uId, deviceKey, firstSeenAt, lastSeenAt] = params as [string, string, string, Date, Date]
         const composite = `${tId}:${uId}:${deviceKey}`
         if (knownDevices.has(composite)) return []
@@ -173,5 +181,54 @@ describe('SignInActivityService device recognition', () => {
       deviceKey: 'chrome|windows|desktop',
       isNewDevice: true,
     })
+  })
+
+  it('adopts a pre-upgrade device row once instead of alerting, then still alerts on another cookie', async () => {
+    const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+    const harness = createHarness()
+    harness.knownDevices.set(`${tenantId}:${userId}:chrome|windows|desktop`, {
+      id: 'legacy-device',
+      tenantId,
+      userId,
+      deviceKey: 'chrome|windows|desktop',
+      lastSeenAt: new Date('2026-01-01T00:00:00Z'),
+    })
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === KnownDevice) {
+        return harness.knownDevices.get(`${where.tenantId}:${where.userId}:${where.deviceKey}`) ?? null
+      }
+      return null
+    })
+    const baseTime = new Date()
+    const signIn = (attemptSuffix: string, deviceId: string, offsetMs: number) =>
+      harness.service.recordSignInAttempt({
+        tenantId,
+        organizationId: orgId,
+        userId,
+        attemptId: `44444444-4444-4444-8444-44444444445${attemptSuffix}`,
+        email: 'alice@example.test',
+        result: 'success',
+        reason: null,
+        ip: '203.0.113.10',
+        userAgent: chromeUa,
+        deviceId,
+        occurredAt: new Date(baseTime.getTime() + offsetMs),
+      })
+
+    await signIn('1', deviceA, 0)
+    expect(harness.persistedAttempts[0]).toMatchObject({
+      deviceKey: `tok:${deviceA}|chrome|windows|desktop`,
+      isNewDevice: false,
+    })
+    expect(harness.persistedIntents).toHaveLength(0)
+    expect(harness.knownDevices.get(`${tenantId}:${userId}:tok:${deviceA}|chrome|windows|desktop`)?.id).toBe('legacy-device')
+    expect(harness.knownDevices.has(`${tenantId}:${userId}:chrome|windows|desktop`)).toBe(false)
+
+    await signIn('2', deviceB, 1_000)
+    expect(harness.persistedAttempts[1]).toMatchObject({
+      deviceKey: `tok:${deviceB}|chrome|windows|desktop`,
+      isNewDevice: true,
+    })
+    expect(harness.persistedIntents).toHaveLength(1)
   })
 })

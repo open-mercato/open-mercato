@@ -72,7 +72,7 @@ export class SignInActivityService {
         .join('|').toLowerCase()
       const deviceId = typeof event.deviceId === 'string' && /^[a-f0-9]{32}$/.test(event.deviceId) ? event.deviceId : null
       const deviceKey = deviceId ? `tok:${deviceId}|${uaFingerprint}` : uaFingerprint
-      const device = result === 'success' ? await this.recordDevice(em, event, deviceKey) : null
+      const device = result === 'success' ? await this.recordDevice(em, event, deviceKey, deviceId ? uaFingerprint : null) : null
       const receipt = result === 'success'
         ? await findOneWithDecryption(em, SignInMfaReceipt, { ...key, userId }, undefined, scope)
         : null
@@ -113,7 +113,7 @@ export class SignInActivityService {
     })
   }
 
-  private async recordDevice(em: EntityManager, event: SignInEvent, deviceKey: string) {
+  private async recordDevice(em: EntityManager, event: SignInEvent, deviceKey: string, legacyDeviceKey: string | null) {
     const { tenantId, userId, occurredAt } = event
     const existing = await findOneWithDecryption(em, KnownDevice, {
       tenantId, userId, deviceKey,
@@ -121,6 +121,17 @@ export class SignInActivityService {
     if (existing) {
       if (occurredAt > existing.lastSeenAt) existing.lastSeenAt = occurredAt
       return { id: existing.id, isNew: false }
+    }
+
+    if (legacyDeviceKey) {
+      const adopted = await em.execute<{ id: string }[]>(
+        `update security_known_devices
+         set device_key = ?, last_seen_at = greatest(last_seen_at, ?)
+         where tenant_id = ? and user_id = ? and device_key = ?
+         returning id`,
+        [deviceKey, occurredAt, tenantId, userId, legacyDeviceKey],
+      )
+      if (adopted[0]) return { id: adopted[0].id, isNew: false }
     }
 
     const hasBaseline = await em.count(KnownDevice, { tenantId, userId }) > 0
