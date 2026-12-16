@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Linter, RuleTester } from 'eslint'
 import tsParser from '@typescript-eslint/parser'
 import plugin from '../index.js'
+import { blockForName } from '../rules/prefer-business-block.js'
 const deprecatedNoticeTag = 'Notice'
 
 const ruleTester = new RuleTester({
@@ -635,4 +636,34 @@ test('no-nested-frames message and opt-out', () => {
   )
   assert.equal(otherLine.length, 1)
   assert.ok(otherLine[0].message.includes(`\`<${deprecatedNoticeTag}>\` is nested inside frame \`<Card>\``))
+})
+
+test('prefer-business-block avoids polynomial backtracking on pathological component and file names', () => {
+  const longName = `A${'a'.repeat(50_000)}!`
+  const startName = performance.now()
+  assert.equal(blockForName(longName), null)
+  assert.ok(performance.now() - startName < 200)
+
+  assert.equal(blockForName('OrderDetailHeader'), 'entity-header')
+  assert.equal(blockForName('DETAIL_HEADER'), null)
+  assert.equal(blockForName('detailHeader'), null)
+
+  const linter = new Linter({ configType: 'flat' })
+  const config = [
+    {
+      files: ['**/*.tsx'],
+      languageOptions: {
+        parser: tsParser,
+        ecmaVersion: 2022,
+        sourceType: 'module',
+        parserOptions: { ecmaFeatures: { jsx: true } },
+      },
+      plugins: { 'om-ds': plugin },
+      rules: { 'om-ds/prefer-business-block': 'warn' },
+    },
+  ]
+  const longPath = `${'.'.repeat(50_000)}.ts`
+  const startPath = performance.now()
+  assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: longPath }), [])
+  assert.ok(performance.now() - startPath < 500)
 })
