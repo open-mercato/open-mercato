@@ -35,7 +35,7 @@ const CONVERSATION_ID = '55555555-5555-4555-8555-555555555555'
 type ExampleDefinition = {
   workflowId: string
   definition: {
-    steps: Array<{ stepId: string; activities?: Array<{ activityType: string; config: Record<string, unknown> }> }>
+    steps: Array<{ stepId: string; stepType: string; activities?: Array<{ activityType: string; config: Record<string, unknown> }> }>
     transitions: Array<Record<string, unknown>>
   }
 }
@@ -142,6 +142,7 @@ describe('waitlist recovery example', () => {
 
   it('starts the voice agent with input the runner accepts once interpolated', () => {
     const call = example.definition.steps.find((step) => step.stepId === 'call_waitlisted')
+    expect(call?.stepType).toBe('AUTOMATED')
     const activity = call?.activities?.[0]
     expect(activity?.activityType).toBe('INVOKE_AGENT')
     expect(activity?.config.agentId).toBe('elevenlabs.voice_conversation')

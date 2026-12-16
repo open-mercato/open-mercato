@@ -29,7 +29,7 @@
       {
         "stepId": "call_waitlisted",
         "stepName": "Call the waitlisted customer",
-        "stepType": "WAIT_FOR_SIGNAL",
+        "stepType": "AUTOMATED",
         "description": "The ElevenLabs agent offers the slot; the step stays parked until the post-call webhook reports the outcome",
         "activities": [
           {
