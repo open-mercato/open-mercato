@@ -7,3 +7,8 @@
 - External skill URLs: none
 - Claim run id: 83776385-0743-4c1f-b772-cfe4f0973673
 - Decision: every Step runs inline (shared spec/reference context, small Steps).
+
+## 2026-12-16T09:24:49Z — checkpoint 1
+- Steps 1.1 to 1.5 done; targeted validation green (checkpoint-1-checks.md).
+- Blocker resolved: yarn install failed with ENOSPC; node_modules hard-linked from a sibling worktree with an identical yarn.lock.
+- UI pass skipped: no runnable dev env (disk/load); covered by jsdom test and the Step 2.1 Playwright spec.
