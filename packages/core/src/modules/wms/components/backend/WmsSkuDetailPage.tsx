@@ -23,8 +23,6 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -48,8 +46,6 @@ import { AdjustInventoryDialog } from './AdjustInventoryDialog'
 import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { ReceiveInventoryDialog } from './ReceiveInventoryDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
-import { fetchOptionalCatalogVariant } from './catalogVariantLookup'
-import { loadAllInventoryBalances } from './inventoryBalancesLoader'
 
 const variantIdSchema = z.string().uuid()
 
@@ -407,19 +403,6 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
   const [distributionFilter, setDistributionFilter] = React.useState<DistributionFilter>('all')
   const [distributionPage, setDistributionPage] = React.useState(1)
   const [selectedBalanceIds, setSelectedBalanceIds] = React.useState<Set<string>>(() => new Set())
-  const [exportingDistribution, setExportingDistribution] = React.useState(false)
-  const exportAbortRef = React.useRef<AbortController | null>(null)
-  const scopeVersion = useOrganizationScopeVersion()
-
-  React.useEffect(() => {
-    exportAbortRef.current?.abort()
-    exportAbortRef.current = null
-    setExportingDistribution(false)
-    return () => {
-      exportAbortRef.current?.abort()
-      exportAbortRef.current = null
-    }
-  }, [variantId, scopeVersion])
   const [adjustOpen, setAdjustOpen] = React.useState(false)
   const [adjustPreset, setAdjustPreset] = React.useState<InventoryMutationPreset>({})
   const [receiveOpen, setReceiveOpen] = React.useState(false)
@@ -443,9 +426,18 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     queryKey: ['wms-sku-detail', 'variant', catalogVariantId],
     enabled: Boolean(catalogVariantId),
     queryFn: async () => {
-      return fetchOptionalCatalogVariant<CatalogVariantRow>(catalogVariantId!, (response) =>
-        raiseCrudError(response, t('wms.backend.sku.errors.variant', 'Failed to load SKU.')),
+      const params = new URLSearchParams({
+        id: catalogVariantId!,
+        page: '1',
+        pageSize: '1',
+      })
+      const call = await apiCall<PagedResponse<CatalogVariantRow>>(
+        `/api/catalog/variants?${params.toString()}`,
       )
+      if (!call.ok) {
+        await raiseCrudError(call.response, t('wms.backend.sku.errors.variant', 'Failed to load SKU.'))
+      }
+      return call.result?.items?.[0] ?? null
     },
   })
 
@@ -689,28 +681,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     }
   }, [pagedBalances, selectedBalanceIds])
 
-  const handleExportDistributionCsv = React.useCallback(async () => {
-    if (!catalogVariantId) return
-    const filters: Record<string, string> = { catalogVariantId }
-    if (warehouseId !== 'all') filters.warehouseId = warehouseId
-    exportAbortRef.current?.abort()
-    const controller = new AbortController()
-    exportAbortRef.current = controller
-    setExportingDistribution(true)
-    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters, { signal: controller.signal }).finally(() => {
-      if (exportAbortRef.current === controller) {
-        exportAbortRef.current = null
-        setExportingDistribution(false)
-      }
-    })
-    if (controller.signal.aborted || (!loaded.ok && loaded.aborted)) return
-    if (!loaded.ok) {
-      flash(t('wms.backend.sku.errors.balances', 'Failed to load stock distribution.'), 'error')
-      return
-    }
-    const exportedBalances = loaded.items.filter((row) =>
-      matchesDistributionFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, distributionFilter, nowMs),
-    )
+  const handleExportDistributionCsv = React.useCallback(() => {
     const headers = [
       t('wms.backend.sku.distribution.columns.warehouse', 'Warehouse'),
       t('wms.backend.sku.distribution.columns.location', 'Location'),
@@ -719,7 +690,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
       t('wms.backend.sku.distribution.columns.reserved', 'Reserved'),
       t('wms.backend.sku.distribution.columns.status', 'Status'),
     ]
-    const rows = exportedBalances.map((row) => {
+    const rows = filteredBalances.map((row) => {
       const lot = row.lot_id ? lotById.get(row.lot_id) : undefined
       const status = resolveBalanceStatus(row, lot, reorderPoint, nowMs)
       return [
@@ -733,7 +704,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     })
     const safeSku = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'sku'
     downloadInventoryCsv(`${safeSku}-distribution.csv`, [headers, ...rows])
-  }, [catalogVariantId, distributionFilter, locale, lotById, nowMs, pageTitle, reorderPoint, t, warehouseId])
+  }, [filteredBalances, locale, lotById, nowMs, pageTitle, reorderPoint, t])
 
   const inventoryHref = '/backend/wms/inventory'
 
@@ -1082,7 +1053,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" onClick={handleExportDistributionCsv} disabled={exportingDistribution}>
+                  <Button type="button" variant="outline" onClick={handleExportDistributionCsv}>
                     <Download className="size-4" />
                     {t('wms.backend.sku.distribution.actions.exportCsv', 'Export CSV')}
                   </Button>
