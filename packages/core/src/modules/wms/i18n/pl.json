@@ -1269,6 +1269,7 @@
   "wms.search.profile.productScoped": "Zakres produktu",
   "wms.search.profile.variantScoped": "Zakres wariantu",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Utworzono z przyjęcia towaru w zakupach {goodsReceiptId}",
+  "wms.validation.inventoryProfile.productNotFound": "Wybierz produkt dostępny w tej organizacji.",
   "wms.validation.location.deleteHasChildren": "Ta lokalizacja nadal ma lokalizacje podrzędne. Przenieś je lub usuń przed archiwizacją.",
   "wms.validation.location.deleteMovedConflict": "Ta lokalizacja została właśnie przeniesiona do innego magazynu. Spróbuj ponownie.",
   "wms.validation.warehouse.deleteHasStock": "Ten magazyn nadal zawiera zapasy. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed archiwizacją.",

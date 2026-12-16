@@ -1269,6 +1269,7 @@
   "wms.search.profile.productScoped": "Ámbito de producto",
   "wms.search.profile.variantScoped": "Ámbito de variante",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Creado desde el recibo de mercancías de compras {goodsReceiptId}",
+  "wms.validation.inventoryProfile.productNotFound": "Selecciona un producto disponible en esta organización.",
   "wms.validation.location.deleteHasChildren": "Esta ubicación aún tiene ubicaciones hijas. Muévelas o elimínalas antes de archivarla.",
   "wms.validation.location.deleteMovedConflict": "Esta ubicación acaba de moverse a otro almacén. Inténtalo de nuevo.",
   "wms.validation.warehouse.deleteHasStock": "Este almacén todavía tiene inventario. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de archivarlo.",

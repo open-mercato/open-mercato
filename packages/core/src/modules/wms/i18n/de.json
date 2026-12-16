@@ -1269,6 +1269,7 @@
   "wms.search.profile.productScoped": "Produktbezogen",
   "wms.search.profile.variantScoped": "Variantenbezogen",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Erstellt aus dem Beschaffungs-Wareneingang {goodsReceiptId}",
+  "wms.validation.inventoryProfile.productNotFound": "Wählen Sie ein Produkt aus, das in dieser Organisation verfügbar ist.",
   "wms.validation.location.deleteHasChildren": "Dieser Lagerort hat noch untergeordnete Lagerorte. Verschieben oder löschen Sie diese, bevor Sie ihn archivieren.",
   "wms.validation.location.deleteMovedConflict": "Dieser Lagerort wurde gerade in ein anderes Lager verschoben. Bitte versuchen Sie es erneut.",
   "wms.validation.warehouse.deleteHasStock": "Dieses Lager enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und korrigieren Sie den Bestand dann auf null, bevor Sie es archivieren.",
