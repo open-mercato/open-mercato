@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-=======
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'

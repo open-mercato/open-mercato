@@ -11,10 +11,6 @@ import {
 } from '../../../lib/global-search-config'
 import type { GlobalSearchSource } from '../../../lib/global-search-config'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
-<<<<<<< HEAD
-=======
-import { searchError } from '../../../../../lib/debug'
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 import { globalSearchSettingsOpenApi } from '../../openapi'
 
 const updateSchema = z.object({
@@ -89,21 +85,12 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ ok: true, enabledStrategies: parsed.data.enabledStrategies })
   } catch (error) {
-<<<<<<< HEAD
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : t('api.errors.internal', 'Internal error') },
-      { status: 500 }
-    )
-=======
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
-    searchError('search.global_search_settings.update', 'Failed to save global search settings')
     return await toRouteErrorResponse(error, {
       request: req,
       module: 'search',
       code: 'search.global_search_settings_save_failed',
       translate: t,
     })
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {

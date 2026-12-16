@@ -49,37 +49,10 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
-<<<<<<< HEAD
-=======
         path: 'src/__tests__/api-server-error-responses.test.ts',
         scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
       },
       {
-        path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
-        scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
-      },
-      {
-        path: 'src/__tests__/redis-key-prefix-gate.test.ts',
-        scans: 'packages, apps and scripts — production bullmq imports must build options through bullMQOptions (REDIS_KEY_PREFIX)',
-      },
-      {
-        path: 'src/__tests__/auth-null-command-context.test.ts',
-        scans: 'every apps/* and packages/* src root and the create-app template — `auth: null` command contexts without a tenant id outside the allowlist (KMS-unavailable policy Phase 2)',
-      },
-      {
-        path: 'src/__tests__/encryption-is-enabled-gate.test.ts',
-        scans: 'every apps/* and packages/* src root — `isEnabled()` gates in front of encrypt paths outside the classified allowlist (KMS-unavailable policy Phase 2)',
-      },
-      {
-        path: 'src/__tests__/encryption-key-getter-callers.test.ts',
-        scans: 'every apps/* and packages/* src root, the create-app template and scripts/ — calls of the deprecated tenant key getters outside the allowlist',
-      },
-      {
-        path: 'src/__tests__/read-scope-constructors.test.ts',
-        scans: 'packages and apps sources plus the create-app template — ReadScope constructors: readScopeUnsafe outside its two allowlisted importers, lib/testing/readScope in production code or re-exported from a barrel, systemScope imported under a module api/ directory',
-      },
-      {
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },
