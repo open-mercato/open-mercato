@@ -51,6 +51,29 @@ PR: #12854
 
 ### Phase 2: Scoped verification and handoff
 
-- [ ] 2.1 Run focused proxy/CSP/SSO tests, scoped typechecks and review the current-main diff.
+- [x] 2.1 Run focused proxy/CSP/SSO tests, scoped typechecks and review the current-main diff. — evidence below
 - [ ] 2.2 Complete three actual current-head independent review/autofix and live QA rounds.
 - [ ] 2.3 Record current-head CI and release claims, retaining a draft while verification remains blocked.
+
+## Preparation evidence
+
+Runner: local. Reused main checkout dependencies through ignored symlinks; native Jest configs map tested workspace sources into this worktree.
+
+- Changed SSO suites: 5 suites, 50 tests pass using enterprise native Jest configuration.
+- Both proxies: 15 tests pass using app native Jest configuration.
+- Existing shared CSP policy: 24 tests pass using shared native Jest configuration.
+- Existing guided-tour config: 7 tests pass using guided-tours native Jest configuration.
+- Scoped ESLint on all nine changed TypeScript files: exit 0, with a Pages-directory discovery warning. `git diff --check`: pass.
+- Scoped enterprise TypeScript: exit 1, 15 diagnostics, missing workspace provider declarations and resulting implicit types (event transport, Meilisearch, pgvector, memory/Redis rate-limit providers).
+- Scoped app TypeScript: exit 1, 158 diagnostic lines, missing generated registries and workspace declarations plus dependent type errors. Neither typecheck is green. No diagnostic names either changed production file.
+- Initial root Jest attempt failed before assertions with TS5011 rootDir; a temporary config then exposed an incorrect root alias. Native package configs pass and no repository test configuration was changed.
+- Both source production files and the proxy test had identical pre-change blobs on selected main and source parents. Cherry-picks required no conflict resolution; production diff is exactly the original intended fix.
+- Source inspection found no additional code defect: both flags and exact-origin resolver stay unchanged; request and response nonce CSP remain identical. Installed MikroORM EntityManager.execute forwards getTransactionContext(); SSO config/domain lock keys and order remain unchanged.
+
+## Remaining gates
+
+0/3 complete independent review/autofix rounds and 0/3 live QA rounds. Source inspection is author evidence, not an independent approval. The PR author and current CLI identity are both pkarw, so no native self-review is posted. Draft PRs are skipped by the installed triage skill; current-head review-start triage is not asserted. A suitable independent reviewer and current-head triage remain required.
+
+Browser QA mode remains pending on the parent. No environment, database service or browser was started. Live checks must prove approved-host framing, non-allowlisted-origin refusal, nonce-rendered content, and SSO transaction lock retention/release plus concurrent ownership conflicts. Use exact OM_INTEGRATION_SPECS filtering when the authorized native environment is available.
+
+Hosted CI run 49874036892 on implementation head 0430f214fe398c61c932d8920d8f80d51769977d failed solely at the explicit draft guard: “Draft pull request: CI does not run on drafts. Mark the PR ready for review to run the checks.” Do not promote or waive it during this preparation. Final-head checks remain to be verified after authorized promotion. Original PRs remain open; no source claim, assignee, label, branch or review was changed.
