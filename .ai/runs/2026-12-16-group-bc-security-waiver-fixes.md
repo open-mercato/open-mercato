@@ -65,11 +65,11 @@ Consolidate 13 maintainer-approved backward-compatibility Emergency Security Exc
 
 ### Phase 2: Communications, Notifications, Auth, CRUD & Payments
 
-- [ ] 2.1 Port #9894 (communication_channels reaction read access and widget fixes)
-- [ ] 2.2 Port #10916 (notifications target mutation guard enforcement before action dispatch)
-- [ ] 2.3 Port #10777 (auth refresh-session-only logout event emission)
-- [ ] 2.4 Port #11189 (shared/crud and directory fail-closed org scope resolution and i18n sync)
-- [ ] 2.5 Port #11031 (gateway-tpay and payment_gateways settlement amount and underpayment verification)
+- [x] 2.1 Port #9894 (communication_channels reaction read access and widget fixes) — 1d0157152c
+- [x] 2.2 Port #10916 (notifications target mutation guard enforcement before action dispatch) — 59007071ad
+- [x] 2.3 Port #10777 (auth refresh-session-only logout event emission) — 0d3dec1b40
+- [x] 2.4 Port #11189 (shared/crud and directory fail-closed org scope resolution and i18n sync) — b9fbaa1bfe, c752d4ed99
+- [x] 2.5 Port #11031 (gateway-tpay and payment_gateways settlement amount and underpayment verification) — 861bde824c
 
 ### Phase 3: High-Drift AI & Search Endpoint/Runtime Isolation & Gate
 
