@@ -13,6 +13,12 @@ jest.mock('@open-mercato/core/modules/wms/events', () => ({
   emitWmsEvent: jest.fn(async () => undefined),
 }))
 
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InventoryBalance, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
@@ -22,8 +28,12 @@ import {
   isSalesOrderCancelled,
   reevaluateReservationsAfterStockIncrease,
   releaseInventoryForCancelledOrder,
+  releaseInventoryForDeletedOrder,
   reserveInventoryForConfirmedOrder,
 } from '../salesOrderInventoryAutomation'
+import handleSalesOrderDeleted, {
+  metadata as salesOrderDeletedMetadata,
+} from '../../subscribers/sales-order-deleted-release'
 import { forkWithLockTransaction, type OrderHoldLockJournal } from './support/orderHoldLockEm'
 
 const findWithDecryptionMock = jest.mocked(findWithDecryption)
@@ -586,5 +596,194 @@ describe('order hold lifecycle lock', () => {
       'lock:wms_sales_order_hold_lifecycle:order-1',
       'lock:wms_sales_order_hold_lifecycle:order-2',
     ])
+  })
+})
+
+describe('releaseInventoryForDeletedOrder', () => {
+  const execute = jest.fn()
+  const payload = { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+
+  function buildCtx(options: {
+    orderRows?: Array<{ id: string; status: string | null }>
+    toggle?: boolean
+    trusted?: { tenantId?: string | null; organizationId?: string | null }
+    journal?: OrderHoldLockJournal
+  } = {}) {
+    const queryEngine = { query: jest.fn().mockResolvedValue({ items: options.orderRows ?? [] }) }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: options.toggle ?? true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+    const ctx = {
+      ...(options.trusted ?? {}),
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => forkWithLockTransaction(options.journal) }
+        if (name === 'commandBus') return { execute }
+        if (name === 'queryEngine') return queryEngine
+        if (name === 'featureTogglesService') return featureTogglesService
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    }
+    return { ctx, queryEngine }
+  }
+
+  beforeEach(() => {
+    findWithDecryptionMock.mockReset()
+    execute.mockReset()
+    execute.mockResolvedValue({ result: {} })
+    emitWmsEventMock.mockReset()
+    mockReportError.mockReset()
+  })
+
+  it('releases every active order row with reason sales.order.deleted when the order row is gone', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      { id: 'reservation-1' } as InventoryReservation,
+      { id: 'reservation-2' } as InventoryReservation,
+    ])
+    const journal: OrderHoldLockJournal = []
+    const { ctx } = buildCtx({ journal })
+
+    await releaseInventoryForDeletedOrder(payload, ctx)
+
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      InventoryReservation,
+      expect.objectContaining({
+        sourceType: 'order',
+        sourceId: 'order-1',
+        status: 'active',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }),
+      expect.anything(),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(execute).toHaveBeenCalledTimes(2)
+    for (const reservationId of ['reservation-1', 'reservation-2']) {
+      expect(execute).toHaveBeenCalledWith('wms.inventory.release', {
+        input: {
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          reservationId,
+          reason: 'sales.order.deleted',
+          metadata: { automation: 'sales.order.deleted', orderId: 'order-1' },
+        },
+        ctx: expect.objectContaining({ tenantId: 'tenant-1', selectedOrganizationId: 'org-1' }),
+      })
+    }
+    expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'commit'])
+  })
+
+  it('releases nothing when a redelivery arrives after the undo restored the order', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const { ctx } = buildCtx({ orderRows: [{ id: 'order-1', status: 'confirmed' }] })
+
+    await releaseInventoryForDeletedOrder(payload, ctx)
+
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['without an order id', { tenantId: 'tenant-1', organizationId: 'org-1' }],
+    ['without a tenant', { orderId: 'order-1', organizationId: 'org-1' }],
+    ['without an organization', { orderId: 'order-1', tenantId: 'tenant-1' }],
+  ])('does nothing for a payload %s', async (_label, incompletePayload) => {
+    const journal: OrderHoldLockJournal = []
+    const { ctx, queryEngine } = buildCtx({ journal })
+
+    await releaseInventoryForDeletedOrder(incompletePayload, ctx)
+
+    expect(journal).toEqual([])
+    expect(queryEngine.query).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when the sales order inventory toggle is off', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const journal: OrderHoldLockJournal = []
+    const { ctx } = buildCtx({ toggle: false, journal })
+
+    await releaseInventoryForDeletedOrder(payload, ctx)
+
+    expect(journal).toEqual([])
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps releasing the other rows when one answers 409 invalid_reservation_state', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      { id: 'reservation-already-released' } as InventoryReservation,
+      { id: 'reservation-active' } as InventoryReservation,
+    ])
+    execute
+      .mockRejectedValueOnce(new CrudHttpError(409, { error: 'invalid_reservation_state' }))
+      .mockResolvedValueOnce({ result: {} })
+    const { ctx } = buildCtx()
+
+    await expect(releaseInventoryForDeletedOrder(payload, ctx)).resolves.toBeUndefined()
+
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenLastCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({ input: expect.objectContaining({ reservationId: 'reservation-active' }) }),
+    )
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('reports and rethrows an unexpected command error so the event is redelivered', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const failure = new Error('[internal] connection reset')
+    execute.mockRejectedValueOnce(failure)
+    const journal: OrderHoldLockJournal = []
+    const { ctx } = buildCtx({ journal })
+
+    await expect(releaseInventoryForDeletedOrder(payload, ctx)).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'wms_sales',
+      code: 'wms_sales.order_hold_lifecycle_failed',
+      attributes: {
+        eventId: 'sales.order.deleted',
+        orderId: 'order-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+    })
+    expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'rollback'])
+  })
+
+  it('acts only in the trusted event scope when the payload names another organization', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const { ctx, queryEngine } = buildCtx({ trusted: { tenantId: 'tenant-1', organizationId: 'org-trusted' } })
+
+    await releaseInventoryForDeletedOrder({ ...payload, organizationId: 'org-other' }, ctx)
+
+    expect(queryEngine.query).toHaveBeenCalledWith(
+      'sales:sales_order',
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-trusted' }),
+    )
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({
+        input: expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-trusted' }),
+      }),
+    )
+  })
+
+  it('is wired as the persistent wms:sales-order-deleted-release subscriber', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const { ctx } = buildCtx()
+
+    await handleSalesOrderDeleted(payload, ctx)
+
+    expect(salesOrderDeletedMetadata).toEqual({
+      event: 'sales.order.deleted',
+      persistent: true,
+      id: 'wms:sales-order-deleted-release',
+    })
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({ input: expect.objectContaining({ reason: 'sales.order.deleted' }) }),
+    )
   })
 })

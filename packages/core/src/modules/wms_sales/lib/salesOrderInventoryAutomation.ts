@@ -22,11 +22,14 @@ import {
 } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { readWmsIntegrationToggle } from '@open-mercato/core/modules/wms/lib/wmsIntegrationToggles'
 import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('wms')
 
 type EventContext = {
   resolve: <T = unknown>(name: string) => T
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 type SalesOrderLifecyclePayload = {
@@ -565,6 +568,83 @@ export async function reevaluateReservationsAfterStockIncrease(
     if (orderItems.length < REEVAL_ORDER_PAGE_SIZE) break
     page += 1
   }
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function resolveLifecycleTarget(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): { orderId: string; scope: Scope } | null {
+  const orderId = readNonEmptyString(payload.orderId)
+  const trustedTenantId = readNonEmptyString(ctx.tenantId)
+  const tenantId = trustedTenantId ?? readNonEmptyString(payload.tenantId)
+  const organizationId = trustedTenantId
+    ? readNonEmptyString(ctx.organizationId)
+    : readNonEmptyString(payload.organizationId)
+  if (!orderId || !tenantId || !organizationId) return null
+  return { orderId, scope: { tenantId, organizationId } }
+}
+
+async function runOrderHoldLifecycleHandler(
+  eventId: 'sales.order.deleted' | 'sales.order.revived',
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+  work: (orderId: string, scope: Scope) => Promise<void>,
+): Promise<void> {
+  const target = resolveLifecycleTarget(payload, ctx)
+  if (!target) {
+    logger.debug('[internal] order hold lifecycle handler skipped an incomplete payload', { eventId })
+    return
+  }
+  const { orderId, scope } = target
+  try {
+    if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return
+    await withOrderHoldLifecycleLock(ctx, orderId, () => work(orderId, scope))
+  } catch (error) {
+    logger.error('[internal] order hold lifecycle handler failed', {
+      err: error,
+      eventId,
+      orderId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'wms_sales',
+      code: 'wms_sales.order_hold_lifecycle_failed',
+      attributes: {
+        eventId,
+        orderId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    })
+    throw error
+  }
+}
+
+/**
+ * `sales.order.deleted`: releases the order's active `order` holds, but only when the order
+ * row is gone. A delivery that arrives after the undo restored the order does nothing.
+ */
+export async function releaseInventoryForDeletedOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<void> {
+  await runOrderHoldLifecycleHandler('sales.order.deleted', payload, ctx, async (orderId, scope) => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (order) {
+      logger.debug('[internal] order hold release skipped a delete of an order that exists again', {
+        orderId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return
+    }
+    await releaseActiveOrderHolds(ctx, scope, orderId, { reason: 'sales.order.deleted' })
+  })
 }
 
 export async function releaseInventoryForCancelledOrder(
