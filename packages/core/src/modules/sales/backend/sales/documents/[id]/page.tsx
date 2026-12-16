@@ -34,6 +34,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ArrowRightLeft, Building2, CreditCard, Mail, Pencil, Plus, Send, Store, Truck, UserRound, Wand2, X } from 'lucide-react'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
 import { VersionHistoryAction } from '@open-mercato/ui/backend/version-history'
+import { BillingComparisonDialog } from '@open-mercato/core/modules/sales/components/documents/BillingComparisonDialog'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -4827,6 +4828,11 @@ function ScopedSalesDocumentDetail({
                   }}
                 />
               ) : null}
+              {kind === 'order' && backendChromeReady
+                && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.view')
+                && hasFeature(backendChromePayload?.grantedFeatures, 'sales.orders.view') ? (
+                  <BillingComparisonDialog key={record.id} orderId={record.id} />
+                ) : null}
               <VersionHistoryAction
                 config={{
                   resourceKind: kind === 'order' ? 'sales.order' : 'sales.quote',
