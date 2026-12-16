@@ -230,7 +230,7 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { ru
     const input = completeAgentRunSchema.parse(rawInput)
     const scope = requireRunScope(ctx, 'completion')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId, ...scope })
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = input.status
     run.output = input.output ?? null
@@ -268,7 +268,7 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
     const input = failAgentRunSchema.parse(rawInput)
     const scope = requireRunScope(ctx, 'failure')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId, ...scope })
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = 'error'
     run.errorMessage = input.errorMessage

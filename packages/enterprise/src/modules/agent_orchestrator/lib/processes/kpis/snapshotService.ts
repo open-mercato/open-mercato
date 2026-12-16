@@ -117,6 +117,7 @@ export async function decryptCaseRows<Row extends Pick<CaseRow, 'subject_facets'
       { subject_facets: row.subject_facets, subject_title: row.subject_title },
       scope.tenantId,
       scope.organizationId,
+      { em },
     )
     decryptedRows.push({
       ...row,
@@ -265,18 +266,19 @@ export async function loadCaseFactsByDefinition(
       cap + 1,
     ],
   )) as BucketedCaseRow[]
-  const rows = await decryptCaseRows(em, scope, rawRows)
+  const withinCap: BucketedCaseRow[] = []
+  for (const row of rawRows) {
+    const entry = result.get(row.process_definition_id)
+    if (!entry) continue
+    if ((toNumber(row.rn) ?? 0) > cap) entry[row.bucket === 'current' ? 'current' : 'previous'].truncated = true
+    else withinCap.push(row)
+  }
+  const rows = await decryptCaseRows(em, scope, withinCap)
 
   const ranked = new Map<string, { current: Array<{ rank: number; fact: CaseFact }>; previous: Array<{ rank: number; fact: CaseFact }> }>()
   for (const row of rows) {
-    const entry = result.get(row.process_definition_id)
-    if (!entry) continue
     const bucket = row.bucket === 'current' ? 'current' : 'previous'
     const rank = toNumber(row.rn) ?? 0
-    if (rank > cap) {
-      entry[bucket].truncated = true
-      continue
-    }
     const group = ranked.get(row.process_definition_id) ?? { current: [], previous: [] }
     group[bucket].push({ rank, fact: mapCaseRow(row) })
     ranked.set(row.process_definition_id, group)

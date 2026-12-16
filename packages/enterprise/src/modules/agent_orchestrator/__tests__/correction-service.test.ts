@@ -8,6 +8,10 @@ function createFakeEm(options: { failFlushOf?: unknown } = {}) {
   const pending: Array<Record<string, unknown>> = []
   let idSeq = 0
   let transactions = 0
+  let transactionActive = false
+  const assertTransactionScope = (target: unknown) => {
+    if (transactionActive && target === em) throw new Error('[internal] outer EntityManager used inside a transaction')
+  }
   const storeFor = (entity: unknown) => {
     if (!stores.has(entity)) stores.set(entity, [])
     return stores.get(entity)!
@@ -18,10 +22,12 @@ function createFakeEm(options: { failFlushOf?: unknown } = {}) {
       return row
     },
     persist(row: Record<string, unknown>) {
+      assertTransactionScope(this)
       pending.push(row)
       return em
     },
     async flush() {
+      assertTransactionScope(this)
       for (const row of pending.splice(0)) {
         const entity = (row as { __entity?: unknown }).__entity
         if (options.failFlushOf && entity === options.failFlushOf) throw new Error('[internal] draft insert failed')
@@ -33,13 +39,17 @@ function createFakeEm(options: { failFlushOf?: unknown } = {}) {
     async transactional<T>(work: (trx: typeof em) => Promise<T>): Promise<T> {
       transactions += 1
       const snapshot = new Map(Array.from(stores, ([entity, rows]) => [entity, rows.map((row) => ({ ...row }))]))
+      const trx = { ...em }
+      transactionActive = true
       try {
-        return await work(em)
+        return await work(trx)
       } catch (error) {
         stores.clear()
         for (const [entity, rows] of snapshot) stores.set(entity, rows)
         pending.splice(0)
         throw error
+      } finally {
+        transactionActive = false
       }
     },
   }

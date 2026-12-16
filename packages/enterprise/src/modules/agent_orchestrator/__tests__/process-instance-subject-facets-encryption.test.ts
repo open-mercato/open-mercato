@@ -23,19 +23,20 @@ const DAY = 24 * 60 * 60 * 1000
 const bounds = { previousFrom: new Date(now.getTime() - 60 * DAY), from: new Date(now.getTime() - 30 * DAY), to: now }
 const DEK: TenantDek = { tenantId: TENANT_ID, key: Buffer.alloc(32, 7).toString('base64'), fetchedAt: Date.now() }
 
+async function encryptionMapRows(sql: string, params: unknown[]) {
+  const entityId = /entity_id = \?/.test(sql) ? params[0] : null
+  return defaultEncryptionMaps
+    .filter((map) => entityId === null || map.entityId === entityId)
+    .map((map) => ({ entity_id: map.entityId, tenant_id: null, organization_id: null, fields_json: map.fields }))
+}
+
 function buildEncryptionService(): TenantDataEncryptionService {
-  const execute = async (sql: string, params: unknown[]) => {
-    const entityId = /entity_id = \?/.test(sql) ? params[0] : null
-    return defaultEncryptionMaps
-      .filter((map) => entityId === null || map.entityId === entityId)
-      .map((map) => ({ entity_id: map.entityId, tenant_id: null, organization_id: null, fields_json: map.fields }))
-  }
   const kms: KmsService = {
     isHealthy: () => true,
     getTenantDek: async () => DEK,
     createTenantDek: async () => DEK,
   }
-  return new TenantDataEncryptionService({ execute } as never, { kms, isolatedKeyCache: true })
+  return new TenantDataEncryptionService({ execute: encryptionMapRows } as never, { kms, isolatedKeyCache: true })
 }
 
 function caseRow(rank: number, partial: Record<string, unknown>): Record<string, unknown> {
@@ -75,7 +76,10 @@ function caseRow(rank: number, partial: Record<string, unknown>): Record<string,
 }
 
 function fakeEm(rows: Array<Record<string, unknown>>): EntityManager {
-  return { getConnection: () => ({ execute: jest.fn(async () => rows) }) } as unknown as EntityManager
+  return {
+    getConnection: () => ({ execute: jest.fn(async () => rows) }),
+    execute: encryptionMapRows,
+  } as unknown as EntityManager
 }
 
 const previousEncryptionFlag = process.env.TENANT_DATA_ENCRYPTION
