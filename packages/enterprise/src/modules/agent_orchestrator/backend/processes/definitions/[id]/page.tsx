@@ -27,6 +27,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { formatDateTime } from '../../../../components/types'
 import { PROCESS_STATUS_LABEL_KEY, type ProcessInstanceStatus } from '../../../../components/processTypes'
@@ -162,6 +163,9 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const detailSeqRef = React.useRef(0)
+  const runsSeqRef = React.useRef(0)
   const taskId = params?.id ?? ''
 
   const [task, setTask] = React.useState<ProcessDefinitionDetail | null>(null)
@@ -191,12 +195,17 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   })
 
   const loadDetail = React.useCallback(async (options?: { resetTriggers?: boolean; resetMilestones?: boolean }) => {
+    const seq = ++detailSeqRef.current
     const call = await apiCall<{ definition?: Record<string, unknown> }>(
       `/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}`,
       undefined,
       { fallback: {} },
     )
+    if (seq !== detailSeqRef.current) return false
     if (!call.ok || !call.result?.definition) {
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
       setError(t('agent_orchestrator.processDefinitions.detail.error'))
       return false
     }
@@ -208,12 +217,17 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   }, [taskId, t])
 
   const loadRuns = React.useCallback(async () => {
+    const seq = ++runsSeqRef.current
     const call = await apiCall<{ items?: Array<Record<string, unknown>> }>(
       `/api/agent_orchestrator/executions?processDefinitionId=${encodeURIComponent(taskId)}&pageSize=50`,
       undefined,
       { fallback: { items: [] } },
     )
-    if (!call.ok) return
+    if (seq !== runsSeqRef.current) return
+    if (!call.ok) {
+      setRuns([])
+      return
+    }
     setRuns(
       (Array.isArray(call.result?.items) ? call.result.items : [])
         .map(mapRun)
@@ -226,14 +240,24 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     async function load() {
       setIsLoading(true)
       setError(null)
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
+      setRuns([])
+      setRunOpen(false)
+      setGoalOpen(false)
       const ok = await loadDetail({ resetTriggers: true, resetMilestones: true })
       if (cancelled) return
       if (ok) await loadRuns()
       if (!cancelled) setIsLoading(false)
     }
     if (taskId) void load()
-    return () => { cancelled = true }
-  }, [taskId, loadDetail, loadRuns])
+    return () => {
+      cancelled = true
+      detailSeqRef.current += 1
+      runsSeqRef.current += 1
+    }
+  }, [taskId, loadDetail, loadRuns, scopeVersion])
 
   useAppEvent('agent_orchestrator.process.execution.*', () => {
     void loadRuns()
