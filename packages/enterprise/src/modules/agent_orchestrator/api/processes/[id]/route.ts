@@ -55,8 +55,8 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (!definition) return NextResponse.json({ error: 'Process definition not found' }, { status: 404 })
 
   const workflowFacts: Record<string, unknown> = {
+    id: definition.id,
     workflow_id: definition.workflowId,
-    workflow_mode: definition.workflowMode,
   }
   await attachWorkflowFacts(
     container,

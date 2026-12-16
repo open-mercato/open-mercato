@@ -35,12 +35,11 @@ const DEFINITION_ID = '0b7f4c1e-8a52-4d0f-9a35-3f1a2b6c7d8e'
 const WORKFLOW_ID = generatedWorkflowId(DEFINITION_ID)
 const SINGLE_AGENT = { agentId: 'deals.health_check', onResult: { alwaysAsk: true }, outputMapping: null }
 
-function definitionRow(workflowMode: 'single_agent' | 'workflow') {
+function definitionRow(workflowId: string) {
   const row = {
     id: DEFINITION_ID,
     name: 'Deal health',
-    workflowMode,
-    workflowId: WORKFLOW_ID,
+    workflowId,
     triggers: [{ kind: 'manual' }],
     milestones: [],
     goal: null,
@@ -68,7 +67,7 @@ describe('GET /api/agent_orchestrator/processes/[id]', () => {
   })
 
   it('returns the singleAgent and grant read back from the bound workflow, like the list does', async () => {
-    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(definitionRow('single_agent'))
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(definitionRow(WORKFLOW_ID))
     ;(readWorkflowFacts as jest.Mock).mockResolvedValue(
       new Map([[WORKFLOW_ID, { singleAgent: SINGLE_AGENT, grantedFeatures: ['customers.people.view'] }]]),
     )
@@ -92,7 +91,7 @@ describe('GET /api/agent_orchestrator/processes/[id]', () => {
   })
 
   it('returns null singleAgent and no grant when the workflow facts are unavailable', async () => {
-    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(definitionRow('workflow'))
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(definitionRow('bound-workflow-id'))
     ;(readWorkflowFacts as jest.Mock).mockResolvedValue(new Map())
 
     const { status, body } = await getDetail()
