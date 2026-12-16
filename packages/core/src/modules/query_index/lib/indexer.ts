@@ -353,6 +353,28 @@ export type UpsertIndexResult = {
   revived: boolean
 }
 
+export type QueryIndexRefreshLockScope = {
+  entityType: string
+  recordId: string
+  organizationId?: string | null
+  tenantId?: string | null
+}
+
+function supportsRawSqlExecution(executor: unknown): boolean {
+  if (!executor || typeof executor !== 'object') return false
+  const candidate = executor as { getExecutor?: unknown; executeQuery?: unknown }
+  return typeof candidate.getExecutor === 'function' || typeof candidate.executeQuery === 'function'
+}
+
+export async function acquireQueryIndexRefreshLock(
+  trx: QueryIndexExecutor,
+  scope: QueryIndexRefreshLockScope,
+): Promise<void> {
+  if (!supportsRawSqlExecution(trx)) return
+  const lockKey = `om:qi:refresh:${scope.entityType}:${String(scope.recordId)}:${scope.tenantId ?? ''}:${scope.organizationId ?? ''}`
+  await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(trx)
+}
+
 function scopeEntityIndexes<QB extends { where: (...args: any[]) => QB }>(
   q: QB,
   args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null },
@@ -366,12 +388,24 @@ function scopeEntityIndexes<QB extends { where: (...args: any[]) => QB }>(
   return chain
 }
 
-export async function upsertIndexRow(
-  em: EntityManager,
-  args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; searchTokenDoc?: Record<string, unknown> | null; deferSearchTokens?: boolean; trx?: QueryIndexExecutor }
-): Promise<UpsertIndexResult> {
-  const executor = args.trx ?? (em as any).getKysely()
+type UpsertIndexRowArgs = {
+  entityType: string
+  recordId: string
+  organizationId?: string | null
+  tenantId?: string | null
+  searchTokenDoc?: Record<string, unknown> | null
+  deferSearchTokens?: boolean
+  trx?: QueryIndexExecutor
+  refreshLockHeld?: boolean
+}
 
+async function upsertIndexRowProjection(
+  em: EntityManager,
+  args: UpsertIndexRowArgs,
+  executor: QueryIndexExecutor,
+  callerProvidedTrx: boolean,
+  runTokensOutsideTrx: boolean,
+): Promise<UpsertIndexResult> {
   const existing = await scopeEntityIndexes(
     executor.selectFrom('entity_indexes' as any).select(['id' as any, 'deleted_at' as any]),
     args,
@@ -398,21 +432,23 @@ export async function upsertIndexRow(
           organizationId: args.organizationId ?? null,
           tenantId: args.tenantId ?? null,
           doc: null,
-          trx: args.trx,
+          trx: callerProvidedTrx ? args.trx : undefined,
         })
       } catch (error) {
-        if (args.trx) throw error
+        if (callerProvidedTrx) throw error
         await recordTokenMaintenanceFailure(em, args, error)
       }
     }
-    // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
-    // acquiring the search-token advisory lock to match `upsertIndexRow`'s lock order
-    // (`entity_indexes` -> advisory lock) and prevent AB-BA deadlocks; rollback preserves atomicity.
-    // Outside a transaction, clear tokens first so failed cleanup still leaves the projection for retry.
-    if (args.trx) {
+    if (callerProvidedTrx) {
+      // Inside a shared transaction (`alwaysConsistent = true` or `translationRefresh`), delete
+      // `entity_indexes` before acquiring the search-token advisory lock to match lock order
+      // (`om:qi:refresh` -> `entity_indexes` -> `om:st`) and prevent AB-BA deadlocks.
       await deleteIndexRow()
       await clearTokens()
+    } else if (runTokensOutsideTrx) {
+      await deleteIndexRow()
     } else {
+      // Outside a transaction, clear tokens first so failed cleanup still leaves the projection for retry.
       await clearTokens()
       await deleteIndexRow()
     }
@@ -458,17 +494,14 @@ export async function upsertIndexRow(
           .values({ ...payload, created_at: sql`now()` } as any)
           .execute()
       } catch (error) {
-        if (args.trx) throw error
+        if (callerProvidedTrx || (executor as { isTransaction?: boolean }).isTransaction === true) throw error
       }
     }
   }
 
   const created = !existed
   const revived = existed && wasDeleted
-  // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
-  // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
-  // after this projection update and await its completion within the accepted invocation.
-  if (!args.deferSearchTokens) {
+  if (!runTokensOutsideTrx && !args.deferSearchTokens) {
     try {
       await reindexSearchTokensForRecord(em, {
         entityType: args.entityType,
@@ -477,14 +510,64 @@ export async function upsertIndexRow(
         tenantId: args.tenantId ?? null,
         doc,
         searchTokenDoc: args.searchTokenDoc ?? null,
-        trx: args.trx,
+        trx: callerProvidedTrx ? args.trx : undefined,
       })
     } catch (error) {
-      if (args.trx) throw error
+      if (callerProvidedTrx) throw error
       await recordTokenMaintenanceFailure(em, args, error)
     }
   }
   return { doc, existed, wasDeleted, created, revived }
+}
+
+export async function upsertIndexRow(
+  em: EntityManager,
+  args: UpsertIndexRowArgs,
+): Promise<UpsertIndexResult> {
+  if (args.trx) {
+    if (!args.refreshLockHeld && (args.trx as { isTransaction?: boolean }).isTransaction === true) {
+      await acquireQueryIndexRefreshLock(args.trx, args)
+    }
+    return upsertIndexRowProjection(em, args, args.trx, true, false)
+  }
+
+  const baseExecutor = (em as any).getKysely()
+  const isAmbientTransaction = (baseExecutor as { isTransaction?: boolean } | undefined)?.isTransaction === true
+  if (
+    !args.refreshLockHeld
+    && baseExecutor
+    && !isAmbientTransaction
+    && typeof baseExecutor.transaction === 'function'
+    && supportsRawSqlExecution(baseExecutor)
+  ) {
+    const result = await baseExecutor.transaction().execute(async (trx: QueryIndexExecutor) => {
+      await acquireQueryIndexRefreshLock(trx, args)
+      return upsertIndexRowProjection(em, { ...args, trx, refreshLockHeld: true }, trx, false, true)
+    })
+    // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
+    // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
+    // after this projection update and await its completion within the accepted invocation.
+    if (!args.deferSearchTokens) {
+      try {
+        await reindexSearchTokensForRecord(em, {
+          entityType: args.entityType,
+          recordId: args.recordId,
+          organizationId: args.organizationId ?? null,
+          tenantId: args.tenantId ?? null,
+          doc: result.doc,
+          searchTokenDoc: result.doc ? (args.searchTokenDoc ?? null) : undefined,
+        })
+      } catch (error) {
+        await recordTokenMaintenanceFailure(em, args, error)
+      }
+    }
+    return result
+  }
+
+  if (!args.refreshLockHeld && isAmbientTransaction) {
+    await acquireQueryIndexRefreshLock(baseExecutor, args)
+  }
+  return upsertIndexRowProjection(em, args, baseExecutor, false, false)
 }
 
 /**
