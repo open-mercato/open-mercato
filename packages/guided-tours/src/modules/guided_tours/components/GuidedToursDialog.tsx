@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Map, Play, RotateCcw } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -54,6 +55,7 @@ export type GuidedToursDialogProps = {
 
 export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDialogProps) {
   const t = useT()
+  const orgScopeVersion = useOrganizationScopeVersion()
   const [load, setLoad] = React.useState<LoadState>({ status: 'loading' })
 
   React.useEffect(() => {
@@ -82,7 +84,7 @@ export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDia
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [open, orgScopeVersion])
 
   const views = React.useMemo(
     () => (load.status === 'ready' ? load.tours.map(resolveTourView) : []),

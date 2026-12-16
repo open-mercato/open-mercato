@@ -418,7 +418,6 @@ function applyRunFields(run: AgentRun, payload: TraceIngest): void {
   if (payload.costMinor !== undefined) run.costMinor = payload.costMinor
   if (payload.currency !== undefined) run.currency = payload.currency
   if (payload.latencyMs !== undefined) run.latencyMs = payload.latencyMs
-  if (payload.contextRouting !== undefined) run.contextRouting = capSummary(payload.contextRouting)
   // `output` is handled asynchronously in `ingestTrace` (offload path); see below.
   run.updatedAt = new Date()
 }

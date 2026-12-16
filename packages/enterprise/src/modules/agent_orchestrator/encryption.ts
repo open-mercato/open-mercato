@@ -124,6 +124,14 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'caption' },
     ],
   },
+  {
+    // Human review acknowledgements carry optional free-text reviewer notes
+    // about a trace run, which may reference customer/case details.
+    entityId: 'agent_orchestrator:agent_run_review',
+    fields: [
+      { field: 'note' },
+    ],
+  },
 ]
 
 export default defaultEncryptionMaps

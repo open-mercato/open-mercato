@@ -63,8 +63,6 @@ export type ProcessProjection = {
   currency: string | null
   runCount: number
   pendingProposalCount: number
-  assigneeUserId: string | null
-  teamId: string | null
   waitingSince: string | null
   openedAt: string | null
   lastActivityAt: string | null
@@ -208,8 +206,6 @@ export function buildSampleProcess(reference: string): ProcessView {
       currency: 'PLN',
       runCount: 5,
       pendingProposalCount: 1,
-      assigneeUserId: null,
-      teamId: null,
       waitingSince: isoAgo(4 * HOUR_MS),
       openedAt: isoAgo(2 * DAY_MS + 4 * HOUR_MS),
       lastActivityAt: isoAgo(4 * HOUR_MS),
@@ -621,8 +617,6 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
     currency: str(item.cost_currency_code) ?? str(item.costCurrencyCode) ?? embeddedCost.currencyCode ?? str(item.currency),
     runCount: num(item.run_count ?? item.runCount) ?? 0,
     pendingProposalCount: num(item.pending_proposal_count ?? item.pendingProposalCount) ?? 0,
-    assigneeUserId: str(item.assignee_user_id) ?? str(item.assigneeUserId),
-    teamId: str(item.team_id) ?? str(item.teamId),
     waitingSince: str(item.waiting_since) ?? str(item.waitingSince),
     openedAt: str(item.opened_at) ?? str(item.openedAt),
     lastActivityAt: str(item.last_activity_at) ?? str(item.lastActivityAt),
