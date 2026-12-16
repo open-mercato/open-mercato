@@ -1,4 +1,5 @@
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { scheduledRows, scheduledPageSize } from './scheduled-pages'
 import { randomUUID } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -32,6 +33,7 @@ import {
   CalendarFenceLostError,
   checkHubFence,
   type LeaseFenceSpec,
+  type HubFenceSpec,
 } from './meeting-locks'
 import {
   CalendarAuthError,
@@ -42,6 +44,7 @@ import {
 import { getCalendarProviderAdapter } from './provider/registry'
 import type { CalendarProviderAdapter, CalendarProviderContext, NormalizedCalendarEvent } from './provider/types'
 import {
+  type InboundWorkJobPayload,
   enqueueInboundSync,
   enqueueInboundWork,
   enqueueLifecycleReconcile,
@@ -65,7 +68,7 @@ export type InboundRunDeps = {
   markChannelRequiresReauth?: (
     em: EntityManager,
     input: { channelId: string; tenantId: string; organizationId: string | null; reason: string },
-  ) => Promise<boolean>
+  ) => Promise<boolean | { emitAfterCommit: () => Promise<void> }>
   enqueueInbound?: typeof enqueueInboundSync
   enqueueWork?: typeof enqueueInboundWork
   enqueueReconcile?: typeof enqueueLifecycleReconcile
@@ -195,6 +198,7 @@ async function releaseLease(em: EntityManager, fence: LeaseFenceSpec): Promise<v
       }
     })
   } catch (err) {
+    getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.lease_release_failed' })
     logger.warn('Failed to release calendar sync lease', { connectionId: fence.connectionId, err })
   }
 }
@@ -279,6 +283,8 @@ export async function runInboundSync(
   const conn = lease.connection
 
   try {
+    await recoverInboundIntents(deps.em, fence, nowFn(), enqueueWorkFn)
+
     // Initialize or continue traversal state
     const traversal = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       const { connection } = await checkHubFence(trx, fence)
@@ -425,39 +431,9 @@ export async function runInboundSync(
             lookbackCutoff: traversal.horizonFrom,
           })
           eventsApplied += 1
-
-          // Series master fan-out (if provider-owned recurring master & budget remains)
-          if (fullItem && fullItem.isSeriesMaster && fullItem.status !== 'cancelled') {
-            if (pagesProcessed < config.pageBudget) {
-              const masterLink = await deps.em.fork().findOne(CalendarEventLink, {
-                connection: conn.id,
-                externalEventId: item.externalId,
-                deletedAt: null,
-              })
-              if (masterLink && !masterLink.expansionFailedAt) {
-                const fanout = await runMasterExpansionPage(deps, {
-                  connection: conn,
-                  adapter,
-                  masterLink,
-                  creds,
-                  accountIdentifier: lease.accountIdentifier,
-                  windowFrom: traversal.horizonFrom,
-                  windowTo: traversal.horizonTo,
-                  masterVersion: fullItem.version ?? '',
-                  runMode: traversal.mode,
-                  fence,
-                  enqueueWork: enqueueWorkFn,
-                })
-                pagesProcessed += fanout.pagesUsed
-                eventsApplied += fanout.instancesApplied
-              }
-            } else {
-              // Defer expansion to inbound-work queue
-              await deferMasterExpansion(deps.em, conn, item.externalId, traversal.horizonFrom, traversal.horizonTo, fence, tickNow, enqueueWorkFn)
-            }
-          }
         } catch (err) {
-          if (err instanceof CalendarFenceLostError) throw err
+          if (err instanceof CalendarFenceLostError || err instanceof CalendarAuthError || err instanceof CalendarRateLimitError) throw err
+          getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.event_apply_failed' })
           // Enqueue per-event retry before page progress commits
           const extId = 'externalId' in item ? item.externalId : undefined
           if (extId) {
@@ -468,6 +444,38 @@ export async function runInboundSync(
               externalId: extId,
               attempt: 1,
             })
+          }
+          continue
+        }
+
+        // Series master fan-out (if provider-owned recurring master & budget remains)
+        if (fullItem && fullItem.isSeriesMaster && fullItem.status !== 'cancelled') {
+          if (pagesProcessed < config.pageBudget) {
+            const masterLink = await deps.em.fork().findOne(CalendarEventLink, {
+              connection: conn.id,
+              externalEventId: item.externalId,
+              deletedAt: null,
+            })
+            if (masterLink?.skipReason === 'series_master' && !masterLink.expansionFailedAt) {
+              const fanout = await runMasterExpansionPage(deps, {
+                connection: conn,
+                adapter,
+                masterLink,
+                creds,
+                accountIdentifier: lease.accountIdentifier,
+                windowFrom: traversal.horizonFrom,
+                windowTo: traversal.horizonTo,
+                masterVersion: fullItem.version ?? '',
+                runMode: traversal.mode,
+                fence,
+                enqueueWork: enqueueWorkFn,
+              })
+              pagesProcessed += fanout.pagesUsed
+              eventsApplied += fanout.instancesApplied
+            }
+          } else {
+            // Defer expansion to inbound-work queue
+            await deferMasterExpansion(deps.em, conn, item.externalId, traversal.horizonFrom, traversal.horizonTo, fence, tickNow, enqueueWorkFn)
           }
         }
       }
@@ -496,8 +504,19 @@ export async function runInboundSync(
             version: null,
           },
           runMode: traversal.mode,
+          fromDeletedIds: true,
           fence,
         })
+        const armed = await deps.em.fork().findOne(CalendarEventLink, {
+          id: link.id, connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
+          recheckNextAt: { $lte: nowFn() }, recheckFailedAt: null, cancelledKeptSince: { $ne: null },
+        })
+        if (armed) {
+          await enqueueWorkFn({
+            kind: 'recheck', connectionId: conn.id, tenantId: conn.tenantId, linkId: armed.id,
+            recheckVersion: armed.recheckVersion,
+          })
+        }
       }
 
       hasMore = pageResult.hasMore
@@ -507,7 +526,30 @@ export async function runInboundSync(
       }
 
       // Commit page progress (or complete traversal when hasMore === false)
-      const unseenToConfirm: Array<{ linkId: string }> = []
+      if (!hasMore && traversal.mode === 'full') {
+        const unseen = scheduledRows(
+          after => deps.em.fork().find(CalendarEventLink, {
+            connection: conn.id,
+            tenantId: conn.tenantId,
+            organizationId: conn.organizationId!,
+            deletedAt: null,
+            state: { $nin: ['unlinked', 'deleting'] },
+            externalEventId: { $ne: null },
+            $and: [
+              { $or: [{ startsAt: null }, { startsAt: { $gte: traversal.horizonFrom } }] },
+              { externalIdentityAt: { $lt: traversal.startedAt } },
+              { $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: traversal.startedAt } }] },
+            ],
+            ...(after ? { id: { $gt: after } } : {}),
+          }, { fields: ['id'], orderBy: { id: 'asc' }, limit: scheduledPageSize }),
+          link => link.id,
+        )
+        for await (const link of unseen) {
+          await enqueueWorkFn({
+            kind: 'confirm', connectionId: conn.id, tenantId: conn.tenantId, linkId: link.id, attempt: 1,
+          })
+        }
+      }
       await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
         const { connection } = await checkHubFence(trx, fence)
         const now = nowFn()
@@ -524,19 +566,6 @@ export async function runInboundSync(
           connection.lastListingCompletedStartedAt = traversal.startedAt
           if (traversal.mode === 'full') {
             connection.lastFullSyncAt = now
-            // Mark unseen links for confirmation
-            const allLinks = await trx.find(CalendarEventLink, {
-              connection: connection.id,
-              deletedAt: null,
-              state: { $nin: ['unlinked', 'deleting'] },
-            })
-            for (const link of allLinks) {
-              if (!link.externalEventId) continue
-              if (link.startsAt && link.startsAt.getTime() < traversal.horizonFrom.getTime()) continue
-              if (link.externalIdentityAt && link.externalIdentityAt.getTime() >= traversal.startedAt.getTime()) continue
-              if (link.lastSeenAt && link.lastSeenAt.getTime() >= traversal.startedAt.getTime()) continue
-              unseenToConfirm.push({ linkId: link.id })
-            }
             if (
               connection.fullResyncRequestedAt &&
               connection.fullResyncRequestedAt.getTime() <= traversal.startedAt.getTime()
@@ -555,16 +584,6 @@ export async function runInboundSync(
         }
         await trx.flush()
       })
-
-      for (const item of unseenToConfirm) {
-        await enqueueWorkFn({
-          kind: 'confirm',
-          connectionId: conn.id,
-          tenantId: conn.tenantId,
-          linkId: item.linkId,
-          attempt: 1,
-        })
-      }
 
       if (traversal.progressJobId && deps.progressService?.updateProgress) {
         await deps.progressService.updateProgress(
@@ -604,6 +623,9 @@ export async function runInboundSync(
 
     // Periodic external retention sweep (once per day)
     await runExternalRetentionSweep(deps.em, conn, fence, config.externalRetentionDays, nowFn())
+    await deps.applyDeps.events?.emit('calendar_sync.connection.synced', {
+      connectionId: conn.id, organizationId: conn.organizationId, tenantId: conn.tenantId, userId: conn.userId,
+    })
 
     return {
       acquired: true,
@@ -617,6 +639,7 @@ export async function runInboundSync(
       return { acquired: true, pagesProcessed, eventsApplied, completedTraversal: false, outcome: 'fence_lost' }
     }
 
+    getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.inbound_failed' })
     if (err instanceof CalendarAuthError) {
       await handleInboundAuthError(deps, lease, fence, err)
       return { acquired: true, pagesProcessed, eventsApplied, completedTraversal: false, outcome: 'requires_reauth' }
@@ -629,7 +652,7 @@ export async function runInboundSync(
         const now = nowFn()
         if (!connection.rateLimitedSince) connection.rateLimitedSince = now
         await trx.flush()
-      }).catch(() => {})
+      })
       await enqueueInboundFn({ connectionId: conn.id, tenantId: conn.tenantId }, { delayMs })
       return { acquired: true, pagesProcessed, eventsApplied, completedTraversal: false, outcome: 'rate_limited' }
     }
@@ -654,7 +677,7 @@ export async function runInboundSync(
         connection.syncLeaseUntil = null
       }
       await trx.flush()
-    }).catch(() => {})
+    })
 
     return { acquired: true, pagesProcessed, eventsApplied, completedTraversal: false, outcome: 'error' }
   } finally {
@@ -669,8 +692,7 @@ async function handleInboundAuthError(
   err: CalendarAuthError,
 ): Promise<void> {
   const now = (deps.now ?? defaultNow)()
-  let marked = false
-  await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+  const marked = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
     const conn = await trx.findOne(
       CalendarConnection,
       {
@@ -702,23 +724,64 @@ async function handleInboundAuthError(
     await trx.flush()
 
     if (deps.markChannelRequiresReauth) {
-      await deps.markChannelRequiresReauth(trx, {
+      return deps.markChannelRequiresReauth(trx, {
         channelId: conn.channelId,
         tenantId: conn.tenantId,
         organizationId: conn.organizationId ?? null,
         reason: err.message || 'Calendar access revoked',
       })
     }
-    marked = true
-  }).catch(() => {})
+    return true
+  })
 
-  if (marked) {
+  if (typeof marked === 'object') {
+    await marked.emitAfterCommit()
+  } else if (marked) {
     await deps.applyDeps.events?.emit('communication_channels.channel.requires_reauth', {
       channelId: lease.channelId,
       tenantId: lease.connection.tenantId,
       organizationId: lease.connection.organizationId ?? null,
     })
   }
+}
+
+async function recoverInboundIntents(
+  em: EntityManager,
+  fence: LeaseFenceSpec,
+  now: Date,
+  enqueue: typeof enqueueInboundWork,
+): Promise<void> {
+  const overdue = { $lt: new Date(now.getTime() - 15 * 60_000) }
+  const jobs = await runHubReadCommittedTx(em.fork(), async trx => {
+    const { connection } = await checkHubFence(trx, fence)
+    const target = { connectionId: connection.id, tenantId: connection.tenantId }
+    const scope = { tenantId: connection.tenantId, organizationId: connection.organizationId! }
+    const pending: InboundWorkJobPayload[] = []
+    const links = { ...scope, connection: connection.id, deletedAt: null, state: { $nin: ['unlinked', 'deleting'] as CalendarEventLink['state'][] } }
+    const expansions = await trx.find(CalendarEventLink, {
+      ...links, expansionNextAt: overdue, expansionFailedAt: null, retiredAt: null,
+      $or: [{ expansionStartedAt: { $ne: null } }, { expansionRequestedAt: { $ne: null } }],
+    }, { fields: ['id'], orderBy: { expansionNextAt: 'asc' }, limit: scheduledPageSize })
+    for (const link of expansions) pending.push({ ...target, kind: 'expand', linkId: link.id })
+    const rechecks = await trx.find(CalendarEventLink, {
+      ...links, recheckNextAt: overdue, recheckFailedAt: null, cancelledKeptSince: { $ne: null },
+    }, { fields: ['id', 'recheckVersion'], orderBy: { recheckNextAt: 'asc' }, limit: scheduledPageSize })
+    for (const link of rechecks) pending.push({ ...target, kind: 'recheck', linkId: link.id, recheckVersion: link.recheckVersion })
+    const retirements = await trx.find(CalendarEventLink, {
+      ...links, retireNextAt: overdue, retireFailedAt: null, retiredAt: { $ne: null },
+    }, { fields: ['id'], orderBy: { retireNextAt: 'asc' }, limit: scheduledPageSize })
+    for (const link of retirements) pending.push({ ...target, kind: 'retire', linkId: link.id })
+    const replacements = await trx.find(CalendarEventLink, {
+      ...links, replaceNextAt: overdue, replaceFailedAt: null, replaceRequestedAt: { $ne: null },
+    }, { fields: ['id'], orderBy: { replaceNextAt: 'asc' }, limit: scheduledPageSize })
+    for (const link of replacements) pending.push({ ...target, kind: 'replace', linkId: link.id })
+    const identities = await trx.find(CalendarSeriesIdentity, {
+      ...scope, connectionId: connection.id, nextAt: overdue, failedAt: null, icalUid: null,
+    }, { fields: ['seriesExternalId'], orderBy: { nextAt: 'asc' }, limit: scheduledPageSize })
+    for (const identity of identities) pending.push({ ...target, kind: 'identity', seriesExternalId: identity.seriesExternalId })
+    return pending
+  })
+  for (const job of jobs) await enqueue(job)
 }
 
 async function resolveOrQueueSeriesIdentity(
@@ -764,7 +827,7 @@ async function resolveOrQueueSeriesIdentity(
   return null
 }
 
-async function runMasterExpansionPage(
+export async function runMasterExpansionPage(
   deps: InboundRunDeps,
   input: {
     connection: CalendarConnection
@@ -776,7 +839,7 @@ async function runMasterExpansionPage(
     windowTo: Date
     masterVersion: string
     runMode: 'full' | 'incremental'
-    fence: LeaseFenceSpec
+    fence: HubFenceSpec
     enqueueWork: typeof enqueueInboundWork
   },
 ): Promise<{ pagesUsed: number; instancesApplied: number }> {
@@ -788,8 +851,8 @@ async function runMasterExpansionPage(
     masterLink.expansionMasterVersion === masterVersion &&
     masterLink.expansionFrom &&
     masterLink.expansionTo &&
-    masterLink.expansionFrom.getTime() <= windowFrom.getTime() + 86_400_000 &&
-    masterLink.expansionTo.getTime() >= windowTo.getTime() - 86_400_000
+    masterLink.expansionFrom.getTime() === windowFrom.getTime() &&
+    masterLink.expansionTo.getTime() === windowTo.getTime()
 
   const pageState = canResume ? (masterLink.expansionPageState ?? null) : null
   const { ctx: providerCtx, cleanup } = buildProviderContext({
@@ -810,7 +873,8 @@ async function runMasterExpansionPage(
     })
   } catch (err) {
     if (err instanceof CalendarExpansionRestartRequiredError) {
-      await deferMasterExpansion(deps.em, connection, masterLink.externalEventId!, windowFrom, windowTo, fence, now, input.enqueueWork)
+      getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.expansion_restart' })
+      await deferMasterExpansion(deps.em, connection, masterLink.externalEventId!, windowFrom, windowTo, fence, now, input.enqueueWork, true)
       return { pagesUsed: 1, instancesApplied: 0 }
     }
     throw err
@@ -822,7 +886,7 @@ async function runMasterExpansionPage(
   for (const inst of result.instances) {
     await applyNormalizedEvent(deps.applyDeps, {
       connection,
-      rawEvent: inst,
+      rawEvent: 'icalUid' in inst && !inst.icalUid ? { ...inst, icalUid: masterLink.icalUid } : inst,
       runMode,
       fence,
       lookbackCutoff: windowFrom,
@@ -830,17 +894,21 @@ async function runMasterExpansionPage(
     applied += 1
   }
 
-  await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+  const committed = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
     await checkHubFence(trx, fence)
     await acquireExpandLock(trx, masterLink.id)
     const link = await trx.findOne(CalendarEventLink, { id: masterLink.id, deletedAt: null })
-    if (!link || link.retiredAt) return
+    if (!link || link.retiredAt || link.expansionGeneration !== masterLink.expansionGeneration) return false
 
     link.expansionGeneration = String(BigInt(link.expansionGeneration || '0') + 1n)
     link.expansionMasterVersion = masterVersion
     link.expansionFrom = windowFrom
     link.expansionTo = windowTo
     if (!link.expansionStartedAt) link.expansionStartedAt = now
+    link.expansionRequestedAt = null
+    link.expansionRequestedFrom = null
+    link.expansionRequestedTo = null
+    link.expansionAttempts = 0
 
     if (result.nextPageState == null) {
       link.expansionPageState = null
@@ -850,11 +918,11 @@ async function runMasterExpansionPage(
       link.lastExpansionStartedAt = link.expansionStartedAt
       link.lastExpansionCompletedAt = now
       link.expansionStartedAt = null
-      link.expansionRequestedAt = null
+      link.expansionFrom = null
+      link.expansionTo = null
       link.expansionNextAt = null
       link.expansionHighWaterAt = null
       link.expansionHighWaterPages = 0
-      link.expansionAttempts = 0
       link.expansionRestartsWithoutProgress = 0
     } else {
       link.expansionPageState = result.nextPageState as Record<string, unknown>
@@ -862,9 +930,10 @@ async function runMasterExpansionPage(
       link.expansionNextAt = now
     }
     await trx.flush()
+    return true
   })
 
-  if (result.nextPageState != null) {
+  if (committed && result.nextPageState != null) {
     await input.enqueueWork({
       kind: 'expand',
       connectionId: connection.id,
@@ -876,15 +945,16 @@ async function runMasterExpansionPage(
   return { pagesUsed: 1, instancesApplied: applied }
 }
 
-async function deferMasterExpansion(
+export async function deferMasterExpansion(
   em: EntityManager,
   conn: CalendarConnection,
   masterExternalId: string,
   from: Date,
   to: Date,
-  fence: LeaseFenceSpec,
+  fence: HubFenceSpec,
   now: Date,
   enqueueWork: typeof enqueueInboundWork,
+  restart = false,
 ): Promise<void> {
   const linkId = await runHubReadCommittedTx(em.fork(), async (trx) => {
     await checkHubFence(trx, fence)
@@ -893,7 +963,17 @@ async function deferMasterExpansion(
       externalEventId: masterExternalId,
       deletedAt: null,
     })
-    if (!link) return null
+    if (!link || link.skipReason !== 'series_master' || link.retiredAt || link.expansionFailedAt) return null
+    await acquireExpandLock(trx, link.id)
+    await trx.refresh(link)
+    if (link.retiredAt || link.deletedAt || link.expansionFailedAt) return null
+    if (restart) {
+      link.expansionPageState = null
+      link.expansionStartedAt = null
+      link.expansionFrom = null
+      link.expansionTo = null
+    }
+    link.expansionGeneration = String(BigInt(link.expansionGeneration || '0') + 1n)
     link.expansionRequestedAt = now
     link.expansionRequestedFrom = from
     link.expansionRequestedTo = to
@@ -949,19 +1029,18 @@ async function runExternalRetentionSweep(
   const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000)
   await runHubReadCommittedTx(em.fork(), async (trx) => {
     const { connection } = await checkHubFence(trx, fence)
-    const oldExts = await findWithDecryption(trx, CalendarExternalEvent, {
+    await trx.nativeUpdate(CalendarExternalEvent, {
       connectionId: connection.id,
       tenantId: connection.tenantId,
       organizationId: connection.organizationId ?? null,
       deletedAt: null,
       endsAt: { $lt: cutoff },
-    }, undefined, { tenantId: connection.tenantId, organizationId: connection.organizationId })
-    for (const ext of oldExts) {
-      ext.deletedAt = now
-    }
+    }, { deletedAt: now })
     connection.lastRetentionAt = now
     await trx.flush()
-  }).catch(() => {})
+  }).catch(error => {
+    getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.retention_failed' })
+  })
 }
 
 export { applyGoneCopyRule }

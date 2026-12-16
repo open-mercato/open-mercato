@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import {
+  CALENDAR_PROVIDER_CONTRACT_VERSION,
   CalendarExpansionRestartRequiredError,
   CalendarNotFoundError,
   type CalendarNotificationResult,
@@ -16,7 +17,7 @@ import {
   type OutboundCalendarEvent,
 } from '@open-mercato/calendar-sync/modules/calendar_sync/lib/provider'
 import { assertEnterpriseModulesEnabled } from './enterprise-gate'
-import { GoogleCalendarApiError, GoogleCalendarClient } from './google-calendar-client'
+import { GoogleCalendarApiError, GoogleCalendarClient, GoogleCalendarGoneError } from './google-calendar-client'
 import {
   buildGoogleEventBody,
   normalizeGoogleEvent,
@@ -63,10 +64,11 @@ function toBase32HexEventId(idempotencyKey: string): string {
 
 function isBadSyncOrPageToken400(err: unknown): boolean {
   if (!(err instanceof GoogleCalendarApiError) || err.status !== 400) return false
-  return /syncToken|pageToken|invalid/i.test(err.body)
+  return /\b(?:sync|page)[ _-]?token\b/i.test(err.body)
 }
 
 export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
+  readonly contractVersion = CALENDAR_PROVIDER_CONTRACT_VERSION
   readonly providerKey = 'google_calendar'
   readonly suiteLabelKey = 'channel_google_calendar.suiteLabel'
   readonly labelKey = 'channel_google_calendar.label'
@@ -183,8 +185,8 @@ export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
       })
     } catch (err) {
       if (
-        (err instanceof CalendarNotFoundError && /410/.test(err.message)) ||
-        isBadSyncOrPageToken400(err)
+        (query.syncToken || query.pageToken) &&
+        (err instanceof GoogleCalendarGoneError || isBadSyncOrPageToken400(err))
       ) {
         return {
           events: [],
@@ -313,8 +315,7 @@ export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
     } catch (err) {
       if (
         pageToken &&
-        ((err instanceof CalendarNotFoundError && /410/.test(err.message)) ||
-          isBadSyncOrPageToken400(err))
+        (err instanceof GoogleCalendarGoneError || isBadSyncOrPageToken400(err))
       ) {
         return {
           instances: [],
@@ -505,6 +506,7 @@ export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
     const path = `/calendars/${encodeURIComponent(ctx.externalCalendarId || 'primary')}/events/${encodeURIComponent(input.externalId)}`
     const body = buildGoogleEventBody(input.event, {
       requestConference: input.requestConference,
+      patch: true,
       conferenceRequestId: `${input.externalId}-conf`,
     })
 

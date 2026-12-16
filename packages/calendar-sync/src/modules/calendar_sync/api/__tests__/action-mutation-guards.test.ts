@@ -2,7 +2,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { POST as runConnection } from '../connections/run/route'
 import { POST as promoteEvent } from '../events/[id]/promote/route'
-import { clearSetupRetryRateLimitForTest, POST as retrySetup } from '../setups/retry/route'
+import { POST as retrySetup } from '../setups/retry/route'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -11,6 +11,7 @@ const resourceId = '44444444-4444-4444-8444-444444444444'
 const channelId = '55555555-5555-4555-8555-555555555555'
 const otherId = '66666666-6666-4666-8666-666666666666'
 
+const mockOwnedConnection = jest.fn()
 const mockFindOne = jest.fn()
 const mockFlush = jest.fn()
 const mockReadChannelRow = jest.fn()
@@ -19,6 +20,8 @@ const mockEnqueueLifecycleReconcile = jest.fn()
 const mockExecute = jest.fn()
 const mockAfterSuccess = jest.fn()
 const mockCreateJob = jest.fn()
+const mockFailJob = jest.fn()
+const mockNativeUpdate = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
@@ -36,8 +39,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (key: string) => {
       if (key === 'commandBus') return { execute: mockExecute }
-      if (key === 'em') return { fork: jest.fn() }
-      if (key === 'progressService') return { createJob: mockCreateJob }
+      if (key === 'em') return { fork: () => ({ findOne: mockOwnedConnection, nativeUpdate: mockNativeUpdate }) }
+      if (key === 'progressService') return { createJob: mockCreateJob, failJob: mockFailJob }
       return undefined
     },
   }),
@@ -88,7 +91,7 @@ function request(body: Record<string, unknown>) {
 
 beforeEach(() => {
   jest.resetAllMocks()
-  clearSetupRetryRateLimitForTest()
+  mockOwnedConnection.mockResolvedValue({ id: resourceId })
   mockReadChannelRow.mockResolvedValue({
     id: channelId,
     tenantId,
@@ -189,4 +192,39 @@ it('does not run promotion success callbacks when the command rejects the write'
     input: { externalEventId: resourceId, confirmSharePrivate: false },
   }))
   expect(mockAfterSuccess).not.toHaveBeenCalled()
+})
+
+it('masks another owner before the mutation guard can disclose lock details', async () => {
+  mockOwnedConnection.mockResolvedValueOnce(null)
+  installGuard('calendar_sync.connection', { mode: 'invalid' })
+  const response = await runConnection(request({ id: resourceId, mode: 'full' }))
+  expect(response.status).toBe(404)
+  expect(mockOwnedConnection).toHaveBeenCalledWith(expect.anything(), {
+    id: resourceId, tenantId, organizationId, userId, deletedAt: null,
+  }, expect.anything())
+  expect(mockCreateJob).not.toHaveBeenCalled()
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
+})
+
+it('checks full sync cooldown before starting progress', async () => {
+  mockFindOne.mockResolvedValue({
+    id: resourceId, channelId, tenantId, organizationId, status: 'active', fullResyncRequestedAt: new Date(),
+  })
+  const response = await runConnection(request({ id: resourceId, mode: 'full' }))
+  expect(response.status).toBe(429)
+  expect(mockCreateJob).not.toHaveBeenCalled()
+  expect(mockEnqueueInboundSync).not.toHaveBeenCalled()
+})
+
+it('releases the exact full-sync reservation and fails progress if the queue rejects it', async () => {
+  const connection = { id: resourceId, channelId, tenantId, organizationId, status: 'active' }
+  mockFindOne.mockResolvedValue(connection)
+  mockCreateJob.mockResolvedValue({ id: otherId })
+  mockEnqueueInboundSync.mockRejectedValue(new Error('queue unavailable'))
+  const response = await runConnection(request({ id: resourceId, mode: 'full' }))
+  expect(response.status).toBe(500)
+  expect(mockNativeUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    id: resourceId, userId, tenantId, organizationId, fullResyncRequestedAt: expect.any(Date),
+  }), { fullResyncRequestedAt: null, fullResyncProgressJobId: null })
+  expect(mockFailJob).toHaveBeenCalledWith(otherId, expect.anything(), { tenantId, organizationId, userId })
 })

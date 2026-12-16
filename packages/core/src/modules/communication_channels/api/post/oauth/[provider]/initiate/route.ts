@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -87,7 +89,7 @@ function defaultRedirectUri(req: Request, providerKey: string): string {
   return toAbsoluteUrl(req, `/api/communication_channels/oauth/${providerKey}/callback`)
 }
 
-function oauthStateErrorResponse(err: unknown): Response | null {
+function oauthStateErrorResponse(err: unknown, t: TranslateFn): Response | null {
   if (err instanceof OAuthStateError) {
     if (err.code === 'missing_secret') {
       logger.error('OAuth state secret is not configured', { err })
@@ -95,45 +97,46 @@ function oauthStateErrorResponse(err: unknown): Response | null {
         module: 'communication_channels',
         code: 'communication_channels.missing_secret',
       })
-      return NextResponse.json({ error: 'OAuth is not available', code: err.code }, { status: 500 })
+      return NextResponse.json({ error: t('communication_channels.profile.connect.notAvailable'), code: err.code }, { status: 500 })
     }
-    return NextResponse.json({ error: err.message, code: err.code }, { status: 500 })
+    return NextResponse.json({ error: t('communication_channels.profile.connect.oauthFailed'), code: err.code }, { status: 500 })
   }
   return null
 }
 
 export async function POST(req: Request, context: RouteContext): Promise<Response> {
+  const { t } = await resolveTranslations()
   const { provider } = await context.params
   if (!/^[a-z0-9_-]+$/i.test(provider)) {
-    return NextResponse.json({ error: 'Invalid provider' }, { status: 400 })
+    return NextResponse.json({ error: t('communication_channels.profile.connect.oauthFailed') }, { status: 400 })
   }
 
   const adapter = getChannelAdapter(provider)
   if (!adapter) {
     return NextResponse.json(
-      { error: `No ChannelAdapter for provider: ${provider}` },
+      { error: t('communication_channels.profile.connect.providerUnavailable') },
       { status: 404 },
     )
   }
   if (typeof adapter.buildOAuthAuthorizeUrl !== 'function') {
     return NextResponse.json(
-      { error: `Provider '${provider}' does not support OAuth (no buildOAuthAuthorizeUrl)` },
+      { error: t('communication_channels.profile.connect.providerUnavailable') },
       { status: 400 },
     )
   }
 
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: t('communication_channels.profile.connect.permissionDenied') }, { status: 401 })
   }
 
   let body: z.infer<typeof initiateBodySchema>
   try {
     const json = await readJsonSafe(req, {})
     body = initiateBodySchema.parse(json ?? {})
-  } catch (err) {
+  } catch {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Invalid request body' },
+      { error: t('communication_channels.profile.connect.oauthFailed') },
       { status: 422 },
     )
   }
@@ -146,11 +149,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   })
   if (validatedOrgScope.rejected || validatedOrgScope.empty) {
     return NextResponse.json(
-      { error: 'Forbidden', code: 'organization_mismatch' },
+      { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
       { status: 403 },
     )
   }
-  const activeOrganizationId = validatedOrgScope.organizationId
+  const activeOrganizationId = isCalendarOnlyChannelType(adapter.channelType)
+    ? validatedOrgScope.organizationId
+    : auth.orgId ?? null
 
   // Server-side reconnect binding: validate owner, tenant, organization, and
   // provider BEFORE evaluating org-scoped RBAC and integration enabled state so
@@ -169,7 +174,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       }
     })()
     if (!em) {
-      return NextResponse.json({ error: 'Reconnect unavailable' }, { status: 500 })
+      return NextResponse.json({ error: t('communication_channels.profile.connect.oauthFailed') }, { status: 500 })
     }
     const targetChannel = await findOneWithDecryption(
       em,
@@ -188,7 +193,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       targetChannel.providerKey !== provider
     ) {
       return NextResponse.json(
-        { error: 'Channel not found', code: 'reconnect_target_invalid' },
+        { error: t('communication_channels.profile.connect.reconnectInvalid'), code: 'reconnect_target_invalid' },
         { status: 404 },
       )
     }
@@ -197,13 +202,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       if (validatedOrgScope.isAllOrganizations) {
         if (!validatedOrgScope.isOrganizationPermitted(targetOrgId)) {
           return NextResponse.json(
-            { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
+            { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
             { status: 403 },
           )
         }
       } else if (activeOrganizationId === null || targetOrgId !== activeOrganizationId) {
         return NextResponse.json(
-          { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
+          { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
           { status: 403 },
         )
       }
@@ -244,7 +249,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     })()
     if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
       return NextResponse.json(
-        { error: 'Forbidden', code: 'missing_required_feature' },
+        { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
         { status: 403 },
       )
     }
@@ -254,7 +259,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     })
     if (!allowed) {
       return NextResponse.json(
-        { error: 'Forbidden', code: 'missing_required_feature' },
+        { error: t('communication_channels.profile.connect.permissionDenied'), code: 'missing_required_feature' },
         { status: 403 },
       )
     }
@@ -300,14 +305,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         code: 'communication_channels.oauth_initiate.integration_state_failed',
       })
       return NextResponse.json(
-        { error: 'Provider status temporarily unavailable', code: 'provider_status_unavailable' },
+        { error: t('communication_channels.profile.connect.providerUnavailable'), code: 'provider_status_unavailable' },
         { status: 503 },
       )
     }
     if (!enabled) {
       return NextResponse.json(
         {
-          error: `${provider} integration is currently disabled.`,
+          error: t('communication_channels.profile.connect.providerDisabled'),
           code: 'provider_disabled',
         },
         { status: 409 },
@@ -337,8 +342,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   if (!credentials) {
     return NextResponse.json(
       {
-        error:
-          `${provider} is not configured for this workspace yet. An administrator must add the OAuth Client ID and Secret under Integrations before mailboxes can be connected.`,
+        error: t('communication_channels.profile.connect.notConfigured'),
         code: 'oauth_client_not_configured',
       },
       { status: 409 },
@@ -359,7 +363,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       expectedSubject: boundExpectedSubject,
     })
   } catch (err) {
-    const response = oauthStateErrorResponse(err)
+    const response = oauthStateErrorResponse(err, t)
     if (response) return response
     throw err
   }
@@ -378,7 +382,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       loginHint: resolvedLoginHint,
     })
   } catch (err) {
-    const stateErrorResponse = oauthStateErrorResponse(err)
+    const stateErrorResponse = oauthStateErrorResponse(err, t)
     if (stateErrorResponse) return stateErrorResponse
     return toRouteErrorResponse(err, {
       request: req,
@@ -398,7 +402,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         extra: { ...(stateEnvelope.payload.extra ?? {}), ...result.extra },
       })
     } catch (err) {
-      const response = oauthStateErrorResponse(err)
+      const response = oauthStateErrorResponse(err, t)
       if (response) return response
       throw err
     }

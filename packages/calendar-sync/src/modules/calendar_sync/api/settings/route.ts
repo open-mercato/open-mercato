@@ -1,3 +1,4 @@
+import { reportCalendarRouteError } from '../../lib/route-errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { calendarOrganizationId } from '../../lib/organization'
@@ -72,6 +73,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    reportCalendarRouteError(err, 'calendar_sync.loadSettingsFailed')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadSettingsFailed') }, { status: 500 })
   }
 }
@@ -151,6 +153,7 @@ export async function PUT(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
+    reportCalendarRouteError(err, 'calendar_sync.saveSettingsFailed')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.saveSettingsFailed') }, { status: 500 })
   }
 }

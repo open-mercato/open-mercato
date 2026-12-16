@@ -333,7 +333,7 @@ export function TimeGrid({
     const reduceMotion =
       typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     node.scrollTo({ top: Math.max(0, top - HOUR_HEIGHT_PX), behavior: reduceMotion ? 'auto' : 'smooth' })
-  }, [highlightItemId, items])
+  }, [highlightItemId, items, timeZone])
 
   const nonWorkingLabel = t('customers.calendar.grid.nonWorking', 'Non-working day')
   const previousLabel =
@@ -675,6 +675,7 @@ export function TimeGrid({
                       canManage={canManage}
                       aiSummaries={aiSummaries}
                       nowMs={nowMs}
+                      onExternalMutated={onExternalMutated}
                       resolveJoinUrl={resolveJoinUrl}
                       onOpenChange={(open) => setOpenOverflowKey(open ? overflow.key : null)}
                       onJoin={onJoin}

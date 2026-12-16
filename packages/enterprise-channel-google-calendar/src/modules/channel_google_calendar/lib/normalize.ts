@@ -122,32 +122,33 @@ function normalizeConference(
   const entryPoints: CalendarMeetingEntryPoint[] = []
   for (const ep of conf?.entryPoints ?? []) {
     const epType = mapEntryPointType(ep.entryPointType)
-    if (!ep.uri || !isAllowedMeetingEntryPointUri(epType, ep.uri)) continue
+    if (entryPoints.length >= 10) break
+    if (!ep.uri || ep.uri.length > 2048 || !isAllowedMeetingEntryPointUri(epType, ep.uri)) continue
     entryPoints.push({
       type: epType,
       uri: ep.uri,
-      ...(ep.label ? { label: ep.label } : {}),
-      ...(ep.pin ? { pin: ep.pin } : {}),
-      ...(ep.regionCode ? { regionCode: ep.regionCode } : {}),
+      ...(ep.label ? { label: ep.label.slice(0, 200) } : {}),
+      ...(ep.pin ? { pin: ep.pin.slice(0, 50) } : {}),
+      ...(ep.regionCode ? { regionCode: ep.regionCode.slice(0, 10) } : {}),
     })
   }
 
   const videoUrl =
     entryPoints.find((e) => e.type === 'video' && isAllowedMeetingUrl(e.uri))?.uri ??
-    (raw.hangoutLink && isAllowedMeetingUrl(raw.hangoutLink) ? raw.hangoutLink : null)
+    (raw.hangoutLink && raw.hangoutLink.length <= 2048 && isAllowedMeetingUrl(raw.hangoutLink) ? raw.hangoutLink : null)
 
   const solutionType = conf?.conferenceSolution?.key?.type
   const provider =
     solutionType === 'hangoutsMeet' || raw.hangoutLink
       ? 'google_meet'
-      : conf?.conferenceSolution?.name?.toLowerCase().replace(/\s+/g, '_') ??
-        solutionType ??
-        null
+      : (conf?.conferenceSolution?.name || solutionType)
+          ?.replace(/([a-z])([A-Z])/g, '$1_$2')
+          .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 50) || null
 
   const details: CalendarMeetingDetails = {
-    ...(conf?.conferenceId ? { conferenceId: conf.conferenceId } : {}),
+    ...(conf?.conferenceId ? { conferenceId: conf.conferenceId.slice(0, 200) } : {}),
     ...(entryPoints.length > 0 ? { entryPoints } : {}),
-    ...(conf?.notes ? { notes: conf.notes } : {}),
+    ...(conf?.notes ? { notes: conf.notes.slice(0, 2000) } : {}),
   }
 
   if (!videoUrl && Object.keys(details).length === 0 && !pending) return null
@@ -297,6 +298,7 @@ export function normalizeGoogleEvent(raw: GoogleCalendarRawEvent): GoogleNormali
 export function buildGoogleEventBody(
   event: OutboundCalendarEvent,
   options?: {
+    patch?: boolean
     clientEventId?: string
     requestConference?: boolean
     conferenceRequestId?: string
@@ -321,6 +323,7 @@ export function buildGoogleEventBody(
 
   const body: Record<string, unknown> = {
     ...(options?.clientEventId ? { id: options.clientEventId } : {}),
+    ...(options?.patch ? { description: '', location: '', recurrence: [] } : {}),
     summary: event.title ?? '',
     ...(event.description?.value ? { description: event.description.value } : {}),
     ...(event.location ? { location: event.location } : {}),

@@ -34,6 +34,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
+      if (name === 'em') return { fork: () => ({ findOne: async () => ({ id: connectionId }) }) }
       if (name === 'commandBus') return { execute: mockExecute }
       if (name === 'customerInteractionAccess') return { describeForUser: mockDescribeForUser }
       return undefined

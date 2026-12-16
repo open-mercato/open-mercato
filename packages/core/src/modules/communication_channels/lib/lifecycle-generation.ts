@@ -1,3 +1,4 @@
+import { raw } from '@mikro-orm/core'
 import type { CommunicationChannel, CommunicationChannelStatus } from '../data/entities'
 
 export type ChannelLifecycleFields = {
@@ -51,8 +52,7 @@ export function bumpChannelLifecycleGeneration(
   if (nextFields.credentialsRef !== undefined) channel.credentialsRef = nextFields.credentialsRef
 
   if (changed || options?.force === true) {
-    const current = BigInt(channel.lifecycleGeneration ?? '0')
-    channel.lifecycleGeneration = (current + 1n).toString()
+    channel.lifecycleGeneration = raw<string>('lifecycle_generation + 1')
     return true
   }
   return false

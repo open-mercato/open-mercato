@@ -39,6 +39,7 @@ export type InboundWorkJobPayload = {
   linkId?: string
   externalId?: string
   seriesExternalId?: string
+  afterLinkId?: string
   recheckVersion?: number
   attempt?: number
 }
@@ -67,6 +68,11 @@ export type OutboundJobPayload = {
   reason?: string
 }
 
+function enqueueOptions(key: string | null, delayMs?: number) {
+  if (delayMs) return { delayMs }
+  return key ? { coalesce: { key } } : {}
+}
+
 function getQueueStrategy(): 'local' | 'async' {
   return process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
 }
@@ -76,10 +82,7 @@ export async function enqueueLifecycleReconcile(
   options?: { delayMs?: number },
 ): Promise<void> {
   const queue = createQueue<LifecycleReconcileJobPayload>(CALENDAR_SYNC_QUEUES.lifecycle, getQueueStrategy())
-  await queue.enqueue(payload, {
-    ...(options?.delayMs ? { delayMs: options.delayMs } : {}),
-    coalesce: { key: `channel:${payload.channelId}` },
-  } as never)
+  await queue.enqueue(payload, enqueueOptions(`channel:${payload.channelId}`, options?.delayMs))
 }
 
 export async function enqueueInboundSync(
@@ -87,10 +90,7 @@ export async function enqueueInboundSync(
   options?: { delayMs?: number },
 ): Promise<void> {
   const queue = createQueue<InboundSyncJobPayload>(CALENDAR_SYNC_QUEUES.inbound, getQueueStrategy())
-  await queue.enqueue(payload, {
-    ...(options?.delayMs ? { delayMs: options.delayMs } : {}),
-    coalesce: { key: `connection:${payload.connectionId}` },
-  } as never)
+  await queue.enqueue(payload, enqueueOptions(`connection:${payload.connectionId}`, options?.delayMs))
 }
 
 export async function enqueueInboundWork(
@@ -99,10 +99,10 @@ export async function enqueueInboundWork(
 ): Promise<void> {
   const queue = createQueue<InboundWorkJobPayload>(CALENDAR_SYNC_QUEUES.inboundWork, getQueueStrategy())
   const suffix = payload.linkId ?? payload.externalId ?? payload.seriesExternalId ?? 'default'
-  await queue.enqueue(payload, {
-    ...(options?.delayMs ? { delayMs: options.delayMs } : {}),
-    coalesce: { key: `${payload.kind}:${payload.connectionId}:${suffix}` },
-  } as never)
+  const key = payload.kind === 'confirm' || payload.kind === 'recheck' || payload.afterLinkId
+    ? null
+    : `${payload.kind}:${payload.connectionId}:${suffix}`
+  await queue.enqueue(payload, enqueueOptions(key, options?.delayMs))
 }
 
 export async function enqueueDemote(
@@ -110,10 +110,7 @@ export async function enqueueDemote(
   options?: { delayMs?: number },
 ): Promise<void> {
   const queue = createQueue<DemoteJobPayload>(CALENDAR_SYNC_QUEUES.demote, getQueueStrategy())
-  await queue.enqueue(payload, {
-    ...(options?.delayMs ? { delayMs: options.delayMs } : {}),
-    coalesce: { key: `interaction:${payload.interactionId}` },
-  } as never)
+  await queue.enqueue(payload, enqueueOptions(`interaction:${payload.interactionId}`, options?.delayMs))
 }
 
 export async function enqueuePromote(
@@ -121,10 +118,7 @@ export async function enqueuePromote(
   options?: { delayMs?: number },
 ): Promise<void> {
   const queue = createQueue<PromoteJobPayload>(CALENDAR_SYNC_QUEUES.promote, getQueueStrategy())
-  await queue.enqueue(payload, {
-    ...(options?.delayMs ? { delayMs: options.delayMs } : {}),
-    coalesce: { key: `meeting:${payload.organizationId}:${payload.meetingKey}` },
-  } as never)
+  await queue.enqueue(payload, enqueueOptions(`meeting:${payload.organizationId}:${payload.meetingKey}:${payload.entityId ?? ''}`, options?.delayMs))
 }
 
 export async function enqueueOutbound(
@@ -132,8 +126,5 @@ export async function enqueueOutbound(
   options?: { delayMs?: number },
 ): Promise<void> {
   const queue = createQueue<OutboundJobPayload>(CALENDAR_SYNC_QUEUES.outbound, getQueueStrategy())
-  await queue.enqueue(payload, {
-    ...(options?.delayMs ? { delayMs: options.delayMs } : {}),
-    coalesce: { key: `link:${payload.linkId}` },
-  } as never)
+  await queue.enqueue(payload, enqueueOptions(`link:${payload.linkId}`, options?.delayMs))
 }

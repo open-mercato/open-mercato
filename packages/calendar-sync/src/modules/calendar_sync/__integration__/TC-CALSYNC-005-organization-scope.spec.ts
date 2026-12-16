@@ -6,6 +6,7 @@ import {
   deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteUserAclInDb, setUserAclInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
@@ -68,6 +69,18 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
       })
       const headers = { Cookie: 'om_selected_org=__all__' }
       const path = '/api/calendar_sync/connections'
+      if (connections.length > 2) {
+        const otherUserConnection = connections[0]
+        const staleHeaders = { [OPTIMISTIC_LOCK_HEADER_NAME]: '2000-01-01T00:00:00.000Z' }
+        const updateOtherUser = await apiRequest(request, 'PUT', path, {
+          token, headers: staleHeaders, data: { id: otherUserConnection, shareEventDetails: false },
+        })
+        expect(updateOtherUser.status()).toBe(404)
+        const runOtherUser = await apiRequest(request, 'POST', `${path}/run`, {
+          token, headers: staleHeaders, data: { id: otherUserConnection, mode: 'full' },
+        })
+        expect(runOtherUser.status()).toBe(404)
+      }
       const list = await apiRequest(request, 'GET', path, { token, headers })
       expect(list.status()).toBe(200)
       const body = await readJsonSafe<{ items: { id: string }[] }>(list)

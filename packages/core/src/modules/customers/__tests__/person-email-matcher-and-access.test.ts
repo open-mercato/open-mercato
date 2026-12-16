@@ -85,6 +85,28 @@ describe('customerInteractionAccess', () => {
     jest.clearAllMocks()
   })
 
+  it('enforces record access before reading interaction details', async () => {
+    const access = createCustomerInteractionAccess({} as never, null, async () => false)
+    await expect(access.describeForUser({ interactionId: 'i-1', userId: 'u-2', ...SCOPE }))
+      .resolves.toEqual({ visible: false, baseKind: null })
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('resolves labels only for scoped non-deleted people', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([{ id: 'a', displayName: ' Alice ' }])
+    const access = createCustomerInteractionAccess({} as never)
+    await expect(access.resolvePersonLabels({ ...SCOPE, personIds: ['a', 'b'] })).resolves.toEqual({ a: 'Alice' })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), { ...SCOPE, id: { $in: ['a', 'b'] }, kind: 'person', deletedAt: null },
+      { fields: ['id', 'displayName'] }, SCOPE,
+    )
+  })
+
+  it('keeps role and RSVP in the normalized watermark', () => {
+    const participants = [{ userId: 'u-1', role: 'attendee', rsvpStatus: 'accepted' }]
+    expect(toStoredSyncedFields({ participants }).participants).toEqual(participants)
+  })
+
   it('returns visible: false for missing interactions and private emails owned by someone else', async () => {
     const access = createCustomerInteractionAccess({} as never, null)
 

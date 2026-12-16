@@ -29,7 +29,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
-import { Input } from '@open-mercato/ui/primitives/input'
 import { KbdShortcut } from '@open-mercato/ui/primitives/kbd'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { requestConnectionSync } from '../lib/request-connection-sync'
@@ -196,7 +195,7 @@ function DefaultCalendarProviderConsent({
   })
 
   const canContinue = availability === 'ready' && !pending
-  const productLabel = t(provider.labelKey, provider.providerKey)
+  const productLabel = t(provider.labelKey, t('calendar_sync.editor.connectionLabel'))
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -320,9 +319,33 @@ export function CalendarConnectionsSettings() {
   const { widgets: providerConnectWidgets } = useInjectionWidgets(providerConnectSpotId)
 
   const [loading, setLoading] = React.useState(true)
+  const [refreshAttempt, advanceRefreshAttempt] = React.useReducer((attempt: number) => attempt + 1, 0)
   const [refreshing, setRefreshing] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [connections, setConnections] = React.useState<ConnectionItem[]>([])
+  const [drafts, setDrafts] = React.useState<Record<string, Pick<ConnectionItem,
+    'updatedAt' | 'shareEventDetails' | 'pushDefaultEnabled' | 'importInteractionType' | 'notifyAttendeesDefault'
+  >>>({})
+  const [activityTypes, setActivityTypes] = React.useState<Array<{ value: string; label?: string }>>([])
+  const hasConnections = connections.length > 0
+  const canViewInteractions = hasFeature(grantedFeatures, 'customers.interactions.view')
+  function discardDraft(id: string) {
+    setDrafts(current => {
+      const remaining = { ...current }
+      delete remaining[id]
+      return remaining
+    })
+  }
+  function editConnection(conn: ConnectionItem, change: Partial<(typeof drafts)[string]>) {
+    const { updatedAt, shareEventDetails, pushDefaultEnabled, importInteractionType, notifyAttendeesDefault } = conn
+    setDrafts(current => ({
+      ...current,
+      [conn.id]: {
+        ...(current[conn.id] ?? { updatedAt, shareEventDetails, pushDefaultEnabled, importInteractionType, notifyAttendeesDefault }),
+        ...change,
+      },
+    }))
+  }
   const [setups, setSetups] = React.useState<PendingSetupItem[]>([])
   const [orgRequired, setOrgRequired] = React.useState<OrgRequiredItem[]>([])
   const [providers, setProviders] = React.useState<CalendarProviderCatalogItem[]>([])
@@ -421,6 +444,7 @@ export function CalendarConnectionsSettings() {
       if (isCurrent()) {
         if (silent) {
           setRefreshing(false)
+          advanceRefreshAttempt()
         } else {
           setLoading(false)
         }
@@ -429,8 +453,27 @@ export function CalendarConnectionsSettings() {
   }, [isCurrent, t])
 
   React.useEffect(() => {
+    setDrafts({})
+  }, [scopeVersion])
+
+  React.useEffect(() => {
     void load()
   }, [load, scopeVersion])
+
+  React.useEffect(() => {
+    setActivityTypes([])
+    if (!hasConnections || !canViewInteractions) return
+    const controller = new AbortController()
+    void readApiResultOrThrow<{ items?: Array<{ value: string; label?: string }> }>(
+      '/api/customers/dictionaries/activity-types',
+      { signal: controller.signal },
+    ).then(result => {
+      if (!controller.signal.aborted && Array.isArray(result.items)) setActivityTypes(result.items)
+    }).catch(() => {
+      if (!controller.signal.aborted) setActivityTypes([])
+    })
+    return () => controller.abort()
+  }, [hasConnections, scopeVersion, canViewInteractions])
 
   // Handle OAuth callback query parameters without inferring success from the URL.
   const oauthParam = searchParams?.get(OAUTH_RESULT_QUERY_PARAM) ?? null
@@ -560,7 +603,7 @@ export function CalendarConnectionsSettings() {
       return
     }
 
-    if (pendingReturn.timedOut) return
+    if (pendingReturn.timedOut || refreshing) return
 
     const elapsed = Date.now() - pendingReturn.startedAt
     if (elapsed >= FINISHING_SETUP_MAX_POLL_MS) {
@@ -589,7 +632,7 @@ export function CalendarConnectionsSettings() {
     }, FINISHING_SETUP_POLL_INTERVAL_MS)
 
     return () => window.clearTimeout(timer)
-  }, [connections, hasSettingUpRow, load, orgRequired, pendingReturn, t, visibleSetups])
+  }, [connections, hasSettingUpRow, load, orgRequired, pendingReturn, refreshAttempt, refreshing, t, visibleSetups])
 
   const openProviderPicker = React.useCallback(() => {
     rememberTrigger()
@@ -685,13 +728,17 @@ export function CalendarConnectionsSettings() {
           retryLastMutation,
         },
       })
+      discardDraft(conn.id)
       const savedMessage = t('calendar_sync.connections.saved', 'Calendar connection settings saved')
       flash(savedMessage, 'success')
       setStatusAnnouncement(savedMessage)
       await load({ silent: true })
     } catch (err) {
       if (extractOptimisticLockConflict(err)) {
-        surfaceRecordConflict(err, t, { onRefresh: () => void load({ silent: true }) })
+        surfaceRecordConflict(err, t, { onRefresh: () => {
+          discardDraft(conn.id)
+          void load({ silent: true })
+        } })
         return
       }
       flash(t('calendar_sync.errors.saveConnectionFailed', 'Failed to save connection settings'), 'error')
@@ -820,12 +867,7 @@ export function CalendarConnectionsSettings() {
           )
           return
         }
-        const body = response.result as { error?: string } | undefined
-        flash(
-          body?.error ??
-            t('calendar_sync.hub.disconnect.failed', 'Failed to disconnect calendar account.'),
-          'error',
-        )
+        flash(t('calendar_sync.hub.disconnect.failed', 'Failed to disconnect calendar account.'), 'error')
         return
       }
       const msg = t('calendar_sync.hub.disconnect.success', 'Calendar disconnected.')
@@ -1038,8 +1080,8 @@ export function CalendarConnectionsSettings() {
           </div>
 
           {visibleSetups.map((setup) => {
-            const suiteLabel = t(setup.providerSuiteLabelKey ?? setup.providerLabelKey, setup.providerKey)
-            const productLabel = t(setup.providerLabelKey, setup.providerKey)
+            const suiteLabel = t(setup.providerSuiteLabelKey ?? setup.providerLabelKey, t('calendar_sync.editor.connectionLabel'))
+            const productLabel = t(setup.providerLabelKey, t('calendar_sync.editor.connectionLabel'))
             const unavailable = setup.providerAvailable === false
             const needsReconnect = setup.state === 'setup_blocked_reauth'
             const setupError = getPendingSetupError(setup)
@@ -1146,8 +1188,8 @@ export function CalendarConnectionsSettings() {
           })}
 
           {orgRequired.map((conn) => {
-            const suiteLabel = t(conn.providerSuiteLabelKey ?? conn.providerLabelKey, conn.providerKey)
-            const productLabel = t(conn.providerLabelKey, conn.providerKey)
+            const suiteLabel = t(conn.providerSuiteLabelKey ?? conn.providerLabelKey, t('calendar_sync.editor.connectionLabel'))
+            const productLabel = t(conn.providerLabelKey, t('calendar_sync.editor.connectionLabel'))
             const unavailable = conn.providerAvailable === false
             return (
               <Card key={conn.id} data-testid={`calendar-org-required-card-${conn.id}`}>
@@ -1218,9 +1260,10 @@ export function CalendarConnectionsSettings() {
             )
           })}
 
-          {connections.map((conn) => {
-            const suiteLabel = t(conn.providerSuiteLabelKey ?? conn.providerLabelKey, conn.providerKey)
-            const productLabel = t(conn.providerLabelKey, conn.providerKey)
+          {connections.map((connection) => {
+            const conn = { ...connection, ...drafts[connection.id] }
+            const suiteLabel = t(conn.providerSuiteLabelKey ?? conn.providerLabelKey, t('calendar_sync.editor.connectionLabel'))
+            const productLabel = t(conn.providerLabelKey, t('calendar_sync.editor.connectionLabel'))
             const unavailable = conn.providerAvailable === false
             const syncDisabled =
               syncingId === conn.id ||
@@ -1241,7 +1284,7 @@ export function CalendarConnectionsSettings() {
                         >
                           {unavailable
                             ? t('calendar_sync.connections.status.unavailable', 'Unavailable')
-                            : t(`calendar_sync.connections.status.${conn.status}`, conn.status)}
+                            : t(`calendar_sync.connections.status.${conn.status}`, t('calendar_sync.connections.status.error'))}
                         </StatusBadge>
                       </div>
                       <CardDescription className="break-all">
@@ -1391,11 +1434,8 @@ export function CalendarConnectionsSettings() {
                       </span>
                       <Switch
                         checked={conn.shareEventDetails}
-                        onCheckedChange={(checked) =>
-                          setConnections((prev) =>
-                            prev.map((c) => (c.id === conn.id ? { ...c, shareEventDetails: checked } : c)),
-                          )
-                        }
+                        disabled={savingId === conn.id}
+                        onCheckedChange={checked => editConnection(conn, { shareEventDetails: checked })}
                       />
                     </label>
 
@@ -1403,16 +1443,19 @@ export function CalendarConnectionsSettings() {
                       <span className="font-medium text-foreground">
                         {t('calendar_sync.connections.importInteractionType', 'Imported activity type')}
                       </span>
-                      <Input
+                      <select
+                        className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                        disabled={savingId === conn.id || !activityTypes.length}
                         value={conn.importInteractionType}
-                        onChange={(e) =>
-                          setConnections((prev) =>
-                            prev.map((c) =>
-                              c.id === conn.id ? { ...c, importInteractionType: e.target.value } : c,
-                            ),
-                          )
-                        }
-                      />
+                        onChange={event => editConnection(conn, { importInteractionType: event.target.value })}
+                      >
+                        {!activityTypes.some(entry => entry.value === conn.importInteractionType) ? (
+                          <option value={conn.importInteractionType}>{conn.importInteractionType}</option>
+                        ) : null}
+                        {activityTypes.map(entry => (
+                          <option key={entry.value} value={entry.value}>{entry.label || entry.value}</option>
+                        ))}
+                      </select>
                     </label>
 
                     <label className="flex items-center justify-between gap-3 text-sm">
@@ -1421,11 +1464,8 @@ export function CalendarConnectionsSettings() {
                       </span>
                       <Switch
                         checked={conn.pushDefaultEnabled}
-                        onCheckedChange={(checked) =>
-                          setConnections((prev) =>
-                            prev.map((c) => (c.id === conn.id ? { ...c, pushDefaultEnabled: checked } : c)),
-                          )
-                        }
+                        disabled={savingId === conn.id}
+                        onCheckedChange={checked => editConnection(conn, { pushDefaultEnabled: checked })}
                       />
                     </label>
 
@@ -1435,13 +1475,8 @@ export function CalendarConnectionsSettings() {
                       </span>
                       <Switch
                         checked={conn.notifyAttendeesDefault}
-                        onCheckedChange={(checked) =>
-                          setConnections((prev) =>
-                            prev.map((c) =>
-                              c.id === conn.id ? { ...c, notifyAttendeesDefault: checked } : c,
-                            ),
-                          )
-                        }
+                        disabled={savingId === conn.id}
+                        onCheckedChange={checked => editConnection(conn, { notifyAttendeesDefault: checked })}
                       />
                     </label>
                   </div>
@@ -1479,8 +1514,8 @@ export function CalendarConnectionsSettings() {
           </div>
           <div className="grid grid-cols-1 gap-3">
             {providers.map((provider) => {
-              const suiteLabel = t(provider.suiteLabelKey, provider.providerKey)
-              const productLabel = t(provider.labelKey, provider.providerKey)
+              const suiteLabel = t(provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel'))
+              const productLabel = t(provider.labelKey, t('calendar_sync.editor.connectionLabel'))
               const availabilityLabel =
                 provider.availability === 'ready'
                   ? t('calendar_sync.hub.availability.ready', 'Ready')
@@ -1587,8 +1622,8 @@ export function CalendarConnectionsSettings() {
             }}
           >
             {providers.map((provider) => {
-              const suiteLabel = t(provider.suiteLabelKey, provider.providerKey)
-              const productLabel = t(provider.labelKey, provider.providerKey)
+              const suiteLabel = t(provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel'))
+              const productLabel = t(provider.labelKey, t('calendar_sync.editor.connectionLabel'))
               const isSelected = (selectedProvider?.providerKey ?? null) === provider.providerKey
               const availabilityLabel =
                 provider.availability === 'ready'
@@ -1644,7 +1679,7 @@ export function CalendarConnectionsSettings() {
             >
               {selectedProvider
                 ? t('calendar_sync.hub.picker.selectProvider', 'Select {suite}', {
-                    suite: t(selectedProvider.suiteLabelKey, selectedProvider.providerKey),
+                    suite: t(selectedProvider.suiteLabelKey, t('calendar_sync.editor.connectionLabel')),
                   })
                 : t('calendar_sync.hub.picker.continue', 'Continue')}
             </Button>
@@ -1668,16 +1703,16 @@ export function CalendarConnectionsSettings() {
               {consentTarget
                 ? consentTarget.mode === 'reconnect'
                   ? t('calendar_sync.hub.consent.reconnectTitle', 'Reconnect {suite}', {
-                      suite: t(consentTarget.provider.suiteLabelKey, consentTarget.provider.providerKey),
+                      suite: t(consentTarget.provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel')),
                     })
                   : t('calendar_sync.hub.consent.connectTitle', 'Connect {suite}', {
-                      suite: t(consentTarget.provider.suiteLabelKey, consentTarget.provider.providerKey),
+                      suite: t(consentTarget.provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel')),
                     })
                 : ''}
             </DialogTitle>
             <DialogDescription>
               {consentTarget
-                ? t(consentTarget.provider.labelKey, consentTarget.provider.providerKey)
+                ? t(consentTarget.provider.labelKey, t('calendar_sync.editor.connectionLabel'))
                 : ''}
             </DialogDescription>
           </DialogHeader>

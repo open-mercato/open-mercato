@@ -165,10 +165,9 @@ describe('calendar_sync.event_link.update command', () => {
       }),
     }
 
-    await cmd.execute(
-      { interactionId: INTERACTION_ID, connectionId: conn.id, pushEnabled: true },
-      ctx,
-    )
+    const input = { interactionId: INTERACTION_ID, connectionId: conn.id, pushEnabled: true }
+    const snapshots = await cmd.prepare!(input, ctx)
+    const result = await cmd.execute(input, ctx)
 
     expect(oldLink.insertGeneration).toBe(1)
     expect(oldLink.externalEventId).toBeNull()
@@ -176,6 +175,9 @@ describe('calendar_sync.event_link.update command', () => {
     expect(oldLink.unlinkReason).toBeNull()
     expect(oldLink.state).toBe('linked')
     expect(oldLink.isPrimary).toBe(true)
+    const log = await cmd.buildLog!({ input, ctx, result, snapshots })
+    await cmd.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(oldLink).toMatchObject({ state: 'unlinked', unlinkReason: 'crm_delete', isPrimary: false })
   })
 })
 
@@ -278,6 +280,9 @@ describe('runOutboundSync', () => {
     // 1. Insert
     const r1 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r1.action).toBe('inserted_provider')
+    expect(link.syncedInteractionUpdatedAt).toEqual(interactionRow.updatedAt)
+    expect(link.contentHash).toBeTruthy()
+    const insertHash = link.contentHash
     expect(em.findOne).toHaveBeenCalledWith(
       CommunicationChannel, { id: conn.channelId, tenantId: TENANT_ID }, undefined,
     )
@@ -300,6 +305,8 @@ describe('runOutboundSync', () => {
     interactionRow.allDay = true
     const r2 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r2.action).toBe('patched_provider')
+    expect(link.contentHash).not.toBe(insertHash)
+    expect(link.syncedInteractionUpdatedAt).toEqual(interactionRow.updatedAt)
     expect(patchEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       event: expect.objectContaining({
         allDay: true,

@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CommunicationChannel } from '../data/entities'
 import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
@@ -42,8 +44,12 @@ export default async function handle(
     status: 'connected',
     deletedAt: null,
   }
-  if (scope?.tenantId) where.tenantId = scope.tenantId
-  if (scope?.organizationId) where.organizationId = scope.organizationId
+  if (!scope?.tenantId) return
+  where.tenantId = scope.tenantId
+  where.$or = [
+    { organizationId: scope.organizationId },
+    { organizationId: null, channelType: 'calendar' },
+  ]
   if (typeof job?.payload?.channelId === 'string') where.id = job.payload.channelId
 
   const channels = await findWithDecryption(
@@ -51,7 +57,7 @@ export default async function handle(
     CommunicationChannel,
     where,
     undefined,
-    scope ? { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null } : undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
   )
 
   const registry = getChannelAdapterRegistry()
@@ -78,20 +84,30 @@ export default async function handle(
     const state =
       (channel.channelState as {
         watchExpirationMs?: number | null
+        pushExpiresAt?: string
         pushStatus?: string
         pushReconcilePending?: boolean
       } | null) ?? null
     const pushStatus = state?.pushStatus ?? null
     const reconcile = state?.pushReconcilePending === true || job?.payload?.channelId === channel.id
     const shouldRetryFailed = pushStatus === 'failed'
-    const isExpiring =
-      pushStatus === 'active' &&
-      typeof state?.watchExpirationMs === 'number' &&
-      state.watchExpirationMs <= cutoffMs
+    const expirationMs = state?.watchExpirationMs ?? Date.parse(state?.pushExpiresAt ?? '')
+    const isExpiring = pushStatus === 'active' && expirationMs <= cutoffMs
 
     if (!reconcile && !shouldRetryFailed && !isExpiring) continue
 
     try {
+      if (!channel.organizationId) {
+        if (!channel.userId) continue
+        const owner = await findOneWithDecryption(
+          em,
+          User,
+          { tenantId: scope.tenantId, organizationId, id: channel.userId, deletedAt: null },
+          { fields: ['id'] },
+          { tenantId: scope.tenantId, organizationId },
+        )
+        if (!owner) continue
+      }
       const container = resolveContainer(containerProxy, ctx)
       const result = await pushRenew({
         container,
@@ -119,6 +135,11 @@ export default async function handle(
       }
     } catch (err) {
       failed += 1
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'communication_channels',
+        code: 'communication_channels.push_renew_failed',
+        attributes: { channelId: channel.id },
+      })
       logger.warn('failed to renew provider push subscription', {
         channelId: channel.id,
         providerKey: channel.providerKey,

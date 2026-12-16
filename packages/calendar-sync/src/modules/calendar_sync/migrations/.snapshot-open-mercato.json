@@ -87,7 +87,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -189,7 +189,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -236,7 +236,13 @@
           "unique": false
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "calendar_sync_channel_setups_attempts_check",
+          "expression": "\"attempts\" >= 0",
+          "definition": "check (\"attempts\" >= 0)"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {},
       "comment": null
@@ -341,7 +347,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -800,7 +806,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -851,7 +857,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -1021,7 +1027,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -1243,7 +1249,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -1804,7 +1810,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -2569,7 +2575,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -2671,7 +2677,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -2874,7 +2880,9 @@
           "referencedColumnNames": [
             "id"
           ],
-          "referencedTableName": "public.calendar_sync_connections"
+          "referencedTableName": "public.calendar_sync_connections",
+          "updateRule": "cascade",
+          "deleteRule": "cascade"
         }
       },
       "comment": null
@@ -2962,7 +2970,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -3111,7 +3119,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -3336,7 +3344,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -3346,13 +3354,13 @@
       "indexes": [
         {
           "columnNames": [
-            "link_id"
+            "connection_id"
           ],
           "composite": false,
-          "constraint": true,
-          "keyName": "calendar_sync_external_events_link_id_unique",
+          "constraint": false,
+          "keyName": "calendar_sync_external_events_connection_idx",
           "primary": false,
-          "unique": true
+          "unique": false
         },
         {
           "columnNames": [],
@@ -3408,7 +3416,9 @@
           "referencedColumnNames": [
             "id"
           ],
-          "referencedTableName": "public.calendar_sync_event_links"
+          "referencedTableName": "public.calendar_sync_event_links",
+          "updateRule": "cascade",
+          "deleteRule": "cascade"
         }
       },
       "comment": null
@@ -3445,7 +3455,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -3615,7 +3625,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -3699,7 +3709,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -3835,7 +3845,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -3935,7 +3945,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],
@@ -4020,7 +4030,7 @@
           "length": 6,
           "precision": null,
           "scale": null,
-          "default": null,
+          "default": "now()",
           "comment": null,
           "collation": null,
           "enumItems": [],

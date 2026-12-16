@@ -1,3 +1,4 @@
+import { reportCalendarRouteError } from '../../lib/route-errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { calendarOrganizationId } from '../../lib/organization'
@@ -121,6 +122,7 @@ export async function GET(req: Request) {
         providerLabelKey,
         providerSuiteLabelKey: adapter?.suiteLabelKey ?? providerLabelKey,
         providerIcon: adapter?.icon ?? null,
+        conference: adapter?.capabilities.conference ?? null,
         providerAvailable,
         accountIdentifier: channel?.externalIdentifier ?? null,
         channelUpdatedAt: channel?.updatedAt?.toISOString?.() ?? null,
@@ -153,6 +155,7 @@ export async function GET(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
+    reportCalendarRouteError(err, 'calendar_sync.loadConnectionsFailed')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadConnectionsFailed') }, { status: 500 })
   }
 }
@@ -169,6 +172,12 @@ export async function PUT(req: Request) {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const organizationId = calendarOrganizationId(scope, auth)
     if (!organizationId) throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+
+    const em = (container.resolve('em') as EntityManager).fork()
+    const owned = await em.findOne(CalendarConnection, {
+      id: parsed.id, tenantId: auth.tenantId, organizationId, userId: auth.sub, deletedAt: null,
+    }, { fields: ['id'] })
+    if (!owned) throw new CrudHttpError(404, { error: (await resolveTranslations()).t('calendar_sync.errors.connectionNotFound') })
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -217,6 +226,7 @@ export async function PUT(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
+    reportCalendarRouteError(err, 'calendar_sync.saveConnectionFailed')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.saveConnectionFailed') }, { status: 500 })
   }
 }
@@ -227,6 +237,7 @@ const connectionItemSchema = z.object({
   providerKey: z.string(),
   providerLabelKey: z.string(),
   providerSuiteLabelKey: z.string().optional(),
+  conference: z.object({ key: z.string(), labelKey: z.string() }).nullable(),
   providerIcon: z.string().nullable().optional(),
   providerAvailable: z.boolean().optional(),
   accountIdentifier: z.string().nullable().optional(),

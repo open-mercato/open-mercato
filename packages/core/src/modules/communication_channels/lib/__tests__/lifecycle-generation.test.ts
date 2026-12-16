@@ -27,13 +27,13 @@ describe('bumpChannelLifecycleGeneration', () => {
     expect(bumpChannelLifecycleGeneration(channel, { status: 'disconnected', isActive: false })).toBe(true)
     expect(channel.status).toBe('disconnected')
     expect(channel.isActive).toBe(false)
-    expect(channel.lifecycleGeneration).toBe('1')
+    expect(channel.lifecycleGeneration).toMatchObject({ sql: 'lifecycle_generation + 1' })
 
     expect(bumpChannelLifecycleGeneration(channel, { deletedAt: new Date('2026-12-15T00:00:00Z') })).toBe(true)
-    expect(channel.lifecycleGeneration).toBe('2')
+    expect(channel.lifecycleGeneration).toMatchObject({ sql: 'lifecycle_generation + 1' })
 
     expect(bumpChannelLifecycleGeneration(channel, { credentialsRef: null })).toBe(true)
-    expect(channel.lifecycleGeneration).toBe('3')
+    expect(channel.lifecycleGeneration).toMatchObject({ sql: 'lifecycle_generation + 1' })
   })
 
   it('does not increment when values are unchanged unless force: true', () => {
@@ -44,7 +44,7 @@ describe('bumpChannelLifecycleGeneration', () => {
     expect(
       bumpChannelLifecycleGeneration(channel, { status: 'connected', isActive: true }, { force: true }),
     ).toBe(true)
-    expect(channel.lifecycleGeneration).toBe('5')
+    expect(channel.lifecycleGeneration).toMatchObject({ sql: 'lifecycle_generation + 1' })
   })
 })
 

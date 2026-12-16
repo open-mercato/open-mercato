@@ -16,7 +16,7 @@ export type InteractionSnapshotRow = {
   status?: string | null
   deletedAt?: Date | string | null
   entityId?: string | null
-  linkedEntities?: Array<{ type: string; id: string }> | null
+  linkedEntities?: Array<{ type: string; id: string; label?: string }> | null
   participants?: Array<Record<string, unknown>> | null
   interactionType?: string | null
   title?: string | null

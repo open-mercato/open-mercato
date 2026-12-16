@@ -1,3 +1,4 @@
+import { executeInteractionUpdateWithWatermark } from '../lib/apply-normalized-event'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { commandOrganizationId } from '../lib/organization'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -23,16 +24,21 @@ export type PromoteCommandInput = {
   confirmSharePrivate?: boolean
 }
 
+type PromotionResult = {
+  interactionId: string
+  created: boolean
+  addedPersonIds?: string[]
+  attachedLinkId?: string
+}
+
 type PromoteUndoPayload = {
-  after?: {
-    interactionId: string
+  after?: PromotionResult & {
     tenantId: string
     organizationId: string
-    created: boolean
   }
 }
 
-const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: string; created: boolean }> = {
+const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
   id: 'calendar_sync.external_event.promote',
   async execute(rawInput, ctx) {
     const bodyParsed = calendarExternalEventPromoteSchema.parse(rawInput)
@@ -136,7 +142,10 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
       actorUserId: viewerUserId,
     })
 
-    return { interactionId: result.interactionId, created: result.created }
+    return {
+      interactionId: result.interactionId, created: result.created,
+      addedPersonIds: result.addedPersonIds, attachedLinkId: result.attachedLinkId,
+    }
   },
   buildLog: async ({ result, ctx }) => {
     const { translate } = await resolveTranslations()
@@ -157,6 +166,8 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
             tenantId,
             organizationId,
             created: result.created,
+            addedPersonIds: result.addedPersonIds,
+            attachedLinkId: result.attachedLinkId,
           },
         } satisfies PromoteUndoPayload,
       },
@@ -165,26 +176,45 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
   async undo({ logEntry, ctx }) {
     const payload = extractUndoPayload<PromoteUndoPayload>(logEntry)
     const after = payload?.after
-    if (!after?.interactionId || !after.created) return
+    if (!after?.interactionId) return
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const applyDeps = createRuntimeApplyDeps(ctx.container as unknown as ResolverLike, em)
     const now = new Date()
 
-    // Delete the promoted interaction via customers command
-    await applyDeps.commands.execute(
-      'customers.interactions.delete',
-      { id: after.interactionId, syncOrigin: 'calendar_sync' },
-      {
-        tenantId: after.tenantId,
-        organizationId: after.organizationId,
-        syncOrigin: 'calendar_sync',
-        beforeTransactionalWrite: async (txEm) => {
-          await assertReadCommitted(txEm)
-          await acquireInteractionLock(txEm, after.interactionId)
+    if (!after.created) {
+      const { tenantId, organizationId, interactionId } = after
+      if (after.addedPersonIds?.length) {
+        const primary = await em.findOne(CalendarEventLink, {
+          tenantId, organizationId, interactionId, isPrimary: true, deletedAt: null,
+        }, { populate: ['connection'] })
+        const row = await applyDeps.interactions.findById({ tenantId, organizationId, interactionId })
+        if (primary && row?.linkedEntities) {
+          const added = new Set(after.addedPersonIds)
+          const linkedEntities = row.linkedEntities.filter(person => person.type !== 'person' || !added.has(person.id))
+          await executeInteractionUpdateWithWatermark(applyDeps, {
+            connection: primary.connection, interactionId, expectedRow: row, updatePatch: { linkedEntities }, maxRetries: 1,
+          })
+        }
+      }
+      if (!after.attachedLinkId) return
+    }
+
+    if (after.created) {
+      await applyDeps.commands.execute(
+        'customers.interactions.delete',
+        { id: after.interactionId, syncOrigin: 'calendar_sync' },
+        {
+          tenantId: after.tenantId,
+          organizationId: after.organizationId,
+          syncOrigin: 'calendar_sync',
+          beforeTransactionalWrite: async (txEm) => {
+            await assertReadCommitted(txEm)
+            await acquireInteractionLock(txEm, after.interactionId)
+          },
         },
-      },
-    )
+      )
+    }
 
     // Re-place all links currently pointing at this interaction as external with sticky suppression
     const replaceReqs: Array<{ connectionId: string; linkId: string }> = []
@@ -205,6 +235,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
 
       for (const link of links) {
         if (link.state === 'unlinked') continue
+        if (!after.created && (link.id !== after.attachedLinkId || link.isPrimary)) continue
         link.placement = 'external'
         link.state = 'linked'
         link.stateChangedAt = now

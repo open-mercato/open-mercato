@@ -110,6 +110,8 @@ export const setup: ModuleSetupConfig = {
     admin: ['calendar_sync.view', 'calendar_sync.connect', 'calendar_sync.configure'],
     employee: ['calendar_sync.view', 'calendar_sync.connect'],
   },
+  seedDefaults: ensureCalendarSyncSchedules,
+  onOrganizationCreated: ensureCalendarSyncSchedules,
   async onTenantCreated(ctx) {
     // Validate config eagerly on startup/tenant init
     readCalendarSyncConfig()

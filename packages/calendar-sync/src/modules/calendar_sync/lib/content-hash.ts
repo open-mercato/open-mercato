@@ -1,3 +1,4 @@
+import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { htmlToPlainText } from '@open-mercato/shared/lib/html/htmlToPlainText'
 import { createHash } from 'node:crypto'
 import { isAllowedMeetingEntryPointUri, isAllowedMeetingUrl } from '@open-mercato/shared/lib/url/meetingEntryPoint'
@@ -12,7 +13,11 @@ const KNOWN_MEETING_HOST_PATTERNS: Array<{ provider: string; pattern: RegExp }> 
 
 export function hashAttendeeEmail(email: string): string {
   const normalized = email.trim().toLowerCase()
-  return createHash('sha256').update(normalized).digest('hex')
+  return hashForLookup(normalized, 'calendar_sync:event_link.attendee_email')
+}
+
+export function attendeeLookupCandidates(email: string): string[] {
+  return lookupHashCandidates(email.trim().toLowerCase(), 'calendar_sync:event_link.attendee_email')
 }
 
 export function extractEmailDomain(email: string): string | null {
@@ -83,20 +88,25 @@ export function sanitizeConferenceData(
   if (event.conference) {
     const rawDetails = event.conference.details
     const allowedPoints = (rawDetails?.entryPoints ?? []).filter((ep) =>
-      isAllowedMeetingEntryPointUri(ep.type, ep.uri),
-    )
+      ep.uri.length <= 2048 && isAllowedMeetingEntryPointUri(ep.type, ep.uri),
+    ).slice(0, 10).map(point => ({
+      type: point.type, uri: point.uri,
+      ...(point.label ? { label: point.label.slice(0, 200) } : {}),
+      ...(point.pin ? { pin: point.pin.slice(0, 50) } : {}),
+      ...(point.regionCode ? { regionCode: point.regionCode.slice(0, 10) } : {}),
+    }))
     const joinUrl =
-      event.conference.url && isAllowedMeetingUrl(event.conference.url)
+      event.conference.url && event.conference.url.length <= 2048 && isAllowedMeetingUrl(event.conference.url)
         ? event.conference.url
         : allowedPoints.find((ep) => ep.type === 'video' && isAllowedMeetingUrl(ep.uri))?.uri ?? null
     const details: CalendarMeetingDetails = {
-      ...(rawDetails?.conferenceId ? { conferenceId: rawDetails.conferenceId } : {}),
+      ...(rawDetails?.conferenceId ? { conferenceId: rawDetails.conferenceId.slice(0, 200) } : {}),
       ...(allowedPoints.length > 0 ? { entryPoints: allowedPoints } : {}),
-      ...(rawDetails?.notes ? { notes: rawDetails.notes } : {}),
+      ...(rawDetails?.notes ? { notes: rawDetails.notes.slice(0, 2000) } : {}),
     }
     return {
       meetingUrl: joinUrl,
-      meetingProvider: event.conference.provider || null,
+      meetingProvider: /^[a-z0-9_]{1,50}$/.test(event.conference.provider ?? '') ? event.conference.provider : null,
       meetingDetails: Object.keys(details).length > 0 ? details : null,
     }
   }

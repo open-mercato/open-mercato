@@ -27,7 +27,6 @@ test.describe('TC-CALSYNC-002 calendar webhook route guards', () => {
         'content-type': 'text/plain',
       },
     })
-    // 413 when google_calendar is registered (Enterprise enabled), 404 when OSS-only
-    expect([404, 413]).toContain(oversizedRes.status())
+    expect(oversizedRes.status()).toBe(413)
   })
 })

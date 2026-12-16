@@ -1,7 +1,12 @@
+import { randomUUID } from 'node:crypto'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   deriveDesiredConnectionState,
   deriveSetupState,
+  reconcileCalendarChannelLifecycle,
+  runFencedConnectionCleanup,
   isSetupAttemptEligible,
 } from '../lifecycle'
 import { buildCalendarProviderAuthContext, type ChannelRowSnapshot } from '../channel-reader'
@@ -265,5 +270,98 @@ describe('deriveSetupState', () => {
         config,
       ),
     ).toBe('setup_failed')
+  })
+})
+
+describe('connection revocation and cleanup', () => {
+  function fixture() {
+    const channel = makeChannel({ status: 'disconnected', lifecycleGeneration: '2' })
+    const now = new Date('2026-12-16T00:00:00Z')
+    const connection = Object.assign(new CalendarConnection(), {
+      id: randomUUID(), tenantId: channel.tenantId, organizationId: channel.organizationId,
+      channelId: channel.id, providerKey: channel.providerKey, status: 'active', channelGeneration: '1',
+      leaseEpoch: '9007199254740992', syncLeaseOwner: randomUUID(), syncLeaseUntil: new Date(now.getTime() + 60_000),
+      traversalMode: 'incremental', providerPageState: { cursor: 'old' },
+    })
+    const scope = { tenantId: channel.tenantId, organizationId: channel.organizationId }
+    const primary = Object.assign(new CalendarEventLink(), {
+      ...scope, id: randomUUID(), connection, interactionId: randomUUID(), icalUid: 'meeting',
+      placement: 'interaction', isPrimary: true, syncedInteractionUpdatedAt: now,
+    })
+    const sibling = Object.assign(new CalendarEventLink(), {
+      ...scope, id: randomUUID(), interactionId: primary.interactionId, icalUid: primary.icalUid,
+      placement: 'interaction', isPrimary: false,
+    })
+    const deleting = Object.assign(new CalendarEventLink(), { ...scope, connection, id: randomUUID(), state: 'deleting' })
+    const manager = {
+      transactional: jest.fn(async (run: (transaction: unknown) => Promise<unknown>) => run(manager)),
+      count: jest.fn(async () => 1),
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === CommunicationChannel) return channel
+        if (entity === CalendarConnection) return connection
+        return null
+      }),
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === CalendarConnection) return [connection]
+        if (entity !== CalendarEventLink) return []
+        if (where.interactionId) return [primary, sibling]
+        if (where.state === 'deleting') return [deleting]
+        return [primary, deleting]
+      }),
+      flush: jest.fn(),
+      nativeUpdate: jest.fn(),
+      nativeDelete: jest.fn(),
+    }
+    const deps = {
+      em: manager as unknown as EntityManager, now: () => now, credentialsService: { resolve: jest.fn() },
+      enqueueInbound: jest.fn(), enqueueOutboundJob: jest.fn(), ensurePush: jest.fn(),
+    }
+    const target = { connectionId: connection.id, tenantId: channel.tenantId }
+    const input = { channelId: channel.id, tenantId: channel.tenantId }
+    return { deps, manager, connection, channel, target, input, now, primary, sibling, deleting }
+  }
+
+  it('revokes an active lease, cleans scoped copies once per epoch and resumes pending deletes on reconnect', async () => {
+    const { deps, manager, connection, channel, target, input, now, primary, sibling, deleting } = fixture()
+    await reconcileCalendarChannelLifecycle(deps, input)
+    expect(connection).toMatchObject({
+      status: 'paused', leaseEpoch: '9007199254740993', cleanupEpoch: '9007199254740993', cleanupAttempts: 1,
+      syncLeaseOwner: null, syncLeaseUntil: null, providerPageState: null, traversalMode: null, channelGeneration: '2',
+    })
+    expect(primary).toMatchObject({ state: 'unlinked', unlinkReason: 'disconnect', isPrimary: false })
+    expect(sibling).toMatchObject({ isPrimary: true, syncedInteractionUpdatedAt: now })
+    expect(deleting.state).toBe('deleting')
+    expect(manager.nativeUpdate).toHaveBeenCalledWith(
+      CalendarExternalEvent, expect.objectContaining({ ...target, deletedAt: null }), { deletedAt: now },
+    )
+    expect(manager.nativeDelete).toHaveBeenCalledWith(CalendarSeriesIdentity, expect.objectContaining(target))
+    await reconcileCalendarChannelLifecycle(deps, input)
+    expect(manager.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(manager.nativeDelete).toHaveBeenCalledTimes(1)
+    expect(connection.cleanupAttempts).toBe(1)
+    channel.status = 'connected'
+    channel.lifecycleGeneration = '3'
+    await reconcileCalendarChannelLifecycle(deps, input)
+    expect(connection).toMatchObject({
+      status: 'active', leaseEpoch: '9007199254740994', cleanupAttempts: 0, fullResyncRequestedAt: now,
+    })
+    expect(deps.enqueueInbound).toHaveBeenCalledWith(target)
+    expect(deps.enqueueOutboundJob).toHaveBeenCalledWith(expect.objectContaining({ ...target, linkId: deleting.id }))
+  })
+
+  it.each(['epoch', 'channel'])('abandons stale cleanup when the %s changes after the precheck', async change => {
+    const { deps, manager, connection, target, channel, primary } = fixture()
+    connection.status = 'paused'
+    manager.transactional.mockImplementationOnce(async run => {
+      const result = await run(manager)
+      if (change === 'epoch') connection.leaseEpoch = '9007199254740994'
+      else channel.status = 'connected'
+      return result
+    })
+    expect(await runFencedConnectionCleanup(deps, target)).toEqual({ completed: false, capped: false })
+    expect(manager.nativeUpdate).not.toHaveBeenCalled()
+    expect(manager.nativeDelete).not.toHaveBeenCalled()
+    expect(primary.isPrimary).toBe(true)
+    expect(connection.cleanupEpoch).toBeFalsy()
   })
 })

@@ -33,7 +33,7 @@ export type CalendarRangePreset = 'thisWeek' | 'next7' | 'thisMonth' | 'next30'
 
 export type CalendarRange = { from: Date; to: Date }
 
-export type CalendarParticipant = { userId?: string; name?: string; email?: string; status?: string }
+export type CalendarParticipant = { userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }
 
 export interface CalendarItem {
   id: string

@@ -119,7 +119,7 @@ export async function POST(
       },
     })
     await guardOutcome.runAfterSuccess()
-    return NextResponse.json(result, { status: 200 })
+    return NextResponse.json({ interactionId: result.interactionId, created: result.created }, { status: 200 })
   } catch (err) {
     const rejection = getCommandInterceptorHttpRejection(err)
     if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })

@@ -12,7 +12,7 @@ const orgId = '22222222-2222-4222-8222-222222222222'
 const rowId = (index: number) => `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`
 
 const recorded: CompiledQuery[] = []
-const plaintextById = new Map<string, { title: string; body: string }>()
+const plaintextById = new Map<string, { title: string; body: string; participants?: Array<{ userId: string }> }>()
 
 function fullRow(id: string) {
   return {
@@ -45,6 +45,11 @@ function createKysely(): Kysely<any> {
     const pageIds = compiled.parameters.filter((value): value is string => typeof value === 'string' && plaintextById.has(value))
     if (/"id" in/.test(compiled.sql)) return { rows: pageIds.map(fullRow) }
     if (/\bilike\b/i.test(compiled.sql)) return { rows: [] }
+    if (compiled.sql.includes('__batch_sort')) {
+      const after = pageIds[0] ?? ''
+      const ids = [...plaintextById.keys()].filter(id => id > after).slice(0, 100)
+      return { rows: ids.map(id => ({ id, organization_id: orgId, __batch_sort: new Date('2026-03-01T00:00:00.000Z') })) }
+    }
     return {
       rows: Array.from(plaintextById.keys()).map((id) => ({
         id,
@@ -133,6 +138,23 @@ describe('interactions list — search over encrypted title and body', () => {
     expect(payload.items.map((item) => item.id)).toEqual([rowId(61), rowId(62)])
     expect(payload.nextCursor).toBeUndefined()
     expect(ilikeQueries()).toHaveLength(0)
+  })
+
+  test('pages past unmatched encrypted attendees without a search cap or repeated first page', async () => {
+    mockGetEncryptedFieldNames.mockImplementation(async () => ['participants'])
+    process.env.OM_ENCRYPTED_SEARCH_MAX_ROWS = '5'
+    for (let index = 1; index <= 102; index += 1) {
+      plaintextById.set(rowId(index), {
+        title: 'Meeting', body: '', participants: [{ userId: index > 100 ? rowId(200) : rowId(201) }],
+      })
+    }
+    const query = `actorUserId=${rowId(200)}&limit=1`
+    const first = await (await list(query)).json() as { items: Array<{ id: string }>; nextCursor: string }
+    expect(first.items.map(item => item.id)).toEqual([rowId(101)])
+    expect(first.nextCursor).toBeTruthy()
+    expect(recorded[1].parameters).toContain(rowId(100))
+    const second = await (await list(`${query}&cursor=${encodeURIComponent(first.nextCursor)}`)).json() as { items: Array<{ id: string }> }
+    expect(second.items.map(item => item.id)).toEqual([rowId(102)])
   })
 
   test('pages over matches only', async () => {

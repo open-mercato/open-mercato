@@ -200,7 +200,10 @@ export type ListInstancesResult = {
   restartedSlice?: boolean
 }
 
+export const CALENDAR_PROVIDER_CONTRACT_VERSION = 'calendar-provider.v1' as const
+
 export interface CalendarProviderAdapter {
+  readonly contractVersion?: typeof CALENDAR_PROVIDER_CONTRACT_VERSION
   providerKey: string
   labelKey: string
   /** Optional suite label key (for example "Google Workspace" for Google Calendar). */

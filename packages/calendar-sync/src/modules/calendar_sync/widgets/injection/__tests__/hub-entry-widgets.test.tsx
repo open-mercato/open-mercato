@@ -63,6 +63,23 @@ describe('Calendar Hub UMES entry-point widgets', () => {
     ))
   })
 
+  it('never applies create defaults or sends invitations on an unrelated edit', async () => {
+    const registerAfterSave = jest.fn()
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        link: null,
+        connections: [{ id: 'existing-calendar' }],
+        defaults: { connectionId: 'existing-calendar', pushDefaultEnabled: true, notifyAttendeesDefault: true },
+      },
+    })
+    render(<CalendarSyncEditorField context={{ recordId: 'meeting', registerAfterSave }} />)
+    const toggle = await screen.findByRole('switch')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    await registerAfterSave.mock.calls.at(-1)?.[0]('meeting')
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+  })
+
   it('uses the calendar defaults if the CRM save completes while they are loading', async () => {
     const pending = Promise.withResolvers<unknown>()
     mockApiCall.mockReturnValue(pending.promise)

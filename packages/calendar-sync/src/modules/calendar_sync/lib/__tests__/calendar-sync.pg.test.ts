@@ -1,3 +1,5 @@
+import { Migration20261216154000_calendar_sync_encryption } from '../../migrations/Migration20261216154000_calendar_sync_encryption'
+import { defaultEncryptionMaps } from '../../encryption'
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
 import {
@@ -34,6 +36,26 @@ describePostgres('calendar sync on PostgreSQL', () => {
     } finally {
       await orm?.close(true)
     }
+  })
+
+  it('backfills all protected external event fields once for an existing tenant', async () => {
+    await orm.em.fork().transactional(async transaction => {
+      await transaction.execute(`set local search_path to "${schema}"`)
+      await transaction.execute(`create temporary table encryption_maps (
+        id uuid, tenant_id uuid, organization_id uuid, entity_id text, fields_json jsonb,
+        is_active boolean, created_at timestamptz, updated_at timestamptz, deleted_at timestamptz
+      ) on commit drop`)
+      const tenantId = randomUUID()
+      await transaction.execute("insert into encryption_maps (tenant_id, entity_id, is_active) values (?, 'auth:user', true)", [tenantId])
+      const migration = new Migration20261216154000_calendar_sync_encryption(transaction.getDriver(), orm.config)
+      migration.up()
+      const statements = migration.getQueries()
+      for (const statement of [...statements, ...statements]) await transaction.execute(statement)
+      const rows = await transaction.execute('select fields_json from encryption_maps where tenant_id = ? and entity_id = ?', [
+        tenantId, defaultEncryptionMaps[0].entityId,
+      ])
+      expect(rows).toEqual([{ fields_json: defaultEncryptionMaps[0].fields }])
+    })
   })
 
   it('creates and removes all seven tables', async () => {

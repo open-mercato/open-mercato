@@ -13,6 +13,8 @@ import {
 } from '@open-mercato/google-auth'
 import { readGoogleCalendarConfig } from './config'
 
+export class GoogleCalendarGoneError extends CalendarNotFoundError {}
+
 export class GoogleCalendarApiError extends Error {
   readonly status: number
   readonly body: string
@@ -107,7 +109,10 @@ export function mapGoogleHttpError(
   if (status === 412) {
     return new CalendarVersionConflictError(`Google Calendar ETag mismatch (412) on ${path}`)
   }
-  if (status === 404 || status === 410) {
+  if (status === 410) {
+    return new GoogleCalendarGoneError(`Google Calendar resource gone (410) on ${path}`)
+  }
+  if (status === 404) {
     return new CalendarNotFoundError(`Google Calendar resource not found (${status}) on ${path}`)
   }
   if (status >= 500) {

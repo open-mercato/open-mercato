@@ -1,9 +1,11 @@
 const pushRenewMock = jest.fn()
 const emitMock = jest.fn(async () => {})
 const findWithDecryptionMock = jest.fn()
+const findOneWithDecryptionMock = jest.fn()
 const registryGetMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 jest.mock('../../lib/adapter-registry-singleton', () => ({
@@ -68,6 +70,31 @@ describe('push-renew-watch worker (provider-agnostic)', () => {
     expect(pushRenewMock).toHaveBeenCalledTimes(2)
     expect(pushRenewMock.mock.calls.map((c) => c[0].input.channelId)).toEqual(['ch-expiring', 'ch-failed'])
     expect(emitMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('renews legacy calendar watches only in the owner home organization', async () => {
+    findWithDecryptionMock.mockResolvedValue([{
+      id: 'legacy',
+      channelType: 'calendar',
+      providerKey: 'google_calendar',
+      tenantId: 't-1',
+      organizationId: null,
+      userId: 'u-1',
+      channelState: { pushStatus: 'active', pushExpiresAt: new Date(0).toISOString() },
+    }])
+    registryGetMock.mockReturnValue({ registerPush: jest.fn(), unregisterPush: jest.fn() })
+    pushRenewMock.mockResolvedValue({ channelId: 'legacy', pushStatus: 'active' })
+    findOneWithDecryptionMock.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'u-1' })
+    for (const organizationId of ['o-2', 'o-1']) {
+      await handle(
+        { payload: { scope: { tenantId: 't-1', organizationId } } } as never,
+        { resolve: () => ({ fork: () => ({}) }) } as never,
+      )
+    }
+    expect(findWithDecryptionMock.mock.calls[1][2].$or).toContainEqual({ organizationId: null, channelType: 'calendar' })
+    expect(findOneWithDecryptionMock.mock.calls[1][2]).toMatchObject({ tenantId: 't-1', organizationId: 'o-1', id: 'u-1' })
+    expect(pushRenewMock).toHaveBeenCalledTimes(1)
+    expect(pushRenewMock.mock.calls[0][0].scope.organizationId).toBe('o-1')
   })
 
   it('skips channels when resolvePushNotificationUrl returns null (polling-only)', async () => {

@@ -59,13 +59,16 @@ If your workspace already configured **Gmail** (`@open-mercato/channel-gmail`), 
 # Activate Enterprise modules (required for @open-mercato/enterprise-channel-google-calendar)
 OM_ENABLE_ENTERPRISE_MODULES=true
 
-# Optional sync window & polling tuning (@open-mercato/calendar-sync)
-OM_CALENDAR_SYNC_LOOKBACK_DAYS=30
-OM_CALENDAR_SYNC_LOOKAHEAD_DAYS=90
-OM_CALENDAR_SYNC_POLL_INTERVAL_SECONDS=300
+# Optional public HTTPS origin for push delivery
+OM_CALENDAR_SYNC_WEBHOOK_BASE_URL=https://mercato.example.com
+
+# Optional sync window and polling interval
+OM_CALENDAR_SYNC_IMPORT_LOOKBACK_DAYS=90
+OM_CALENDAR_SYNC_HORIZON_DAYS=180
+OM_CALENDAR_SYNC_POLL_INTERVAL=5m
 ```
 
-When your app has a public HTTPS URL (`APP_URL`), the provider registers a Google Calendar push watch targeting `POST /api/calendar_sync/webhook/google_calendar` and renews it automatically. Without a public webhook URL, incremental polling keeps calendars synchronized automatically.
+When you set `OM_CALENDAR_SYNC_WEBHOOK_BASE_URL` to your public HTTPS origin, the provider registers a Google Calendar push watch targeting `POST /api/calendar_sync/webhook/google_calendar` and renews it automatically. Polling defaults to every 15 minutes with push and every 5 minutes without push. Omit `OM_CALENDAR_SYNC_POLL_INTERVAL` to keep these defaults.
 
 ---
 

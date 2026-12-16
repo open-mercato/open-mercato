@@ -1,3 +1,4 @@
+import { reportCalendarRouteError } from '../../lib/route-errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -119,16 +120,24 @@ export async function GET(req: Request) {
       auth.tenantId,
     )
 
+    const availability = new Map<string, Promise<boolean>>()
+    function providerAvailableFor(providerKey: string, organizationId: string | null) {
+      const key = JSON.stringify([providerKey, organizationId])
+      const cached = availability.get(key)
+      if (cached) return cached
+      const result = isCalendarProviderAvailable(container, providerKey, {
+        tenantId: auth!.tenantId!, organizationId, organizationIds: orgFilter.organizationIds,
+      })
+      availability.set(key, result)
+      return result
+    }
+
     const pendingSetups = await Promise.all(pageSetups.map(async (setup) => {
       const channel = channels.get(setup.channelId) ?? null
       const providerKey = channel?.providerKey ?? 'unknown'
       const adapter = getCalendarProviderAdapter(providerKey)
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`
-      const providerAvailable = await isCalendarProviderAvailable(container, providerKey, {
-        tenantId: auth.tenantId!,
-        organizationId: setup.organizationId ?? channel?.organizationId ?? resolvedOrgId,
-        organizationIds: orgFilter.organizationIds,
-      })
+      const providerAvailable = await providerAvailableFor(providerKey, setup.organizationId ?? channel?.organizationId ?? resolvedOrgId)
       return {
         channelId: setup.channelId,
         providerKey,
@@ -156,11 +165,7 @@ export async function GET(req: Request) {
       const adapter = getCalendarProviderAdapter(conn.providerKey)
       const channel = orgRequiredChannels.get(conn.channelId) ?? null
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`
-      const providerAvailable = await isCalendarProviderAvailable(container, conn.providerKey, {
-        tenantId: auth.tenantId!,
-        organizationId: resolvedOrgId,
-        organizationIds: orgFilter.organizationIds,
-      })
+      const providerAvailable = await providerAvailableFor(conn.providerKey, resolvedOrgId)
       return {
         id: conn.id,
         channelId: conn.channelId,
@@ -191,6 +196,7 @@ export async function GET(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
+    reportCalendarRouteError(err, 'calendar_sync.loadSetups')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadSetups') }, { status: 500 })
   }
 }

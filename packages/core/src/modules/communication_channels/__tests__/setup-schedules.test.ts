@@ -1,7 +1,7 @@
 import { setup } from '../setup'
 
 describe('communication_channels setup schedules', () => {
-  it('registers both organization schedules for an organization created later', async () => {
+  it.each(['seedDefaults', 'onOrganizationCreated'] as const)('registers all organization schedules through %s', async hook => {
     const register = jest.fn(async () => undefined)
     const container = {
       hasRegistration: (name: string) => name === 'schedulerService',
@@ -11,7 +11,7 @@ describe('communication_channels setup schedules', () => {
       },
     }
 
-    await setup.onOrganizationCreated?.({
+    await setup[hook]?.({
       container,
       tenantId: 'tenant-1',
       organizationId: 'organization-2',

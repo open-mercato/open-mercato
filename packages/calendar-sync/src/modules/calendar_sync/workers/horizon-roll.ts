@@ -5,6 +5,7 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CalendarConnection, CalendarEventLink } from '../data/entities'
 import { readCalendarSyncConfig } from '../lib/config'
+import { acquireExpandLock } from '../lib/meeting-locks'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
 import {
   CALENDAR_SYNC_QUEUES,
@@ -68,8 +69,11 @@ export default async function handle(
       }
 
       const changed = await runHubReadCommittedTx(em.fork(), async (trx) => {
+        await acquireExpandLock(trx, master.id)
         const persisted = await trx.findOne(CalendarEventLink, { ...scope, id: master.id, deletedAt: null })
-        if (!persisted) return false
+        if (!persisted || persisted.expansionStartedAt || persisted.expansionRequestedAt || persisted.retiredAt ||
+          persisted.expansionFailedAt || !persisted.expandedUntil || persisted.expandedUntil >= lagThreshold) return false
+        persisted.expansionGeneration = String(BigInt(persisted.expansionGeneration || '0') + 1n)
         persisted.expansionRequestedAt = now
         persisted.expansionRequestedFrom = persisted.expandedUntil ?? now
         persisted.expansionRequestedTo = targetHorizonEnd

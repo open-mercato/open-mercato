@@ -48,10 +48,7 @@ export default async function handle(
       integrationStateService: resolveIntegrationStateService(ctx),
       integrationLogService: resolveIntegrationLogService(ctx),
       progressService: resolveProgressService(ctx),
-      markChannelRequiresReauth: async (txEm, input) => {
-        const res = await markBackingChannelRequiresReauth(txEm, input)
-        return res.updated
-      },
+      markChannelRequiresReauth: markBackingChannelRequiresReauth,
     },
     { connectionId: payload.connectionId, tenantId: payload.tenantId },
   )

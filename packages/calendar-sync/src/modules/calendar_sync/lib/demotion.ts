@@ -1,3 +1,5 @@
+import { resolvePersonLinks } from './person-links'
+import { executeInteractionUpdateWithWatermark } from './apply-normalized-event'
 import { findExternalEventsForLink } from './external-event-reads'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -38,6 +40,7 @@ export type HubCommandRunner = {
 }
 
 export type HubInteractionReader = {
+  resolvePersonLabels?: (input: { tenantId: string; organizationId: string; personIds: string[] }) => Promise<Record<string, string>>
   findById(input: {
     interactionId: string
     tenantId: string
@@ -103,7 +106,7 @@ async function lockMeetingAndInteraction(
  */
 export async function demoteInteractionToExternal(
   deps: DemotionDeps,
-  input: { tenantId: string; organizationId: string; interactionId: string },
+  input: { tenantId: string; organizationId: string; interactionId: string; staleBefore?: Date },
 ): Promise<{ demoted: boolean; reason?: string; replaceLinks: string[] }> {
   const now = (deps.now ?? defaultNow)()
 
@@ -132,6 +135,9 @@ export async function demoteInteractionToExternal(
     }
 
     const alreadyDemoting = activeLinks.some((l) => l.state === 'demoting')
+    if (input.staleBefore && !activeLinks.some(link => link.state === 'demoting' && link.stateChangedAt < input.staleBefore!)) {
+      return { proceed: false as const, reason: 'already_recovered', linkIds: [] as string[] }
+    }
     if (!alreadyDemoting) {
       const primary = activeLinks.find((l) => l.isPrimary) ?? null
       const row = await deps.interactions.findById({
@@ -584,7 +590,7 @@ export async function mergeUidCollision(
       tenantId: input.tenantId,
       organizationId: input.organizationId,
       deletedAt: null,
-    })
+    }, { populate: ['connection'] })
     if (!survivingPrimary) {
       return { outcome: 'keep' as const, movedLinkIds: [] as string[], unionPersonIds: [] as string[], dupUpdatedAt: null as Date | null }
     }
@@ -599,6 +605,18 @@ export async function mergeUidCollision(
       input.duplicateInteractionId,
     ])
 
+    const interrupted = await trx.find(CalendarEventLink, {
+      tenantId: input.tenantId, organizationId: input.organizationId, deletedAt: null,
+      interactionId: input.survivingInteractionId, mergedFromInteractionId: input.duplicateInteractionId,
+    })
+    if (interrupted.length) {
+      return {
+        outcome: 'delete' as const, connection: survivingPrimary.connection,
+        movedLinkIds: interrupted.map(link => link.id),
+        unionPersonIds: [...new Set(interrupted.flatMap(link => link.managedPersonIds ?? []))],
+        dupUpdatedAt: interrupted[0].mergeDuplicateUpdatedAt,
+      }
+    }
     const dupLinks = await trx.find(CalendarEventLink, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -652,6 +670,7 @@ export async function mergeUidCollision(
 
     return {
       outcome,
+      connection: survivingPrimary.connection,
       movedLinkIds,
       unionPersonIds: [...unionPersonIds],
       dupUpdatedAt,
@@ -662,6 +681,7 @@ export async function mergeUidCollision(
     await deps.events?.emit('calendar_sync.connection.failed', {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
+      connectionId: step1.connection?.id,
       reason: 'uid_merge_conflict',
       interactionId: input.duplicateInteractionId,
       survivingInteractionId: input.survivingInteractionId,
@@ -680,38 +700,29 @@ export async function mergeUidCollision(
       const existingLinked = Array.isArray(survivor.linkedEntities) ? [...survivor.linkedEntities] : []
       const existingKeys = new Set(existingLinked.map((e) => `${e.type}:${e.id}`))
       let changed = false
-      for (const personId of step1.unionPersonIds) {
+      const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, step1.unionPersonIds)
+      for (const person of people) {
+        const personId = person.id
         if (!existingKeys.has(`person:${personId}`) && survivor.entityId !== personId) {
-          existingLinked.push({ type: 'person', id: personId })
+          existingLinked.push(person)
           existingKeys.add(`person:${personId}`)
           changed = true
         }
       }
       if (changed) {
-        await deps.commands.execute(
-          'customers.interactions.update',
-          {
-            id: input.survivingInteractionId,
-            linkedEntities: existingLinked,
-            syncOrigin: 'calendar_sync',
-          },
-          {
-            tenantId: input.tenantId,
-            organizationId: input.organizationId,
-            syncOrigin: 'calendar_sync',
-            beforeTransactionalWrite: async (txEm) => {
-              await assertReadCommitted(txEm)
-              await acquireInteractionLock(txEm, input.survivingInteractionId)
-            },
-          },
-        )
+        await executeInteractionUpdateWithWatermark(deps, {
+          connection: step1.connection, interactionId: input.survivingInteractionId,
+          expectedRow: survivor, updatePatch: { linkedEntities: existingLinked },
+        })
       }
     }
   }
 
   // Step (3): delete duplicate interaction only if still unchanged since step (1)
   let fellBackToKeep = false
-  if (step1.dupUpdatedAt) {
+  if (step1.dupUpdatedAt && await deps.interactions.findById({
+    tenantId: input.tenantId, organizationId: input.organizationId, interactionId: input.duplicateInteractionId,
+  })) {
     try {
       await deps.commands.execute(
         'customers.interactions.delete',
@@ -768,6 +779,7 @@ export async function mergeUidCollision(
     await deps.events?.emit('calendar_sync.connection.failed', {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
+      connectionId: step1.connection?.id,
       reason: 'uid_merge_conflict',
       interactionId: input.duplicateInteractionId,
       survivingInteractionId: input.survivingInteractionId,

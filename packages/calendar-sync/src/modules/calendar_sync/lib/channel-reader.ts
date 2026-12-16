@@ -264,7 +264,9 @@ export async function ensureCalendarPushRegistered(params: {
     return
   }
   const pushStatus = channel.channelState?.pushStatus
-  if (pushStatus === 'active') return
+  const expiresAt = channel.channelState?.pushExpiresAt
+  const expirationMs = channel.channelState?.watchExpirationMs ?? (typeof expiresAt === 'string' ? Date.parse(expiresAt) : null)
+  if (pushStatus === 'active' && (expirationMs == null || (typeof expirationMs === 'number' && expirationMs > Date.now()))) return
 
   try {
     const miniContainer = {

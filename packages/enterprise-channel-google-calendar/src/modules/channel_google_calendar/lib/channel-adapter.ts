@@ -37,6 +37,7 @@ import {
   isInsufficientScope403,
   isRateLimit403,
   parseRetryAfterSeconds,
+  parseScopes,
   tokenResponseToExpiresAt,
 } from '@open-mercato/google-auth'
 import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from './config'
@@ -48,6 +49,7 @@ const PUSH_STATE_KEYS = [
   'watchResourceId',
   'pushTokenHash',
   'pushExpiresAt',
+  'watchExpirationMs',
 ] as const
 
 export class GoogleCalendarChannelAdapter implements ChannelAdapter {
@@ -153,7 +155,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
         accessToken: token.access_token,
         ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}),
         ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
-        scopes: [...GOOGLE_CALENDAR_SCOPES],
+        scopes: parseScopes(token.scope, GOOGLE_CALENDAR_SCOPES),
         ...(email ? { email } : {}),
       },
       externalIdentifier: email ?? 'primary',
@@ -187,7 +189,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
         accessToken: token.access_token,
         refreshToken: token.refresh_token ?? current.refreshToken,
         ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
-        ...(current.scopes ? { scopes: current.scopes } : {}),
+        ...(token.scope || current.scopes ? { scopes: parseScopes(token.scope, current.scopes) } : {}),
         ...(current.email ? { email: current.email } : {}),
       },
       ...(expiresAt ? { expiresAt } : {}),
@@ -247,6 +249,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
           watchResourceId: res?.resourceId ?? null,
           pushTokenHash,
           pushExpiresAt: expiresAtIso,
+          watchExpirationMs: Date.parse(expiresAtIso),
         },
         recommendedPollIntervalSeconds: 900,
       }

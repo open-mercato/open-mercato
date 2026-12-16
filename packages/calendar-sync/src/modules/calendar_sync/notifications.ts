@@ -28,7 +28,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
     titleKey: 'calendar_sync.notifications.privacyChangedKept.title',
     bodyKey: 'calendar_sync.notifications.privacyChangedKept.body',
     icon: 'lock',
-    severity: 'info',
+    severity: 'warning',
     actions: [
       {
         id: 'review',

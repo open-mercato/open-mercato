@@ -49,26 +49,22 @@ async function validateInteractionType(
   interactionType: string,
 ): Promise<void> {
   if (!organizationId) return
-  try {
-    const catalogService = ctx.container.resolve<{
-      resolveBehavior?: (input: { tenantId: string; organizationId: string; key: string }) => Promise<unknown>
-    }>('calendarEventTypeCatalogService', { allowUnregistered: true })
-    if (catalogService?.resolveBehavior) {
-      const behavior = await catalogService.resolveBehavior({
-        tenantId,
-        organizationId,
-        key: interactionType,
+  const catalogService = ctx.container.resolve<{
+    resolveBehavior?: (input: { tenantId: string; organizationId: string; key: string }) => Promise<unknown>
+  }>('calendarEventTypeCatalogService', { allowUnregistered: true })
+  if (catalogService?.resolveBehavior) {
+    const behavior = await catalogService.resolveBehavior({
+      tenantId,
+      organizationId,
+      key: interactionType,
+    })
+    if (!behavior) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, {
+        error: translate('calendar_sync.errors.unknownActivityType', 'Unknown activity type'),
+        code: 'unknown_activity_type',
       })
-      if (!behavior) {
-        const { translate } = await resolveTranslations()
-        throw new CrudHttpError(400, {
-          error: translate('calendar_sync.errors.unknownActivityType', 'Unknown activity type'),
-          code: 'unknown_activity_type',
-        })
-      }
     }
-  } catch (err) {
-    if (err instanceof CrudHttpError) throw err
   }
 }
 

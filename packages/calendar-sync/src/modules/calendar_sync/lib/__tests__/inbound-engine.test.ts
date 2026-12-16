@@ -1,3 +1,5 @@
+import { recoverInterruptedOperations } from '../recovery'
+import { interactionCreateSchema } from '@open-mercato/core/modules/customers/data/validators'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -51,6 +53,7 @@ function matchesFilter(row: Record<string, unknown>, where: Record<string, unkno
       if (val !== null && val !== undefined) return false
     } else if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
       const ops = cond as Record<string, unknown>
+      if (ops.$lt instanceof Date && (!(val instanceof Date) || val >= ops.$lt)) return false
       if ('$in' in ops && Array.isArray(ops.$in)) {
         if (!ops.$in.includes(val)) return false
       }
@@ -163,6 +166,7 @@ function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
         if (!includeDeleted && row.deletedAt) return null
         return { ...row }
       }),
+      resolvePersonLabels: async ({ personIds }) => Object.fromEntries(personIds.map(id => [id, 'CRM attendee'])),
       toStoredSyncedFields,
     },
     commands: {
@@ -604,8 +608,63 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
     expect(link.unlinkReason).toBe('sweep')
     expect(h.store.interactions.get(c.interactionId!)!.status).toBe('canceled')
 
-    // Ensure demoteInteractionToExternal and mergeUidCollision are callable
-    expect(typeof demoteInteractionToExternal).toBe('function')
-    expect(typeof mergeUidCollision).toBe('function')
+  })
+
+  it('creates a scoped multi-person meeting accepted by the CRM validator and retries a failed reservation', async () => {
+    const harness = createInMemoryHarness()
+    const connection = harness.addConnection(USER_A)
+    const second = randomUUID()
+    harness.matchedEmails.set('client@customer.com', PERSON_1)
+    harness.matchedEmails.set('other@customer.com', second)
+    const event = makeEvent({ title: 'X'.repeat(700) })
+    event.attendees.push({ ...event.attendees[1], email: 'other@customer.com' })
+    const input = { connection, rawEvent: event, runMode: 'incremental' as const }
+    jest.mocked(harness.deps.commands.execute).mockRejectedValueOnce(new Error('CRM unavailable'))
+    await expect(applyNormalizedEvent(harness.deps, input)).rejects.toThrow('CRM unavailable')
+    expect(harness.store.links[0]).toMatchObject({ interactionId: null, isPrimary: false, placement: 'external' })
+    const result = await applyNormalizedEvent(harness.deps, input)
+    expect(result.action).toBe('created_interaction')
+    const payload = interactionCreateSchema.parse(harness.executedCommands[0].input)
+    expect(payload.title).toHaveLength(500)
+    expect(payload.linkedEntities).toEqual([{ type: 'person', id: second, label: 'CRM attendee' }])
+    expect(payload.participants?.[0]).toHaveProperty('rsvpStatus', 'accepted')
+  })
+
+  it('recovers only stale missing reservations and schedules external replacement', async () => {
+    const harness = createInMemoryHarness()
+    const connection = harness.addConnection(USER_A)
+    harness.matchedEmails.set('client@customer.com', PERSON_1)
+    const result = await applyNormalizedEvent(harness.deps, { connection, rawEvent: makeEvent(), runMode: 'incremental' })
+    const link = harness.store.links[0]
+    harness.store.interactions.delete(result.interactionId!)
+    link.state = 'promoting'
+    await recoverInterruptedOperations(harness.deps, TENANT_ID, ORG_ID)
+    expect(link.state).toBe('promoting')
+    harness.setClock(new Date('2026-12-17T12:00:00Z'))
+    await recoverInterruptedOperations(harness.deps, TENANT_ID, ORG_ID)
+    expect(link).toMatchObject({ state: 'linked', isPrimary: false, interactionId: null, placement: 'external' })
+    expect(link.replaceNextAt).toBeInstanceOf(Date)
+  })
+
+  it('moves duplicate links, deletes the pristine duplicate and demotes the survivor', async () => {
+    const harness = createInMemoryHarness()
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    harness.matchedEmails.set('client@customer.com', PERSON_1)
+    const create = (userId: string) => applyNormalizedEvent(harness.deps, {
+      connection: harness.addConnection(userId),
+      rawEvent: makeEvent({ externalId: userId, icalUid: userId }), runMode: 'incremental',
+    })
+    const first = await create(USER_A)
+    const second = await create(USER_B)
+    const merged = await mergeUidCollision(harness.deps, {
+      ...scope, survivingInteractionId: first.interactionId!, duplicateInteractionId: second.interactionId!,
+      survivingPrimaryLinkId: first.linkId!, providerIcalUid: USER_B,
+    })
+    expect(merged).toEqual({ outcome: 'delete', movedLinkIds: [second.linkId] })
+    expect(harness.store.interactions.get(second.interactionId!)?.deletedAt).toBeTruthy()
+    expect(harness.store.links.every(link => link.interactionId === first.interactionId)).toBe(true)
+    const result = await demoteInteractionToExternal(harness.deps, { ...scope, interactionId: first.interactionId! })
+    expect(result.demoted).toBe(true)
+    expect(harness.store.links.every(link => link.placement === 'external' && !link.isPrimary)).toBe(true)
   })
 })

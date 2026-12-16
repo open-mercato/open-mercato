@@ -1,4 +1,4 @@
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { acquireMeetingLocksOrdered } from './meeting-locks'
 import { randomUUID } from 'node:crypto'
 import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -318,6 +318,12 @@ export async function runFencedConnectionCleanup(
     }
 
     const now = nowFn()
+    if (conn.organizationId) {
+      const meetings = await trx.find(CalendarEventLink, {
+        connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
+      }, { fields: ['icalUid'] })
+      await acquireMeetingLocksOrdered(trx, conn.organizationId, meetings.flatMap(link => link.icalUid ? [link.icalUid] : []))
+    }
     const links = await trx.find(CalendarEventLink, {
       connection: conn.id,
       tenantId: conn.tenantId,
@@ -355,15 +361,9 @@ export async function runFencedConnectionCleanup(
       }
     }
 
-    const externalEvents = await findWithDecryption(trx, CalendarExternalEvent, {
-      connectionId: conn.id,
-      tenantId: conn.tenantId,
-      organizationId: conn.organizationId ?? null,
-      deletedAt: null,
-    }, undefined, { tenantId: conn.tenantId, organizationId: conn.organizationId })
-    for (const ext of externalEvents) {
-      ext.deletedAt = now
-    }
+    await trx.nativeUpdate(CalendarExternalEvent, {
+      connectionId: conn.id, tenantId: conn.tenantId, deletedAt: null,
+    }, { deletedAt: now })
 
     await trx.nativeDelete(CalendarSeriesIdentity, {
       connectionId: conn.id,
@@ -619,7 +619,7 @@ export async function reconcileCalendarChannelLifecycle(
           ) {
             return { requeue: true }
           }
-          await markBackingChannelRequiresReauth(trx, {
+          const transition = await markBackingChannelRequiresReauth(trx, {
             channelId: channel.id,
             tenantId: channel.tenantId,
             organizationId: currentChannel.organizationId,
@@ -627,8 +627,9 @@ export async function reconcileCalendarChannelLifecycle(
           })
           setup.lastError = 'requires_reauth'
           await trx.flush()
-          return { requeue: false }
+          return { requeue: false, transition }
         })
+        await marked.transition?.emitAfterCommit()
         if (marked.requeue) {
           await triggerReconcile({ channelId: channel.id, tenantId: channel.tenantId })
           return { action: 'requeued' }

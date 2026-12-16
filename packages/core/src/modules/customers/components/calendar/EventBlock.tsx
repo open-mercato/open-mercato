@@ -56,6 +56,17 @@ function softTintStyle(color: string): React.CSSProperties {
 const BUSY_HATCH_BACKGROUND =
   'repeating-linear-gradient(45deg, transparent 0px, transparent 6px, var(--border) 6px, var(--border) 7px)'
 
+export function calendarItemTitle(item: CalendarItem, t: ReturnType<typeof useT>) {
+  const ext = item.external
+  return ext?.redacted || ext?.kind === 'busy'
+    ? t('customers.calendar.external.busy', 'Busy')
+    : ext?.kind === 'focus_time'
+      ? (item.title || t('customers.calendar.external.focusTime', 'Focus time'))
+      : ext?.kind === 'out_of_office'
+        ? (item.title || t('customers.calendar.external.outOfOffice', 'Out of office'))
+        : (item.title || t('customers.calendar.grid.untitled', 'Untitled'))
+}
+
 export function resolveEventTone(item: CalendarItem, nowMs: number): EventTone {
   if (item.external) {
     const ext = item.external
@@ -217,13 +228,7 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
   const tone = resolveEventTone(item, nowMs)
   const ext = item.external ?? null
   const isBusyRedacted = Boolean(ext && (ext.redacted || ext.kind === 'busy'))
-  const title = isBusyRedacted
-    ? t('customers.calendar.external.busy', 'Busy')
-    : ext?.kind === 'focus_time'
-      ? (item.title || t('customers.calendar.external.focusTime', 'Focus time'))
-      : ext?.kind === 'out_of_office'
-        ? (item.title || t('customers.calendar.external.outOfOffice', 'Out of office'))
-        : (item.title || t('customers.calendar.grid.untitled', 'Untitled'))
+  const title = calendarItemTitle(item, t)
   const ExternalGlyph = isBusyRedacted || ext?.isPrivate
     ? Lock
     : ext?.kind === 'focus_time'

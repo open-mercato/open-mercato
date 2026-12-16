@@ -1,7 +1,9 @@
+import { LockMode } from '@mikro-orm/core'
 import { CALENDAR_CONNECTION_LOG_SCOPE } from '../lib/log-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   CalendarConnection,
@@ -11,7 +13,7 @@ import {
 import { applyGoneCopyRule, applyNormalizedEvent } from '../lib/apply-normalized-event'
 import { readChannelRow, resolveCalendarProviderCredentials, type CredentialsServiceLike } from '../lib/channel-reader'
 import { readCalendarSyncConfig } from '../lib/config'
-import { buildProviderContext } from '../lib/inbound-runner'
+import { buildProviderContext, deferMasterExpansion, runMasterExpansionPage } from '../lib/inbound-runner'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
 import { CalendarFenceLostError, checkHubFence, type WorkFenceSpec } from '../lib/meeting-locks'
 import { CalendarAuthError, CalendarRateLimitError } from '../lib/provider/errors'
@@ -38,6 +40,53 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & ResolverLike
 
+async function recordIntentFailure(
+  em: EntityManager,
+  fence: WorkFenceSpec,
+  payload: InboundWorkJobPayload,
+  maxAttempts: number,
+): Promise<number | null> {
+  const { kind, seriesExternalId, linkId } = payload
+  if (kind === 'apply' || kind === 'confirm') return payload.attempt ?? 1
+  return runHubReadCommittedTx(em.fork(), async trx => {
+    const { connection } = await checkHubFence(trx, fence)
+    const scope = { tenantId: connection.tenantId, organizationId: connection.organizationId! }
+    const now = new Date()
+    const nextAt = (count: number) => new Date(now.getTime() + retryDelay(count))
+    if (kind === 'identity') {
+      if (!seriesExternalId) return null
+      const identity = await trx.findOne(CalendarSeriesIdentity, {
+        ...scope, connectionId: connection.id, seriesExternalId, icalUid: null, failedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+      if (!identity) return null
+      identity.attempts += 1
+      if (identity.attempts >= maxAttempts) identity.failedAt = now
+      else identity.nextAt = nextAt(identity.attempts)
+      await trx.flush()
+      return identity.attempts
+    }
+    if (!linkId) return null
+    const link = await trx.findOne(CalendarEventLink, {
+      ...scope, id: linkId, connection: connection.id, deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    if (!link || (kind === 'recheck' && link.recheckVersion !== payload.recheckVersion)) return null
+    const prefix = kind === 'expand' ? 'expansion' : kind
+    const attemptsField = `${prefix}Attempts` as const
+    const failedField = `${prefix}FailedAt` as const
+    const dueField = `${prefix}NextAt` as const
+    if (!link[dueField] || link[failedField]) return null
+    const count = ++link[attemptsField]
+    if (count >= maxAttempts) link[failedField] = now
+    else link[dueField] = nextAt(count)
+    await trx.flush()
+    return count
+  })
+}
+
+function retryDelay(attempt: number): number {
+  return Math.min(calculateBackoffDelayMs(attempt, { baseDelayMs: 60_000 }), 3_600_000)
+}
+
 export default async function handle(
   job: QueuedJob<InboundWorkJobPayload>,
   ctx: HandlerContext,
@@ -49,6 +98,12 @@ export default async function handle(
   }
 
   const config = readCalendarSyncConfig()
+  const attempt = payload.attempt ?? 1
+  const pauseStateless = async () => {
+    if ((payload.kind === 'apply' || payload.kind === 'confirm') && attempt < config.inboundRetryMaxAttempts) {
+      await enqueueInboundWork({ ...payload, attempt: attempt + 1 }, { delayMs: config.errorRetryMinutes * 60_000 })
+    }
+  }
   const em = (ctx.resolve('em') as EntityManager).fork()
   const conn = await em.findOne(CalendarConnection, {
     id: payload.connectionId,
@@ -56,9 +111,7 @@ export default async function handle(
     deletedAt: null,
   })
   if (!conn || !conn.organizationId || conn.status !== 'active') {
-    if (conn?.status === 'error' && (payload.kind === 'apply' || payload.kind === 'confirm')) {
-      await enqueueInboundWork(payload, { delayMs: config.errorRetryMinutes * 60_000 })
-    }
+    if (conn?.status === 'error') await pauseStateless()
     return
   }
 
@@ -69,9 +122,7 @@ export default async function handle(
       organizationId: conn.organizationId,
     })
     if (!enabled) {
-      if (payload.kind === 'apply' || payload.kind === 'confirm') {
-        await enqueueInboundWork(payload, { delayMs: config.errorRetryMinutes * 60_000 })
-      }
+      await pauseStateless()
       return
     }
   }
@@ -95,7 +146,6 @@ export default async function handle(
     allowUnregistered: true,
   })
   const applyDeps = createRuntimeApplyDeps(ctx, em)
-  const attempt = payload.attempt ?? 1
   const now = new Date()
 
   try {
@@ -110,14 +160,16 @@ export default async function handle(
     try {
       if (payload.kind === 'apply' || payload.kind === 'confirm' || payload.kind === 'recheck' || payload.kind === 'replace') {
         const link = payload.linkId
-          ? await em.findOne(CalendarEventLink, { id: payload.linkId, tenantId: conn.tenantId, deletedAt: null })
+          ? await em.findOne(CalendarEventLink, { id: payload.linkId, connection: conn.id, tenantId: conn.tenantId, deletedAt: null })
           : payload.externalId
             ? await em.findOne(CalendarEventLink, { connection: conn.id, externalEventId: payload.externalId, deletedAt: null })
             : null
 
+        if (payload.linkId && !link) return
+        if (payload.kind === 'replace' && (!link?.replaceRequestedAt || link.replaceFailedAt)) return
         if (payload.kind === 'recheck' && link) {
           if (
-            link.state === 'unlinked' ||
+            link.state === 'unlinked' || link.recheckFailedAt || !link.recheckNextAt || link.recheckNextAt > now ||
             !link.cancelledKeptSince ||
             (payload.recheckVersion !== undefined && payload.recheckVersion !== link.recheckVersion)
           ) {
@@ -129,7 +181,7 @@ export default async function handle(
             await runHubReadCommittedTx(em.fork(), async (trx) => {
               await checkHubFence(trx, fence)
               const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-              if (persisted) {
+              if (persisted?.cancelledKeptSince && persisted.recheckVersion === link.recheckVersion) {
                 persisted.state = 'unlinked'
                 persisted.unlinkReason = persisted.unlinkReason ?? 'sweep'
                 persisted.recheckNextAt = null
@@ -145,6 +197,13 @@ export default async function handle(
         if (!extId) return
 
         const fetched = await adapter.getEvent(providerCtx, extId)
+        if (payload.kind === 'recheck' && link) {
+          const current = await em.fork().findOne(CalendarEventLink, {
+            id: link.id, connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
+            recheckVersion: link.recheckVersion, cancelledKeptSince: { $ne: null },
+          })
+          if (!current) return
+        }
         if (!fetched) {
           if (link) {
             await applyGoneCopyRule(applyDeps, { connection: conn, link, fence })
@@ -158,6 +217,12 @@ export default async function handle(
           runMode: payload.kind === 'replace' ? 'full' : 'incremental',
           fence,
         })
+
+        if ('isSeriesMaster' in fetched && fetched.isSeriesMaster && fetched.status !== 'cancelled') {
+          await deferMasterExpansion(em, conn, fetched.externalId,
+            new Date(now.getTime() - config.importLookbackDays * 86_400_000),
+            new Date(now.getTime() + config.horizonDays * 86_400_000), fence, now, enqueueInboundWork)
+        }
 
         if (payload.kind === 'replace' && link) {
           await runHubReadCommittedTx(em.fork(), async (trx) => {
@@ -176,12 +241,20 @@ export default async function handle(
       }
 
       if (payload.kind === 'identity' && payload.seriesExternalId) {
+        const pending = await em.findOne(CalendarSeriesIdentity, {
+          connectionId: conn.id, tenantId: conn.tenantId, organizationId: conn.organizationId,
+          seriesExternalId: payload.seriesExternalId, icalUid: null, failedAt: null,
+        })
+        if (!pending) return
         const masterEvent = await adapter.getEvent(providerCtx, payload.seriesExternalId)
-        if (!masterEvent || ('minimal' in masterEvent && masterEvent.minimal === true)) {
-          return
+        if (!masterEvent || !('icalUid' in masterEvent) || !masterEvent.icalUid || masterEvent.status === 'cancelled') {
+          throw new Error('[internal] Calendar series identity unavailable')
         }
-        const resolvedUid = (masterEvent as { icalUid: string | null }).icalUid
-        if (!resolvedUid) return
+        const resolvedUid = masterEvent.icalUid
+        await applyNormalizedEvent(applyDeps, { connection: conn, rawEvent: masterEvent, runMode: 'incremental', fence })
+        await deferMasterExpansion(em, conn, masterEvent.externalId,
+          new Date(now.getTime() - config.importLookbackDays * 86_400_000),
+          new Date(now.getTime() + config.horizonDays * 86_400_000), fence, now, enqueueInboundWork)
         await runHubReadCommittedTx(em.fork(), async (trx) => {
           await checkHubFence(trx, fence)
           const row = await trx.findOne(CalendarSeriesIdentity, {
@@ -191,6 +264,7 @@ export default async function handle(
           if (row) {
             row.icalUid = resolvedUid
             row.masterVersion = masterEvent.version
+            row.attempts = 0
             row.nextAt = null
             row.failedAt = null
             await trx.flush()
@@ -202,72 +276,42 @@ export default async function handle(
       if (payload.kind === 'expand' && payload.linkId) {
         const masterLink = await em.findOne(CalendarEventLink, {
           id: payload.linkId,
+          connection: conn.id,
           tenantId: conn.tenantId,
           deletedAt: null,
         })
         if (!masterLink || !masterLink.externalEventId || masterLink.retiredAt || masterLink.expansionFailedAt) {
           return
         }
-        const from =
-          masterLink.expansionFrom ??
-          masterLink.expansionRequestedFrom ??
-          new Date(now.getTime() - config.importLookbackDays * 24 * 60 * 60 * 1000)
-        const to =
-          masterLink.expansionTo ??
-          masterLink.expansionRequestedTo ??
-          new Date(now.getTime() + config.horizonDays * 24 * 60 * 60 * 1000)
-
-        const page = await adapter.listInstances(providerCtx, {
-          seriesExternalId: masterLink.externalEventId,
-          from,
-          to,
-          pageState: masterLink.expansionPageState ?? null,
+        if (!masterLink.expansionRequestedAt && !masterLink.expansionStartedAt) return
+        const resuming = Boolean(masterLink.expansionPageState && masterLink.expansionStartedAt)
+        const windowFrom = resuming ? masterLink.expansionFrom : masterLink.expansionRequestedFrom
+        const windowTo = resuming ? masterLink.expansionTo : masterLink.expansionRequestedTo
+        if (!windowFrom || !windowTo) return
+        await runMasterExpansionPage({ em, applyDeps }, {
+          connection: conn,
+          adapter,
+          masterLink,
+          creds,
+          accountIdentifier: providerCtx.accountIdentifier,
+          windowFrom,
+          windowTo,
+          masterVersion: (resuming ? masterLink.expansionMasterVersion : masterLink.externalVersion) ?? '',
+          runMode: 'incremental',
+          fence,
+          enqueueWork: enqueueInboundWork,
         })
-
-        for (const inst of page.instances) {
-          await applyNormalizedEvent(applyDeps, {
-            connection: conn,
-            rawEvent: inst,
-            runMode: 'incremental',
-            fence,
-            lookbackCutoff: from,
-          })
-        }
-
-        await runHubReadCommittedTx(em.fork(), async (trx) => {
-          await checkHubFence(trx, fence)
-          const link = await trx.findOne(CalendarEventLink, { id: masterLink.id, deletedAt: null })
-          if (!link) return
-          if (page.nextPageState == null) {
-            link.expansionPageState = null
-            link.expandedUntil = to
-            link.lastExpansionFrom = from
-            link.lastExpansionTo = to
-            link.lastExpansionCompletedAt = now
-            link.expansionStartedAt = null
-            link.expansionRequestedAt = null
-            link.expansionNextAt = null
-          } else {
-            link.expansionPageState = page.nextPageState as Record<string, unknown>
-            link.expansionCoveredUntil = page.coveredUntil ? new Date(page.coveredUntil) : null
-            link.expansionNextAt = now
-          }
-          await trx.flush()
-        })
-
-        if (page.nextPageState != null) {
-          await enqueueInboundWork(payload)
-        }
         return
       }
 
       if (payload.kind === 'retire' && payload.linkId) {
         const masterLink = await em.findOne(CalendarEventLink, {
           id: payload.linkId,
+          connection: conn.id,
           tenantId: conn.tenantId,
           deletedAt: null,
         })
-        if (!masterLink || !masterLink.retiredAt || !masterLink.externalEventId) return
+        if (!masterLink || !masterLink.retiredAt || !masterLink.externalEventId || !masterLink.retireNextAt || masterLink.retireFailedAt) return
         const fetched = await adapter.getEvent(providerCtx, masterLink.externalEventId)
         if (fetched && fetched.status !== 'cancelled') {
           await runHubReadCommittedTx(em.fork(), async (trx) => {
@@ -288,9 +332,11 @@ export default async function handle(
             connection: conn.id,
             externalSeriesId: masterLink.externalEventId,
             deletedAt: null,
+            $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: masterLink.retiredAt } }],
+            ...(payload.afterLinkId ? { id: { $gt: payload.afterLinkId } } : {}),
             state: { $nin: ['unlinked', 'deleting'] },
           },
-          { limit: config.retireBatch },
+          { limit: config.retireBatch, orderBy: { id: 'asc' } },
         )
         const isGone = fetched === null
         for (const inst of instances) {
@@ -317,7 +363,7 @@ export default async function handle(
           }
         }
         if (instances.length >= config.retireBatch) {
-          await enqueueInboundWork(payload)
+          await enqueueInboundWork({ ...payload, afterLinkId: instances[instances.length - 1].id })
         } else {
           await runHubReadCommittedTx(em.fork(), async (trx) => {
             await checkHubFence(trx, fence)
@@ -333,7 +379,10 @@ export default async function handle(
       cleanup()
     }
   } catch (err) {
-    if (err instanceof CalendarFenceLostError || err instanceof CalendarAuthError) {
+    if (err instanceof CalendarFenceLostError) return
+    getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.inbound_work_failed' })
+    if (err instanceof CalendarAuthError) {
+      await pauseStateless()
       return
     }
     if (err instanceof CalendarRateLimitError) {
@@ -343,12 +392,10 @@ export default async function handle(
       return
     }
 
-    if (attempt < config.inboundRetryMaxAttempts) {
-      const delayMs = Math.min(
-        calculateBackoffDelayMs(attempt, { baseDelayMs: 60_000 }),
-        3_600_000,
-      )
-      await enqueueInboundWork({ ...payload, attempt: attempt + 1 }, { delayMs })
+    const failures = await recordIntentFailure(em, fence, payload, config.inboundRetryMaxAttempts)
+    if (failures === null) return
+    if (failures < config.inboundRetryMaxAttempts) {
+      await enqueueInboundWork({ ...payload, attempt: failures + 1 }, { delayMs: retryDelay(failures) })
       return
     }
 
@@ -361,20 +408,22 @@ export default async function handle(
             integrationId: `channel_${conn.providerKey}`,
             level: 'error',
             code: 'calendar_sync.inbound_event_failed',
-            message: err instanceof Error ? err.message : 'Inbound calendar event failed after max attempts',
+            message: 'Inbound calendar event failed after max attempts',
             scopeEntityType: CALENDAR_CONNECTION_LOG_SCOPE,
             scopeEntityId: conn.id,
             payload: {
               kind: payload.kind,
               externalId: payload.externalId ?? null,
               linkId: payload.linkId ?? null,
-              attempts: attempt,
+              attempts: failures,
             },
           },
           { tenantId: conn.tenantId, organizationId: conn.organizationId },
         )
-        .catch(() => {})
+        .catch(writeError => {
+          getTelemetryRuntime()?.reportError(writeError, { module: 'calendar_sync', code: 'calendar_sync.log_failed' })
+        })
     }
-    logger.error('Inbound work job given up after max attempts', { connectionId: conn.id, kind: payload.kind, err })
+    logger.error('Inbound work job given up after max attempts', { connectionId: conn.id, kind: payload.kind })
   }
 }

@@ -204,6 +204,7 @@ describe('calendar_sync.external_event.promote command', () => {
       container: {
         resolve: (key: string) => {
           if (key === 'em') return em
+          if (key === 'customerInteractionAccess') return { resolvePersonLabels: async () => ({ [PERSON_ID]: 'CRM attendee' }) }
           if (key === 'commandBus') {
             return {
               execute: jest.fn(async (cmdId: string, payload: { input: { id?: string } }) => {
@@ -247,6 +248,37 @@ describe('calendar_sync.external_event.promote command', () => {
     await expect(
       promoteCmd.execute({ externalEventId: f.ext.id, entityId: PERSON_ID }, f.ctx),
     ).rejects.toMatchObject({ status: 409, body: { code: 'confirmation_required' } })
+  })
+
+  it('rejects a person outside the connection scope before reservation', async () => {
+    const fixture = setupPromoteFixture({})
+    await expect(promoteCmd.execute({
+      externalEventId: fixture.ext.id, entityId: randomUUID(),
+    }, fixture.ctx)).rejects.toMatchObject({ status: 404 })
+    expect(fixture.link.placement).toBe('external')
+    expect(fixture.executed).toEqual([])
+  })
+
+  it('undoes only the attached copy when a promotion joined a shared meeting', async () => {
+    const fixture = setupPromoteFixture({})
+    const interactionId = randomUUID()
+    Object.assign(fixture.link, { placement: 'interaction', interactionId, isPrimary: false })
+    await promoteCmd.undo!({
+      input: { externalEventId: fixture.ext.id },
+      ctx: fixture.ctx,
+      logEntry: {
+        commandPayload: {
+          undo: {
+            after: {
+              interactionId, created: false, attachedLinkId: fixture.link.id,
+              tenantId: TENANT_ID, organizationId: ORG_ID,
+            },
+          },
+        },
+      },
+    })
+    expect(fixture.executed).not.toContain('customers.interactions.delete')
+    expect(fixture.link).toMatchObject({ placement: 'external', interactionId: null })
   })
 
   it('promotes with entityId and sets sticky auto_promote_suppressed_at on undo', async () => {

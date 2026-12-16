@@ -1,3 +1,4 @@
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -20,6 +21,7 @@ const logger = createLogger('communication_channels').child({ component: 'delete
 
 const deleteChannelSchema = z.object({
   channelId: z.string().uuid(),
+  expectedUpdatedAt: z.string().nullable().optional(),
   userId: z.string().uuid(),
   scope: z.object({
     tenantId: z.string().uuid(),
@@ -95,6 +97,13 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     if (channel.userId !== input.userId) {
       return { status: 'not_owner', reason: 'channel is not owned by the current user' }
     }
+
+    assertOptimisticLock({
+      resourceKind: 'communication_channels.channel',
+      resourceId: channel.id,
+      expected: input.expectedUpdatedAt ?? null,
+      current: channel.updatedAt ?? null,
+    })
 
     // Tear down provider-side push delivery before the soft-delete, while
     // credentials are still resolvable. Best-effort — failures are logged inside

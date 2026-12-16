@@ -6,6 +6,7 @@ import {
   type CalendarProviderContext,
   type CalendarProviderTransport,
 } from '@open-mercato/calendar-sync/modules/calendar_sync/lib/provider'
+import { getGoogleOAuthClient } from '@open-mercato/google-auth'
 import { createGoogleCalendarProviderAdapter } from '../calendar-adapter'
 import { createGoogleCalendarChannelAdapter } from '../channel-adapter'
 import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from '../config'
@@ -305,7 +306,8 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
       attendees: [],
       conference: null,
       crmInteractionId: null,
-    })
+    }, { patch: true })
+    expect(body).toMatchObject({ description: '', location: '', recurrence: [] })
     expect(body.start).toEqual({ date: '2026-03-29' })
     expect(body.end).toEqual({ date: '2026-03-30' })
   })
@@ -456,6 +458,37 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     expect(result).toMatchObject({ kind: 'event', event: { description: { format, value: description } } })
   })
 
+  it.each([400, 404])('does not resync on unrelated %i errors for a calendar ID containing 410', async (status) => {
+    const adapter = createGoogleCalendarProviderAdapter({
+      transport: async () => new Response('{"error":{"message":"Invalid calendar"}}', { status }),
+    })
+    await expect(adapter.listChanges({ ...makeCtx(), externalCalendarId: 'room410' }, {
+      mode: 'incremental', state: { syncToken: 'original' }, pageState: null,
+      horizon: { from: new Date(0), to: new Date() },
+    })).rejects.toThrow()
+  })
+
+  it('bounds conference data and normalizes provider keys for CRM writes', () => {
+    const result = normalizeGoogleEvent({
+      id: 'meeting',
+      start: { dateTime: '2026-12-16T10:00:00.000Z' },
+      end: { dateTime: '2026-12-16T11:00:00.000Z' },
+      conferenceData: {
+        conferenceSolution: { key: { type: 'eventNamedHangout' } },
+        notes: 'a'.repeat(2100),
+        entryPoints: Array.from({ length: 11 }, () => ({
+          entryPointType: 'video', uri: 'https://meet.google.com/valid-room-id', label: 'l'.repeat(300),
+        })),
+      },
+    })
+    expect(result.kind).toBe('event')
+    if (result.kind !== 'event') return
+    expect(result.event.conference?.provider).toBe('event_named_hangout')
+    expect(result.event.conference?.details?.notes).toHaveLength(2000)
+    expect(result.event.conference?.details?.entryPoints).toHaveLength(10)
+    expect(result.event.conference?.details?.entryPoints?.[0].label).toHaveLength(200)
+  })
+
   it('drops disallowed meeting entry point URIs during normalization', () => {
     const res = normalizeGoogleEvent({
       id: 'e-xss',
@@ -482,6 +515,24 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
         'https://meet.google.com/valid-room-id',
         'tel:+1-555-123-4567',
       ])
+    }
+  })
+
+  it('persists granted Google scopes even when consent covers only a subset', async () => {
+    const exchange = jest.spyOn(getGoogleOAuthClient(), 'exchangeCode').mockResolvedValue({
+      access_token: 'fixture', scope: 'granted.first granted.second',
+    })
+    try {
+      const adapter = createGoogleCalendarChannelAdapter({
+        transport: async () => Response.json({ email: 'rep@example.com', sub: 'account' }),
+      })
+      const result = await adapter.exchangeOAuthCode({
+        code: 'code', credentials: { clientId: 'cid', clientSecret: 'csec' },
+        redirectUri: 'https://app.example.com/cb', scope: { tenantId: 't1', organizationId: 'o1' },
+      })
+      expect(result.credentials.scopes).toEqual(['granted.first', 'granted.second'])
+    } finally {
+      exchange.mockRestore()
     }
   })
 
@@ -517,6 +568,7 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     })
     expect(reg.status).toBe('active')
     expect(reg.channelStatePatch.pushTokenHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(reg.channelStatePatch.watchExpirationMs).toBe(Date.parse(String(reg.channelStatePatch.pushExpiresAt)))
     expect(reg.channelStatePatch.watchResourceId).toBe('res-99')
 
     await expect(channelAdapter.sendMessage()).rejects.toThrow('[internal]')

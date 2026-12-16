@@ -4,6 +4,9 @@ import * as React from 'react'
 import Link from 'next/link'
 import { ExternalLink, Link2, MapPin, Plus, UserPlus, Users } from 'lucide-react'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -62,6 +65,8 @@ type CustomerSearchHit = {
 }
 
 export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsProps) {
+  const { payload, isLoading } = useBackendChrome()
+  const canManagePeople = !isLoading && hasFeature(payload?.grantedFeatures, 'customers.people.manage')
   const customersEnabled = useModuleEnabled('customers') === true
   const t = useT()
   const { runMutation, retryLastMutation } = useGuardedMutation({
@@ -89,6 +94,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
     }
     let active = true
     setLoading(true)
+    setDetail(null)
     void (async () => {
       try {
         const res = await apiCall<EventDetailPayload>(
@@ -97,6 +103,8 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
         if (active && res.ok && res.result) {
           setDetail(res.result)
         }
+      } catch {
+        if (active) setDetail(null)
       } finally {
         if (active) setLoading(false)
       }
@@ -142,23 +150,25 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
     return () => clearTimeout(timer)
   }, [customersEnabled, linkOpen, searchQuery])
 
-  const runPromote = async (options?: { entityId?: string }) => {
-    if (!detail || detail.redacted) return
-    const scopeVersion = getCurrentOrganizationScopeVersion()
-    let confirmSharePrivate = false
-    if (detail.requiresPrivateConfirmation) {
-      const ok = await confirm({
-        title: t('calendar_sync.external.privateConfirmTitle', 'Add private event to CRM?'),
-        text: t(
-          'calendar_sync.external.privateConfirmBody',
-          'This calendar event is marked private. Adding it to CRM will make its title, notes, and attendees visible to teammates with access to the linked customer.',
-        ),
-        confirmText: t('calendar_sync.external.addToCrm', 'Add to CRM'),
-      })
-      if (!ok) return
-      confirmSharePrivate = true
-    }
+  const confirmPrivate = async () => {
+    if (!detail || detail.redacted || !detail.canPromote) return false
+    if (!detail.requiresPrivateConfirmation) return true
+    return confirm({
+      title: t('calendar_sync.external.privateConfirmTitle', 'Add private event to CRM?'),
+      text: t(
+        'calendar_sync.external.privateConfirmBody',
+        'This calendar event is marked private. Adding it to CRM will make its title, notes, and attendees visible to teammates with access to the linked customer.',
+      ),
+      confirmText: t('calendar_sync.external.addToCrm', 'Add to CRM'),
+    })
+  }
 
+  const runPromote = async (options?: { entityId?: string; confirmed?: boolean }) => {
+    if (!detail || detail.redacted || !detail.canPromote) return
+    const scopeVersion = getCurrentOrganizationScopeVersion()
+    if (!options?.confirmed && !await confirmPrivate()) return
+    if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
+    const confirmSharePrivate = detail.requiresPrivateConfirmation
     setPromoting(true)
     try {
       const mutationPayload = {
@@ -192,6 +202,9 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
   }
 
   const handleCreatePersonAndPromote = async (att: EventAttendeeDetail) => {
+    const scopeVersion = getCurrentOrganizationScopeVersion()
+    if (!canManagePeople || !att.canCreatePerson || !await confirmPrivate()) return
+    if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
     setPromoting(true)
     try {
       const displayName = att.name?.trim() || att.email.split('@')[0] || att.email
@@ -204,7 +217,6 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
         ...(lastName ? { lastName } : {}),
         primaryEmail: att.email,
       }
-      const scopeVersion = getCurrentOrganizationScopeVersion()
       let entityId: string | undefined
       await createPerson.runMutation({
         isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
@@ -223,7 +235,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
           entityId = created.result?.entityId ?? created.result?.id
         },
         onSuccess: async () => {
-          if (entityId) await runPromote({ entityId })
+          if (entityId) await runPromote({ entityId, confirmed: true })
         },
       })
     } catch {
@@ -242,7 +254,8 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
     )
   }
 
-  if (!detail || detail.redacted) {
+  if (!detail) return <ErrorMessage label={t('calendar_sync.external.loadFailed')} />
+  if (detail.redacted) {
     return (
       <p className="text-xs text-muted-foreground">
         {t('calendar_sync.external.detailsHidden', 'Event details are hidden by the calendar owner.')}
@@ -290,7 +303,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
                     </span>
                   )}
                 </div>
-                {customersEnabled && detail.canPromote && att.canCreatePerson ? (
+                {customersEnabled && canManagePeople && detail.canPromote && att.canCreatePerson ? (
                   <Button
                     type="button"
                     size="sm"
@@ -303,7 +316,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
                     {t('calendar_sync.external.createPerson', 'Create person')}
                   </Button>
                 ) : (
-                  <span className="shrink-0 text-muted-foreground">{att.status}</span>
+                  <span className="shrink-0 text-muted-foreground">{t(`calendar_sync.external.rsvp.${att.status}`, t('calendar_sync.external.rsvp.needs_action'))}</span>
                 )}
               </li>
             ))}

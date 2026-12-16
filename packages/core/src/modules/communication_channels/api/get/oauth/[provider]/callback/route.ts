@@ -206,7 +206,9 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
-  const currentOrgId = validatedOrgScope.organizationId
+  const currentOrgId = adapter.channelType === 'calendar'
+    ? validatedOrgScope.organizationId
+    : auth.orgId ?? null
   const stateOrgId = statePayload.organizationId ?? null
   const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
   const orgMismatch = validatedOrgScope.isAllOrganizations

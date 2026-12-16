@@ -552,6 +552,8 @@ const interactionParticipantSchema = z
     name: z.string().trim().max(200).optional(),
     email: z.string().trim().max(320).optional(),
     status: z.string().trim().max(50).optional(),
+    role: z.enum(['attendee', 'organizer']).optional(),
+    rsvpStatus: z.enum(['accepted', 'declined', 'tentative', 'needs_action']).optional(),
   })
   .superRefine((participant, ctx) => {
     if (participant.userId) return

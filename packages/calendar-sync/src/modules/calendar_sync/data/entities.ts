@@ -1,5 +1,5 @@
 import { OptionalProps, PrimaryKeyProp } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Check, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import type { CalendarMeetingDetails } from '../lib/provider/types'
 
 export type CalendarConnectionStatus = 'active' | 'paused' | 'error' | 'requires_reauth'
@@ -155,7 +155,7 @@ export class CalendarConnection {
   @Property({ name: 'last_incremental_sync_at', type: Date, nullable: true })
   lastIncrementalSyncAt?: Date | null
 
-  @Property({ name: 'status_changed_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'status_changed_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   statusChangedAt: Date = new Date()
 
   @Property({ name: 'full_resync_requested_at', type: Date, nullable: true })
@@ -188,16 +188,16 @@ export class CalendarConnection {
   @Property({ name: 'lease_epoch', type: 'bigint', default: '0' })
   leaseEpoch: string = '0'
 
-  @Property({ name: 'settings_updated_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'settings_updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   settingsUpdatedAt: Date = new Date()
 
   @Property({ name: 'last_error', type: 'text', nullable: true })
   lastError?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -335,7 +335,7 @@ export class CalendarEventLink {
   @Property({ name: 'organization_id', type: 'uuid' })
   organizationId!: string
 
-  @ManyToOne(() => CalendarConnection, { fieldName: 'connection_id' })
+  @ManyToOne(() => CalendarConnection, { fieldName: 'connection_id', updateRule: 'cascade', deleteRule: 'cascade' })
   connection!: CalendarConnection
 
   @Property({ name: 'provider_key', type: 'text' })
@@ -521,7 +521,7 @@ export class CalendarEventLink {
   @Property({ name: 'retired_at', type: Date, nullable: true })
   retiredAt?: Date | null
 
-  @Property({ name: 'state_changed_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'state_changed_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   stateChangedAt: Date = new Date()
 
   @Property({ name: 'auto_promote_suppressed_at', type: Date, nullable: true })
@@ -554,7 +554,7 @@ export class CalendarEventLink {
   @Property({ name: 'notify_attendees', type: 'boolean', default: false })
   notifyAttendees: boolean = false
 
-  @Property({ name: 'intent_updated_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'intent_updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   intentUpdatedAt: Date = new Date()
 
   @Property({ name: 'conference_pending', type: 'boolean', default: false })
@@ -590,10 +590,10 @@ export class CalendarEventLink {
   @Property({ name: 'last_error', type: 'text', nullable: true })
   lastError?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -601,6 +601,7 @@ export class CalendarEventLink {
 }
 
 @Entity({ tableName: 'calendar_sync_external_events' })
+@Index({ name: 'calendar_sync_external_events_connection_idx', properties: ['connectionId'] })
 @Index({
   name: 'calendar_sync_external_events_link_uq',
   expression:
@@ -627,7 +628,7 @@ export class CalendarExternalEvent {
   @Property({ name: 'organization_id', type: 'uuid' })
   organizationId!: string
 
-  @OneToOne(() => CalendarEventLink, { fieldName: 'link_id', owner: true })
+  @ManyToOne(() => CalendarEventLink, { fieldName: 'link_id', updateRule: 'cascade', deleteRule: 'cascade' })
   link!: CalendarEventLink
 
   @Property({ name: 'connection_id', type: 'uuid' })
@@ -690,10 +691,10 @@ export class CalendarExternalEvent {
   @Property({ name: 'html_link', type: 'text', nullable: true })
   htmlLink?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -701,6 +702,7 @@ export class CalendarExternalEvent {
 }
 
 @Entity({ tableName: 'calendar_sync_channel_setups' })
+@Check({ name: 'calendar_sync_channel_setups_attempts_check', expression: '"attempts" >= 0' })
 @Index({
   name: 'calendar_sync_channel_setups_tenant_user_idx',
   properties: ['tenantId', 'userId'],
@@ -738,10 +740,10 @@ export class CalendarChannelSetup {
   @Property({ name: 'last_error', type: 'text', nullable: true })
   lastError?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 }
 
@@ -782,10 +784,10 @@ export class CalendarSeriesIdentity {
   @Property({ name: 'master_version', type: 'text', nullable: true })
   masterVersion?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 }
 
@@ -827,10 +829,10 @@ export class CalendarInteractionStatus {
   @Property({ name: 'last_status_push_provider_key', type: 'text', nullable: true })
   lastStatusPushProviderKey?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 }
 
@@ -861,10 +863,10 @@ export class CalendarSyncSettings {
   @Property({ name: 'auto_create_max_attendees', type: 'int', default: 15 })
   autoCreateMaxAttendees: number = 15
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })

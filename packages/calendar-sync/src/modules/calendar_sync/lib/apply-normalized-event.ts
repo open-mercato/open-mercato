@@ -1,3 +1,4 @@
+import { resolvePersonLinks } from './person-links'
 import { findOneExternalEventForLink, findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -99,6 +100,7 @@ export type ApplyEventDeps = {
 export type ApplyEventInput = {
   connection: CalendarConnection
   rawEvent: unknown
+  fromDeletedIds?: boolean
   runMode: 'incremental' | 'full'
   fence?: HubFenceSpec
   lookbackCutoff?: Date
@@ -218,7 +220,7 @@ function computeDurationMinutes(start: Date, end: Date): number {
 function mapInteractionFieldsFromEvent(
   event: NormalizedCalendarEvent,
   connection: CalendarConnection,
-  personIds: readonly string[],
+  people: Awaited<ReturnType<typeof resolvePersonLinks>>,
   userId: string,
   now: Date,
 ): Record<string, unknown> {
@@ -233,7 +235,7 @@ function mapInteractionFieldsFromEvent(
     .filter((a) => !a.resource)
     .map((a) => ({
       email: a.email.trim().toLowerCase(),
-      name: a.name ?? undefined,
+      name: a.name?.trim().slice(0, 200) || undefined,
       role: a.organizer ? 'organizer' : 'attendee',
       rsvpStatus: a.status,
       ...(a.self ? { userId } : {}),
@@ -248,8 +250,8 @@ function mapInteractionFieldsFromEvent(
     })
   }
 
-  const primaryEntityId = personIds[0]
-  const linkedEntities = personIds.slice(1).map((id) => ({ type: 'person', id }))
+  const primaryEntityId = people[0].id
+  const linkedEntities = people.slice(1)
   const rrule = event.recurrence?.find((line) => /^RRULE:/i.test(line)) ?? event.recurrence?.[0] ?? null
   const recurrenceEnd = extractRecurrenceEnd(event.recurrence)
 
@@ -257,8 +259,8 @@ function mapInteractionFieldsFromEvent(
     entityId: primaryEntityId,
     linkedEntities,
     interactionType: connection.importInteractionType || 'meeting',
-    title: event.title?.trim() || null,
-    body: normalizeEventDescription(event.description),
+    title: event.title?.trim().slice(0, 500) || null,
+    body: normalizeEventDescription(event.description)?.slice(0, 10000) ?? null,
     status: initialStatus,
     scheduledAt: startDate.toISOString(),
     ...(initialStatus === 'done' ? { occurredAt: startDate.toISOString() } : {}),
@@ -295,7 +297,7 @@ function mergeUserParticipant(
     list.push({
       userId,
       ...(selfAtt?.email ? { email: selfAtt.email.trim().toLowerCase() } : {}),
-      ...(selfAtt?.name ? { name: selfAtt.name } : {}),
+      ...(selfAtt?.name ? { name: selfAtt.name.slice(0, 200) } : {}),
       role,
       rsvpStatus,
     })
@@ -411,6 +413,7 @@ export async function applyNormalizedEvent(
     return applyMinimalCancelledEvent(deps, {
       connection,
       event: minParsed.data,
+      fromDeletedIds: input.fromDeletedIds,
       fence,
       now,
     })
@@ -471,6 +474,9 @@ export async function applyNormalizedEvent(
     deletedAt: null,
   })
 
+  if (existingLink?.state === 'promoting' || existingLink?.state === 'demoting') {
+    return { action: 'skipped', linkId: existingLink.id, skipReason: existingLink.state }
+  }
   if (existingLink && existingLink.state === 'deleting') {
     return { action: 'skipped', linkId: existingLink.id, skipReason: 'deleting' }
   }
@@ -715,6 +721,7 @@ export async function applyNormalizedEvent(
       let link = existingLink
         ? await trx.findOne(CalendarEventLink, { id: existingLink.id, deletedAt: null })
         : null
+      if (existingLink && (!link || link.state !== 'linked')) throw new CalendarHubConflictError()
       if (!link) {
         link = trx.create(CalendarEventLink, {
           tenantId: connection.tenantId,
@@ -821,60 +828,71 @@ export async function applyNormalizedEvent(
     })
   }
 
-  let personIds = [...matchedPersonIds]
-  if (personIds.length === 0 && shouldAutoCreate && deps.autoCreatePeople) {
-    personIds = await deps.autoCreatePeople({
+  let pendingHash: string
+  const personIds = [...matchedPersonIds]
+  try {
+    if (personIds.length === 0 && shouldAutoCreate && deps.autoCreatePeople) {
+      personIds.push(...await deps.autoCreatePeople({
+        tenantId: connection.tenantId,
+        organizationId,
+        providerKey: connection.providerKey,
+        eligibleAttendees: eligibleForAutoCreate,
+      }))
+    }
+
+    if (personIds.length === 0) {
+      await releaseFailedReservation(deps, {
+        connection,
+        reservedLinkId,
+        reservedInteractionId,
+        event,
+        icalUid: resolvedIcalUid,
+        instanceKey,
+        contentHash,
+        attendeeHashes,
+        fence,
+        now,
+      })
+      return { action: 'external_upserted', linkId: reservedLinkId, interactionId: null }
+    }
+
+    const people = await resolvePersonLinks(deps.interactions, connection.tenantId, organizationId, personIds)
+    const createPayload = {
       tenantId: connection.tenantId,
       organizationId,
-      providerKey: connection.providerKey,
-      eligibleAttendees: eligibleForAutoCreate,
-    })
-  }
+      id: reservedInteractionId,
+      ...mapInteractionFieldsFromEvent(event, connection, people, connection.userId, now),
+    }
+    pendingHash = computeSyncedFieldsHash(
+      deps.interactions.toStoredSyncedFields(createPayload),
+    )
 
-  if (personIds.length === 0) {
-    await releaseFailedReservation(deps, {
-      connection,
-      reservedLinkId,
-      reservedInteractionId,
-      event,
-      icalUid: resolvedIcalUid,
-      instanceKey,
-      contentHash,
-      attendeeHashes,
-      fence,
-      now,
-    })
-    return { action: 'external_upserted', linkId: reservedLinkId, interactionId: null }
-  }
-
-  const createPayload = {
-    id: reservedInteractionId,
-    ...mapInteractionFieldsFromEvent(event, connection, personIds, connection.userId, now),
-  }
-  const pendingHash = computeSyncedFieldsHash(
-    deps.interactions.toStoredSyncedFields(createPayload),
-  )
-
-  await deps.commands.execute('customers.interactions.create', createPayload, {
-    tenantId: connection.tenantId,
-    organizationId,
-    userId: connection.userId,
-    syncOrigin: 'calendar_sync',
-    beforeTransactionalWrite: async (txEm) => {
-      await assertReadCommitted(txEm)
-      if (fence) await checkHubFence(txEm, fence)
-      await acquireInteractionLock(txEm, reservedInteractionId)
-      const primary = await txEm.findOne(CalendarEventLink, {
-        id: reservedLinkId!,
-        deletedAt: null,
-      })
-      if (primary) {
+    await deps.commands.execute('customers.interactions.create', createPayload, {
+      tenantId: connection.tenantId,
+      organizationId,
+      userId: connection.userId,
+      syncOrigin: 'calendar_sync',
+      beforeTransactionalWrite: async (txEm) => {
+        await assertReadCommitted(txEm)
+        if (fence) await checkHubFence(txEm, fence)
+        await acquireInteractionLock(txEm, reservedInteractionId)
+        const primary = await txEm.findOne(CalendarEventLink, {
+          id: reservedLinkId!, tenantId: connection.tenantId, organizationId,
+          interactionId: reservedInteractionId, state: 'promoting', isPrimary: true, deletedAt: null,
+        })
+        if (!primary) throw new CalendarHubConflictError()
         primary.pendingWriteHash = pendingHash
         primary.pendingWriteWasPristine = true
         await txEm.flush()
-      }
-    },
-  })
+      },
+    })
+  } catch (error) {
+    await releaseFailedReservation(deps, {
+      connection, reservedLinkId, reservedInteractionId, event, icalUid: resolvedIcalUid,
+      instanceKey, contentHash, attendeeHashes, fence, now,
+    })
+    throw error
+  }
 
   await finalizeInteractionPromotion(deps, {
     connection,
@@ -1490,6 +1508,10 @@ async function releaseFailedReservation(
     if (fence) await checkHubFence(trx, fence)
     await acquireMeetingLock(trx, organizationId, icalUid)
 
+    await acquireInteractionLock(trx, reservedInteractionId)
+    if (await deps.interactions.findById({
+      tenantId: connection.tenantId, organizationId, interactionId: reservedInteractionId, em: trx,
+    })) return
     const links = await trx.find(
       CalendarEventLink,
       {
@@ -1506,8 +1528,10 @@ async function releaseFailedReservation(
       link.stateChangedAt = now
       link.interactionId = null
       link.isPrimary = false
+      link.pendingWriteHash = null
+      link.pendingWriteWasPristine = null
       if (link.id === reservedLinkId) {
-        link.contentHash = contentHash
+        link.contentHash = null
         link.attendeeEmailHashes = attendeeHashes
         link.icalUid = icalUid
         link.instanceKey = instanceKey
@@ -1573,7 +1597,7 @@ async function finalizeInteractionPromotion(
     await acquireMeetingLock(trx, organizationId, icalUid)
     await acquireInteractionLock(trx, interactionId)
 
-    const primary = await trx.findOne(CalendarEventLink, { id: reservedLinkId, deletedAt: null })
+    const primary = await trx.findOne(CalendarEventLink, { id: reservedLinkId, tenantId: connection.tenantId, organizationId, interactionId, state: 'promoting', deletedAt: null })
     if (!primary) return
     primary.state = 'linked'
     primary.stateChangedAt = now
@@ -1928,8 +1952,8 @@ async function applyUpdateToExistingInteractionLink(
 
   const conference = sanitizeConferenceData(event)
   const updatePatch: Record<string, unknown> = {
-    title: event.title?.trim() || null,
-    body: normalizeEventDescription(event.description),
+    title: event.title?.trim().slice(0, 500) || null,
+    body: normalizeEventDescription(event.description)?.slice(0, 10000) ?? null,
     scheduledAt: startDate.toISOString(),
     durationMinutes: computeDurationMinutes(startDate, endDate),
     allDay: event.allDay,
@@ -1973,9 +1997,9 @@ async function applyUpdateToExistingInteractionLink(
 }
 
 export async function executeInteractionUpdateWithWatermark(
-  deps: ApplyEventDeps,
+  deps: Pick<ApplyEventDeps, 'em' | 'interactions' | 'commands'>,
   input: {
-    connection: CalendarConnection
+    connection: Pick<CalendarConnection, 'tenantId' | 'organizationId' | 'userId'>
     interactionId: string
     updatePatch: Record<string, unknown>
     expectedRow: InteractionSnapshotRow
@@ -2196,6 +2220,8 @@ async function applyCancellationEdge(
       persisted.contentHash = null
       if (!persisted.cancelledKeptSince) persisted.cancelledKeptSince = now
       persisted.recheckVersion += 1
+      persisted.recheckFailedAt = null
+      persisted.recheckAttempts = 0
       persisted.recheckNextAt = fromDeletedIds
         ? now
         : new Date(now.getTime() + config.cancelledRecheckDays * 24 * 60 * 60 * 1000)
@@ -2233,6 +2259,8 @@ async function applyCancellationEdge(
       persisted.contentHash = null
       if (!persisted.cancelledKeptSince) persisted.cancelledKeptSince = now
       persisted.recheckVersion += 1
+      persisted.recheckFailedAt = null
+      persisted.recheckAttempts = 0
       persisted.recheckNextAt = fromDeletedIds
         ? now
         : new Date(now.getTime() + config.cancelledRecheckDays * 24 * 60 * 60 * 1000)
@@ -2433,6 +2461,7 @@ async function applyMinimalCancelledEvent(
   input: {
     connection: CalendarConnection
     event: MinimalCancelledEvent
+    fromDeletedIds?: boolean
     fence?: HubFenceSpec
     now: Date
   },
@@ -2479,7 +2508,7 @@ async function applyMinimalCancelledEvent(
       eventUpdatedAt: event.updatedAt ? parseIsoDate(event.updatedAt) : null,
       eventVersion: event.version ?? null,
       isGone: false,
-      fromDeletedIds: false,
+      fromDeletedIds: input.fromDeletedIds ?? false,
       fence,
       now,
     })

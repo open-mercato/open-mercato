@@ -1,7 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  CustomerEntity,
   CustomerInteraction,
   type CustomerInteractionMeetingDetails,
 } from '../data/entities'
@@ -16,6 +17,8 @@ export type StoredSyncedParticipant = {
   name?: string
   email?: string
   status?: string
+  role?: string
+  rsvpStatus?: string
 }
 
 export type StoredSyncedLinkedEntity = {
@@ -77,7 +80,7 @@ export type StoredSyncedFieldsInput = {
   meetingUrl?: string | null
   meetingProvider?: string | null
   meetingDetails?: CustomerInteractionMeetingDetails | null
-  participants?: Array<{ userId?: string; name?: string; email?: string; status?: string }> | null
+  participants?: StoredSyncedParticipant[] | null
   linkedEntities?: Array<{ id: string; type: string; label: string }> | null
   entityId?: string | null
   entity?: { id?: string | null } | string | null
@@ -105,6 +108,7 @@ export type DescribeInteractionForUserResult = {
 }
 
 export interface CustomerInteractionAccess {
+  resolvePersonLabels(input: { tenantId: string; organizationId: string; personIds: string[] }): Promise<Record<string, string>>
   describeForUser(input: DescribeInteractionForUserInput): Promise<DescribeInteractionForUserResult>
   toStoredSyncedFields(rowAndChanges: StoredSyncedFieldsInput): StoredSyncedFields
 }
@@ -160,6 +164,8 @@ function normalizeParticipants(
     if (typeof entry.name === 'string') out.name = entry.name.trim()
     if (typeof entry.email === 'string') out.email = entry.email.trim()
     if (typeof entry.status === 'string') out.status = entry.status.trim()
+    if (typeof entry.role === 'string') out.role = entry.role
+    if (typeof entry.rsvpStatus === 'string') out.rsvpStatus = entry.rsvpStatus
     return out
   })
 }
@@ -248,9 +254,23 @@ export function toStoredSyncedFields(rowAndChanges: StoredSyncedFieldsInput): St
 export function createCustomerInteractionAccess(
   em: EntityManager,
   hierarchy?: OrganizationHierarchyService | null,
+  canRead?: (input: DescribeInteractionForUserInput) => Promise<boolean>,
 ): CustomerInteractionAccess {
   return {
+    async resolvePersonLabels({ tenantId, organizationId, personIds }) {
+      if (!tenantId || !organizationId || !personIds.length) return {}
+      const scope = { tenantId, organizationId }
+      const people = await findWithDecryption(
+        em,
+        CustomerEntity,
+        { ...scope, id: { $in: Array.from(new Set(personIds)) }, kind: 'person', deletedAt: null },
+        { fields: ['id', 'displayName'] },
+        scope,
+      )
+      return Object.fromEntries(people.map(person => [person.id, person.displayName.trim().slice(0, 500)]))
+    },
     async describeForUser(input) {
+      if (canRead && !await canRead(input)) return { visible: false, baseKind: null }
       const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
       const interaction = await findOneWithDecryption(
         em,

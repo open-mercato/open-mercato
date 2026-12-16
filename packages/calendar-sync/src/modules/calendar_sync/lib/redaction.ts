@@ -31,8 +31,7 @@ export function isExternalEventRedactedForViewer(
 ): boolean {
   if (event.ownerUserId === viewerUserId) return false
   if (event.isPrivate) return true
-  if (connection && !connection.shareEventDetails) return true
-  return false
+  return connection?.shareEventDetails !== true
 }
 
 export function serializeExternalEventListItem(

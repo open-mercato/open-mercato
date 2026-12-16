@@ -261,13 +261,16 @@ test('preserves date-only external event days across DST in the viewer zone', as
     to: new Date('2026-03-09T06:59:59.999Z'),
   }
 
-  const { result } = renderHook(() => useCalendarItems(displayRange, { externalSources }), {
+  const { result, rerender } = renderHook(() => useCalendarItems(displayRange, { externalSources: [...externalSources] }), {
     wrapper: ({ children }) => (
       <DateLocaleSettingsProvider value={viewerSettings}>{children}</DateLocaleSettingsProvider>
     ),
   })
 
   await waitFor(() => expect(result.current.items).toHaveLength(2))
+  const calls = apiCallMock.mock.calls.length
+  rerender()
+  expect(apiCallMock.mock.calls).toHaveLength(calls)
   const [allDayItem, timedItem] = result.current.items
   expect(allDayItem?.start.toISOString()).toBe('2026-03-08T08:00:00.000Z')
   expect(allDayItem?.end.toISOString()).toBe('2026-03-09T07:00:00.000Z')

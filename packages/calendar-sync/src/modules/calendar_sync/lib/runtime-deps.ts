@@ -48,6 +48,7 @@ export type ProgressServiceLike = {
 }
 
 type CustomerInteractionAccessLike = {
+  resolvePersonLabels: NonNullable<HubInteractionReader['resolvePersonLabels']>
   toStoredSyncedFields: (input: Record<string, unknown>) => Record<string, unknown>
 }
 
@@ -89,6 +90,10 @@ export function createRuntimeInteractionReader(resolver: ResolverLike, baseEm: E
 
   return {
     toStoredSyncedFields,
+    async resolvePersonLabels(input) {
+      if (!access?.resolvePersonLabels) throw new Error('[internal] CRM person resolution unavailable')
+      return access.resolvePersonLabels(input)
+    },
     async findById({ interactionId, tenantId, organizationId, includeDeleted, em }) {
       const targetEm = em ?? baseEm.fork()
       const conn = typeof targetEm.getConnection === 'function' ? targetEm.getConnection() : null
@@ -189,7 +194,7 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
           container: resolver,
           syncOrigin: options?.syncOrigin,
           auth: {
-            sub: options?.userId ?? 'system:calendar_sync',
+            sub: 'system:calendar_sync',
             tenantId: options?.tenantId,
             orgId: options?.organizationId,
             isSuperAdmin: true,

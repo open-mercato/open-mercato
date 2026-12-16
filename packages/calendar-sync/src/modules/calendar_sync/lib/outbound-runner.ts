@@ -10,6 +10,7 @@ import {
 } from '../data/entities'
 import {
   applyNormalizedEvent,
+  executeInteractionUpdateWithWatermark,
   type ApplyEventDeps,
 } from './apply-normalized-event'
 import {
@@ -20,7 +21,7 @@ import {
   type CredentialsServiceLike,
 } from './channel-reader'
 import { readCalendarSyncConfig } from './config'
-import { computeIdempotencyKey } from './content-hash'
+import { computeIdempotencyKey, computeEventContentHash, sanitizeConferenceData } from './content-hash'
 import { mergeUidCollision, type DemotionDeps } from './demotion'
 import { buildProviderContext } from './inbound-runner'
 import {
@@ -364,6 +365,8 @@ export async function runOutboundSync(
         const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
         if (persisted && cancelledEvent) {
           persisted.externalVersion = cancelledEvent.version
+          persisted.contentHash = computeEventContentHash(cancelledEvent)
+          if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
           persisted.externalUpdatedAt = new Date(cancelledEvent.updatedAt)
           persisted.externalStatus = 'cancelled'
           persisted.lastSyncedAt = nowFn()
@@ -430,6 +433,8 @@ export async function runOutboundSync(
         }
         persisted.pendingExternalEventId = null
         persisted.externalVersion = created.version
+        persisted.contentHash = computeEventContentHash(created)
+        if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
         persisted.externalUpdatedAt = new Date(created.updatedAt)
         persisted.externalStatus = created.status
         persisted.htmlLink = created.htmlLink ?? persisted.htmlLink ?? null
@@ -470,22 +475,15 @@ export async function runOutboundSync(
 
       // Write back conference link/details to CRM interaction if created
       if (created.conference?.url && created.conference.url !== row.meetingUrl) {
-        await deps.applyDeps.commands.execute(
-          'customers.interactions.update',
-          {
-            id: interactionId,
-            meetingUrl: created.conference.url,
-            meetingProvider: created.conference.provider,
-            meetingDetails: created.conference.details,
-            syncOrigin: 'calendar_sync',
+        const conference = sanitizeConferenceData(created)
+        await executeInteractionUpdateWithWatermark(deps.applyDeps, {
+          connection: conn, interactionId, expectedRow: row,
+          updatePatch: {
+            meetingUrl: conference.meetingUrl,
+            meetingProvider: conference.meetingProvider,
+            meetingDetails: conference.meetingDetails,
           },
-          {
-            tenantId: conn.tenantId,
-            organizationId,
-            userId: conn.userId,
-            syncOrigin: 'calendar_sync',
-          },
-        )
+        })
       }
 
       return { action: 'inserted_provider' }
@@ -505,6 +503,8 @@ export async function runOutboundSync(
         const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
         if (persisted) {
           persisted.externalVersion = patched.version
+          persisted.contentHash = computeEventContentHash(patched)
+          if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
           persisted.externalUpdatedAt = new Date(patched.updatedAt)
           persisted.externalStatus = patched.status
           persisted.htmlLink = patched.htmlLink ?? persisted.htmlLink ?? null
@@ -525,22 +525,15 @@ export async function runOutboundSync(
       })
 
       if (patched.conference?.url && patched.conference.url !== row.meetingUrl) {
-        await deps.applyDeps.commands.execute(
-          'customers.interactions.update',
-          {
-            id: interactionId,
-            meetingUrl: patched.conference.url,
-            meetingProvider: patched.conference.provider,
-            meetingDetails: patched.conference.details,
-            syncOrigin: 'calendar_sync',
+        const conference = sanitizeConferenceData(patched)
+        await executeInteractionUpdateWithWatermark(deps.applyDeps, {
+          connection: conn, interactionId, expectedRow: row,
+          updatePatch: {
+            meetingUrl: conference.meetingUrl,
+            meetingProvider: conference.meetingProvider,
+            meetingDetails: conference.meetingDetails,
           },
-          {
-            tenantId: conn.tenantId,
-            organizationId,
-            userId: conn.userId,
-            syncOrigin: 'calendar_sync',
-          },
-        )
+        })
       }
 
       return { action: 'patched_provider' }
@@ -587,7 +580,7 @@ export async function runOutboundSync(
     }
 
     if (err instanceof CalendarAuthError) {
-      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+      const transition = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
         const persistedConn = await trx.findOne(
           CalendarConnection,
           {
@@ -607,13 +600,14 @@ export async function runOutboundSync(
         persistedConn.statusChangedAt = nowFn()
         persistedConn.leaseEpoch = String(BigInt(persistedConn.leaseEpoch || '0') + 1n)
         await trx.flush()
-        await markBackingChannelRequiresReauth(trx, {
+        return markBackingChannelRequiresReauth(trx, {
           channelId: persistedConn.channelId,
           tenantId: persistedConn.tenantId,
           organizationId: persistedConn.organizationId ?? null,
           reason: err.message || 'Calendar access revoked',
-        }).catch(() => {})
-      }).catch(() => {})
+        })
+      })
+      await transition?.emitAfterCommit()
       return { action: 'requires_reauth' }
     }
 

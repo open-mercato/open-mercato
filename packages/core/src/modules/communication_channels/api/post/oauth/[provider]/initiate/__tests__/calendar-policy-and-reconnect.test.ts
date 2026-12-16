@@ -103,6 +103,23 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     })
   })
 
+  it('keeps messaging OAuth in the profile scope under All organizations', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID, tenantId: TENANT_ID, orgId: null, actorOrgId: ORG_ID, actorTenantId: TENANT_ID,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'ms365', channelType: 'email', buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+    const response = await POST(new Request('https://app.example.test/api/communication_channels/oauth/ms365/initiate', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    }), { params: { provider: 'ms365' } })
+    expect(response.status).toBe(200)
+    expect(decryptOAuthState(parseStateCookie(response.headers.get('set-cookie'))).organizationId).toBeNull()
+  })
+
   it('denies direct calendar OAuth initiate when caller lacks calendar_sync.connect', async () => {
     mockUserHasAllFeatures.mockResolvedValue(false)
     const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {

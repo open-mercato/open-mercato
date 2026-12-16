@@ -52,6 +52,7 @@ export function CalendarSyncOrgSettings() {
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [attendeeLimit, setAttendeeLimit] = React.useState('15')
   const [settings, setSettings] = React.useState<OrgSettingsPayload>({
     autoCreateEnabled: false,
     autoCreateExcludedDomains: [],
@@ -66,6 +67,7 @@ export function CalendarSyncOrgSettings() {
     try {
       const payload = await readApiResultOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings')
       if (!isCurrent()) return
+      setAttendeeLimit(String(payload.autoCreateMaxAttendees ?? 15))
       setSettings({
         autoCreateEnabled: Boolean(payload.autoCreateEnabled),
         autoCreateExcludedDomains: Array.isArray(payload.autoCreateExcludedDomains)
@@ -91,7 +93,8 @@ export function CalendarSyncOrgSettings() {
     event.preventDefault()
     setSaving(true)
     try {
-      const { autoCreateEnabled, autoCreateExcludedDomains, autoCreateMaxAttendees } = settings
+      const { autoCreateEnabled, autoCreateExcludedDomains } = settings
+      const autoCreateMaxAttendees = Number(attendeeLimit)
       const mutationPayload = { autoCreateEnabled, autoCreateExcludedDomains, autoCreateMaxAttendees }
       await runMutation({
         isCurrent,
@@ -167,7 +170,7 @@ export function CalendarSyncOrgSettings() {
               {unconfiguredProviders.map((provider) => (
                 <li key={provider.providerKey} className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">
-                    {t(provider.suiteLabelKey, provider.providerKey)} · {t(provider.labelKey, provider.providerKey)}
+                    {t(provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel'))} · {t(provider.labelKey, t('calendar_sync.editor.connectionLabel'))}
                   </span>
                   {canManageIntegrations ? (
                     <Link
@@ -246,14 +249,9 @@ export function CalendarSyncOrgSettings() {
           type="number"
           min={1}
           max={100}
-          value={settings.autoCreateMaxAttendees}
-          onChange={(e) => {
-            const parsed = Number.parseInt(e.target.value, 10)
-            setSettings((prev) => ({
-              ...prev,
-              autoCreateMaxAttendees: Number.isFinite(parsed) ? Math.min(100, Math.max(1, parsed)) : 15,
-            }))
-          }}
+          required
+          value={attendeeLimit}
+          onChange={(event) => setAttendeeLimit(event.target.value)}
           className="max-w-36"
         />
       </div>

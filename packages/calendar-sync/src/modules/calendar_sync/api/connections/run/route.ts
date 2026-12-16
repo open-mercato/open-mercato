@@ -1,3 +1,4 @@
+import { reportCalendarRouteError } from '../../../lib/route-errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { calendarOrganizationId } from '../../../lib/organization'
@@ -23,6 +24,7 @@ export const metadata = {
 const FULL_RESYNC_COOLDOWN_MS = 10 * 60_000
 
 type ProgressServiceLike = {
+  failJob?: (id: string, input: { errorMessage: string }, scope: { tenantId: string; organizationId: string; userId: string }) => Promise<unknown>
   createJob?: (
     input: {
       jobType: string
@@ -46,6 +48,12 @@ export async function POST(req: Request) {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const organizationId = calendarOrganizationId(scope, auth)
     if (!organizationId) throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+
+    const em = (container.resolve('em') as EntityManager).fork()
+    const owned = await em.findOne(CalendarConnection, {
+      id: parsed.id, tenantId: auth.tenantId, organizationId, userId: auth.sub, deletedAt: null,
+    }, { fields: ['id'] })
+    if (!owned) throw new CrudHttpError(404, { error: (await resolveTranslations()).t('calendar_sync.errors.connectionNotFound') })
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -73,29 +81,9 @@ export async function POST(req: Request) {
       id: parsed.id,
     })
 
-    const em = (container.resolve('em') as EntityManager).fork()
     const now = new Date()
 
     let progressJobId: string | null = null
-    if (guarded.mode === 'full') {
-      try {
-        const progressService = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
-        if (progressService?.createJob) {
-          const job = await progressService.createJob(
-            {
-              jobType: 'calendar_sync.full_resync',
-              name: (await resolveTranslations()).t('calendar_sync.errors.progress'),
-              meta: { connectionId: guarded.id },
-            },
-            { tenantId: auth.tenantId, organizationId, userId: auth.sub },
-          )
-          progressJobId = job.id
-        }
-      } catch {
-        progressJobId = null
-      }
-    }
-
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
       const conn = await trx.findOne(
         CalendarConnection,
@@ -134,6 +122,25 @@ export async function POST(req: Request) {
         throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.channelDisconnected'), code: 'channel_not_connected' })
       }
 
+      if (guarded.mode === 'full') {
+        try {
+          const progressService = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
+          if (progressService?.createJob) {
+            const job = await progressService.createJob(
+              {
+                jobType: 'calendar_sync.full_resync',
+                name: (await resolveTranslations()).t('calendar_sync.errors.progress'),
+                meta: { connectionId: guarded.id },
+              },
+              { tenantId: conn.tenantId, organizationId, userId: auth.sub },
+            )
+            progressJobId = job.id
+          }
+        } catch {
+          progressJobId = null
+        }
+      }
+
       if (conn.status === 'error') {
         conn.status = 'active'
         conn.lastError = null
@@ -156,13 +163,25 @@ export async function POST(req: Request) {
       }
 
       await trx.flush()
-      return { connectionId: conn.id, tenantId: conn.tenantId }
+      return { connectionId: conn.id, tenantId: conn.tenantId, progressJobId }
     })
 
-    await enqueueInboundSync({
-      connectionId: outcome.connectionId,
-      tenantId: outcome.tenantId,
-    })
+    try {
+      await enqueueInboundSync({ connectionId: outcome.connectionId, tenantId: outcome.tenantId })
+    } catch (error) {
+      if (guarded.mode === 'full') {
+        await em.nativeUpdate(CalendarConnection, {
+          id: outcome.connectionId, tenantId: outcome.tenantId, organizationId, userId: auth.sub,
+          fullResyncRequestedAt: now, deletedAt: null,
+        }, { fullResyncRequestedAt: null, fullResyncProgressJobId: null })
+        if (outcome.progressJobId) {
+          const progress = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
+          await progress?.failJob?.(outcome.progressJobId, { errorMessage: (await resolveTranslations()).t('calendar_sync.errors.progress') },
+            { tenantId: outcome.tenantId, organizationId, userId: auth.sub })
+        }
+      }
+      throw error
+    }
     await guardResult.runAfterSuccess()
 
     return NextResponse.json(
@@ -177,6 +196,7 @@ export async function POST(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
+    reportCalendarRouteError(err, 'calendar_sync.syncQueueFailed')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.syncQueueFailed') }, { status: 500 })
   }
 }

@@ -32,7 +32,8 @@ import {
 import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../lib/interactionCompatibility'
 import { applyEmailVisibilityFilter } from '../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
-import { matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
+import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
+import { type EncryptedSortCandidate, matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
 import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
@@ -208,7 +209,7 @@ type InteractionListRow = {
   all_day: boolean | null
   recurrence_rule: string | null
   recurrence_end: Date | null
-  participants: Array<{ userId?: string; name?: string; email?: string; status?: string }> | null
+  participants: Array<{ userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }> | null
   reminder_minutes: number | null
   visibility: string | null
   /** Denormalized channel — the shared-team-mailbox arm keys on this, not on the author. */
@@ -663,53 +664,81 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
         sharedConversations: emailShareGrants,
         sharedChannelIds: emailSharedChannelIds,
       })
-      const cap = (searchNeedsDecryption || actorNeedsDecryption) ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
-      if (!sortFieldIsEncrypted) {
-        // Ordered in SQL so the bound keeps the rows the requested sort puts first.
-        candidateQuery = candidateQuery
-          .orderBy(sql`${sql.raw(sortSql)} ${sql.raw(sortDir)}`)
-          .orderBy('id', sortDir)
-          .limit(cap as number)
-      } else if (cap !== null) {
-        candidateQuery = candidateQuery.limit(cap).orderBy('id', 'asc')
-      }
-      const candidateRows = await candidateQuery.execute() as Array<{ id: string } & Record<string, unknown>>
-      if (cap !== null && candidateRows.length >= cap) {
-        logger.warn('Encrypted candidate scan hit its row cap; results may be incomplete', {
-          component: 'interactions.GET',
-          cap,
-          search: searchNeedsDecryption,
-          actorFilter: actorNeedsDecryption,
-          sortField: sortConfig.column,
-          tenantId: auth.tenantId,
-        })
-      }
-
       const decryptPayload = encryptionService?.decryptEntityPayload?.bind(encryptionService)
-      const needsRowMatch = searchNeedsDecryption || actorNeedsDecryption
+      const decryptCandidate = async (row: EncryptedSortCandidate) => {
+        if (!decryptPayload) return row
+        try {
+          const rowOrganizationId = typeof row.organization_id === 'string' ? row.organization_id : selectedOrganizationId
+          const decrypted = await decryptPayload(CUSTOMER_INTERACTION_ENTITY_ID, row, auth.tenantId, rowOrganizationId)
+          return { ...row, ...decrypted }
+        } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
+          logger.error('error decrypting list candidate', { component: 'interactions.GET', err })
+          return row
+        }
+      }
+      const matchesSearch = (row: EncryptedSortCandidate) => !searchNeedsDecryption || matchesDecryptedSearch(row, searchTerm as string)
+      let candidateRows: EncryptedSortCandidate[]
+      if (actorNeedsDecryption) {
+        const batchSize = 100
+        const batchOrder = sortFieldIsEncrypted ? sql.raw('id') : sql.raw(sortSql)
+        const direction = sortFieldIsEncrypted ? 'asc' : sortDir
+        const comparison = sql.raw(direction === 'asc' ? '>' : '<')
+        const batchQuery = candidateQuery
+          .where(sql<boolean>`(owner_user_id = ${actorUserIdLower} or (participants is not null and participants not in ('[]'::jsonb, 'null'::jsonb)))`)
+          .select((sortConfig.type === 'date' && !sortFieldIsEncrypted
+            ? sql`${batchOrder}::text`
+            : sql`${batchOrder}`
+          ).as('__batch_sort'))
+          .orderBy(sql`${batchOrder} ${sql.raw(direction)}`)
+          .orderBy('id', direction)
+          .limit(batchSize)
+        let after = sortFieldIsEncrypted ? null : cursor
+        candidateRows = []
+        while (true) {
+          const batch = await (after
+            ? batchQuery.where(sql<boolean>`(${batchOrder}, id) ${comparison} (${after.sortValue}, ${after.id})`)
+            : batchQuery
+          ).execute() as EncryptedSortCandidate[]
+          const decrypted = await mapWithConcurrency(batch, 8, async row => {
+            if (!sortFieldIsEncrypted && !searchNeedsDecryption && row.owner_user_id === actorUserIdLower) return row
+            return decryptCandidate(row)
+          })
+          candidateRows.push(...decrypted.filter(row => matchesDecryptedActor(row, actorUserIdLower) && matchesSearch(row)))
+          if (batch.length < batchSize || (!sortFieldIsEncrypted && candidateRows.length > query.limit)) break
+          const last = batch[batch.length - 1]
+          after = { id: last.id, sortValue: String(last.__batch_sort) }
+        }
+      } else {
+        const cap = searchNeedsDecryption ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
+        if (!sortFieldIsEncrypted) {
+          // Ordered in SQL so the bound keeps the rows the requested sort puts first.
+          candidateQuery = candidateQuery
+            .orderBy(sql`${sql.raw(sortSql)} ${sql.raw(sortDir)}`)
+            .orderBy('id', sortDir)
+            .limit(cap as number)
+        } else if (cap !== null) {
+          candidateQuery = candidateQuery.limit(cap).orderBy('id', 'asc')
+        }
+        candidateRows = await candidateQuery.execute() as EncryptedSortCandidate[]
+        if (cap !== null && candidateRows.length >= cap) {
+          logger.warn('Encrypted candidate scan hit its row cap; results may be incomplete', {
+            component: 'interactions.GET',
+            cap,
+            search: searchNeedsDecryption,
+            sortField: sortConfig.column,
+            tenantId: auth.tenantId,
+          })
+        }
+      }
       const { pageIds, hasMore: encryptedHasMore } = await resolveEncryptedSortPage({
         candidates: candidateRows,
-        decryptRow: async (row) => {
-          if (!decryptPayload) return row
-          try {
-            const rowOrganizationId = typeof row.organization_id === 'string' ? row.organization_id : selectedOrganizationId
-            const decrypted = await decryptPayload(CUSTOMER_INTERACTION_ENTITY_ID, row, auth.tenantId, rowOrganizationId)
-            return { ...row, ...decrypted }
-          } catch (err) {
-            if (isEncryptionUnavailableError(err)) throw err
-            logger.error('error decrypting list candidate', { component: 'interactions.GET', err })
-            return row
-          }
-        },
+        decryptRow: actorNeedsDecryption ? async row => row : decryptCandidate,
         sortField: sortFieldIsEncrypted ? sortConfig.column : null,
         sortDir,
-        cursorId: cursor?.id ?? null,
+        cursorId: actorNeedsDecryption && !sortFieldIsEncrypted ? null : cursor?.id ?? null,
         limit: query.limit,
-        matches: needsRowMatch
-          ? (row) =>
-              (!searchNeedsDecryption || matchesDecryptedSearch(row, searchTerm as string))
-              && (!actorNeedsDecryption || matchesDecryptedActor(row, actorUserIdLower))
-          : undefined,
+        matches: searchNeedsDecryption && !actorNeedsDecryption ? matchesSearch : undefined,
       })
       hasMore = encryptedHasMore
 
@@ -964,6 +993,8 @@ const interactionListItemSchema = z
         name: z.string().optional(),
         email: z.string().optional(),
         status: z.string().optional(),
+        role: z.string().optional(),
+        rsvpStatus: z.string().optional(),
       }),
     ).nullable().optional(),
     reminderMinutes: z.number().nullable().optional(),

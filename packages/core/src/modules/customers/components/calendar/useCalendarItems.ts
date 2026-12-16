@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { expandOccurrences } from '../../lib/calendar/recurrence'
@@ -60,7 +61,9 @@ export function useCalendarItems(
   { maxItems = MAX_WINDOW_ITEMS, externalSources = EMPTY_EXTERNAL_SOURCES }: UseCalendarItemsOptions = {},
 ): UseCalendarItemsResult {
   const timeZone = useDisplayTimeZone()
+  const scopeVersion = useOrganizationScopeVersion()
   const [payloads, setPayloads] = React.useState<CalendarInteractionPayload[]>([])
+  const [externalLoading, setExternalLoading] = React.useState(false)
   const [externalItems, setExternalItems] = React.useState<CalendarItem[]>([])
   const [externalTruncated, setExternalTruncated] = React.useState(false)
   const [externalSourceFailures, setExternalSourceFailures] = React.useState<Array<{ id: string; labelKey: string }>>([])
@@ -109,7 +112,13 @@ export function useCalendarItems(
       cancelled = true
       controller.abort()
     }
-  }, [])
+  }, [scopeVersion])
+
+  React.useEffect(() => {
+    setPayloads([])
+    setExternalItems([])
+    setExternalSourceFailures([])
+  }, [scopeVersion])
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -119,25 +128,14 @@ export function useCalendarItems(
       setError(null)
       try {
         const fetchWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
-        const [result, externalResult] = await Promise.all([
-          fetchCalendarCandidates(fetchWindow, controller.signal, itemLimit),
-          externalSources.length > 0
-            ? fetchExternalCalendarItems(externalSources, fetchWindow, controller.signal)
-            : Promise.resolve({ items: [] as CalendarItem[], truncated: false, failedSources: [] as Array<{ id: string; labelKey: string }> }),
-        ])
+        const result = await fetchCalendarCandidates(fetchWindow, controller.signal, itemLimit)
         if (cancelled) return
         setPayloads(result.payloads)
         setTruncated(result.truncated)
-        setExternalItems(externalResult.items)
-        setExternalTruncated(externalResult.truncated)
-        setExternalSourceFailures(externalResult.failedSources)
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
         setPayloads([])
-        setExternalItems([])
         setTruncated(false)
-        setExternalTruncated(false)
-        setExternalSourceFailures([])
         setError(err instanceof Error ? err.message : '[internal] calendar interactions fetch failed')
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -148,7 +146,34 @@ export function useCalendarItems(
       cancelled = true
       controller.abort()
     }
-  }, [fromTime, toTime, itemLimit, reloadToken, externalSources])
+  }, [fromTime, toTime, itemLimit, reloadToken, scopeVersion])
+
+  const sourceKey = JSON.stringify(externalSources.map(source => [source.id, source.labelKey]))
+  const sourcesRef = React.useRef(externalSources)
+  React.useEffect(() => { sourcesRef.current = externalSources }, [externalSources])
+  React.useEffect(() => {
+    const controller = new AbortController()
+    const sources = sourcesRef.current
+    const fetchWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
+    setExternalLoading(sources.length > 0)
+    void fetchExternalCalendarItems(sources, fetchWindow, controller.signal)
+      .then(externalResult => {
+        if (controller.signal.aborted) return
+        setExternalItems(externalResult.items)
+        setExternalTruncated(externalResult.truncated)
+        setExternalSourceFailures(externalResult.failedSources)
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setExternalItems([])
+        setExternalTruncated(false)
+        setExternalSourceFailures(sources.map(({ id, labelKey }) => ({ id, labelKey })))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setExternalLoading(false)
+      })
+    return () => controller.abort()
+  }, [fromTime, toTime, reloadToken, sourceKey, scopeVersion])
 
   const items = React.useMemo(() => {
     const expansionWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
@@ -168,7 +193,7 @@ export function useCalendarItems(
 
   return {
     items,
-    isLoading,
+    isLoading: isLoading || externalLoading,
     error,
     truncated: truncated || externalTruncated,
     externalSourceFailures,

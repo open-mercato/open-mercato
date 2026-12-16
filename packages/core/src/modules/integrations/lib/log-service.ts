@@ -134,6 +134,35 @@ export async function findLatestIntegrationLogsByCodes(
 }
 
 export function createIntegrationLogService(em: EntityManager) {
+  type CountFilter = {
+    integrationId?: string
+    level?: 'info' | 'warn' | 'error'
+    runId?: string
+    scopeEntityType?: string
+    scopeEntityId?: string
+    code?: string
+    createdFrom?: Date | null
+  }
+
+  function scopedFilter(filter: CountFilter, scope: IntegrationScope): FilterQuery<IntegrationLog> {
+    const where: FilterQuery<IntegrationLog> = {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }
+    if (filter.integrationId) where.integrationId = filter.integrationId
+    if (filter.level) where.level = filter.level
+    if (filter.runId) where.runId = filter.runId
+    if (filter.scopeEntityType) where.scopeEntityType = filter.scopeEntityType
+    if (filter.scopeEntityId) where.scopeEntityId = filter.scopeEntityId
+    if (filter.code) where.code = filter.code
+    if (filter.createdFrom) where.createdAt = { $gte: filter.createdFrom }
+    return where
+  }
+
+  function count(filter: CountFilter, scope: IntegrationScope): Promise<number> {
+    return em.count(IntegrationLog, scopedFilter(filter, scope))
+  }
+
   return {
     async write(input: LogInput, scope: IntegrationScope): Promise<IntegrationLog> {
       const row = em.create(IntegrationLog, {
@@ -162,21 +191,17 @@ export function createIntegrationLogService(em: EntityManager) {
     },
 
     async query(query: ListIntegrationLogsQuery, scope: IntegrationScope): Promise<{ items: IntegrationLog[]; total: number }> {
-      const where: FilterQuery<IntegrationLog> = {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
+      const filter = {
+        integrationId: query.integrationId,
+        level: query.level,
+        runId: query.runId,
+        scopeEntityType: query.entityType,
+        scopeEntityId: query.entityId,
       }
-
-      if (query.integrationId) where.integrationId = query.integrationId
-      if (query.level) where.level = query.level
-      if (query.runId) where.runId = query.runId
-      if (query.entityType) where.scopeEntityType = query.entityType
-      if (query.entityId) where.scopeEntityId = query.entityId
-
       const items = await findWithDecryption(
         em,
         IntegrationLog,
-        where,
+        scopedFilter(filter, scope),
         {
           orderBy: { createdAt: 'DESC' },
           limit: query.pageSize,
@@ -184,33 +209,11 @@ export function createIntegrationLogService(em: EntityManager) {
         },
         scope,
       )
-      const total = await em.count(IntegrationLog, where)
+      const total = await count(filter, scope)
       return { items, total }
     },
 
-    async count(
-      filter: {
-        integrationId?: string
-        level?: 'info' | 'warn' | 'error'
-        scopeEntityType?: string
-        scopeEntityId?: string
-        code?: string
-        createdFrom?: Date | null
-      },
-      scope: IntegrationScope,
-    ): Promise<number> {
-      const where: FilterQuery<IntegrationLog> = {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      }
-      if (filter.integrationId) where.integrationId = filter.integrationId
-      if (filter.level) where.level = filter.level
-      if (filter.scopeEntityType) where.scopeEntityType = filter.scopeEntityType
-      if (filter.scopeEntityId) where.scopeEntityId = filter.scopeEntityId
-      if (filter.code) where.code = filter.code
-      if (filter.createdFrom) where.createdAt = { $gte: filter.createdFrom }
-      return em.count(IntegrationLog, where)
-    },
+    count,
 
     async countErrorsByEntity(
       filter: { tenantId: string; scopeEntityType: string; code: string },

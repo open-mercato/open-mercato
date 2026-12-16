@@ -28,6 +28,7 @@ type EventLinkSnapshot = {
   connectionId: string
   tenantId: string
   organizationId: string
+  previousUnlinkReason?: 'crm_delete' | 'provider_delete_abandoned'
   pushEnabled: boolean
   conferenceRequested: boolean
   notifyAttendees: boolean
@@ -66,7 +67,11 @@ const updateEventLinkCommand: CommandHandler<
         tenantId,
         organizationId,
         interactionId: rawInput.interactionId,
-        isPrimary: true,
+        connection: rawInput.connectionId,
+        $or: [
+          { isPrimary: true },
+          { state: 'unlinked', unlinkReason: { $in: ['crm_delete', 'provider_delete_abandoned'] } },
+        ],
         deletedAt: null,
       },
       { populate: ['connection'] },
@@ -75,6 +80,7 @@ const updateEventLinkCommand: CommandHandler<
       before: existing
         ? {
             id: existing.id,
+            ...(existing.state === 'unlinked' ? { previousUnlinkReason: existing.unlinkReason } : {}),
             interactionId: rawInput.interactionId,
             connectionId: existing.connection.id,
             tenantId,
@@ -382,9 +388,18 @@ const updateEventLinkCommand: CommandHandler<
 
     await runHubReadCommittedTx(em, async (trx) => {
       await acquireInteractionLock(trx, after.interactionId)
-      const link = await trx.findOne(CalendarEventLink, { id: after.id, deletedAt: null })
+      const link = await trx.findOne(CalendarEventLink, {
+        id: after.id, tenantId: after.tenantId, organizationId: after.organizationId,
+        connection: after.connectionId, interactionId: after.interactionId, deletedAt: null,
+      })
       if (!link) return
-      if (before) {
+      if (before?.id === link.id) {
+        if (before.previousUnlinkReason) {
+          link.state = 'unlinked'
+          link.stateChangedAt = now
+          link.isPrimary = false
+          link.unlinkReason = before.previousUnlinkReason
+        }
         link.pushEnabled = before.pushEnabled
         link.conferenceRequested = before.conferenceRequested
         link.notifyAttendees = before.notifyAttendees
@@ -395,7 +410,7 @@ const updateEventLinkCommand: CommandHandler<
       await trx.flush()
     })
 
-    if (before?.pushEnabled) {
+    if (before?.id === after.id && before.pushEnabled && !before.previousUnlinkReason) {
       await enqueueOutbound({
         linkId: after.id,
         connectionId: after.connectionId,

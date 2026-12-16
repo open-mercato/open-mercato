@@ -50,7 +50,10 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   if (validatedOrgScope.rejected || validatedOrgScope.empty) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
   }
-  const scope = { tenantId: auth.tenantId, organizationId: validatedOrgScope.organizationId }
+  const scope = {
+    tenantId: auth.tenantId,
+    organizationId: adapter.channelType === 'calendar' ? validatedOrgScope.organizationId : auth.orgId ?? null,
+  }
   const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
   const requiredFeatures = Array.from(
     new Set([...metadata.GET.requireFeatures, ...resolveProviderRequiredConnectFeatures(adapter)]),

@@ -4,7 +4,7 @@ import type { SubscriberContext } from '@open-mercato/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CalendarEventLink } from '../data/entities'
-import { hashAttendeeEmail } from '../lib/content-hash'
+import { attendeeLookupCandidates } from '../lib/content-hash'
 import { enqueuePromote } from '../lib/queues'
 
 const logger = createLogger('calendar_sync').child({ component: 'subscriber:person-changed' })
@@ -48,7 +48,7 @@ export default async function handle(
   }
   if (!email) return
 
-  const emailHash = hashAttendeeEmail(email)
+  const hashes = attendeeLookupCandidates(email)
   const em = (ctx.resolve('em') as EntityManager).fork()
   const conn = typeof em.getConnection === 'function' ? em.getConnection() : null
   if (!conn || typeof conn.execute !== 'function') return
@@ -62,9 +62,9 @@ export default async function handle(
        and is_private = false
        and placement <> 'skipped'
        and state not in ('unlinked', 'deleting', 'demoting')
-       and attendee_email_hashes @> ARRAY[?]::text[]
+       and attendee_email_hashes && ARRAY[${hashes.map(() => '?').join(',')}]::text[]
      limit 200`,
-    [tenantId, organizationId, emailHash],
+    [tenantId, organizationId, ...hashes],
   )) as Array<{
     id: string
     ical_uid: string | null

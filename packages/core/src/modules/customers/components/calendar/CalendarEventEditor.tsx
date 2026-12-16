@@ -605,6 +605,8 @@ export function CalendarEventEditor({
               name: participant.name,
               email: participant.email,
               status: participant.isCustomer ? 'customer' : 'pending',
+              ...(participant.role ? { role: participant.role } : {}),
+              ...(participant.rsvpStatus ? { rsvpStatus: participant.rsvpStatus } : {}),
             }))
           : null
         if (applicable.people === 'assignee' && staffEnabled !== false) payload.ownerUserId = form.assigneeUserId ?? null

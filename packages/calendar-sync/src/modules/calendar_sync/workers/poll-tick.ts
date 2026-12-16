@@ -1,3 +1,4 @@
+import { recoverInterruptedOperations } from '../lib/recovery'
 import { raw, type EntityManager } from '@mikro-orm/postgresql'
 import { scheduledPages, scheduledRows, scheduledPageSize } from '../lib/scheduled-pages'
 import { calendarScheduleSchema } from '../data/validators'
@@ -62,6 +63,7 @@ export default async function handle(
   const now = new Date()
 
   const { tenantId, organizationId } = scope
+  await recoverInterruptedOperations(createRuntimeDemotionDeps(ctx, em), tenantId, organizationId)
   const connections = scheduledPages(
     after => em.find(CalendarConnection, {
       ...pollScope(scope),

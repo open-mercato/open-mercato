@@ -54,6 +54,7 @@ type ActiveConnection = {
   id: string
   providerKey: string
   providerLabelKey: string
+  conference?: LinkConnectionOption['conference']
   status: string
   providerAvailable?: boolean
   pushDefaultEnabled: boolean
@@ -74,13 +75,11 @@ async function readLinkOptions(interactionId: string | null, signal: AbortSignal
   const connections = response.result.items.filter((item) => item.status === 'active' && item.providerAvailable !== false)
   const first = connections[0]
   return {
-    connections: connections.map(({ id, providerKey, providerLabelKey }) => ({
+    connections: connections.map(({ id, providerKey, providerLabelKey, conference }) => ({
       id,
       providerKey,
       providerLabelKey,
-      conference: providerKey === 'google_calendar'
-        ? { key: 'google_meet', labelKey: 'calendar_sync.conference.fakeMeet' }
-        : null,
+      conference: conference ?? null,
     })),
     link: null,
     defaults: first
@@ -93,12 +92,12 @@ async function readLinkOptions(interactionId: string | null, signal: AbortSignal
   }
 }
 
-function initialLinkIntent(data: LinkPayload) {
+function initialLinkIntent(data: LinkPayload, creating: boolean) {
   return {
     connectionId: data.link?.connectionId ?? data.defaults?.connectionId ?? data.connections[0]?.id ?? '',
-    pushEnabled: data.link?.pushEnabled ?? data.defaults?.pushDefaultEnabled ?? false,
+    pushEnabled: data.link?.pushEnabled ?? (creating && !!data.defaults?.pushDefaultEnabled),
     conferenceRequested: data.link?.conferenceRequested ?? false,
-    notifyAttendees: data.link?.notifyAttendees ?? data.defaults?.notifyAttendeesDefault ?? true,
+    notifyAttendees: data.link?.notifyAttendees ?? (creating && !!data.defaults?.notifyAttendeesDefault),
   }
 }
 
@@ -145,7 +144,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
       if (!active) return
       setLoaded({ interactionId, scopeVersion, data: result })
       if (!result) return
-      const defaults = initialLinkIntent(result)
+      const defaults = initialLinkIntent(result, !interactionId)
       setConnectionId(defaults.connectionId)
       setPushEnabled(defaults.pushEnabled)
       setConferenceRequested(defaults.conferenceRequested)
@@ -161,6 +160,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
 
   const saveLinkIntent = React.useCallback(
     async (savedId: string) => {
+      if (interactionId && !dirty) return
       const options = data ?? await pendingLoad.current
       if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
       if (!options) {
@@ -169,7 +169,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
       }
       const intent = data && dirty
         ? { connectionId, pushEnabled, conferenceRequested, notifyAttendees }
-        : initialLinkIntent(options)
+        : initialLinkIntent(options, !interactionId)
       if (!intent.connectionId || (!dirty && (options.link || !intent.pushEnabled))) return
       try {
         const headers = options.link?.updatedAt ? buildOptimisticLockHeader(options.link.updatedAt) : {}
@@ -197,7 +197,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
         flash(t('calendar_sync.editor.saveFailed', 'Could not update calendar sync preferences'), 'error')
       }
     },
-    [conferenceRequested, connectionId, data, dirty, notifyAttendees, pushEnabled, retryLastMutation, runMutation, scopeVersion, t],
+    [conferenceRequested, connectionId, data, dirty, interactionId, notifyAttendees, pushEnabled, retryLastMutation, runMutation, scopeVersion, t],
   )
 
   React.useEffect(() => {
@@ -215,7 +215,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
     : lastError === 'outbound_sync_failed'
       ? t('calendar_sync.editor.outboundSyncFailed')
       : lastError
-        ? t('calendar_sync.editor.syncError', 'Last calendar sync failed: {error}', { error: lastError })
+        ? t('calendar_sync.editor.syncError')
         : null
   const isReadOnlyAttendee = Boolean(
     data?.link && (!data.link.isPrimary || (data.link.origin === 'provider' && !data.link.isOrganizer)),
@@ -311,13 +311,14 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
                         value={connectionId}
                         onChange={(e) => {
                           setConnectionId(e.target.value)
+                          setConferenceRequested(false)
                           setDirty(true)
                         }}
                         className="h-9 rounded-md border border-input bg-background px-3 text-sm"
                       >
                         {data.connections.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {t(c.providerLabelKey, c.providerKey)}
+                            {t(c.providerLabelKey, t('calendar_sync.editor.connectionLabel'))}
                           </option>
                         ))}
                       </select>

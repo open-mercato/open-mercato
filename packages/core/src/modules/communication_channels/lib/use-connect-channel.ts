@@ -81,11 +81,16 @@ export function useConnectChannel(options: {
           )
           return
         }
-        flash(
-          body?.error ??
-            t('communication_channels.profile.connect.oauthFailed', 'Could not start OAuth connection.'),
-          'error',
-        )
+        const message = {
+          organization_mismatch: t('communication_channels.profile.connect.organizationMismatch'),
+          missing_required_feature: t('communication_channels.profile.connect.permissionDenied'),
+          provider_disabled: t('communication_channels.profile.connect.providerDisabled'),
+          provider_status_unavailable: t('communication_channels.profile.connect.providerUnavailable'),
+          reconnect_target_invalid: t('communication_channels.profile.connect.reconnectInvalid'),
+        }
+        flash(body?.code && Object.hasOwn(message, body.code)
+          ? message[body.code as keyof typeof message]
+          : t('communication_channels.profile.connect.oauthFailed'), 'error')
         return
       }
       window.location.assign(body.authorizeUrl)

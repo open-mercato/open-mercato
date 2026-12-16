@@ -46,6 +46,9 @@ test.describe('TC-CALSYNC-003 user connections page and org settings UI hydratio
       await expect(page.getByRole('heading', { name: /Calendar Sync Settings/i }).first()).toBeVisible()
 
       // Save settings through the UI and verify round-trip
+      const updatedLimit = initial.autoCreateMaxAttendees === 100 ? 99 : initial.autoCreateMaxAttendees + 1
+      const limit = page.locator('#calendar-sync-max-attendees')
+      await limit.fill(String(updatedLimit))
       const saveBtn = page.getByRole('button', { name: /Save/i }).first()
       await expect(saveBtn).toBeVisible()
       const [saveRes] = await Promise.all([
@@ -55,6 +58,8 @@ test.describe('TC-CALSYNC-003 user connections page and org settings UI hydratio
         saveBtn.click(),
       ])
       expect(saveRes.status()).toBe(200)
+      await page.reload()
+      await expect(limit).toHaveValue(String(updatedLimit))
       expect(pageErrors).toEqual([])
     } finally {
       const latestRes = await apiRequest(request, 'GET', '/api/calendar_sync/settings', { token })

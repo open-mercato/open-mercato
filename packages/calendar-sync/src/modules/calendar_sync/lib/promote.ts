@@ -6,7 +6,8 @@ import {
   CalendarEventLink,
   CalendarExternalEvent,
 } from '../data/entities'
-import type { ApplyEventDeps } from './apply-normalized-event'
+import { resolvePersonLinks } from './person-links'
+import { executeInteractionUpdateWithWatermark, type ApplyEventDeps } from './apply-normalized-event'
 import { computeSyncedFieldsHash } from './content-hash'
 import {
   selectBestPrimaryCandidate,
@@ -15,6 +16,7 @@ import {
 } from './interaction-status'
 import { runHubReadCommittedTx } from './lifecycle'
 import {
+  CalendarHubConflictError,
   acquireInteractionLock,
   acquireMeetingLock,
   assertReadCommitted,
@@ -35,6 +37,8 @@ export type PromoteExternalEventResult = {
   interactionId: string
   created: boolean
   primaryLinkId: string
+  addedPersonIds?: string[]
+  attachedLinkId?: string
 }
 
 function isUniqueConstraintError(err: unknown): boolean {
@@ -51,6 +55,7 @@ export async function promoteExternalEvent(
   const { tenantId, organizationId, externalEvent, link, connection, personIds, trigger } = input
   const icalUid = link.icalUid ?? `provider:${connection.providerKey}:${connection.id}:${link.externalEventId ?? link.id}`
   const instanceKey = link.instanceKey ?? ''
+  const people = await resolvePersonLinks(deps.interactions, tenantId, organizationId, personIds)
   const reservedInteractionId = randomUUID()
 
   // (a) Reserve primary link in one short transaction
@@ -77,7 +82,9 @@ export async function promoteExternalEvent(
       }
 
       const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-      if (!persisted) return
+      if (!persisted || persisted.placement !== 'external' || persisted.state !== 'linked' ||
+          persisted.tenantId !== tenantId || persisted.organizationId !== organizationId ||
+          persisted.connection.id !== connection.id) return
       persisted.placement = 'interaction'
       persisted.isPrimary = true
       persisted.interactionId = reservedInteractionId
@@ -117,11 +124,24 @@ export async function promoteExternalEvent(
       throw new Error('Could not reserve or locate promoted interaction')
     }
 
+    const addedPersonIds: string[] = []
+    let attachedLinkId: string | undefined
+    const winnerRow = await deps.interactions.findById({
+      interactionId: winnerInteractionId,
+      tenantId,
+      organizationId,
+    })
+    if (!winnerRow || winnerRow.deletedAt) throw new Error('[internal] Calendar promotion still in progress')
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       await acquireMeetingLock(trx, organizationId, icalUid)
       await acquireInteractionLock(trx, winnerInteractionId!)
       const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-      if (persisted && persisted.interactionId !== winnerInteractionId) {
+      if (!persisted || persisted.state !== 'linked' || persisted.tenantId !== tenantId ||
+          persisted.organizationId !== organizationId || persisted.connection.id !== connection.id) {
+        throw new Error('[internal] Calendar promotion no longer available')
+      }
+      if (persisted.interactionId !== winnerInteractionId) {
+        attachedLinkId = persisted.id
         persisted.placement = 'interaction'
         persisted.interactionId = winnerInteractionId
         persisted.isPrimary = false
@@ -134,43 +154,31 @@ export async function promoteExternalEvent(
     })
 
     // Union requested personIds into winner interaction
-    const winnerRow = await deps.interactions.findById({
-      interactionId: winnerInteractionId,
-      tenantId,
-      organizationId,
-    })
-    if (winnerRow && !winnerRow.deletedAt && personIds.length > 0) {
+    if (personIds.length > 0) {
       const linked = Array.isArray(winnerRow.linkedEntities) ? [...winnerRow.linkedEntities] : []
       const keys = new Set(linked.map((e) => `${e.type}:${e.id}`))
       let changed = false
-      for (const pid of personIds) {
+      for (const person of people) {
+        const pid = person.id
         if (winnerRow.entityId !== pid && !keys.has(`person:${pid}`)) {
-          linked.push({ type: 'person', id: pid })
+          addedPersonIds.push(pid)
+          linked.push(person)
           keys.add(`person:${pid}`)
           changed = true
         }
       }
       if (changed) {
-        await deps.commands.execute(
-          'customers.interactions.update',
-          { id: winnerInteractionId, linkedEntities: linked, syncOrigin: 'calendar_sync' },
-          {
-            tenantId,
-            organizationId,
-            userId: input.actorUserId ?? connection.userId,
-            syncOrigin: 'calendar_sync',
-            beforeTransactionalWrite: async (txEm) => {
-              await assertReadCommitted(txEm)
-              await acquireInteractionLock(txEm, winnerInteractionId!)
-            },
-          },
-        )
+        await executeInteractionUpdateWithWatermark(deps, {
+          connection, interactionId: winnerInteractionId, expectedRow: winnerRow, updatePatch: { linkedEntities: linked },
+        })
       }
     }
 
     return {
       interactionId: winnerInteractionId,
       created: false,
+      addedPersonIds,
+      attachedLinkId,
       primaryLinkId: link.id,
     }
   }
@@ -185,7 +193,7 @@ export async function promoteExternalEvent(
     .filter((a) => !a.isResource)
     .map((a) => ({
       email: a.email.trim().toLowerCase(),
-      name: a.name ?? undefined,
+      name: a.name?.trim().slice(0, 200) || undefined,
       role: a.isOrganizer ? 'organizer' : 'attendee',
       rsvpStatus: a.status,
     }))
@@ -198,19 +206,21 @@ export async function promoteExternalEvent(
   }
 
   const createPayload: Record<string, unknown> = {
+    tenantId,
+    organizationId,
     id: reservedInteractionId,
     entityId: personIds[0],
-    linkedEntities: personIds.slice(1).map((id) => ({ type: 'person', id })),
+    linkedEntities: people.slice(1),
     interactionType: connection.importInteractionType || 'meeting',
-    title: externalEvent.title ?? null,
-    body: externalEvent.description ?? null,
+    title: externalEvent.title?.trim().slice(0, 500) || null,
+    body: externalEvent.description?.trim().slice(0, 10000) || null,
     status: ended ? 'done' : 'planned',
     scheduledAt: externalEvent.startsAt.toISOString(),
     ...(ended ? { occurredAt: externalEvent.startsAt.toISOString() } : {}),
     durationMinutes,
     allDay: externalEvent.allDay,
     timezone: externalEvent.timezone ?? null,
-    location: externalEvent.location ?? null,
+    location: externalEvent.location?.trim().slice(0, 500) || null,
     meetingUrl: externalEvent.meetingUrl ?? null,
     meetingProvider: externalEvent.meetingProvider ?? null,
     meetingDetails: externalEvent.meetingDetails ?? null,
@@ -233,13 +243,33 @@ export async function promoteExternalEvent(
     beforeTransactionalWrite: async (txEm) => {
       await assertReadCommitted(txEm)
       await acquireInteractionLock(txEm, reservedInteractionId)
-      const primary = await txEm.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-      if (primary) {
-        primary.pendingWriteHash = pendingHash
-        primary.pendingWriteWasPristine = true
-        await txEm.flush()
-      }
+      const primary = await txEm.findOne(CalendarEventLink, {
+        id: link.id, tenantId, organizationId, interactionId: reservedInteractionId,
+        state: 'promoting', isPrimary: true, deletedAt: null,
+      })
+      if (!primary) throw new CalendarHubConflictError()
+      primary.pendingWriteHash = pendingHash
+      primary.pendingWriteWasPristine = true
+      await txEm.flush()
     },
+  }).catch(async (error: unknown) => {
+    await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+      await acquireMeetingLock(trx, organizationId, icalUid)
+      await acquireInteractionLock(trx, reservedInteractionId)
+      const pending = await trx.findOne(CalendarEventLink, {
+        id: link.id, tenantId, organizationId, interactionId: reservedInteractionId, state: 'promoting', deletedAt: null,
+      })
+      if (!pending || await deps.interactions.findById({ tenantId, organizationId, interactionId: reservedInteractionId, em: trx })) return
+      pending.state = 'linked'
+      pending.placement = 'external'
+      pending.interactionId = null
+      pending.isPrimary = false
+      pending.pendingWriteHash = null
+      pending.pendingWriteWasPristine = null
+      pending.stateChangedAt = now
+      await trx.flush()
+    })
+    throw error
   })
 
   // (c) Finalize: attach external siblings, soft-delete external rows, advance watermark, run election
@@ -259,7 +289,9 @@ export async function promoteExternalEvent(
     await acquireMeetingLock(trx, organizationId, icalUid)
     await acquireInteractionLock(trx, reservedInteractionId)
 
-    const primary = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+    const primary = await trx.findOne(CalendarEventLink, {
+      id: link.id, tenantId, organizationId, interactionId: reservedInteractionId, state: 'promoting', deletedAt: null,
+    })
     if (!primary) return
     primary.state = 'linked'
     primary.stateChangedAt = now
@@ -339,20 +371,9 @@ export async function promoteExternalEvent(
       }
     }
     if (changed) {
-      await deps.commands.execute(
-        'customers.interactions.update',
-        { id: reservedInteractionId, participants: nextParticipants, syncOrigin: 'calendar_sync' },
-        {
-          tenantId,
-          organizationId,
-          userId: connection.userId,
-          syncOrigin: 'calendar_sync',
-          beforeTransactionalWrite: async (txEm) => {
-            await assertReadCommitted(txEm)
-            await acquireInteractionLock(txEm, reservedInteractionId)
-          },
-        },
-      )
+      await executeInteractionUpdateWithWatermark(deps, {
+        connection, interactionId: reservedInteractionId, expectedRow: createdRow, updatePatch: { participants: nextParticipants },
+      })
     }
   }
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createCustomerPersonEmailMatcher } from '@open-mercato/core/modules/customers/lib/personEmailMatcher'
-import { hashAttendeeEmail } from '../content-hash'
+import { attendeeLookupCandidates } from '../content-hash'
 import { createEventBus } from '@open-mercato/events'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -14,11 +14,13 @@ import horizonRoll from '../../workers/horizon-roll'
 import pollTick from '../../workers/poll-tick'
 import statusCleanup from '../../workers/status-cleanup'
 import { handleInteractionRestored } from '../demotion'
+import { recoverInterruptedOperations } from '../recovery'
 import { enqueueInboundSync, enqueueLifecycleReconcile, enqueuePromote } from '../queues'
 
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
   resolveTenantEncryptionService: jest.fn(),
 }))
+jest.mock('../recovery', () => ({ recoverInterruptedOperations: jest.fn() }))
 jest.mock('../queues', () => ({
   CALENDAR_SYNC_QUEUES: {},
   enqueueInboundSync: jest.fn(),
@@ -33,7 +35,7 @@ jest.mock('../lifecycle', () => ({
 jest.mock('../demotion', () => ({ handleInteractionRestored: jest.fn() }))
 jest.mock('../runtime-deps', () => ({
   createRuntimeApplyDeps: jest.fn(),
-  createRuntimeDemotionDeps: () => ({ interactions: { findById: async () => null } }),
+  createRuntimeDemotionDeps: (_ctx: unknown, em: EntityManager) => ({ em, interactions: { findById: async () => null } }),
 }))
 
 const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
@@ -66,6 +68,11 @@ it.each([pollTick, horizonRoll])('pages scheduled reads within one tenant and or
   })
   const em = { fork: () => ({ find }) }
   await handler(job, { resolve: () => em } as never)
+  if (handler === pollTick) {
+    expect(recoverInterruptedOperations).toHaveBeenCalledWith(
+      expect.objectContaining({ em: { find } }), scope.tenantId, scope.organizationId,
+    )
+  }
   expect(enqueueInboundSync).toHaveBeenCalledTimes(101)
   for (const row of rows.slice(101)) {
     expect(enqueueInboundSync).not.toHaveBeenCalledWith(expect.objectContaining({ connectionId: row.id }))
@@ -118,7 +125,7 @@ it.each(['customers.person.created', 'customers.person.updated'])('looks up the 
     ...scope, id: { $in: [personId] },
   }), expect.anything())
   expect(execute).toHaveBeenCalledWith(expect.any(String), [
-    scope.tenantId, scope.organizationId, hashAttendeeEmail('person@example.com'),
+    scope.tenantId, scope.organizationId, ...attendeeLookupCandidates('person@example.com'),
   ])
   expect(enqueuePromote).toHaveBeenCalledWith({
     ...scope, meetingKey: 'meeting:', entityId: personId, trigger: 'person_created',

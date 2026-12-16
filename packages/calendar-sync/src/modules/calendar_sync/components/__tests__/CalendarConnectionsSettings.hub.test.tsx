@@ -223,6 +223,32 @@ describe('CalendarConnectionsSettings — Calendar Hub flows', () => {
     expect(await screen.findByTestId('calendar-provider-consent-dialog')).toBeTruthy()
   })
 
+  it('keeps unsaved sharing preferences and continues polling after a failed refresh', async () => {
+    jest.useFakeTimers()
+    try {
+      currentSearchParams = new URLSearchParams('oauth=connected&channelId=pending')
+      mockEndpoints({
+        connections: [{
+          id: 'existing', channelId: 'other', providerKey: 'fixture', providerLabelKey: 'Calendar',
+          status: 'active', shareEventDetails: true, importInteractionType: 'meeting', pushDefaultEnabled: true,
+          notifyAttendeesDefault: false, updatedAt: '2026-12-15T10:00:00.000Z',
+        }],
+      })
+      render(<CalendarConnectionsSettings />)
+      const sharing = await screen.findByRole('switch', { name: /Share event details/ })
+      fireEvent.click(sharing)
+      expect(sharing.getAttribute('aria-checked')).toBe('false')
+      const previousReads = mockReadApiResultOrThrow.mock.calls.length
+      mockReadApiResultOrThrow.mockRejectedValueOnce(new Error('temporary'))
+      await act(async () => { jest.advanceTimersByTime(2_000) })
+      await act(async () => { jest.advanceTimersByTime(2_000) })
+      expect(mockReadApiResultOrThrow.mock.calls.length).toBeGreaterThanOrEqual(previousReads + 6)
+      expect(sharing.getAttribute('aria-checked')).toBe('false')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('shows Finishing setup on oauth=connected return and bounds polling to 30 seconds before offering Refresh', async () => {
     jest.useFakeTimers()
     try {

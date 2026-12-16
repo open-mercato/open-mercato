@@ -1,3 +1,5 @@
+import { resolvePersonLinks } from '../lib/person-links'
+import { executeInteractionUpdateWithWatermark } from '../lib/apply-normalized-event'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
@@ -68,17 +70,11 @@ export default async function handle(
           row.entityId === payload.entityId ||
           linked.some((e) => e.type === 'person' && e.id === payload.entityId)
         if (!exists) {
-          linked.push({ type: 'person', id: payload.entityId })
-          await applyDeps.commands.execute(
-            'customers.interactions.update',
-            { id: existingPrimary.interactionId, linkedEntities: linked, syncOrigin: 'calendar_sync' },
-            {
-              tenantId: payload.tenantId,
-              organizationId: payload.organizationId,
-              userId: existingPrimary.connection.userId,
-              syncOrigin: 'calendar_sync',
-            },
-          )
+          linked.push(...await resolvePersonLinks(applyDeps.interactions, payload.tenantId, payload.organizationId, [payload.entityId]))
+          await executeInteractionUpdateWithWatermark(applyDeps, {
+            connection: existingPrimary.connection, interactionId: existingPrimary.interactionId,
+            expectedRow: row, updatePatch: { linkedEntities: linked },
+          })
         }
       }
     }

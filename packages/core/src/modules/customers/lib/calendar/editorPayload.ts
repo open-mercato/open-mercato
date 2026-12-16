@@ -123,6 +123,8 @@ export type EditorParticipant = {
   email?: string
   isCustomer: boolean
   status?: string
+  role?: string
+  rsvpStatus?: string
 }
 
 const CUSTOMER_PARTICIPANT_STATUS = 'customer'
@@ -375,6 +377,8 @@ export function buildInteractionPayload(state: EditorFormState, options: BuildPa
             name: participant.name,
             email: participant.email,
             status: resolveParticipantStatus(participant),
+            ...(participant.role ? { role: participant.role } : {}),
+            ...(participant.rsvpStatus ? { rsvpStatus: participant.rsvpStatus } : {}),
           }))
         : null,
   }
@@ -450,6 +454,8 @@ function parseParticipants(item: CalendarItem): EditorParticipant[] {
       email: participant.email,
       isCustomer: Boolean(participant.userId) && status === CUSTOMER_PARTICIPANT_STATUS,
       ...(status ? { status } : {}),
+      ...(participant.role ? { role: participant.role } : {}),
+      ...(participant.rsvpStatus ? { rsvpStatus: participant.rsvpStatus } : {}),
     }
   })
 }

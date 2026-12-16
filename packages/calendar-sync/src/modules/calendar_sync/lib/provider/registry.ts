@@ -1,5 +1,5 @@
 import { getChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/registry'
-import type { CalendarProviderAdapter } from './types'
+import { CALENDAR_PROVIDER_CONTRACT_VERSION, type CalendarProviderAdapter } from './types'
 
 const REGISTRY_SYMBOL = Symbol.for('@open-mercato/calendar-sync/provider-registry')
 
@@ -16,6 +16,9 @@ function getRegistryMap(): Map<string, CalendarProviderAdapter> {
 function validateAdapter(adapter: CalendarProviderAdapter): void {
   if (!adapter || typeof adapter !== 'object') {
     throw new Error('[internal] CalendarProviderAdapter must be an object')
+  }
+  if (adapter.contractVersion !== undefined && adapter.contractVersion !== CALENDAR_PROVIDER_CONTRACT_VERSION) {
+    throw new Error('[internal] Unsupported CalendarProviderAdapter version')
   }
   if (typeof adapter.providerKey !== 'string' || !adapter.providerKey.trim()) {
     throw new Error('[internal] CalendarProviderAdapter.providerKey is required')

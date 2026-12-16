@@ -50,6 +50,8 @@ function mapParticipants(payload: CalendarInteractionPayload): CalendarParticipa
     if (typeof participant.name === 'string') entry.name = participant.name
     if (typeof participant.email === 'string') entry.email = participant.email
     if (typeof participant.status === 'string') entry.status = participant.status
+    if (typeof participant.role === 'string') entry.role = participant.role
+    if (typeof participant.rsvpStatus === 'string') entry.rsvpStatus = participant.rsvpStatus
     mapped.push(entry)
   }
   return mapped

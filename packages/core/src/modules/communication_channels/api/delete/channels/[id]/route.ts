@@ -1,3 +1,5 @@
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -155,22 +157,30 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   const commandBus = container.resolve('commandBus') as CommandBus
   const input: DeleteChannelInput = {
     channelId: id,
+    expectedUpdatedAt: readOptimisticLockExpected(req),
     userId: auth.sub as string,
     scope: { tenantId: auth.tenantId as string, organizationId: channelOrgId },
   }
-  const { result } = await commandBus.execute<DeleteChannelInput, DeleteChannelResult>(
-    COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID,
-    {
-      input,
-      ctx: {
-        container,
-        auth: auth as never,
-        organizationScope: scope,
-        selectedOrganizationId: channelOrgId ?? organizationId,
-        organizationIds: orgFilter.organizationIds ?? (channelOrgId ? [channelOrgId] : organizationId ? [organizationId] : null),
+  let result: DeleteChannelResult
+  try {
+    const executed = await commandBus.execute<DeleteChannelInput, DeleteChannelResult>(
+      COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID,
+      {
+        input,
+        ctx: {
+          container,
+          auth: auth as never,
+          organizationScope: scope,
+          selectedOrganizationId: channelOrgId ?? organizationId,
+          organizationIds: orgFilter.organizationIds ?? (channelOrgId ? [channelOrgId] : organizationId ? [organizationId] : null),
+        },
       },
-    },
-  )
+    )
+    result = executed.result
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
+  }
 
   // 'noop' (channel vanished between the load and the command) and 'not_owner'
   // both map to 404 to avoid leaking ownership/existence.
@@ -193,6 +203,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing provider-specific connect permission' },
         { status: 404, description: 'Channel not found or not owned by current user' },
+        { status: 409, description: 'Channel changed since it was loaded' },
       ],
     },
   },

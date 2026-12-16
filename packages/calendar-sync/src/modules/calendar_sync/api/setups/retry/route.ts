@@ -1,3 +1,6 @@
+import { reportCalendarRouteError } from '../../../lib/route-errors'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -19,12 +22,9 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },
 }
 
-const RETRY_RATE_LIMIT_MS = 60_000
-const retryLimiter = new Map<string, number>()
-
-export function clearSetupRetryRateLimitForTest(): void {
-  retryLimiter.clear()
-}
+const retryRateLimit = readEndpointRateLimitConfig('CALENDAR_SYNC_SETUP_RETRY', {
+  points: 1, duration: 60, keyPrefix: 'calendar_sync_setup_retry',
+})
 
 export async function POST(req: Request) {
   try {
@@ -60,10 +60,9 @@ export async function POST(req: Request) {
       channelId: parsed.channelId,
     })
 
-    const rateKey = `${auth.tenantId}:${channelId}`
     const nowMs = Date.now()
-    const lastCallMs = retryLimiter.get(rateKey)
-    if (lastCallMs !== undefined && nowMs - lastCallMs < RETRY_RATE_LIMIT_MS) {
+    const limiter = container.resolve<RateLimiterService>('rateLimiterService', { allowUnregistered: true })
+    if (limiter && !(await limiter.consume(`${auth.tenantId}:${auth.sub}:${channelId}`, retryRateLimit)).allowed) {
       throw new CrudHttpError(429, {
         error: (await resolveTranslations()).t('calendar_sync.errors.retryLimit'),
         code: 'rate_limited',
@@ -152,7 +151,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ queued: false }, { status: 200 })
     }
 
-    retryLimiter.set(rateKey, nowMs)
     const delayMs = outcome.retryAfterAt
       ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
       : undefined
@@ -174,6 +172,7 @@ export async function POST(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
+    reportCalendarRouteError(err, 'calendar_sync.retrySetupFailed')
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.retrySetupFailed') }, { status: 500 })
   }
 }
