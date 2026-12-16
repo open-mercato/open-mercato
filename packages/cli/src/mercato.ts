@@ -1796,10 +1796,12 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         createdPasswords.set(value.toLowerCase(), passwordValue)
       }
       const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
+      const resolveDemoDisplayPassword = (override: string | null) =>
+        !override || override === password ? superadminDisplayPassword : override
       pushUser('Superadmin', '👑', email, superadminDisplayPassword)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? superadminDisplayPassword)
-        pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? superadminDisplayPassword)
+        pushUser('Admin', '🧰', adminEmailDerived, resolveDemoDisplayPassword(adminPasswordOverride))
+        pushUser('Employee', '👷', employeeEmailDerived, resolveDemoDisplayPassword(employeePasswordOverride))
       }
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
