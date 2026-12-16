@@ -114,5 +114,5 @@ PR: #12889
 
 ### Phase 5: Stabilize reported CI
 
-- [ ] 5.1 Correct calendar scope assertions without requiring a transient view reset.
+- [x] 5.1 Correct calendar scope assertions without requiring a transient view reset. — 264695b223faca48e686612edcb6c1f8efbb7447 (reviewed source5737eb0062; port patch/author/date match, scoped types and one-test native collection pass; live CI remains pending)
 - [ ] 5.2 Validate and publish current-head CI evidence without waiving infrastructure failures.
