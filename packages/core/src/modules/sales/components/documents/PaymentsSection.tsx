@@ -396,7 +396,7 @@ export function SalesDocumentPaymentsSection({
             'sales.documents.payments.emptyDescription',
             'Track received payments to keep outstanding balances up to date.'
           )}
-          action={canManagePayments ? {
+          action={canManagePayments && !onActionChange ? {
             label: addActionLabel,
             onClick: openCreate,
             icon: <Plus className="h-4 w-4" aria-hidden />,

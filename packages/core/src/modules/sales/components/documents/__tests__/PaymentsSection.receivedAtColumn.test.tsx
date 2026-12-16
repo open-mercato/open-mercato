@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { SalesDocumentPaymentsSection } from '../PaymentsSection'
@@ -172,9 +172,20 @@ describe('sales payment mutation permissions', () => {
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
     const onActionChange = jest.fn()
     renderSection(undefined, onActionChange)
-    fireEvent.click(await screen.findByRole('button', { name: 'Add payment' }))
+    await screen.findByText('No payments yet.')
+    expect(screen.queryByRole('button', { name: 'Add payment' })).toBeNull()
+    const action = onActionChange.mock.lastCall?.[0]
+    expect(action).toEqual(expect.objectContaining({ label: 'Add payment' }))
+    act(() => action.onClick())
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(onActionChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: 'Add payment' }))
+  })
+
+  it('provides an empty-state create action when no host action is registered', async () => {
+    mockGrantedFeatures = ['sales.payments.manage']
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    renderSection()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add payment', exact: true }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('withholds create controls until scoped capabilities are ready', async () => {
