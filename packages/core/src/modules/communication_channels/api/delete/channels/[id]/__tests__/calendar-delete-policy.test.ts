@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { DELETE } from '../route'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -88,6 +89,31 @@ describe('DELETE /api/communication_channels/channels/[id] — calendar permissi
     )
     expect(res.status).toBe(403)
     expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  it('preserves the status and response body when an interceptor rejects deletion', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+    })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_user_channel', 'calendar_sync.connect'],
+      organizations: [ORG_ID],
+    })
+    const body = { error: 'Blocked by policy' }
+    mockCommandExecute.mockRejectedValueOnce(new CommandInterceptorError('Blocked', { status: 403, body }))
+
+    const response = await DELETE(
+      new Request(`https://app.example.test/api/communication_channels/channels/${CHANNEL_ID}`, { method: 'DELETE' }),
+      { params: { id: CHANNEL_ID } },
+    )
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual(body)
   })
 
   it('deletes owned calendar channel (including org-less calendar channel) when caller holds both permissions', async () => {
