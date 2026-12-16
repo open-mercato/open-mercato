@@ -54,8 +54,8 @@ Combine the two remaining translation-only open PRs (#6899 and #12263) into a si
 
 ### Phase 2: Baseline update & validation
 
-- [ ] 2.1 Update scripts/i18n-baseline.json and run targeted i18n and unit tests
-- [ ] 2.2 Run configured validation gate
+- [x] 2.1 Update scripts/i18n-baseline.json and run targeted i18n and unit tests — b0052aca7c
+- [x] 2.2 Run configured validation gate — b0052aca7c
 
 ### Phase 3: PR lifecycle, review & QA
 
