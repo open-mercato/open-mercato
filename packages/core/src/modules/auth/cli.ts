@@ -1,9 +1,15 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+<<<<<<< HEAD
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
 import { hash } from 'bcryptjs'
+=======
+import { createLogger, OM_LOG_LEVEL_ENV, resetLogLevelCache, resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
+>>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
@@ -525,7 +531,14 @@ const setupApp: ModuleCli = {
         orgName,
         orgSlug,
         roleNames,
+<<<<<<< HEAD
         primaryUser: { email, password, confirm: true },
+=======
+        primaryUser: skipPasswordPolicy
+          ? { email, hashedPassword: await getPasswordHasher().hash(password), confirm: true }
+          : { email, password, confirm: true },
+        [BOOTSTRAP_DEMO_OWNER]: Object.getOwnPropertyDescriptor(rest, BOOTSTRAP_DEMO_OWNER)?.value === true,
+>>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
         // Derived admin/employee demo accounts only land when the operator
         // explicitly opts in via --include-demo-users. Default-deny prevents
         // production deployments from silently seeding well-known emails.

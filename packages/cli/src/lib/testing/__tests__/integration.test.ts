@@ -1441,3 +1441,73 @@ describeOnPosix('terminateProcessTree against a real detached process tree', () 
     }
   }, 20_000)
 })
+<<<<<<< HEAD
+=======
+
+describe('isolated initialization password policy', () => {
+  it('validates historical fixtures against an explicit initialization-only policy', async () => {
+    const { buildPasswordSchema, getPasswordPolicy } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
+    const runtime = {
+      OM_INTEGRATION_TEST: 'true',
+      OM_PASSWORD_MIN_LENGTH: '12',
+      OM_PASSWORD_REQUIRE_DIGIT: 'true',
+      OM_PASSWORD_REQUIRE_UPPERCASE: 'true',
+      OM_PASSWORD_REQUIRE_SPECIAL: 'true',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(buildPasswordSchema({ policy: getPasswordPolicy(initialization) }).safeParse('secret').success).toBe(true)
+    expect(buildPasswordSchema({ policy: getPasswordPolicy(runtime) }).safeParse('secret').success).toBe(false)
+    expect(runtime.OM_PASSWORD_MIN_LENGTH).toBe('12')
+    expect(runtime.OM_PASSWORD_REQUIRE_DIGIT).toBe('true')
+  })
+
+  it('preserves isolated database and credential overrides without mutating runtime configuration', () => {
+    const runtime = { DATABASE_URL: 'isolated-fixture-database', OM_INIT_ADMIN_PASSWORD: 'Custom-Test-1!' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.DATABASE_URL).toBe(runtime.DATABASE_URL)
+    expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
+    expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
+  })
+
+  it('keeps initialize resource-usage snapshots out of the app directory traced by the concurrent next build', () => {
+    const initialization = buildEphemeralInitializationEnvironment({})
+    const snapshotDirectory = initialization.OM_MODULE_RESOURCE_USAGE_DIR ?? ''
+    expect(snapshotDirectory.split(path.sep).slice(-3)).toEqual(['.ai', 'qa', 'ephemeral-initialize-module-resource-usage'])
+    expect(snapshotDirectory.includes(`${path.sep}apps${path.sep}mercato${path.sep}`)).toBe(false)
+  })
+
+  it('keeps an explicitly configured resource-usage snapshot directory', () => {
+    const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
+    expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
+  })
+
+  it('disables self-service onboarding only during non-preview ephemeral initialization so seeded test fixtures remain active', () => {
+    const runtime = { SELF_SERVICE_ONBOARDING_ENABLED: 'true', DEMO_MODE: 'false' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+
+    const previewRuntime = { OM_PREVIEW_DEPLOYMENT: 'true', SELF_SERVICE_ONBOARDING_ENABLED: 'true' }
+    const previewInitialization = buildEphemeralInitializationEnvironment(previewRuntime)
+    expect(previewInitialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+  })
+})
+
+describe('buildCoverageReportEnvironment', () => {
+  it('gives the coverage report an 8 GB heap', () => {
+    expect(buildCoverageReportEnvironment({ NODE_ENV: 'test' })).toEqual({
+      NODE_ENV: 'test',
+      NODE_OPTIONS: '--max-old-space-size=8192',
+    })
+  })
+
+  it('keeps existing NODE_OPTIONS and overrides an earlier heap limit', () => {
+    const environment = { NODE_ENV: 'test', NODE_OPTIONS: '--enable-source-maps --max-old-space-size=4096' } as const
+
+    expect(buildCoverageReportEnvironment(environment).NODE_OPTIONS).toBe(
+      '--enable-source-maps --max-old-space-size=4096 --max-old-space-size=8192',
+    )
+    expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=4096')
+  })
+})
+>>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
