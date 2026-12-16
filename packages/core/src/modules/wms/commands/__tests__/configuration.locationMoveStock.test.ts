@@ -107,10 +107,13 @@ describe('WMS location update — moving a location that holds stock to another 
         location: LOCATION_ID,
         warehouse: { $ne: TARGET_WAREHOUSE_ID },
         tenantId: TENANT,
-        organizationId: ORG,
         deletedAt: null,
         $or: [{ quantityOnHand: { $ne: '0' } }, { quantityReserved: { $ne: '0' } }, { quantityAllocated: { $ne: '0' } }],
       }),
+    )
+    expect(harness.em.findOne).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ location: LOCATION_ID, organizationId: expect.anything() }),
     )
   })
 

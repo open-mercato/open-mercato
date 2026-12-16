@@ -9,9 +9,14 @@ type BalanceRow = { id: string; updated_at: string }
 type ApiCallResult = { ok: boolean; status: number; response: Response; result: unknown }
 
 const apiCallMock = jest.fn<Promise<ApiCallResult>, [string]>()
+let mockScopeVersion = 0
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (url: string) => apiCallMock(url),
+}))
+
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
+  getCurrentOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
 function ok(items: BalanceRow[]): ApiCallResult {
@@ -28,6 +33,7 @@ function rows(from: number, count: number): BalanceRow[] {
 describe('loadAllInventoryBalances', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
+    mockScopeVersion = 0
   })
 
   it('walks pages by createdAt until a short page, keeps one row per id and returns newest-updated first', async () => {
@@ -75,5 +81,49 @@ describe('loadAllInventoryBalances', () => {
 
     await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
     expect(apiCallMock).toHaveBeenCalledTimes(INVENTORY_BALANCES_MAX_PAGES)
+  })
+
+  it('aborts cleanly without reporting telemetry when the signal aborts', async () => {
+    const controller = new AbortController()
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
+    apiCallMock
+      .mockResolvedValueOnce(ok(rows(0, INVENTORY_BALANCES_PAGE_SIZE)))
+      .mockImplementationOnce(async () => {
+        controller.abort()
+        const abortError = new Error('Aborted')
+        abortError.name = 'AbortError'
+        throw abortError
+      })
+
+    try {
+      await expect(
+        loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' }, { signal: controller.signal }),
+      ).resolves.toEqual({ ok: false, aborted: true })
+    } finally {
+      unregister()
+    }
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(reporter).not.toHaveBeenCalled()
+  })
+
+  it('aborts cleanly when the organization scope changes mid-export', async () => {
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
+    apiCallMock.mockImplementationOnce(async () => {
+      mockScopeVersion += 1
+      return ok(rows(0, INVENTORY_BALANCES_PAGE_SIZE))
+    })
+
+    try {
+      await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({
+        ok: false,
+        aborted: true,
+      })
+    } finally {
+      unregister()
+    }
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+    expect(reporter).not.toHaveBeenCalled()
   })
 })

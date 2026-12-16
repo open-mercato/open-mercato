@@ -123,4 +123,24 @@ describe('wms stock guard on catalog delete commands (#11787)', () => {
       catalogVariantId: { $in: [VARIANT_ID, SECOND_VARIANT_ID] },
     })
   })
+
+  it('fails closed to selectedOrganizationId when organizationScope is null for a non-superadmin', async () => {
+    const { context, catalogQueries, wmsQueries } = setup({ balance: true })
+    const otherOrg = '66666666-6666-4666-8666-666666666666'
+    context.organizationScope = null
+    context.selectedOrganizationId = otherOrg
+    context.auth = { sub: 'user', tenantId: TENANT, orgId: otherOrg }
+
+    await expect(variantGuard.beforeExecute!({ body: { id: VARIANT_ID } }, context)).resolves.toBeUndefined()
+    expect(catalogQueries[0]).toMatchObject({ tenantId: TENANT, organizationIds: [otherOrg], withDeleted: true })
+    expect(wmsQueries).toHaveLength(0)
+  })
+
+  it('skips non-UUID ids instead of querying PostgreSQL with malformed input', async () => {
+    const { context, catalogQueries, wmsQueries } = setup({ balance: true })
+
+    await expect(variantGuard.beforeExecute!({ query: { id: 'not-a-uuid' } }, context)).resolves.toBeUndefined()
+    expect(catalogQueries).toHaveLength(0)
+    expect(wmsQueries).toHaveLength(0)
+  })
 })

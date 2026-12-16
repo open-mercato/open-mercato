@@ -309,15 +309,14 @@ export function computeLowStockCounts(
   let lowStockCount = 0
   let reorderCriticalCount = 0
   const seenLowStockKeys = new Set<string>()
+  const warehouseIds = warehouseId
+    ? [warehouseId]
+    : Array.from(new Set(balances.map((balance) => balance.warehouse.id)))
 
   for (const [variantId, profile] of resolveEffectiveProfilesByVariant(profiles, variantIdsByProduct)) {
     const reorderPoint = toOperationalDashboardNumber(profile.reorderPoint)
     const safetyStock = toOperationalDashboardNumber(profile.safetyStock)
     if (reorderPoint <= 0 && safetyStock <= 0) continue
-
-    const warehouseIds = warehouseId
-      ? [warehouseId]
-      : Array.from(new Set(balances.map((balance) => balance.warehouse.id)))
 
     for (const scopedWarehouseId of warehouseIds) {
       const key = `${variantId}::${scopedWarehouseId}`

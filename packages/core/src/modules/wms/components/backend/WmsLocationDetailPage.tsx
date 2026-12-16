@@ -23,6 +23,7 @@ import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
@@ -442,6 +443,18 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
   const [cyclePreset, setCyclePreset] = React.useState<Pick<InventoryMutationPreset, 'warehouseId' | 'locationId'>>({})
   const [editOpen, setEditOpen] = React.useState(false)
   const [exportingItems, setExportingItems] = React.useState(false)
+  const exportAbortRef = React.useRef<AbortController | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+
+  React.useEffect(() => {
+    exportAbortRef.current?.abort()
+    exportAbortRef.current = null
+    setExportingItems(false)
+    return () => {
+      exportAbortRef.current?.abort()
+      exportAbortRef.current = null
+    }
+  }, [locationId, scopeVersion])
 
   const itemsPageSize = 20
 
@@ -738,8 +751,20 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
 
   const handleExportItemsCsv = React.useCallback(async () => {
     if (!scopedLocationId) return
+    exportAbortRef.current?.abort()
+    const controller = new AbortController()
+    exportAbortRef.current = controller
     setExportingItems(true)
-    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>({ locationId: scopedLocationId }).finally(() => setExportingItems(false))
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(
+      { locationId: scopedLocationId },
+      { signal: controller.signal },
+    ).finally(() => {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null
+        setExportingItems(false)
+      }
+    })
+    if (controller.signal.aborted || (!loaded.ok && loaded.aborted)) return
     if (!loaded.ok) {
       flash(t('wms.backend.location.errors.balances', 'Failed to load items in location.'), 'error')
       return

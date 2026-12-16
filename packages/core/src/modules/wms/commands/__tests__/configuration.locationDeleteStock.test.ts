@@ -102,11 +102,15 @@ describe('wms.locations.delete stock guard', () => {
       {
         location: LOCATION_ID,
         tenantId: TENANT,
-        organizationId: ORG,
         deletedAt: null,
         $or: [{ quantityOnHand: { $ne: '0' } }, { quantityReserved: { $ne: '0' } }, { quantityAllocated: { $ne: '0' } }],
       },
     ])
+    expect(store.em.findOne).toHaveBeenCalledWith(
+      InventoryBalance,
+      expect.not.objectContaining({ organizationId: expect.anything() }),
+      { fields: ['id'] },
+    )
     expect(store.location.deletedAt).toBeInstanceOf(Date)
   })
 

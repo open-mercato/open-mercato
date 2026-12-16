@@ -510,8 +510,9 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
-      const { lotId: targetLotIdInput, serialNumber: targetSerialNumber, ...untargetedInput } = input
-      const targetLotId = targetLotIdInput?.toLowerCase()
+      const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
+      const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
+      const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
       const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
       const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
@@ -548,8 +549,8 @@ export class WmsReservationService {
         const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
         const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
           (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
-            (!targetLotId || bucket.lotId === targetLotId) &&
-            (!targetSerialNumber || bucket.serialNumber === targetSerialNumber),
+            (!targetLotId || bucket.lotId?.trim().toLowerCase() === targetLotId) &&
+            (!targetSerialNumber || bucket.serialNumber?.trim() === targetSerialNumber),
         )
         return matchesTargets ? legacyReservation : null
       }

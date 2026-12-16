@@ -7,6 +7,7 @@ import { E } from '#generated/entities.ids.generated'
 import { InventoryBalance, InventoryReservation } from '../data/entities'
 
 const VARIANT_PAGE_SIZE = 500
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 type CatalogRow = { id?: string | null; organization_id?: string | null }
 
@@ -14,7 +15,37 @@ function readRecordId(input: unknown): string | null {
   if (!input || typeof input !== 'object') return null
   const { id, body, query } = input as { id?: unknown; body?: { id?: unknown }; query?: { id?: unknown } }
   const candidate = [id, body?.id, query?.id].find((value) => typeof value === 'string' && value.trim().length > 0)
-  return typeof candidate === 'string' ? candidate : null
+  if (typeof candidate !== 'string') return null
+  const trimmed = candidate.trim()
+  return UUID_PATTERN.test(trimmed) ? trimmed : null
+}
+
+function resolveAllowedOrganizationIds(
+  context: CommandInterceptorContext,
+): { allow: false } | { allow: true; organizationIds?: string[] } {
+  if (context.auth?.isSuperAdmin === true) return { allow: true }
+  const orgScope = context.organizationScope
+  if (orgScope) {
+    if (!orgScope.tenantId && context.auth) return { allow: false }
+    if (orgScope.allowedIds === null) return { allow: true }
+    if (Array.isArray(orgScope.allowedIds)) {
+      if (orgScope.allowedIds.length === 0) return { allow: false }
+      return { allow: true, organizationIds: [...orgScope.allowedIds] }
+    }
+  }
+  const currentOrg = context.selectedOrganizationId ?? context.auth?.orgId ?? null
+  if (currentOrg) return { allow: true, organizationIds: [currentOrg] }
+  if (context.auth) return { allow: false }
+  return { allow: true }
+}
+
+async function resolveTranslator(): Promise<(key: string, fallback: string) => string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return (key, fallback) => translate(key, fallback)
+  } catch {
+    return (_key, fallback) => fallback
+  }
 }
 
 async function queryCatalogRows(
@@ -38,13 +69,12 @@ async function resolveVariantIds(
 ): Promise<{ tenantId: string; organizationId: string; variantIds: string[] } | null> {
   const tenantId = context.auth?.tenantId ?? context.organizationScope?.tenantId ?? null
   if (!tenantId) return null
-  const allowedIds = context.organizationScope?.allowedIds
-  const scoped = context.auth?.isSuperAdmin !== true && Array.isArray(allowedIds)
-  if (scoped && allowedIds.length === 0) return null
+  const orgAccess = resolveAllowedOrganizationIds(context)
+  if (!orgAccess.allow) return null
   const entityId = target === 'variant' ? E.catalog.catalog_product_variant : E.catalog.catalog_product
   const [record] = await queryCatalogRows(context, entityId, {
     tenantId,
-    organizationIds: scoped ? [...allowedIds] : undefined,
+    organizationIds: orgAccess.organizationIds,
     filters: { id: { $eq: recordId } },
     page: { page: 1, pageSize: 1 },
   })
@@ -113,7 +143,7 @@ function buildStockGuard(target: 'variant' | 'product'): CommandInterceptor {
       if (!resolved) return
       const { tenantId, organizationId, variantIds } = resolved
       if (!(await hasStockOrActiveReservation(context, { tenantId, organizationId }, variantIds))) return
-      const { translate } = await resolveTranslations()
+      const translate = await resolveTranslator()
       const message = target === 'variant'
         ? translate(
           'wms.validation.catalogVariant.deleteHasStock',

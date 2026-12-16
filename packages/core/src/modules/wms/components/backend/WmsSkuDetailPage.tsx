@@ -24,6 +24,7 @@ import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
@@ -409,6 +410,18 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
   const [distributionPage, setDistributionPage] = React.useState(1)
   const [selectedBalanceIds, setSelectedBalanceIds] = React.useState<Set<string>>(() => new Set())
   const [exportingDistribution, setExportingDistribution] = React.useState(false)
+  const exportAbortRef = React.useRef<AbortController | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+
+  React.useEffect(() => {
+    exportAbortRef.current?.abort()
+    exportAbortRef.current = null
+    setExportingDistribution(false)
+    return () => {
+      exportAbortRef.current?.abort()
+      exportAbortRef.current = null
+    }
+  }, [variantId, scopeVersion])
   const [adjustOpen, setAdjustOpen] = React.useState(false)
   const [adjustPreset, setAdjustPreset] = React.useState<InventoryMutationPreset>({})
   const [receiveOpen, setReceiveOpen] = React.useState(false)
@@ -684,8 +697,17 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     if (!catalogVariantId) return
     const filters: Record<string, string> = { catalogVariantId }
     if (warehouseId !== 'all') filters.warehouseId = warehouseId
+    exportAbortRef.current?.abort()
+    const controller = new AbortController()
+    exportAbortRef.current = controller
     setExportingDistribution(true)
-    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters).finally(() => setExportingDistribution(false))
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters, { signal: controller.signal }).finally(() => {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null
+        setExportingDistribution(false)
+      }
+    })
+    if (controller.signal.aborted || (!loaded.ok && loaded.aborted)) return
     if (!loaded.ok) {
       flash(t('wms.backend.sku.errors.balances', 'Failed to load stock distribution.'), 'error')
       return

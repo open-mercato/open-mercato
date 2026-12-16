@@ -676,16 +676,14 @@ async function assertWarehouseHasNoStock(em: EntityManager, warehouse: Warehouse
 /** Call inside the transaction that sets `deletedAt`, after locking the warehouse and location rows (lockWarehousesInOrder, then lockLocationsInOrder), so archiving a location and a concurrent stock write into it serialize. */
 async function assertLocationHasNoStock(
   em: EntityManager,
-  ctx: CommandRuntimeContext,
-  location: Pick<WarehouseLocation, 'id' | 'tenantId' | 'organizationId'>,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
 ): Promise<void> {
-  const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
   const stockedBalance = await findOneWithDecryption(
     em,
     InventoryBalance,
     {
       location: location.id,
-      ...scope,
+      tenantId: location.tenantId,
       deletedAt: null,
       $or: [
         { quantityOnHand: { $ne: '0' } },
@@ -693,8 +691,8 @@ async function assertLocationHasNoStock(
         { quantityAllocated: { $ne: '0' } },
       ],
     },
-    undefined,
-    resolveScope(ctx, scope),
+    { fields: ['id'] },
+    { tenantId: location.tenantId },
   )
   if (!stockedBalance) return
   const { translate } = await resolveTranslations()
@@ -709,17 +707,16 @@ async function assertLocationHasNoStock(
 
 async function assertLocationHasNoStockOutsideWarehouse(
   em: EntityManager,
-  location: Pick<WarehouseLocation, 'id' | 'tenantId' | 'organizationId'>,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
   warehouseId: string,
 ): Promise<void> {
-  const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
   const stockedBalance = await findOneWithDecryption(
     em,
     InventoryBalance,
     {
       location: location.id,
       warehouse: { $ne: warehouseId },
-      ...scope,
+      tenantId: location.tenantId,
       deletedAt: null,
       $or: [
         { quantityOnHand: { $ne: '0' } },
@@ -727,8 +724,8 @@ async function assertLocationHasNoStockOutsideWarehouse(
         { quantityAllocated: { $ne: '0' } },
       ],
     },
-    undefined,
-    scope,
+    { fields: ['id'] },
+    { tenantId: location.tenantId },
   )
   if (!stockedBalance) return
   const { translate } = await resolveTranslations()
@@ -1833,7 +1830,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
             await throwLocationMovedConflict()
           }
           await assertLocationHasNoLiveChildren(em, ctx, locked)
-          await assertLocationHasNoStock(em, ctx, locked)
+          await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
         },
       ],
@@ -1995,7 +1992,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
             await throwLocationMovedConflict()
           }
           await assertLocationHasNoLiveChildren(em, ctx, locked)
-          await assertLocationHasNoStock(em, ctx, locked)
+          await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
         },
       ],
