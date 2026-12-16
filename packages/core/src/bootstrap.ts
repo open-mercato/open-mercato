@@ -699,8 +699,8 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
         ...bus,
         emit,
         emitEvent: emit,
-        dispatchQueued: (event, payload, options, resolve, container) => {
-          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container)
+        dispatchQueued: (event, payload, options, resolve, container, targetSubscriberIds) => {
+          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container, targetSubscriberIds)
           if (container) return runWithRequestScopeContainer(container, dispatch)
           return resolve ? dispatch() : runWithRequestScopeContainer(caller, dispatch)
         },

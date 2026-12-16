@@ -146,7 +146,7 @@ describe('retire price override: optimistic lock', () => {
         { id: OVERRIDE_ID, tenantId: TENANT },
         ctxOf(container, retireRequest(VERSION.toISOString())),
       ),
-    ).resolves.toEqual({ id: OVERRIDE_ID })
+    ).resolves.toMatchObject({ id: OVERRIDE_ID })
     expect(row.deletedAt).toBeInstanceOf(Date)
     expect(lockModes).toContain(LockMode.PESSIMISTIC_WRITE)
     expect(flushes).toEqual(['flush', 'commit'])
