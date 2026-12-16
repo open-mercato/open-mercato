@@ -21,6 +21,7 @@ import type { EmbeddingProviderProbe, ProviderAvailabilityEntry } from '../../li
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EmbeddingProviderConfig, EmbeddingProviderId, VectorDriver } from '../../../../vector'
 import { EMBEDDING_PROVIDERS, DEFAULT_EMBEDDING_CONFIG, EmbeddingService } from '../../../../vector'
+import type { VectorStoreResolver } from '../../../../vector/provider'
 import {
   assertSafeOllamaBaseUrl,
   UnsafeOllamaBaseUrlError,
@@ -97,12 +98,28 @@ async function resolveProviderAvailability(
   }
 }
 
-async function getIndexedDimension(container: { resolve: <T = unknown>(name: string) => T }): Promise<number | null> {
+function resolveActiveVectorDriver(container: { resolve: <T = unknown>(name: string) => T }): VectorDriver | null {
+  try {
+    const resolver = container.resolve<VectorStoreResolver>('vectorStoreResolver')
+    if (resolver) {
+      return resolver.getDefaultBinding().driver
+    }
+  } catch {
+    // Fall back to legacy vectorDrivers array when only vectorDrivers is registered
+  }
   try {
     const drivers = container.resolve<VectorDriver[]>('vectorDrivers')
-    const pgvectorDriver = drivers.find((d) => d.id === 'pgvector')
-    if (pgvectorDriver?.getTableDimension) {
-      return await pgvectorDriver.getTableDimension()
+    return drivers?.[0] ?? null
+  } catch {
+    return null
+  }
+}
+
+async function getIndexedDimension(container: { resolve: <T = unknown>(name: string) => T }): Promise<number | null> {
+  try {
+    const activeDriver = resolveActiveVectorDriver(container)
+    if (activeDriver?.getTableDimension) {
+      return await activeDriver.getTableDimension()
     }
     return null
   } catch {
@@ -116,10 +133,9 @@ async function getVectorDocumentCount(
   organizationId?: string | null,
 ): Promise<number | null> {
   try {
-    const drivers = container.resolve<VectorDriver[]>('vectorDrivers')
-    const pgvectorDriver = drivers.find((d) => d.id === 'pgvector')
-    if (pgvectorDriver?.count) {
-      return await pgvectorDriver.count({ tenantId, organizationId: organizationId ?? undefined })
+    const activeDriver = resolveActiveVectorDriver(container)
+    if (activeDriver?.count) {
+      return await activeDriver.count({ tenantId, organizationId: organizationId ?? undefined })
     }
     return null
   } catch {

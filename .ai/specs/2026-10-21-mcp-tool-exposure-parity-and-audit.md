@@ -610,6 +610,7 @@ When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime
 - `agent-tool.test.ts`: policy denial maps to `AGENT_POLICY_DENIED`; `mutationPolicyOverride: 'read-only'` is passed; output validated; agent id unknown to the registry with no dispatcher → tool hidden + `AGENT_DISPATCHER_UNAVAILABLE`; a fake dispatcher that `owns` the id receives `{ caller, channel, via: 'tool', correlationId }`; feature-superset validation.
 - `mcp-audit.test.ts`: argument values never present; failure of `accessLogService` does not fail the call; outcome mapping.
 - `tool-executor.approval.test.ts`: `approval` creates exactly one pending row (idempotent on repeat), does not call the handler, fails closed on invalid input or missing features without creating a row.
+- #12698: MCP and `/tools/execute` report a preview's client-facing `CrudHttpError` (4xx) in the existing `EXECUTION_ERROR` response. Ordinary exceptions, internal messages, server errors, and persistence failures keep the generic response. A refusal creates no pending row and never invokes the mutation handler. Tests exercise both channels through the shared executor.
 - `pending-action-recheck.channel.test.ts`: raw-tool rows skip agent guards and run tool-exposed / approver / requester guards; revoked API key → `requester_revoked`; agent rows unchanged.
 - `prepare-mutation.test.ts` (existing) stays green after the helper extraction.
 - Repository: `getByIdForApprover` returns chat rows only to their owner, and MCP rows to holders of the approve feature in the same tenant/org only.

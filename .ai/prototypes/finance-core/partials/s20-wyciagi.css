@@ -1,0 +1,3 @@
+/* Statement picker rows rendered as buttons (s20-wyciagi) */
+.s20-wyciagi button.fin-option { width: 100%; text-align: left; justify-content: flex-start; }
+.s20-wyciagi button.fin-option .fin-radio { margin-top: 0.1875rem; }

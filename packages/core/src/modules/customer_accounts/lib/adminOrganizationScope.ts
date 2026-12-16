@@ -2,13 +2,17 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isExplicitlyEmptyOrganizationScope,
   organizationScopeRequiredResponse,
   resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 type ScopeFailure = { ok: false; response: Response }
@@ -49,13 +53,35 @@ export async function resolveAdminTargetOrganization({
   const requested = typeof requestedOrganizationId === 'string' && requestedOrganizationId.trim().length > 0
     ? requestedOrganizationId.trim()
     : null
-  const activeOrganizationId = resolveActiveOrganizationId(auth)
 
   if (!requested) {
-    if (!activeOrganizationId) return { ok: false, response: organizationScopeRequiredResponse() }
-    return { ok: true, organizationId: activeOrganizationId }
+    let organizationId: string | null
+    try {
+      organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request })
+    } catch (error) {
+      if (isCrudHttpError(error)) {
+        let body: Record<string, unknown>
+        if (typeof error.body === 'object' && error.body !== null && !Array.isArray(error.body)) {
+          body = { ...error.body, ok: false }
+        } else {
+          const { translate } = await resolveTranslations()
+          body = {
+            ok: false,
+            error: error.message || translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions'),
+          }
+        }
+        return {
+          ok: false,
+          response: NextResponse.json(body, { status: error.status, headers: error.headers }),
+        }
+      }
+      throw error
+    }
+    if (!organizationId) return { ok: false, response: organizationScopeRequiredResponse() }
+    return { ok: true, organizationId }
   }
 
+  const activeOrganizationId = resolveActiveOrganizationId(auth)
   if (!organizationIdSchema.safeParse(requested).success) return organizationNotFound()
   if (requested === activeOrganizationId) return { ok: true, organizationId: requested }
 

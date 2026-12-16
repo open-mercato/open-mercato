@@ -262,6 +262,12 @@ Member routes:
 - `GET|PUT|DELETE /api/wms/receiving-lines/:id`
 - `GET|PUT|DELETE /api/wms/putaway-tasks/:id`
 
+#### Planned staging locations
+
+- ASN creation and receiving-line creation or update validate each newly assigned `targetStagingLocationId` in the ASN's tenant and organization. A missing, deleted, or out-of-scope location returns `404`. A location in another warehouse returns `422 invalid_location`. A location in the same warehouse that is neither staging nor dock returns `422 invalid_staging_location`. ASN creation includes the `lines.<index>.targetStagingLocationId` field for every line sharing the rejected location.
+- An inactive staging or dock location can be planned for a future receipt. Receiving still requires an active location. Existing assigned values can be cleared or retained during unrelated edits.
+- Moving an ASN to a different warehouse or undoing a warehouse move validates the active lines against the destination. Clear incompatible planned locations before changing warehouses. Undo of a receiving-line edit or deletion also validates a location it restores or revives.
+
 ### Custom Action Endpoints
 
 #### Receive ASN line
@@ -575,6 +581,10 @@ None.
 - See pre-implement analysis: `.ai/specs/analysis/ANALYSIS-2026-08-12-wms-phase-2-inbound-putaway.md`
 
 ## Changelog
+
+### 2026-12-15 (rev 49) — Planned staging validation ([#12647](https://github.com/open-mercato/open-mercato/pull/12647))
+- Validate staging on ASN and receiving-line writes, warehouse reassignment, and undo. The Create ASN form clears stale selections on a warehouse switch and shows validation at each affected line.
+- Cover forward and undo paths in `TC-WMS-ASN-STAGING-001` and the Create ASN interaction in `TC-WMS-P2-INT-08`.
 
 ### 2026-10-29 (rev 48) — partial serial batches and visible putaway serials
 - A later ASN receive rejects serials already stored on the line (`422 duplicate_serial`) and appends new serials instead of replacing history

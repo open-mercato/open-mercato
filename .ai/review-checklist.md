@@ -64,7 +64,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `metadata` exported with auth guard declarations
 - [ ] `makeCrudRoute` used with `indexer: { entityType }` for query index coverage
 - [ ] Zod validation on all request inputs
-- [ ] Tenant scoping applied in all queries
+- [ ] Tenant scoping applied in all queries, in the organization the user selected: custom handlers use `resolveAuthorizedOrganizationIdForRequest` / `resolveOrganizationScopeForRequest`, never raw `auth.orgId` or `resolveActiveOrganizationId(auth)` (both give a non-superadmin the home organization); a superadmin branch that drops scope filters states why
 - [ ] Public request/OpenAPI schemas do not accept or require runtime `tenantId` / `organizationId`; handlers derive scope from trusted context and ignore same-named payload fields
 - [ ] `apiCall`/`apiCallOrThrow` used — no raw `fetch`
 - [ ] `readJsonSafe(response, fallback)` for JSON parsing — no `.json().catch()`
@@ -168,6 +168,10 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `pageSize` <= 100
 - [ ] Exports: `buildCrudExportUrl` + `exportOptions` on `DataTable`
 
+### Data loading
+- [ ] No org data in module-level caches, globals or a private `QueryClient` unless keyed by `useOrganizationScopeVersion()`; shell chrome outside page content has the hook in its deps (page content remounts on an organization switch)
+- [ ] Browser-side bulk loops use `runBulkDelete` / `runClientBulkOperation`, not a page-local loop
+
 ### Feedback & States
 - [ ] `flash()` for all user feedback — never `alert()` or custom toast
 - [ ] `LoadingMessage` and `ErrorMessage` from `@open-mercato/ui/backend/detail`
@@ -250,6 +254,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Standalone Jest files import `describe` / `it` or `test` / `expect` / `jest` from `@jest/globals` when the app `tsconfig` does not provide Jest globals, and the focused test command discovers and executes them
 - [ ] Concurrency-sensitive commands have an executable two-contender test plus deterministic-retry assertion; lifecycle tests distinguish create-undo from delete-undo
 - [ ] New API behavior is covered by route-level integration tests
+- [ ] Tests of selected-organization-dependent behavior include a non-superadmin case where selected organization ≠ home organization (`createMultiOrgAdmin`); tests of code with a superadmin-specific branch also keep a superadmin case (missing either is a finding)
 - [ ] Missing test coverage is explicitly called out in review findings with proposed test files/cases
 
 ## 21. Backward Compatibility (Critical)
@@ -358,6 +363,7 @@ Flag any of these patterns as violations:
 | Contract surface change without spec + migration section | Critical | Create spec with "Migration & Backward Compatibility" section |
 | Direct ORM relationships between modules | Critical | Use FK IDs, fetch separately |
 | Missing `organization_id` filter on tenant queries | Critical | Add tenant scoping |
+| Custom route scoped to raw `auth.orgId` / `resolveActiveOrganizationId(auth)` (home organization) | High | `resolveAuthorizedOrganizationIdForRequest` (single organization) or `resolveOrganizationScopeForRequest` (lists) |
 | Raw `em.find`/`em.findOne` without decryption | High | Use `findWithDecryption` |
 | Missing `openApi` export on API route | High | Add OpenAPI spec export |
 | Missing `metadata` export on subscriber/worker | High | Add metadata with required fields |

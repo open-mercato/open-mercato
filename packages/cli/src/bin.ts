@@ -40,6 +40,8 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     await bootstrapSchedulerTriggerProviders(appDir)
     const { bootstrapEventTransportProviders } = await import('./lib/event-transport-manifest.js')
     await bootstrapEventTransportProviders(appDir)
+    const { bootstrapVectorStoreProviders } = await import('./lib/vector-provider-manifest.js')
+    await bootstrapVectorStoreProviders(appDir)
 
     if (mode === 'server-start') return true
 
@@ -164,8 +166,13 @@ async function main(): Promise<number> {
     const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
     await closeQueueProviders()
   }
-  // Flush the coalesced browser broadcasts, then spans/logs, for commands that
-  // return (workers block forever and flush via their own shutdown handler instead).
+  // Flush coalesced browser broadcasts, run registered deferred shutdown hooks,
+  // then flush telemetry spans/logs for commands that return (workers block
+  // forever and run those steps via their own signal shutdown handler instead).
+  // Registered hooks (cache, rate limit, events bridge/producer/routed producer,
+  // search) do not require open scheduler or queue providers: `events:routed-producer`
+  // calls memoized `closeQueueProviders()`, and `events:bridge` calls memoized
+  // `closeEventTransports()` after broadcasts have already flushed.
   await flushBeforeExit()
   if (bootstrapMode !== 'none') {
     const { closeEventTransports } = await import('@open-mercato/events/transport')

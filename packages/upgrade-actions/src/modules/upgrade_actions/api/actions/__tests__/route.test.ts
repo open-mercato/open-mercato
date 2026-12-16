@@ -23,15 +23,21 @@ jest.mock('../../../services/upgradeActionsService', () => {
   }
 })
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { metadata, POST } from '../route'
 import { executeUpgradeAction, UpgradeActionPostCommitError } from '../../../services/upgradeActionsService'
 
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: jest.fn(),
+}))
+
 const executeMock = executeUpgradeAction as jest.Mock
 
-function postRequest(): Request {
+function postRequest(headers?: Record<string, string>): Request {
   return new Request('http://localhost/api/upgrade_actions/actions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ actionId: 'cart.register-sweeper-schedules' }),
   })
 }
@@ -45,6 +51,10 @@ describe('the upgrade actions API', () => {
 })
 
 describe('POST /api/upgrade_actions/actions', () => {
+  beforeEach(() => {
+    jest.mocked(getTelemetryRuntime).mockReset()
+  })
+
   it('reports a committed action as completed when only a post-commit step failed', async () => {
     executeMock.mockRejectedValueOnce(new UpgradeActionPostCommitError(action as never, [new Error('redis down')]))
     const response = await POST(postRequest())
@@ -52,10 +62,47 @@ describe('POST /api/upgrade_actions/actions', () => {
     await expect(response.json()).resolves.toEqual({ status: 'completed', message: 't:cart.success', version: '1.0.0' })
   })
 
-  it('still answers 500 when the action itself failed', async () => {
-    executeMock.mockRejectedValueOnce(new Error('handler blew up'))
-    const response = await POST(postRequest())
+  it('returns a sanitized 500 with requestId and reports telemetry when the action itself fails', async () => {
+    const failure = new Error('handler blew up: secret_table_name')
+    const reportError = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+    executeMock.mockRejectedValueOnce(failure)
+    const response = await POST(postRequest({ 'x-request-id': 'upgrade-req-1' }))
     expect(response.status).toBe(500)
+    expect(response.headers.get('x-request-id')).toBe('upgrade-req-1')
+    const body = await response.json()
+    expect(body).toEqual({
+      error: 't:upgrades.runFailed',
+      details: null,
+      requestId: 'upgrade-req-1',
+    })
+    expect(JSON.stringify(body)).not.toContain('handler blew up')
+    expect(reportError).toHaveBeenCalledWith(failure, {
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.execute_failed',
+      attributes: { requestId: 'upgrade-req-1' },
+    })
+  })
+
+  it('returns a retryable 503 with Retry-After on a transient database failure', async () => {
+    const failure = Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
+    const reportError = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+    executeMock.mockRejectedValueOnce(failure)
+    const response = await POST(postRequest({ 'x-request-id': 'upgrade-req-503' }))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    expect(response.headers.get('x-request-id')).toBe('upgrade-req-503')
+    await expect(response.json()).resolves.toEqual({
+      error: 't:api.errors.databaseUnavailable',
+      code: 'DATABASE_UNAVAILABLE',
+      requestId: 'upgrade-req-503',
+    })
+    expect(reportError).toHaveBeenCalledWith(failure, {
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.execute_failed',
+      attributes: { requestId: 'upgrade-req-503', errorCode: 'DATABASE_UNAVAILABLE' },
+    })
   })
 
   it('passes the request scope to the runner', async () => {

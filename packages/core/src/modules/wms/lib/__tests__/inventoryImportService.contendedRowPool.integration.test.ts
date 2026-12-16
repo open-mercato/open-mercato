@@ -49,10 +49,6 @@ function createDeferred() {
   return { promise, resolve }
 }
 
-function importRow(rowNumber: number, catalogVariantId: string, quantity: number): InventoryImportApplyRowInput {
-  return { rowNumber, warehouseId: WAREHOUSE_ID, locationId: LOCATION_ID, catalogVariantId, quantity, delta: quantity }
-}
-
 describeWithPostgres('inventory import with a constrained PostgreSQL pool', () => {
   let postgres: StartedTestContainer | null = null
   let orm: MikroORM<PostgreSqlDriver, EntityManager<PostgreSqlDriver>> | null = null
@@ -62,6 +58,15 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
   function entityManager(): EntityManager {
     if (!orm) throw new Error('[internal] ORM is not running')
     return orm.em.fork({ disableContextResolution: true })
+  }
+
+  async function createImportRow(rowNumber: number, quantity: number): Promise<InventoryImportApplyRowInput> {
+    const catalogVariantId = randomUUID()
+    await entityManager().execute(
+      'insert into catalog_product_variants (id, organization_id, tenant_id, product_id) values (?, ?, ?, ?)',
+      [catalogVariantId, ORG, TENANT, randomUUID()],
+    )
+    return { rowNumber, warehouseId: WAREHOUSE_ID, locationId: LOCATION_ID, catalogVariantId, quantity, delta: quantity }
   }
 
   function buildCtx(): CommandRuntimeContext {
@@ -156,6 +161,15 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     })
     await orm.schema.create()
     const em = entityManager()
+    await em.execute(`
+      create table catalog_product_variants (
+        id uuid primary key,
+        organization_id uuid not null,
+        tenant_id uuid not null,
+        product_id uuid not null,
+        deleted_at timestamptz
+      )
+    `)
     const warehouse = em.create(Warehouse, {
       id: WAREHOUSE_ID,
       organizationId: ORG,
@@ -195,7 +209,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
 
   it('lets overlapping requests retry the lock and publishes one committed adjustment', async () => {
     const batch = randomUUID()
-    const row = importRow(1, randomUUID(), 5)
+    const row = await createImportRow(1, 5)
     const releaseWinner = createDeferred()
     const contention = createDeferred()
     let winnerHeld = false
@@ -245,13 +259,14 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     expect(emitWmsEvent).toHaveBeenCalledWith(
       'wms.inventory.adjusted',
       expect.objectContaining({ movementId: results[0].rows[0].movementId }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   }, CASE_TIMEOUT_MS)
 
   it('rolls back a failed row and resumes the remainder of the batch exactly once', async () => {
     const batch = randomUUID()
-    const first = importRow(1, randomUUID(), 5)
-    const second = importRow(2, randomUUID(), 7)
+    const first = await createImportRow(1, 5)
+    const second = await createImportRow(2, 7)
     const originalExecute = CommandBus.prototype.execute
     let completed = 0
     const commandSpy = jest.spyOn(CommandBus.prototype, 'execute').mockImplementation(async function (
@@ -280,6 +295,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     expect(retry.summary).toEqual({ applied: 2, skipped: 0, failed: 0 })
     expect(emitWmsEvent).toHaveBeenNthCalledWith(
       1, 'wms.inventory.adjusted', expect.objectContaining({ movementId: retry.rows[0].movementId }),
+      { tenantId: TENANT, organizationId: ORG },
     )
     expect(emitWmsEvent).toHaveBeenCalledTimes(2)
     expect(publishCrudChanges).toHaveBeenCalledTimes(2)
@@ -290,8 +306,8 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
 
   it('replays a pre-upgrade movement with a random reference and a differently cased batch id', async () => {
     const batch = randomUUID()
-    const first = importRow(1, randomUUID(), 2)
-    const second = importRow(2, randomUUID(), 4)
+    const first = await createImportRow(1, 2)
+    const second = await createImportRow(2, 4)
     const legacy = await commandBus.execute<unknown, { movementId: string }>('wms.inventory.adjust', {
       input: {
         organizationId: ORG,
@@ -324,7 +340,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
 
   it('replays the submitted row after a command interceptor rewrites the adjustment', async () => {
     const batch = randomUUID()
-    const row = importRow(1, randomUUID(), 5)
+    const row = await createImportRow(1, 5)
     const rewrittenReferenceId = randomUUID()
     const beforeExecute = jest.fn((input: unknown) => {
       const adjustment = inventoryAdjustSchema.parse(input)
