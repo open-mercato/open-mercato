@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -24,6 +25,7 @@ export type StartDataSyncRunInput = {
   entityType: string
   direction: 'import' | 'export'
   cursor?: string | null
+  resolveCursorOnAdmission?: 'shared' | 'resume'
   triggeredBy?: string | null
   /**
    * Page size for this run. Omit to take the adapter's declared default for the
@@ -97,13 +99,29 @@ export async function startDataSyncRun(params: {
   progressService: ProgressService | null
   scope: DataSyncStartScope
   input: StartDataSyncRunInput
+  onAdmitted?: (
+    tx: EntityManager | undefined,
+    deferAfterCommit: (callback: () => void | Promise<void>) => void,
+  ) => Promise<void>
 }) {
-  const { syncRunService, progressService, scope, input } = params
+  const { syncRunService, progressService, scope, input, onAdmitted } = params
   const createProgressJob = progressService !== null && input.createProgressJob !== false
-
-  const described = createProgressJob ? resolveAdapterProgressJobDescription(input) : {}
-  const progressJob = createProgressJob
-    ? await progressService.createJob(
+  const progress: { job: Awaited<ReturnType<ProgressService['createJob']>> | null } = { job: null }
+  const prepareProgressJob = async (
+    tx?: EntityManager,
+    deferAfterCommit?: (callback: () => void | Promise<void>) => void,
+  ) => {
+    const deferredFallback: Array<() => void | Promise<void>> = []
+    const registerDeferred = deferAfterCommit ?? ((cb: () => void | Promise<void>) => {
+      deferredFallback.push(cb)
+    })
+    await onAdmitted?.(tx, registerDeferred)
+    if (!createProgressJob) {
+      for (const cb of deferredFallback) await cb()
+      return null
+    }
+    const described = resolveAdapterProgressJobDescription(input)
+    progress.job = await progressService.createJob(
       {
         jobType: input.progressJob?.jobType ?? `data_sync:${input.direction}`,
         name: input.progressJob?.name ?? described.name ?? `Data sync ${input.integrationId} — ${input.entityType}`,
@@ -121,9 +139,13 @@ export async function startDataSyncRun(params: {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         userId: scope.userId,
+        ...(tx ? { em: tx } : {}),
+        ...(deferAfterCommit ? { deferAfterCommit } : {}),
       },
     )
-    : null
+    for (const cb of deferredFallback) await cb()
+    return progress.job.id
+  }
 
   const run = await syncRunService.createRun(
     {
@@ -131,14 +153,16 @@ export async function startDataSyncRun(params: {
       entityType: input.entityType,
       direction: input.direction,
       cursor: input.cursor ?? null,
+      ...(input.resolveCursorOnAdmission ? { resolveCursorOnAdmission: input.resolveCursorOnAdmission } : {}),
       triggeredBy: input.triggeredBy ?? scope.userId ?? null,
       parameters: input.parameters ?? null,
-      progressJobId: progressJob?.id ?? null,
+      progressJobId: null,
     },
     {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
     },
+    prepareProgressJob,
   )
 
   const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
@@ -162,6 +186,6 @@ export async function startDataSyncRun(params: {
 
   return {
     run,
-    progressJob,
+    progressJob: progress.job,
   }
 }
