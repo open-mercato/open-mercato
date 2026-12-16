@@ -1,12 +1,12 @@
 /** @jest-environment node */
 import { LockMode } from '@mikro-orm/core'
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { hash as bcryptHash } from 'bcryptjs'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import authCommands from '../cli'
 import { PasswordReset, Session, User } from '../data/entities'
 
-jest.mock('@open-mercato/shared/lib/auth/passwordHasher')
+jest.mock('bcryptjs', () => ({ hash: jest.fn(), compare: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container')
 jest.mock('@open-mercato/shared/lib/encryption/find')
 
@@ -20,7 +20,7 @@ const email = 'staff@example.test'
 const id = '1c73175a-6642-4c7e-a792-e019e9486353'
 
 describe('mercato auth set-password', () => {
-  const hash = jest.fn().mockResolvedValue('updated-hash')
+  const hash = jest.mocked(bcryptHash) as unknown as jest.Mock
   const transaction = { flush: jest.fn(), nativeDelete: jest.fn() }
   const em = { transactional: jest.fn((run: (manager: typeof transaction) => Promise<boolean>) => run(transaction)) }
 
@@ -28,7 +28,7 @@ describe('mercato auth set-password', () => {
     jest.clearAllMocks()
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
-    jest.mocked(getPasswordHasher).mockReturnValue({ hash } as ReturnType<typeof getPasswordHasher>)
+    hash.mockResolvedValue('updated-hash')
     jest.mocked(createRequestContainer).mockResolvedValue({ resolve: () => em } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
   })
 

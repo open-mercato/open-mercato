@@ -1,15 +1,10 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-<<<<<<< HEAD
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
 import { hash } from 'bcryptjs'
-=======
-import { createLogger, OM_LOG_LEVEL_ENV, resetLogLevelCache, resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { LockMode } from '@mikro-orm/core'
->>>>>>> defb72f08e (fix(auth): revoke prior staff credentials on CLI password changes (#12550) (#12553))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
 import { PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -805,11 +800,7 @@ const setPassword: ModuleCli = {
       return
     }
 
-<<<<<<< HEAD
-    user.passwordHash = await hash(password, 10)
-    await em.persist(user).flush()
-=======
-    const passwordHash = await getPasswordHasher().hash(password)
+    const passwordHash = await hash(password, 10)
     const scope = { tenantId: user.tenantId ?? null, organizationId: user.organizationId ?? null }
     const updated = await em.transactional(async (transaction) => {
       const current = await findOneWithDecryption<User>(
@@ -831,7 +822,6 @@ const setPassword: ModuleCli = {
       console.error(`User with email "${email}" not found`)
       return
     }
->>>>>>> defb72f08e (fix(auth): revoke prior staff credentials on CLI password changes (#12550) (#12553))
 
     console.log(`✅ Password updated successfully for user: ${email}`)
   },
