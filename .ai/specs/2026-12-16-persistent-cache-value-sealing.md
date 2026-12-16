@@ -26,6 +26,10 @@ Protect records once in the tenant-aware cache wrapper, before backend encoding 
 | Key source | Reuse existing tenant data encryption keys. The process receives access to key resolution through host wiring. | **⚠ NEEDS HUMAN CONFIRMATION.** Approve the Core and CLI integration and the shape of the optional Cache service hook. Both extend the assigned implementation scope. |
 | Activation and unscoped entries | Deploy compatibility readers first. Make sealed-write mode an explicit deployment cutover. In that mode persistent operations without a valid tenant key miss or skip the fill, including global scope. | **⚠ NEEDS HUMAN CONFIRMATION.** Approve the fleet setting, legacy purge and cold-cache impact, including the loss of global persistent hits. |
 
+### Feasibility within the current package boundaries
+
+The [cache wrapper](../../packages/cache/src/service.ts) has the tenant context and both record layouts. [Core bootstrap](../../packages/core/src/bootstrap.ts) owns the cache instance and tenant encryption registration. An app or worker resolver can bridge those owners, but the [post-generation maintenance path](../../packages/cli/src/lib/post-generate-invalidation.ts) also needs a resolver because it runs outside request DI. A request-only hook would leave that path unable to match encrypted logical keys. Provider-level encoding also falls short because installed providers may supply their own storage and encoding. The wrapper is the common point for protection, and the two host paths must supply the approved key access.
+
 ## Delta
 
 ### Capability: persistent-cache-value-sealing
@@ -97,6 +101,8 @@ New entries use the current DEK. Existing sealed entries remain usable with perm
 ## Final Compliance Report
 
 Design review only. The proposal keeps provider methods and the HTTP surface compatible and reuses the established tenant key policy. The root and Cache `Ask First` rules apply to the cross-package bootstrap and maintenance changes and the rollout behavior. Implementation, protected integration verification and release depend on approval of the two decisions above.
+
+Local baseline verification passed 116 existing cache tests across service, provider, codec, SQLite adapter and JSON-file concurrency suites. The two existing write-key and fallback read-key suites passed 45 tests with the Vault client mapped to workspace source. These checks cover present storage and key APIs. The proposed integration and migration still require verification.
 
 ## Changelog
 
