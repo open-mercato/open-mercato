@@ -289,11 +289,12 @@ const leadTagMap: TagMap<'customer' | 'hot' | 'inactive' | 'renewal'> = {
 - For filters, use `FilterBar`/`FilterOverlay` with async option loaders; keep `pageSize` at or below 100.
 - Support exports using `buildCrudExportUrl` and pass `exportOptions` to `DataTable`.
 - Use `RowActions` for per-row actions; navigate via `onRowClick` or action links.
-- Keep table state (paging, sorting, filters) in component state and reload on scope changes; hold search in `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) so `?search=` is a permalink.
+- Keep paging/sorting/filters in component state; `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) for `?search=` permalinks.
+- Org switch remounts page content and clears React Query; key any other cached org data by `useOrganizationScopeVersion()`.
 - Keep `extensionTableId` stable and deterministic.
 - Prefer `showSaveViewButton` for "Save view" affordances; build your own on `viewApiRef`/`onColumnsDirtyChange` only for a host with a custom `toolbar`. Never patch `DataTable`. See `apps/docs/docs/framework/admin-ui/perspectives.mdx`.
 - Render injected row actions and bulk actions through `RowActions`/bulk handlers so they follow the same guard and i18n behavior as built-ins.
-- For mutating bulk actions, show operation progress in `ProgressTopBar`: return `{ ok, progressJobId }` from server/queued actions, or use shared bulk helpers that emit client-local progress events for browser-bound loops. MUST NOT add custom per-page progress bars for DataTable bulk work.
+- Bulk mutations show progress in `ProgressTopBar`: server actions return `{ ok, progressJobId }`; browser loops MUST use `runBulkDelete`/`runClientBulkOperation` (stop on org switch). No per-page progress bars.
 - Prefer server-side `ProgressJob` + queue workers for bulk work that may exceed one second, touch many records, call external services, or should continue after navigation. Use client-local progress only for short in-page loops that intentionally preserve response-side metadata such as undo headers.
 
 ### Using DataTable in Portal Pages

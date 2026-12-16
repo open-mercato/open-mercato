@@ -168,6 +168,10 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `pageSize` <= 100
 - [ ] Exports: `buildCrudExportUrl` + `exportOptions` on `DataTable`
 
+### Data loading
+- [ ] No org data in module-level caches, globals or a private `QueryClient` unless keyed by `useOrganizationScopeVersion()`; shell chrome outside page content has the hook in its deps (page content remounts on an organization switch)
+- [ ] Browser-side bulk loops use `runBulkDelete` / `runClientBulkOperation`, not a page-local loop
+
 ### Feedback & States
 - [ ] `flash()` for all user feedback — never `alert()` or custom toast
 - [ ] `LoadingMessage` and `ErrorMessage` from `@open-mercato/ui/backend/detail`

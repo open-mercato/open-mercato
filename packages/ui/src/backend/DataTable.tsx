@@ -45,7 +45,6 @@ import {
   rowDeniesEdit,
 } from './access/dataTableAccess'
 import { RecordAccessMaskedValue } from './access/RecordAccessMaskedValue'
-import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
 import { useAppEvent } from './injection/useAppEvent'
 import { useInjectionDataWidgets } from './injection/useInjectionDataWidgets'
@@ -1588,8 +1587,6 @@ function DataTableImpl<T extends RowData>({
   const router = useRouter()
   const resolvedRowClickActionIds = rowClickActionIds ?? DEFAULT_ROW_CLICK_ACTION_IDS
   const containerRef = React.useRef<HTMLDivElement>(null)
-  const lastScopeRef = React.useRef<OrganizationScopeChangedDetail | null>(null)
-  const hasInitializedScopeRef = React.useRef(false)
 
   // BC bridge: legacy callers may pass the flat `AdvancedFilterState` shape on
   // `advancedFilter.value`. Normalize to the tree shape that the rest of
@@ -1632,24 +1629,6 @@ function DataTableImpl<T extends RowData>({
       onClear: legacy.onClear,
     }
   }, [advancedFilterInput])
-  React.useEffect(() => {
-    return subscribeOrganizationScopeChanged((detail) => {
-      const prev = lastScopeRef.current
-      lastScopeRef.current = detail
-      if (!hasInitializedScopeRef.current) {
-        hasInitializedScopeRef.current = true
-        return
-      }
-      if (
-        prev &&
-        prev.organizationId === detail.organizationId &&
-        prev.tenantId === detail.tenantId
-      ) {
-        return
-      }
-      scheduleRouterRefresh(router)
-    })
-  }, [router])
   const queryClient = useQueryClient()
   const perspectiveConfig = perspective ?? null
   const perspectiveTableId = perspectiveConfig?.tableId ?? null
