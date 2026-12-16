@@ -1133,3 +1133,10 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   answers 409 `provisioning_in_progress`), and preview/apply/remove honour the binding `updatedAt` optimistic-lock
   header (stale -> 409 `optimistic_lock_conflict`, surfaced via `surfaceRecordConflict`). Migration
   `Migration20261216140000_elevenlabs_provisioning_fence`.
+- 2026-12-16 - AO review fixes: the tool gateway takes a durable execution claim (the tool span inserted under its
+  deterministic id and `agent_spans_run_external_uq`, no `ended_at`) before executing, so one idempotency key runs once
+  across replicas; a loser replays the stored result or answers retryable `call_in_progress`, and a claim older than the
+  tool budget + 60 s is never re-executed (`duplicate_call`). `runs.complete` inserts the proposal of an external run in
+  the same transaction as the terminal transition (never `ok` without its proposal). Cancellation also covers a run
+  still starting (`running`, unclaimed) via a conditional `runs.cancel`; its late `runs.wait_external` does not apply and
+  the dispatcher calls `runner.cancel()` for the call it opened (`external_run_not_parked`).

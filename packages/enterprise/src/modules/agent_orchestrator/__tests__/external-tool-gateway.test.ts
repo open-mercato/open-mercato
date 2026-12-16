@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 
 const resolveRunAsForAgentMock = jest.fn()
@@ -23,7 +24,9 @@ import type {
 import type { ExecuteToolOptions } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-executor'
 import {
   buildExternalToolRateLimitKey,
+  claimExternalToolCall,
   consumeExternalToolRunRateLimit,
+  EXTERNAL_TOOL_CLAIM_STALE_GRACE_MS,
   createAgentExternalToolGateway,
   externalToolSpanId,
   resolveExternalToolPrincipal,
@@ -32,6 +35,7 @@ import {
   writeExternalToolCallRecord,
   type AgentExternalToolGatewayDeps,
   type AgentExternalToolRequest,
+  type ExternalToolCallClaim,
   type ExternalToolCallRecord,
   type ExternalToolPrincipal,
   type ExternalToolProgressEvent,
@@ -97,6 +101,18 @@ function makeRequest(overrides: Partial<AgentExternalToolRequest> = {}): AgentEx
   }
 }
 
+/** Mirrors the unique span index: the first claim of a deterministic span id wins, atomically. */
+function claimInStore(stored: Map<string, StoredExternalToolCall>, claim: ExternalToolCallClaim): 'claimed' | 'taken' {
+  if (stored.has(claim.externalSpanId)) return 'taken'
+  stored.set(claim.externalSpanId, { replayable: false, result: null, pendingSince: claim.startedAt })
+  return 'claimed'
+}
+
+function finishInStore(stored: Map<string, StoredExternalToolCall>, record: ExternalToolCallRecord): void {
+  if (record.claimedExternalSpanId) stored.delete(record.claimedExternalSpanId)
+  if (record.status === 'ok') stored.set(record.externalSpanId, { replayable: record.replayable, result: record.result })
+}
+
 type Harness = {
   deps: AgentExternalToolGatewayDeps
   executeTool: jest.Mock<Promise<ToolExecutionResult>, [string, unknown, McpToolContext, ExecuteToolOptions?]>
@@ -113,11 +129,13 @@ function makeHarness(options: {
   result?: ToolExecutionResult
   env?: Record<string, string | undefined>
   executeTool?: Harness['executeTool']
+  stored?: Map<string, StoredExternalToolCall>
+  inFlightCalls?: AgentExternalToolGatewayDeps['inFlightCalls']
 } = {}): Harness {
   const records: ExternalToolCallRecord[] = []
   const audits: McpToolCallAuditEntry[] = []
   const progress: ExternalToolProgressEvent[] = []
-  const stored = new Map<string, StoredExternalToolCall>()
+  const stored = options.stored ?? new Map<string, StoredExternalToolCall>()
   const executeTool =
     options.executeTool ??
     jest.fn<Promise<ToolExecutionResult>, [string, unknown, McpToolContext, ExecuteToolOptions?]>(
@@ -136,11 +154,13 @@ function makeHarness(options: {
     loadTools: async () => undefined,
     getTool: () => ('tool' in options ? options.tool : makeTool()),
     findStoredCall: async (_run, externalSpanId) => stored.get(externalSpanId) ?? null,
+    claimCall: async (claim) => claimInStore(stored, claim),
     recordCall: async (record) => {
       records.push(record)
-      if (record.status === 'ok') stored.set(record.externalSpanId, { replayable: record.replayable, result: record.result })
+      finishInStore(stored, record)
       return 'written'
     },
+    inFlightCalls: options.inFlightCalls ?? new Map(),
     recordAudit: async (entry) => {
       audits.push(entry)
     },
@@ -375,6 +395,64 @@ describe('agentExternalToolGateway', () => {
     await makeGateway(writeHarness).execute(makeRequest({ idempotencyKey: 'write' }))
     expect(seen).toEqual(['agent-user-1', undefined])
   })
+
+  it('executes one idempotency key once across independent gateways (replicas) sharing the durable store', async () => {
+    let release: (value: ToolExecutionResult) => void = () => undefined
+    const executeTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, McpToolContext, ExecuteToolOptions?]>(
+      () => new Promise<ToolExecutionResult>((resolve) => {
+        release = resolve
+      }),
+    )
+    const stored = new Map<string, StoredExternalToolCall>()
+    const replicaA = makeHarness({ executeTool, stored, inFlightCalls: new Map() })
+    const replicaB = makeHarness({ executeTool, stored, inFlightCalls: new Map() })
+    const mutation = makeTool({ isMutation: true, external: { expose: true, subjectFree: true, allowMutation: true } })
+    replicaA.deps.getTool = () => mutation
+    replicaB.deps.getTool = () => mutation
+    const first = makeGateway(replicaA).execute(makeRequest({ idempotencyKey: 'replicas' }))
+    const second = makeGateway(replicaB).execute(makeRequest({ idempotencyKey: 'replicas' }))
+    await new Promise((resolve) => setImmediate(resolve))
+    release({ success: true, result: { booked: true } })
+    const results = await Promise.all([first, second])
+    expect(executeTool).toHaveBeenCalledTimes(1)
+    expect(results).toEqual(
+      expect.arrayContaining([{ ok: true, result: { booked: true } }, { ok: false, error: 'call_in_progress' }]),
+    )
+    expect(await makeGateway(replicaB).execute(makeRequest({ idempotencyKey: 'replicas' }))).toEqual({
+      ok: true,
+      result: { booked: true },
+      replayed: true,
+    })
+    expect(executeTool).toHaveBeenCalledTimes(1)
+  })
+
+  it('never executes while another process holds the claim, and refuses a stale claim as a duplicate', async () => {
+    const harness = makeHarness({ tool: makeTool({ external: { expose: true, subjectFree: true, timeoutMs: 1_000 } }) })
+    const gateway = makeGateway(harness)
+    const freshKey = externalToolSpanId(hashExternalToolIdempotencyKey('bookings.find_slots', 'held'))
+    harness.stored.set(freshKey, { replayable: false, result: null, pendingSince: new Date(Date.now() - 500) })
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'held' }))).toEqual({ ok: false, error: 'call_in_progress' })
+    const staleKey = externalToolSpanId(hashExternalToolIdempotencyKey('bookings.find_slots', 'stale'))
+    harness.stored.set(staleKey, {
+      replayable: false,
+      result: null,
+      pendingSince: new Date(Date.now() - 1_000 - EXTERNAL_TOOL_CLAIM_STALE_GRACE_MS - 1),
+    })
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'stale' }))).toEqual({ ok: false, error: 'duplicate_call' })
+    expect(harness.executeTool).not.toHaveBeenCalled()
+  })
+
+  it('does not execute when the durable claim cannot be written', async () => {
+    const harness = makeHarness()
+    harness.deps.claimCall = async () => {
+      throw new Error('db down')
+    }
+    expect(await makeGateway(harness).execute(makeRequest({ idempotencyKey: 'claim-down' }))).toEqual({
+      ok: false,
+      error: 'unavailable',
+    })
+    expect(harness.executeTool).not.toHaveBeenCalled()
+  })
 })
 
 function makeRateLimiter(options: { degraded?: boolean } = {}) {
@@ -553,6 +631,55 @@ describe('writeExternalToolCallRecord', () => {
     const { em, created } = makeEm(1)
     expect(await writeExternalToolCallRecord(em, record)).toBe('duplicate')
     expect(created).toHaveLength(0)
+  })
+
+  it('claims the deterministic span as an unfinished tool span before execution', async () => {
+    const { em, created, flushScopes } = makeEm()
+    const claim = {
+      run: RUN,
+      externalSpanId: 'external-tool:abc',
+      toolName: 'bookings.find_slots',
+      startedAt: record.startedAt,
+      idempotencyKeyHash: 'abc',
+    }
+    expect(await claimExternalToolCall(em, claim)).toBe('claimed')
+    expect(created).toHaveLength(1)
+    expect(created[0].data).toMatchObject({ externalSpanId: 'external-tool:abc', endedAt: null, kind: 'tool' })
+    expect(flushScopes).toEqual([true])
+  })
+
+  it('reports a claim lost to a concurrent insert on the unique span index as taken', async () => {
+    const { em } = makeEm()
+    ;(em as unknown as { flush: jest.Mock }).flush.mockRejectedValueOnce(
+      new UniqueConstraintViolationException(new Error('duplicate key value violates unique constraint')),
+    )
+    const claim = {
+      run: RUN,
+      externalSpanId: 'external-tool:abc',
+      toolName: 'bookings.find_slots',
+      startedAt: record.startedAt,
+      idempotencyKeyHash: 'abc',
+    }
+    expect(await claimExternalToolCall(em, claim)).toBe('taken')
+  })
+
+  it('finishes the claimed span in place; a failed call moves it off the deterministic id', async () => {
+    const span: Record<string, unknown> = { id: 'span-claimed', externalSpanId: 'external-tool:abc', endedAt: null }
+    const { em, created } = makeEm()
+    ;(em as unknown as { findOne: jest.Mock }).findOne = jest.fn(async () => span)
+    expect(
+      await writeExternalToolCallRecord(em, {
+        ...record,
+        externalSpanId: 'external-tool:abc:retry-1',
+        status: 'error',
+        errorCode: 'EXECUTION_ERROR',
+        replayable: false,
+        claimedExternalSpanId: 'external-tool:abc',
+      }),
+    ).toBe('written')
+    expect(span).toMatchObject({ externalSpanId: 'external-tool:abc:retry-1', status: 'error', durationMs: 250 })
+    expect(created.map((entry) => entry.entity)).toEqual(['AgentToolCall'])
+    expect(created[0].data.spanId).toBe('span-claimed')
   })
 })
 

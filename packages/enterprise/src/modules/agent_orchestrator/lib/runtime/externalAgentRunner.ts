@@ -15,7 +15,12 @@ import {
   type AgentRunCtx,
 } from './persistence'
 import { ExternalRunnerUnavailableError } from './errors'
-import { getAgentRuntimeRunner, type AgentRunnerStartResult } from './runnerRegistry'
+import {
+  getAgentRuntimeRunner,
+  type AgentRunnerStartResult,
+  type AgentRuntimeRunner,
+  type ExternalRunRef,
+} from './runnerRegistry'
 import { buildExternalRunState, toPendingResult } from './externalRunState'
 import {
   createAgentExternalRunService,
@@ -29,6 +34,7 @@ const logger = createLogger('agent_orchestrator').child({ component: 'external-a
 
 export const EXTERNAL_RUNNER_INVALID_RESULT_CODE = 'external_runner_invalid_result'
 export const EXTERNAL_RUNNER_START_FAILED_CODE = 'external_runner_start_failed'
+export const EXTERNAL_RUN_NOT_PARKED_CODE = 'external_run_not_parked'
 
 export type ExternalAgentRunDispatcherDeps = {
   container: AwilixContainer
@@ -53,7 +59,11 @@ function isValidPending(result: AgentRunnerStartResult): result is Extract<Agent
  * hands the runner its id,
  * and then either settles the runner's synchronous result (schema, guardrails,
  * proposal, evals — like the native tail) or parks the run in
- * `waiting_external` and returns the `pending` result.
+ * `waiting_external` and returns the `pending` result. Parking is conditional
+ * on the run still being `running` and unclaimed: when a cancellation (e.g. a
+ * cancelled workflow) or the start-recovery sweeper got there while the runner
+ * was starting, the park does not apply and the dispatcher asks the runner to
+ * cancel the call it just opened.
  */
 export class ExternalAgentRunDispatcher {
   private readonly container: AwilixContainer
@@ -62,6 +72,24 @@ export class ExternalAgentRunDispatcher {
   constructor(deps: ExternalAgentRunDispatcherDeps) {
     this.container = deps.container
     this.commandBus = deps.commandBus
+  }
+
+  private async cancelStartedCall(runner: AgentRuntimeRunner, ref: ExternalRunRef): Promise<void> {
+    if (!runner.cancel) return
+    try {
+      await runner.cancel(ref, EXTERNAL_RUN_NOT_PARKED_CODE)
+    } catch (error) {
+      logger.warn('external runner cancel of an unparked run failed', {
+        runId: ref.runId,
+        runner: runner.key,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.external_run_cancel_failed',
+        attributes: { runId: ref.runId, runner: runner.key },
+      })
+    }
   }
 
   async run(entry: AgentRegistryEntry, rawInput: unknown, ctx: AgentRunCtx): Promise<AgentResult> {
@@ -170,7 +198,18 @@ export class ExternalAgentRunDispatcher {
       ),
     )
     if (!result.waiting) {
-      throw new Error(`[internal] external run ${runId} left the running state before it could wait`)
+      await this.cancelStartedCall(runner, {
+        runId,
+        agentId: entry.id,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        externalRunner: runner.key,
+        externalRunId: started.externalRunId,
+      })
+      throw Object.assign(
+        new Error(`[internal] ${EXTERNAL_RUN_NOT_PARKED_CODE}: external run ${runId} was cancelled or recovered before it could wait`),
+        { code: EXTERNAL_RUN_NOT_PARKED_CODE },
+      )
     }
     if (started.progress) {
       try {

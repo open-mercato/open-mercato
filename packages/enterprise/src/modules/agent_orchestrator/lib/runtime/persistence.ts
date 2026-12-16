@@ -341,13 +341,13 @@ export async function createRun(
     agentVersion?: string | null
     /** `sha256:<hex>` definition hash; stamped on the run and as `sha256:<first 16 hex>` when no explicit version is set. */
     definitionHash?: string | null
+    /** External runtime: the runner key and a provisional deadline, stamped at creation. */
+    externalRunner?: string | null
+    externalExpiresAt?: Date | null
     /** Invoker / principal / entry-point facts (`buildRunInvocationStamp`). */
     invocation?: RunInvocationStamp | null
     /** Resolved trace content capture level; null when trace capture is disabled. */
     captureLevel?: 'off' | 'metadata' | 'full' | null
-    /** External runtime: the runner key and a provisional deadline, stamped at creation. */
-    externalRunner?: string | null
-    externalExpiresAt?: Date | null
   },
 ): Promise<string> {
   const { definitionHash, agentVersion, invocation, ...runInput } = input
@@ -408,6 +408,8 @@ export async function completeRun(
     confidence?: number | null
     /** External runs: the settlement claim token (`runs.claim_external`); null for an unclaimed run settled by its starter. */
     externalClaimToken?: string | null
+    /** The run's proposal, committed in the same write as the terminal transition. */
+    proposal?: CreateProposalInput
   } & RunUsageStamp &
     RunIntegrityStamp,
 ): Promise<boolean> {
@@ -420,6 +422,7 @@ export async function completeRun(
         resultKind: AgentResultKind
         confidence?: number | null
         externalClaimToken?: string | null
+        proposal?: CreateProposalInput
       } & RunUsageStamp &
         RunIntegrityStamp,
       { runId: string; applied?: boolean }
@@ -431,6 +434,7 @@ export async function completeRun(
         resultKind: input.resultKind,
         ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
         ...(input.externalClaimToken !== undefined ? { externalClaimToken: input.externalClaimToken } : {}),
+        ...(input.proposal ? { proposal: input.proposal } : {}),
         ...pickUsageStamp(input),
         ...pickIntegrityStamp(input),
       },
@@ -506,23 +510,25 @@ function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {
   return stamp
 }
 
+export type CreateProposalInput = {
+  tenantId: string
+  organizationId: string
+  agentId: string
+  runId: string
+  payload: AgentProposalPayload
+  confidence: number | null
+  workflowInstanceId: string | null
+  stepId: string | null
+  /** Output-phase guardrail verdict checks attached at creation (Phase 1). */
+  guardResults?: GuardResults | null
+  /** `eval` keeps a replay proposal out of the operator caseload permanently. */
+  source?: 'runtime' | 'eval'
+}
+
 export async function createProposal(
   commandBus: CommandBus,
   commandCtx: CommandRuntimeContext,
-  input: {
-    tenantId: string
-    organizationId: string
-    agentId: string
-    runId: string
-    payload: AgentProposalPayload
-    confidence: number | null
-    workflowInstanceId: string | null
-    stepId: string | null
-    /** Output-phase guardrail verdict checks attached at creation (Phase 1). */
-    guardResults?: GuardResults | null
-    /** `eval` keeps a replay proposal out of the operator caseload permanently. */
-    source?: 'runtime' | 'eval'
-  },
+  input: CreateProposalInput,
 ): Promise<void> {
   await withAuditedCommand(() =>
     commandBus.execute('agent_orchestrator.proposals.create', { input, ctx: commandCtx }),

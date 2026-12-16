@@ -8,6 +8,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   AGENT_RUN_RUNNING_STATUS,
   AGENT_RUN_WAITING_EXTERNAL_STATUS,
+  AgentProposal,
   AgentRun,
   type AgentRunStatus,
 } from '../data/entities'
@@ -16,8 +17,9 @@ import { emitAgentOrchestratorEvent } from '../events'
 import { getRerunOfRunId } from '../lib/runtime/rerunContext'
 import { invalidateAgentRunCache } from '../lib/crudCache'
 import { costMicrosToColumns, createCostCurrencyResolver } from '../lib/pricing/costMoney'
-import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
 import { externalRunStateSchema } from '../lib/runtime/externalRunState'
+import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
+import { announceAgentProposalCreated, createAgentProposalSchema, persistAgentProposal } from './proposals'
 
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
@@ -61,6 +63,14 @@ const createAgentRunSchema = z.object({
   agentType: agentTypeSchema.nullable().optional(),
   /** Display version stamped on the run: an explicit published version or `sha256:<first 16 hex>` of the definition hash. */
   agentVersion: z.string().min(1).max(50).nullable().optional(),
+  /**
+   * Registered runner key of a `runtime: 'external'` agent, stamped at creation
+   * so a run that never reaches `waiting_external` is still visible to the
+   * external-run sweeper (and settles only through the claim-token path).
+   */
+  externalRunner: z.string().min(1).max(100).nullable().optional(),
+  /** Provisional deadline of an external run; `runs.wait_external` replaces it with the runner's. */
+  externalExpiresAt: z.coerce.date().nullable().optional(),
   // Invocation facts — stamped on the row so they survive `OM_AGENT_TRACE_CAPTURE=off` and filter in SQL.
   invokerKind: z.enum(['user', 'api_key', 'workflow', 'agent_token', 'integration']).nullable().optional(),
   invokerUserId: z.string().uuid().nullable().optional(),
@@ -74,14 +84,6 @@ const createAgentRunSchema = z.object({
   correlationId: z.string().min(1).max(128).nullable().optional(),
   definitionHash: z.string().min(1).max(100).nullable().optional(),
   captureLevel: z.enum(['off', 'metadata', 'full']).nullable().optional(),
-  /**
-   * Registered runner key of a `runtime: 'external'` agent, stamped at creation
-   * so a run that never reaches `waiting_external` is still visible to the
-   * external-run sweeper (and settles only through the claim-token path).
-   */
-  externalRunner: z.string().min(1).max(100).nullable().optional(),
-  /** Provisional deadline of an external run; `runs.wait_external` replaces it with the runner's. */
-  externalExpiresAt: z.coerce.date().nullable().optional(),
 })
 export type CreateAgentRunInput = z.infer<typeof createAgentRunSchema>
 
@@ -103,6 +105,13 @@ const runUsageStampSchema = z.object({
 })
 
 /**
+ * Settlement claim of an external run: the `external_claimed_at` value
+ * `runs.claim_external` returned (ISO). Absent/null for an unclaimed external
+ * run settled by the process that started it. Ignored for native runs.
+ */
+const externalClaimTokenSchema = z.string().datetime().nullable().optional()
+
+/**
  * Integrity stamps written at the terminal transition: the run-level integrity
  * outcome and the raw-output artifact key. Absent fields leave columns untouched.
  */
@@ -115,11 +124,6 @@ function applyIntegrityStamp(run: AgentRun, input: z.infer<typeof runIntegritySt
   if (input.integrityOutcome !== undefined) run.integrityOutcome = input.integrityOutcome
   if (input.rawOutputKey !== undefined) run.rawOutputKey = input.rawOutputKey
 }
- * Settlement claim of an external run: the `external_claimed_at` value
- * `runs.claim_external` returned (ISO). Absent/null for an unclaimed external
- * run settled by the process that started it. Ignored for native runs.
- */
-const externalClaimTokenSchema = z.string().datetime().nullable().optional()
 
 const completeAgentRunSchema = z
   .object({
@@ -129,6 +133,12 @@ const completeAgentRunSchema = z
     resultKind: z.enum(['research', 'proposal', 'artifact']).nullable().optional(),
     confidence: z.number().min(0).max(1).nullable().optional(),
     externalClaimToken: externalClaimTokenSchema,
+    /**
+     * The run's proposal, inserted in the same write as the terminal transition
+     * so a run never settles `ok` without the proposal it produced (external
+     * settlement). Must belong to the run and its tenant/organization.
+     */
+    proposal: createAgentProposalSchema.optional(),
   })
   .merge(runUsageStampSchema)
   .merge(runIntegrityStampSchema)
@@ -148,6 +158,7 @@ const cancelAgentRunSchema = z
   .object({
     runId: z.string().uuid(),
     reason: z.string().optional(),
+    externalClaimToken: externalClaimTokenSchema,
   })
   .merge(runUsageStampSchema)
 export type CancelAgentRunInput = z.infer<typeof cancelAgentRunSchema>
@@ -206,6 +217,8 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       invocationId: input.invocationId ?? null,
       agentType: input.agentType ?? null,
       agentVersion: input.agentVersion ?? null,
+      externalRunner: input.externalRunner ?? null,
+      externalExpiresAt: input.externalExpiresAt ?? null,
       invokerKind: input.invokerKind ?? null,
       invokerUserId: input.invokerUserId ?? null,
       invokerApiKeyId: input.invokerApiKeyId ?? null,
@@ -218,8 +231,6 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       correlationId: input.correlationId ?? null,
       definitionHash: input.definitionHash ?? null,
       captureLevel: input.captureLevel ?? null,
-      externalRunner: input.externalRunner ?? null,
-      externalExpiresAt: input.externalExpiresAt ?? null,
     })
     em.persist(run)
     await em.flush()
@@ -259,18 +270,22 @@ export type SettleAgentRunResult = { runId: string; applied: boolean }
  * over gets `applied: false` and must stop: no proposal, disposition or
  * workflow delivery. A settled external run that belongs to a workflow
  * invocation is marked `external_delivery_pending` in the same write.
+ * `fromWaiting` also matches a parked (`waiting_external`, unclaimed) run: the
+ * cancellation path. `mutate` receives the entity manager of the write, so
+ * rows it persists commit (or roll back) together with the run.
  */
 async function writeRunGuarded(
   em: EntityManager,
   runId: string,
+  scope: { tenantId: string; organizationId: string },
   claimToken: string | null | undefined,
-  mutate: (run: AgentRun) => Promise<void> | void,
-  options: { settles: boolean },
+  mutate: (run: AgentRun, writeEm: EntityManager) => Promise<void> | void,
+  options: { settles: boolean; fromWaiting?: boolean },
 ): Promise<{ run: AgentRun; applied: boolean }> {
-  const run = await em.findOne(AgentRun, { id: runId })
+  const run = await findOneWithDecryption(em, AgentRun, { id: runId, ...scope }, undefined, scope)
   if (!run) throw new Error(`[internal] agent run not found: ${runId}`)
   if (run.externalRunner == null) {
-    await mutate(run)
+    await mutate(run, em)
     await em.flush()
     return { run, applied: true }
   }
@@ -279,14 +294,17 @@ async function writeRunGuarded(
       AgentRun,
       {
         id: runId,
-        status: AGENT_RUN_RUNNING_STATUS,
+        ...scope,
+        status: options.fromWaiting
+          ? { $in: [AGENT_RUN_RUNNING_STATUS, AGENT_RUN_WAITING_EXTERNAL_STATUS] }
+          : AGENT_RUN_RUNNING_STATUS,
         externalClaimedAt: claimToken ? new Date(claimToken) : null,
       },
       { updatedAt: new Date() },
     )
     if (affected === 0) return { run, applied: false }
-    const locked = (await tx.findOne(AgentRun, { id: runId })) ?? run
-    await mutate(locked)
+    const locked = (await findOneWithDecryption(tx, AgentRun, { id: runId, ...scope }, undefined, scope)) ?? run
+    await mutate(locked, tx)
     if (options.settles) locked.externalDeliveryPending = Boolean(locked.workflowInstanceId && locked.invocationId)
     await tx.flush()
     return { run: locked, applied: true }
@@ -299,11 +317,20 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, Sett
     const input = completeAgentRunSchema.parse(rawInput)
     const scope = requireRunScope(ctx, 'completion')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    let proposal: AgentProposal | null = null
     const { run, applied } = await writeRunGuarded(
       em,
       input.runId,
+      scope,
       input.externalClaimToken,
-      async (target) => {
+      async (target, writeEm) => {
+        if (input.proposal) {
+          const owner = input.proposal
+          if (owner.runId !== target.id || owner.tenantId !== target.tenantId || owner.organizationId !== target.organizationId) {
+            throw new Error(`[internal] proposal does not belong to agent run ${target.id}`)
+          }
+          proposal = persistAgentProposal(writeEm, owner)
+        }
         target.status = input.status
         target.output = input.output ?? null
         target.resultKind = input.resultKind ?? null
@@ -323,6 +350,9 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, Sett
       { id: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
       'agent_orchestrator.runs.complete',
     )
+    if (proposal && input.proposal) {
+      await announceAgentProposalCreated(ctx.container, proposal, input.proposal.payload.options.length)
+    }
 
     await emitAgentOrchestratorEvent('agent_orchestrator.run.completed', {
       id: run.id,
@@ -346,6 +376,7 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, SettleAgentR
     const { run, applied } = await writeRunGuarded(
       em,
       input.runId,
+      scope,
       input.externalClaimToken,
       async (target) => {
         target.status = 'error'
@@ -410,6 +441,7 @@ export const waitExternalAgentRunCommand: CommandHandler<WaitExternalAgentRunInp
     const { run, applied } = await writeRunGuarded(
       em,
       input.runId,
+      { tenantId: input.tenantId, organizationId: input.organizationId },
       null,
       (target) => {
         target.status = AGENT_RUN_WAITING_EXTERNAL_STATUS
@@ -501,7 +533,14 @@ export const claimExternalAgentRunCommand: CommandHandler<ClaimExternalAgentRunI
   },
 }
 
-/** Terminal `cancelled` transition for a run the caller already claimed (status `running`). */
+/**
+ * Terminal `cancelled` transition. Scoped to the caller's tenant/organization;
+ * a run that is already terminal is left untouched (`cancelled: false`). An
+ * external run is cancelled through the same conditional write as settlement:
+ * a parked run, a run still starting (`running`, unclaimed — its later park no
+ * longer applies), or a run whose claim the caller presents in
+ * `externalClaimToken`; a run another settler holds is left to it.
+ */
 export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId: string; cancelled: boolean }> = {
   id: 'agent_orchestrator.runs.cancel',
   async execute(rawInput, ctx) {
@@ -513,30 +552,41 @@ export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId:
     const scope = { tenantId, organizationId }
     const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
-    if (run.status !== 'running' && run.status !== 'waiting_external') return { runId: run.id, cancelled: false }
-    run.status = 'cancelled'
-    if (input.reason !== undefined) run.errorMessage = input.reason
-    // Cancelled runs may still have consumed tokens before aborting — stamp usage/cost when supplied.
-    await applyUsageStamp(run, input, ctx.container)
-    if (!run.completedAt) run.completedAt = new Date()
-    run.updatedAt = new Date()
-    await em.flush()
+    if (run.status !== AGENT_RUN_RUNNING_STATUS && run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) {
+      return { runId: run.id, cancelled: false }
+    }
+    const { run: cancelledRun, applied } = await writeRunGuarded(
+      em,
+      run.id,
+      scope,
+      input.externalClaimToken,
+      async (target) => {
+        target.status = 'cancelled'
+        if (input.reason !== undefined) target.errorMessage = input.reason
+        // Cancelled runs may still have consumed tokens before aborting — stamp usage/cost when supplied.
+        await applyUsageStamp(target, input, ctx.container)
+        if (!target.completedAt) target.completedAt = new Date()
+        target.updatedAt = new Date()
+      },
+      { settles: false, fromWaiting: true },
+    )
+    if (!applied) return { runId: run.id, cancelled: false }
     await invalidateAgentRunCache(
       ctx.container,
-      { id: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
+      { id: cancelledRun.id, tenantId: cancelledRun.tenantId, organizationId: cancelledRun.organizationId },
       'agent_orchestrator.runs.cancel',
     )
 
     await emitAgentOrchestratorEvent('agent_orchestrator.run.completed', {
-      id: run.id,
-      agentId: run.agentId,
-      status: run.status,
-      ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
-      tenantId: run.tenantId,
-      organizationId: run.organizationId,
+      id: cancelledRun.id,
+      agentId: cancelledRun.agentId,
+      status: cancelledRun.status,
+      ...(cancelledRun.errorMessage ? { errorMessage: cancelledRun.errorMessage } : {}),
+      tenantId: cancelledRun.tenantId,
+      organizationId: cancelledRun.organizationId,
     }, { persistent: true })
 
-    return { runId: run.id, cancelled: true }
+    return { runId: cancelledRun.id, cancelled: true }
   },
 }
 

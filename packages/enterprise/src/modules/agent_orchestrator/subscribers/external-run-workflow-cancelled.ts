@@ -10,7 +10,9 @@ const logger = createLogger('agent_orchestrator').child({ subscriber: 'external-
 /**
  * A cancelled workflow instance no longer waits for its external agent runs:
  * each run still in `waiting_external` for that instance is cancelled in AO and
- * its runner is asked to stop the hosted conversation.
+ * its runner is asked to stop the hosted conversation. A run whose runner is
+ * still starting is cancelled too; its starter then cannot park it and stops
+ * the call it opened.
  */
 export const metadata = {
   event: 'workflows.instance.cancelled',

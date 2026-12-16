@@ -35,6 +35,7 @@ const emitted: Array<{ id: string; payload: Record<string, unknown> }> = []
 const executedCommands: string[] = []
 const guardrailVerdict = { current: { result: 'pass', checks: [{ kind: 'schema', result: 'pass', guardrailSetVersion: 'v1' }] } as Record<string, unknown> }
 const settleHook: { current: null | (() => Promise<void>) } = { current: null }
+const proposalWriteFailure: { remaining: number } = { remaining: 0 }
 const evaluateRun = jest.fn(async () => ({ evaluated: 0, scored: 0, skipped: 0, evalPassed: null, evalScore: null, goldenCaseId: null, goldenPassed: null }))
 
 jest.mock('../lib/sdk/defineAgent', () => ({
@@ -94,6 +95,9 @@ function isOperator(value: unknown): value is Operator {
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (value === undefined) return true
+    if (key === '$or' && Array.isArray(value)) {
+      return value.some((branch) => matches(row, branch as Record<string, unknown>))
+    }
     const actual = row[key] ?? null
     if (!isOperator(value)) return actual === value
     if ('$ne' in value && actual === value.$ne) return false
@@ -156,10 +160,25 @@ const commandBus = {
       return { result: { runId: input.runId, claimed: false, claimToken: null } }
     }
     if (id === 'agent_orchestrator.runs.complete') {
+      const proposal = input.proposal as Record<string, unknown> | undefined
+      if (proposal && run && proposalWriteFailure.remaining > 0) {
+        proposalWriteFailure.remaining -= 1
+        throw new Error('proposal insert failed')
+      }
       return settleGuarded(run, input, (row) => {
         row.status = String(input.status)
         row.output = input.output
         row.resultKind = (input.resultKind as string) ?? null
+        if (proposal) {
+          proposals.push({
+            id: `proposal-${proposals.length + 1}`,
+            runId: String(proposal.runId),
+            tenantId: String(proposal.tenantId),
+            organizationId: String(proposal.organizationId),
+            payload: proposal.payload,
+            disposition: 'pending',
+          })
+        }
       })
     }
     if (id === 'agent_orchestrator.runs.fail') {
@@ -168,19 +187,14 @@ const commandBus = {
         row.errorMessage = String(input.errorMessage)
       })
     }
-    if (id === 'agent_orchestrator.runs.cancel' && run) {
+    if (id === 'agent_orchestrator.runs.cancel') {
+      const token = typeof input.externalClaimToken === 'string' ? input.externalClaimToken : null
+      const held = run?.externalClaimedAt ? run.externalClaimedAt.toISOString() : null
+      const cancellable = run && (run.status === 'running' || run.status === 'waiting_external') && held === token
+      if (!run || !cancellable) return { result: { runId: input.runId, cancelled: false } }
       run.status = 'cancelled'
       run.errorMessage = String(input.reason)
-    }
-    if (id === 'agent_orchestrator.proposals.create') {
-      proposals.push({
-        id: 'proposal-1',
-        runId: String(input.runId),
-        tenantId: String(input.tenantId),
-        organizationId: String(input.organizationId),
-        payload: input.payload,
-        disposition: 'pending',
-      })
+      return { result: { runId: run.id, cancelled: true } }
     }
     return { result: { runId: input.runId } }
   }),
@@ -259,6 +273,7 @@ beforeEach(() => {
   executedCommands.length = 0
   workflowsInstalled = true
   settleHook.current = null
+  proposalWriteFailure.remaining = 0
   guardrailVerdict.current = { result: 'pass', checks: [{ kind: 'schema', result: 'pass', guardrailSetVersion: 'v1' }] }
   registeredEntries.clear()
   registeredEntries.set('test.voice', entry('test.voice'))
@@ -382,6 +397,49 @@ describe('agentExternalRunService.complete', () => {
     expect(workflowCompletion.complete).toHaveBeenCalledWith(
       expect.objectContaining({ result: { kind: 'user_task', proposalId: 'proposal-1' } }),
     )
+  })
+
+  it('writes the proposal with the terminal transition, once, and a repeated complete() adds none', async () => {
+    registeredEntries.set(
+      'test.voice',
+      entry('test.voice', {
+        resultKind: 'proposal',
+        schema: z.object({ kind: z.literal('proposal'), proposal: z.object({ options: z.array(z.unknown()) }) }),
+      }),
+    )
+    seedWaitingRun()
+    await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+    await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+
+    expect(proposals).toHaveLength(1)
+    expect(executedCommands).not.toContain('agent_orchestrator.proposals.create')
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { kind: 'user_task', proposalId: 'proposal-1' } }),
+    )
+  })
+
+  it('never settles ok without its proposal when the proposal write fails', async () => {
+    registeredEntries.set(
+      'test.voice',
+      entry('test.voice', {
+        resultKind: 'proposal',
+        schema: z.object({ kind: z.literal('proposal'), proposal: z.object({ options: z.array(z.unknown()) }) }),
+      }),
+    )
+    seedWaitingRun()
+    proposalWriteFailure.remaining = 1
+
+    const settlement = await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+
+    expect(settlement).toMatchObject({ status: 'error', errorCode: 'external_run_settle_failed', alreadySettled: false })
+    expect(proposals).toEqual([])
+    expect(workflowCompletion.complete).toHaveBeenCalledTimes(1)
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { kind: 'error', code: 'external_run_settle_failed' } }),
+    )
+    const retry = await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+    expect(retry).toMatchObject({ status: 'error', alreadySettled: true })
+    expect(proposals).toEqual([])
   })
 
   it('retries a retryable workflow completion, then gives up with a retryable delivery error', async () => {
@@ -539,6 +597,22 @@ describe('agentExternalRunService.cancelForWorkflowInstance', () => {
     expect(late).toMatchObject({ status: 'cancelled', alreadySettled: true, workflowDelivery: 'not_applicable' })
   })
 
+  it('cancels a run whose runner is still starting, without a claim', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: null, externalRunId: null })
+    const cancelled = await service().cancelForWorkflowInstance({ tenantId: TENANT, organizationId: ORG, workflowInstanceId: INSTANCE_ID })
+
+    expect(cancelled).toBe(1)
+    expect(runs.get(RUN_ID)).toMatchObject({ status: 'cancelled', errorMessage: 'workflow_cancelled', externalClaimedAt: null })
+    expect(executedCommands).toEqual(['agent_orchestrator.runs.cancel'])
+  })
+
+  it('leaves a run claimed by a settler alone', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: new Date() })
+    const cancelled = await service().cancelForWorkflowInstance({ tenantId: TENANT, organizationId: ORG, workflowInstanceId: INSTANCE_ID })
+    expect(cancelled).toBe(0)
+    expect(runs.get(RUN_ID)?.status).toBe('running')
+  })
+
   it('ignores runs of another tenant', async () => {
     seedWaitingRun()
     const cancelled = await service().cancelForWorkflowInstance({
@@ -596,7 +670,6 @@ describe('agentExternalRunService — claim-token settlement', () => {
     expect(late).toMatchObject({ status: 'error', errorCode: 'external_settlement_interrupted', alreadySettled: true, workflowDelivery: 'not_applicable' })
     expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_settlement_interrupted' })
     expect(proposals).toEqual([])
-    expect(executedCommands).not.toContain('agent_orchestrator.proposals.create')
     expect(dispositionService.dispose).not.toHaveBeenCalled()
     expect(evaluateRun).not.toHaveBeenCalled()
     expect(workflowCompletion.complete).toHaveBeenCalledTimes(1)

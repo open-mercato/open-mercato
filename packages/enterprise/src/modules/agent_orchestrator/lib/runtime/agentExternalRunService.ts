@@ -28,7 +28,6 @@ import type { DispositionService } from '../disposition/dispositionService'
 import {
   buildCommandContext,
   completeRun,
-  createProposal,
   failRun,
   shapeResult,
   withRunAuditCorrelation,
@@ -197,6 +196,10 @@ type SettleOutcome =
   /** The settling write did not apply: another settler holds (or finished) the run. Nothing else ran. */
   | { status: 'superseded' }
 
+function isStartingExternalRun(run: Pick<AgentRun, 'status' | 'externalRunner' | 'externalClaimedAt'>): boolean {
+  return run.status === AGENT_RUN_RUNNING_STATUS && !!run.externalRunner && !run.externalClaimedAt
+}
+
 function isHeldBy(run: Pick<AgentRun, 'externalClaimedAt'>, claimToken: string | null): boolean {
   const claimedAt = run.externalClaimedAt ? run.externalClaimedAt.toISOString() : null
   return claimedAt === claimToken
@@ -225,8 +228,10 @@ function commandContextFor(
 /**
  * Settles a run the caller holds in `running` (freshly started, or claimed from
  * `waiting_external`): output schema + output guardrails, the terminal run
- * transition, the proposal row for a proposal agent, and the inline
- * deterministic evals. Shared by the synchronous `completed` start path and by
+ * transition together with the proposal row of a proposal agent (one write, so
+ * a run never settles `ok` without its proposal: a failed or interrupted write
+ * leaves the run held in `running` for the error path or the sweeper), and the
+ * inline deterministic evals. Shared by the synchronous `completed` start path and by
  * `complete()`. Every settling write presents `claimToken` (null for the
  * unclaimed start path); when it does not apply the outcome is `superseded`
  * and no proposal, eval or delivery follows.
@@ -291,23 +296,25 @@ export async function settleExternalRunOutput(
     resultKind: entry.resultKind,
     confidence: deriveRunConfidence(shaped),
     externalClaimToken: claimToken,
+    ...(shaped.kind === 'proposal'
+      ? {
+          proposal: {
+            source: run.source,
+            tenantId: run.tenantId,
+            organizationId: run.organizationId,
+            agentId: entry.id,
+            runId: run.id,
+            payload: shaped.proposal,
+            confidence: deriveEnvelopeConfidence(shaped.proposal),
+            workflowInstanceId: run.workflowInstanceId ?? null,
+            stepId: run.stepId ?? null,
+            guardResults,
+          },
+        }
+      : {}),
     ...usage,
   })
   if (!completed) return { status: 'superseded' }
-  if (shaped.kind === 'proposal') {
-    await createProposal(deps.commandBus, commandCtx, {
-      source: run.source,
-      tenantId: run.tenantId,
-      organizationId: run.organizationId,
-      agentId: entry.id,
-      runId: run.id,
-      payload: shaped.proposal,
-      confidence: deriveEnvelopeConfidence(shaped.proposal),
-      workflowInstanceId: run.workflowInstanceId ?? null,
-      stepId: run.stepId ?? null,
-      guardResults,
-    })
-  }
   try {
     const evalEm = (deps.container.resolve('em') as EntityManager).fork()
     await withRuntimeAuditWrite(() =>
@@ -377,7 +384,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
 
   /** An external run still `running` and never claimed has not been parked by its starter yet. */
   private assertWaitable(run: AgentRun): void {
-    if (run.status === AGENT_RUN_RUNNING_STATUS && run.externalRunner && !run.externalClaimedAt) {
+    if (isStartingExternalRun(run)) {
       throw new ExternalRunNotWaitingError(run.id)
     }
   }
@@ -624,21 +631,47 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     return this.settlementOf(failed, false, await this.deliverStored(failed))
   }
 
+  /**
+   * Cancels a parked run (claim, `runs.cancel`, then `runner.cancel()`) or a run
+   * still starting (`running`, never claimed): the latter is cancelled in place
+   * by a conditional write, so its starter's later `runs.wait_external` no
+   * longer applies and the starter stops the call it opened at the runner.
+   */
   async cancel(runId: string, reason: string): Promise<AgentExternalRunSettlement> {
     const run = await this.loadRun(runId)
     if (!run) throw new Error(`[internal] agent run not found: ${runId}`)
-    if (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) return this.settlementOf(run, true, 'not_applicable')
-    const state = readExternalRunState(run.output)
-    if (!(await this.claim(run))) return this.settlementOf(await this.reload(run), true, 'not_applicable')
     const code = safeCode(reason, 'cancelled')
-    await withAuditedCommand(() =>
-      this.commandBus.execute('agent_orchestrator.runs.cancel', {
-        input: { runId: run.id, tenantId: run.tenantId, organizationId: run.organizationId, reason: code },
-        ctx: commandContextFor(this.container, run, state).commandCtx,
-      }),
-    )
+    if (isStartingExternalRun(run)) {
+      if (await this.cancelCommand(run, code, null)) {
+        return this.settlementOf(await this.reload(run), false, 'not_applicable')
+      }
+      return this.cancelWaiting(await this.reload(run), code)
+    }
+    return this.cancelWaiting(run, code)
+  }
+
+  private async cancelWaiting(run: AgentRun, code: string): Promise<AgentExternalRunSettlement> {
+    if (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) return this.settlementOf(run, true, 'not_applicable')
+    const claimToken = await this.claim(run)
+    if (!claimToken) return this.settlementOf(await this.reload(run), true, 'not_applicable')
+    if (!(await this.cancelCommand(run, code, claimToken))) {
+      return this.settlementOf(await this.reload(run), true, 'not_applicable')
+    }
     await this.cancelRemote(run, code)
     return this.settlementOf(await this.reload(run), false, 'not_applicable')
+  }
+
+  private async cancelCommand(run: AgentRun, code: string, claimToken: string | null): Promise<boolean> {
+    const { result } = await withAuditedCommand(() =>
+      this.commandBus.execute<Record<string, unknown>, { runId: string; cancelled: boolean }>(
+        'agent_orchestrator.runs.cancel',
+        {
+          input: { runId: run.id, reason: code, externalClaimToken: claimToken },
+          ctx: commandContextFor(this.container, run, readExternalRunState(run.output)).commandCtx,
+        },
+      ),
+    )
+    return result?.cancelled === true
   }
 
   /** Best-effort `runner.cancel()`: the run is already terminal in AO whatever the provider answers. */
@@ -884,7 +917,12 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     return true
   }
 
-  /** Cancels every run waiting on behalf of a cancelled workflow instance. */
+  /**
+   * Cancels every external run of a cancelled workflow instance that is parked
+   * in `waiting_external` or still starting (`running`, never claimed). A run
+   * already claimed by a settler finishes its settlement; the workflow ignores
+   * the late delivery.
+   */
   async cancelForWorkflowInstance(scope: { tenantId: string; organizationId: string; workflowInstanceId: string }): Promise<number> {
     const runs = await this.fork().find(
       AgentRun,
@@ -892,7 +930,10 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         workflowInstanceId: scope.workflowInstanceId,
-        status: AGENT_RUN_WAITING_EXTERNAL_STATUS,
+        $or: [
+          { status: AGENT_RUN_WAITING_EXTERNAL_STATUS },
+          { status: AGENT_RUN_RUNNING_STATUS, externalRunner: { $ne: null }, externalClaimedAt: null },
+        ],
       },
       { fields: ['id'] },
     )

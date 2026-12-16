@@ -67,6 +67,14 @@ const REPLAYABLE_ATTRIBUTE = 'om.external_tool.replayable'
 const ERROR_CODE_ATTRIBUTE = 'om.external_tool.error_code'
 const CHANNEL_ATTRIBUTE = 'om.tool.channel'
 const RUNTIME_ATTRIBUTE = 'om.external_tool.runtime'
+const CALL_IN_PROGRESS_CODE = 'call_in_progress'
+/**
+ * How long past the tool's time budget an unfinished execution claim is still
+ * treated as in flight. Older claims belong to a process that died mid-call:
+ * the side effect may or may not have landed, so the call is never re-executed
+ * and a retry gets `duplicate_call` instead of `call_in_progress`.
+ */
+export const EXTERNAL_TOOL_CLAIM_STALE_GRACE_MS = 60 * 1000
 
 export type AgentExternalToolSubject = { entityType: string; id: string }
 
@@ -92,6 +100,7 @@ export type AgentExternalToolGatewayErrorCode =
   | 'tool_not_allowed'
   | 'agent_principal_missing'
   | 'duplicate_call'
+  | 'call_in_progress'
   | 'unavailable'
 
 export type AgentExternalToolExecutorErrorCode = NonNullable<ToolExecutionResult['errorCode']>
@@ -116,6 +125,16 @@ export type ExternalToolPrincipal = {
 export type StoredExternalToolCall = {
   replayable: boolean
   result: unknown
+  /** Set while the call's durable execution claim is held and no result has been recorded yet. */
+  pendingSince?: Date | null
+}
+
+export type ExternalToolCallClaim = {
+  run: ExternalToolRun
+  externalSpanId: string
+  toolName: string
+  startedAt: Date
+  idempotencyKeyHash: string
 }
 
 export type ExternalToolCallRecord = {
@@ -130,6 +149,8 @@ export type ExternalToolCallRecord = {
   startedAt: Date
   endedAt: Date
   idempotencyKeyHash: string
+  /** The deterministic span id of the execution claim this record finishes; absent for calls refused before a claim. */
+  claimedExternalSpanId?: string | null
 }
 
 export type ExternalToolProgressEvent = {
@@ -202,6 +223,7 @@ export type AgentExternalToolGatewayDeps = {
   loadTools?: () => Promise<void>
   getTool?: (toolName: string) => McpToolDefinition | undefined
   findStoredCall?: (run: ExternalToolRun, externalSpanId: string) => Promise<StoredExternalToolCall | null>
+  claimCall?: (claim: ExternalToolCallClaim) => Promise<'claimed' | 'taken'>
   recordCall?: (record: ExternalToolCallRecord) => Promise<'written' | 'duplicate'>
   recordAudit?: (entry: McpToolCallAuditEntry) => Promise<void>
   emitProgress?: (event: ExternalToolProgressEvent) => Promise<void>
@@ -209,6 +231,8 @@ export type AgentExternalToolGatewayDeps = {
   env?: Record<string, string | undefined>
   now?: () => number
   generateId?: () => string
+  /** Process-local coalescing of concurrent duplicates; the durable claim is what keeps replicas apart. */
+  inFlightCalls?: Map<string, Promise<AgentExternalToolResult>>
 }
 
 const requestSchema = z.object({
@@ -293,47 +317,119 @@ function forkEm(container: AwilixContainer): EntityManager {
   return (container.resolve('em') as EntityManager).fork()
 }
 
+function externalToolSpanAttributes(
+  run: ExternalToolRun,
+  toolName: string,
+  idempotencyKeyHash: string,
+  replayable: boolean,
+  errorCode: string | null,
+): Record<string, unknown> {
+  return {
+    [GEN_AI_ATTRIBUTES.toolName]: toolName,
+    [GEN_AI_ATTRIBUTES.toolCallId]: idempotencyKeyHash,
+    [CHANNEL_ATTRIBUTE]: EXTERNAL_TOOL_CHANNEL,
+    [RUNTIME_ATTRIBUTE]: externalToolRuntimeKey(run),
+    [REPLAYABLE_ATTRIBUTE]: replayable,
+    ...(errorCode ? { [ERROR_CODE_ATTRIBUTE]: errorCode } : {}),
+  }
+}
+
+function externalToolSpanScope(run: ExternalToolRun) {
+  return { agentRunId: run.id, tenantId: run.tenantId, organizationId: run.organizationId }
+}
+
 /**
- * Appends one `tool` span plus its `AgentToolCall` to the run, in one flush
- * under the runtime-audit write scope. The span id is unique per run, so a
- * second write with the same id reports `duplicate` instead of a second row.
+ * Durable execution claim, taken BEFORE the tool runs: inserts the call's
+ * `tool` span under its deterministic id with no `ended_at`. The unique index
+ * `agent_spans_run_external_uq` lets exactly one contender (across every app
+ * replica) insert it; the others get `taken` and must not execute. The claim
+ * holder finishes the same row with `writeExternalToolCallRecord`.
+ */
+export async function claimExternalToolCall(
+  em: EntityManager,
+  claim: ExternalToolCallClaim,
+): Promise<'claimed' | 'taken'> {
+  const scope = externalToolSpanScope(claim.run)
+  const existing = await em.count(AgentSpan, { ...scope, externalSpanId: claim.externalSpanId })
+  if (existing > 0) return 'taken'
+  const sequence = await em.count(AgentSpan, scope)
+  em.persist(
+    em.create(AgentSpan, {
+      ...scope,
+      id: randomUUID(),
+      externalSpanId: claim.externalSpanId,
+      sequence,
+      name: claim.toolName,
+      kind: 'tool',
+      startedAt: claim.startedAt,
+      endedAt: null,
+      durationMs: null,
+      status: 'error',
+      attributes: externalToolSpanAttributes(claim.run, claim.toolName, claim.idempotencyKeyHash, false, CALL_IN_PROGRESS_CODE),
+    }),
+  )
+  try {
+    await withRuntimeAuditWrite(() => em.flush())
+  } catch (error) {
+    if (error instanceof UniqueConstraintViolationException) return 'taken'
+    throw error
+  }
+  return 'claimed'
+}
+
+/**
+ * Records the outcome of one call: finishes the claimed `tool` span (a failed
+ * call moves off the deterministic id, so a retry may execute again) and adds
+ * its `AgentToolCall`, in one flush under the runtime-audit write scope. A
+ * call refused before any claim appends a fresh span. `duplicate` when the
+ * span id already holds a finished call.
  */
 export async function writeExternalToolCallRecord(
   em: EntityManager,
   record: ExternalToolCallRecord,
 ): Promise<'written' | 'duplicate'> {
-  const scope = {
-    agentRunId: record.run.id,
-    tenantId: record.run.tenantId,
-    organizationId: record.run.organizationId,
-  }
-  const existing = await em.count(AgentSpan, { ...scope, externalSpanId: record.externalSpanId })
-  if (existing > 0) return 'duplicate'
-  const sequence = await em.count(AgentSpan, scope)
-  const spanId = randomUUID()
+  const scope = externalToolSpanScope(record.run)
   const durationMs = Math.max(0, record.endedAt.getTime() - record.startedAt.getTime())
-  em.persist(
-    em.create(AgentSpan, {
-      ...scope,
-      id: spanId,
-      externalSpanId: record.externalSpanId,
-      sequence,
-      name: record.toolName,
-      kind: 'tool',
-      startedAt: record.startedAt,
-      endedAt: record.endedAt,
-      durationMs,
-      status: record.status,
-      attributes: {
-        [GEN_AI_ATTRIBUTES.toolName]: record.toolName,
-        [GEN_AI_ATTRIBUTES.toolCallId]: record.idempotencyKeyHash,
-        [CHANNEL_ATTRIBUTE]: EXTERNAL_TOOL_CHANNEL,
-        [RUNTIME_ATTRIBUTE]: externalToolRuntimeKey(record.run),
-        [REPLAYABLE_ATTRIBUTE]: record.replayable,
-        ...(record.errorCode ? { [ERROR_CODE_ATTRIBUTE]: record.errorCode } : {}),
-      },
-    }),
+  const attributes = externalToolSpanAttributes(
+    record.run,
+    record.toolName,
+    record.idempotencyKeyHash,
+    record.replayable,
+    record.errorCode,
   )
+  const claimed = record.claimedExternalSpanId
+    ? await em.findOne(AgentSpan, { ...scope, externalSpanId: record.claimedExternalSpanId })
+    : null
+  if (claimed?.endedAt) return 'duplicate'
+  let spanId: string
+  if (claimed) {
+    spanId = claimed.id
+    claimed.externalSpanId = record.externalSpanId
+    claimed.endedAt = record.endedAt
+    claimed.durationMs = durationMs
+    claimed.status = record.status
+    claimed.attributes = attributes
+  } else {
+    const existing = await em.count(AgentSpan, { ...scope, externalSpanId: record.externalSpanId })
+    if (existing > 0) return 'duplicate'
+    const sequence = await em.count(AgentSpan, scope)
+    spanId = randomUUID()
+    em.persist(
+      em.create(AgentSpan, {
+        ...scope,
+        id: spanId,
+        externalSpanId: record.externalSpanId,
+        sequence,
+        name: record.toolName,
+        kind: 'tool',
+        startedAt: record.startedAt,
+        endedAt: record.endedAt,
+        durationMs,
+        status: record.status,
+        attributes,
+      }),
+    )
+  }
   em.persist(
     em.create(AgentToolCall, {
       ...scope,
@@ -357,9 +453,10 @@ export async function writeExternalToolCallRecord(
 }
 
 /**
- * Reads the stored result of a completed call by its deterministic span id.
- * Only successful calls carry the deterministic id, so a hit is always a
- * result that may be replayed (unless it was too large to store whole).
+ * Reads the call held under its deterministic span id. Only claimed or
+ * successful calls carry that id: an unfinished span is a claim still in
+ * flight (`pendingSince`), a finished one a result that may be replayed
+ * (unless it was too large to store whole).
  */
 export async function findStoredExternalToolCall(
   em: EntityManager,
@@ -369,6 +466,7 @@ export async function findStoredExternalToolCall(
   const scope = { tenantId: run.tenantId, organizationId: run.organizationId }
   const span = await em.findOne(AgentSpan, { ...scope, agentRunId: run.id, externalSpanId })
   if (!span) return null
+  if (!span.endedAt) return { replayable: false, result: null, pendingSince: span.startedAt }
   const attributes = isRecord(span.attributes) ? span.attributes : {}
   const toolCall = await findOneWithDecryption(
     em,
@@ -455,7 +553,12 @@ function buildRunCorrelation(run: ExternalToolRun, correlationId: string): Recor
  * allow-list, the run (same tenant/org, still `waiting_external` and before
  * `external_expires_at`), the agent principal the tool runs as, idempotent
  * replay, the per-tool time budget and
- * the run trace. Exposure, ACL, subject pinning, validation, write opt-in,
+ * the run trace. Idempotency is durable: before the tool runs, the call takes
+ * an execution claim (its trace span inserted under the deterministic id and
+ * the run's unique index), so across app replicas one idempotency key
+ * executes at most once; a contender that loses the claim replays the stored
+ * result, or answers `call_in_progress` (retryable) while the holder still
+ * runs it. Exposure, ACL, subject pinning, validation, write opt-in,
  * destructive refusal and mutation mode stay in `executeTool`
  * (`channel: 'external-runtime'`). Tenant, organization and subject come only
  * from the run and the caller's stored scope, never from tool arguments.
@@ -471,6 +574,7 @@ export function createAgentExternalToolGateway(
   const getTool = deps.getTool ?? ((toolName: string) => getToolRegistry().getTool(toolName))
   const findStoredCall =
     deps.findStoredCall ?? ((run, externalSpanId) => findStoredExternalToolCall(forkEm(container), run, externalSpanId))
+  const claimCall = deps.claimCall ?? ((claim) => claimExternalToolCall(forkEm(container), claim))
   const recordCall = deps.recordCall ?? ((record) => writeExternalToolCallRecord(forkEm(container), record))
   const recordAudit = deps.recordAudit ?? ((entry) => recordMcpToolCall(container, entry))
   const emitProgress =
@@ -494,6 +598,7 @@ export function createAgentExternalToolGateway(
     deps.checkRateLimit ?? ((run: ExternalToolRun) => consumeExternalToolRunRateLimit(container, run, env))
   const now = deps.now ?? Date.now
   const generateId = deps.generateId ?? randomUUID
+  const inFlight = deps.inFlightCalls ?? resolveInFlightCalls()
 
   async function safeAudit(input: GatewayAuditInput): Promise<void> {
     try {
@@ -507,7 +612,7 @@ export function createAgentExternalToolGateway(
     try {
       const outcome = await recordCall(record)
       if (outcome === 'duplicate' && record.status === 'ok') {
-        logger.warn('External tool call executed twice for one idempotency key', {
+        logger.warn('External tool call result found its claimed span already finished', {
           runId: record.run.id,
           toolName: record.toolName,
         })
@@ -565,10 +670,18 @@ export function createAgentExternalToolGateway(
     return { ok: false, error: errorCode }
   }
 
-  async function runCall(prepared: PreparedCall): Promise<AgentExternalToolResult> {
+  function answerStored(stored: StoredExternalToolCall, timeoutMs: number): AgentExternalToolResult {
+    if (stored.pendingSince) {
+      const stale = now() - stored.pendingSince.getTime() > timeoutMs + EXTERNAL_TOOL_CLAIM_STALE_GRACE_MS
+      return { ok: false, error: stale ? 'duplicate_call' : 'call_in_progress' }
+    }
+    if (!stored.replayable) return { ok: false, error: 'duplicate_call' }
+    return { ok: true, result: stored.result, replayed: true }
+  }
+
+  async function runCall(prepared: PreparedCall, startedAtMs: number): Promise<AgentExternalToolResult> {
     const { run, principal, tool, request, externalSpanId, idempotencyKeyHash } = prepared
     const correlationId = generateId()
-    const startedAtMs = now()
     const isMutation = isMutationTool(tool)
     const exposure = resolveMcpExposureConfig(env)
     safeProgress({ run, toolName: request.toolName, callId: idempotencyKeyHash, phase: 'started', status: 'running' })
@@ -630,6 +743,7 @@ export function createAgentExternalToolGateway(
       startedAt: new Date(startedAtMs),
       endedAt: new Date(endedAtMs),
       idempotencyKeyHash,
+      claimedExternalSpanId: externalSpanId,
     })
     await safeAudit({
       run,
@@ -743,13 +857,12 @@ export function createAgentExternalToolGateway(
       const tool = getTool(request.toolName)
       const timeoutMs = tool ? resolveExternalRuntimeTimeoutMs(tool) : EXTERNAL_RUNTIME_DEFAULT_TIMEOUT_MS
 
-      const inFlight = resolveInFlightCalls()
       const inFlightKey = `${run.id}:${externalSpanId}`
       const pending = inFlight.get(inFlightKey)
       if (pending) return withinBudget(pending, timeoutMs, run, request.toolName)
 
       const activeRun = run
-      const call = (async (): Promise<AgentExternalToolResult> => {
+      const lookupStored = async (): Promise<AgentExternalToolResult | null> => {
         let stored: StoredExternalToolCall | null
         try {
           stored = await findStoredCall(activeRun, externalSpanId)
@@ -757,10 +870,11 @@ export function createAgentExternalToolGateway(
           reportFailure(error, 'agent_orchestrator.external_tool_replay_lookup_failed', { runId: activeRun.id })
           return { ok: false, error: 'unavailable' }
         }
-        if (stored) {
-          if (!stored.replayable) return { ok: false, error: 'duplicate_call' }
-          return { ok: true, result: stored.result, replayed: true }
-        }
+        return stored ? answerStored(stored, timeoutMs) : null
+      }
+      const call = (async (): Promise<AgentExternalToolResult> => {
+        const known = await lookupStored()
+        if (known) return known
         let rateLimit: ExternalToolRateLimitDecision
         try {
           rateLimit = await checkRateLimit(activeRun)
@@ -779,7 +893,22 @@ export function createAgentExternalToolGateway(
         }
         const principal = await resolvePrincipal(activeRun)
         if (!principal) return refuse(activeRun, request, 'agent_principal_missing', idempotencyKeyHash, null)
-        return runCall({ run: activeRun, principal, tool, request, externalSpanId, idempotencyKeyHash })
+        const startedAtMs = now()
+        let claim: 'claimed' | 'taken'
+        try {
+          claim = await claimCall({
+            run: activeRun,
+            externalSpanId,
+            toolName: request.toolName,
+            startedAt: new Date(startedAtMs),
+            idempotencyKeyHash,
+          })
+        } catch (error) {
+          reportFailure(error, 'agent_orchestrator.external_tool_claim_failed', { runId: activeRun.id })
+          return { ok: false, error: 'unavailable' }
+        }
+        if (claim === 'taken') return (await lookupStored()) ?? { ok: false, error: 'call_in_progress' }
+        return runCall({ run: activeRun, principal, tool, request, externalSpanId, idempotencyKeyHash }, startedAtMs)
       })().finally(() => {
         inFlight.delete(inFlightKey)
       })
