@@ -72,6 +72,7 @@ type RunRow = {
   currency?: string | null
   output?: unknown
   outputArtifactKey?: string | null
+  definitionHash?: string | null
 }
 
 const DEFAULT_RUNS: RunRow[] = [
@@ -89,6 +90,7 @@ const DEFAULT_RUNS: RunRow[] = [
     currency: 'USD',
     output: { answer: 'Left answer', score: 0.9 },
     outputArtifactKey: null,
+    definitionHash: 'hash-1',
   },
   {
     id: RIGHT_RUN_ID,
@@ -104,6 +106,7 @@ const DEFAULT_RUNS: RunRow[] = [
     currency: 'USD',
     output: { answer: 'Right answer', score: 0.9 },
     outputArtifactKey: null,
+    definitionHash: 'hash-2',
   },
   {
     id: FOREIGN_RUN_ID,
@@ -117,13 +120,13 @@ const DEFAULT_RUNS: RunRow[] = [
 
 let RUNS: RunRow[] = DEFAULT_RUNS.map((row) => ({ ...row }))
 
-function manifestSpan(runId: string, definitionHash: string) {
+function manifestSpan(runId: string, toolsSha256: string) {
   return {
     id: `${runId}-manifest`,
     name: 'run.manifest',
     kind: 'system',
     sequence: 0,
-    attributes: { 'om.agent.id': 'agent.a', 'om.agent.definition_hash': definitionHash },
+    attributes: { 'om.agent.id': 'agent.a', 'om.tools.sha256': toolsSha256 },
   }
 }
 
@@ -361,7 +364,10 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     expect('costMicros' in body.metrics.left).toBe(false)
     expect('costMinor' in body.metrics.delta).toBe(false)
     expect('costMicros' in body.metrics.delta).toBe(false)
-    expect(body.diff.manifest).toEqual([{ key: 'om.agent.definition_hash', left: 'hash-1', right: 'hash-2' }])
+    expect(body.diff.manifest).toEqual([
+      { key: 'definition_hash', left: 'hash-1', right: 'hash-2' },
+      { key: 'om.tools.sha256', left: 'hash-1', right: 'hash-2' },
+    ])
     expect(body.diff.params).toEqual([{ key: 'gen_ai.request.temperature', left: 0.2, right: 0.9 }])
     expect(body.diff.output.entries).toEqual([
       { path: '$.answer', op: 'changed', left: 'Left answer', right: 'Right answer' },

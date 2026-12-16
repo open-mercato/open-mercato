@@ -10,6 +10,7 @@ import { emitAgentOrchestratorEvent } from '../events'
 import { getRerunOfRunId } from '../lib/runtime/rerunContext'
 import { invalidateAgentRunCache } from '../lib/crudCache'
 import { costMicrosToColumns, createCostCurrencyResolver } from '../lib/pricing/costMoney'
+import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
 
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
@@ -53,6 +54,19 @@ const createAgentRunSchema = z.object({
   agentType: agentTypeSchema.nullable().optional(),
   /** Display version stamped on the run: an explicit published version or `sha256:<first 16 hex>` of the definition hash. */
   agentVersion: z.string().min(1).max(50).nullable().optional(),
+  // Invocation facts — stamped on the row so they survive `OM_AGENT_TRACE_CAPTURE=off` and filter in SQL.
+  invokerKind: z.enum(['user', 'api_key', 'workflow', 'agent_token', 'integration']).nullable().optional(),
+  invokerUserId: z.string().uuid().nullable().optional(),
+  invokerApiKeyId: z.string().uuid().nullable().optional(),
+  invokerOwnerUserId: z.string().uuid().nullable().optional(),
+  principalId: z.string().uuid().nullable().optional(),
+  principalUserId: z.string().uuid().nullable().optional(),
+  onBehalfOfUserId: z.string().uuid().nullable().optional(),
+  entryPoint: z.string().min(1).max(32).nullable().optional(),
+  channel: z.string().min(1).max(32).nullable().optional(),
+  correlationId: z.string().min(1).max(128).nullable().optional(),
+  definitionHash: z.string().min(1).max(100).nullable().optional(),
+  captureLevel: z.enum(['off', 'metadata', 'full']).nullable().optional(),
 })
 export type CreateAgentRunInput = z.infer<typeof createAgentRunSchema>
 
@@ -73,6 +87,20 @@ const runUsageStampSchema = z.object({
   costBreakdown: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
+/**
+ * Integrity stamps written at the terminal transition: the run-level integrity
+ * outcome and the raw-output artifact key. Absent fields leave columns untouched.
+ */
+const runIntegrityStampSchema = z.object({
+  integrityOutcome: integrityOutcomeSchema.nullable().optional(),
+  rawOutputKey: z.string().min(1).max(500).nullable().optional(),
+})
+
+function applyIntegrityStamp(run: AgentRun, input: z.infer<typeof runIntegrityStampSchema>): void {
+  if (input.integrityOutcome !== undefined) run.integrityOutcome = input.integrityOutcome
+  if (input.rawOutputKey !== undefined) run.rawOutputKey = input.rawOutputKey
+}
+
 const completeAgentRunSchema = z
   .object({
     runId: z.string().uuid(),
@@ -82,6 +110,7 @@ const completeAgentRunSchema = z
     confidence: z.number().min(0).max(1).nullable().optional(),
   })
   .merge(runUsageStampSchema)
+  .merge(runIntegrityStampSchema)
 export type CompleteAgentRunInput = z.infer<typeof completeAgentRunSchema>
 
 const failAgentRunSchema = z
@@ -90,6 +119,7 @@ const failAgentRunSchema = z
     errorMessage: z.string(),
   })
   .merge(runUsageStampSchema)
+  .merge(runIntegrityStampSchema)
 export type FailAgentRunInput = z.infer<typeof failAgentRunSchema>
 
 const cancelAgentRunSchema = z
@@ -154,6 +184,18 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       invocationId: input.invocationId ?? null,
       agentType: input.agentType ?? null,
       agentVersion: input.agentVersion ?? null,
+      invokerKind: input.invokerKind ?? null,
+      invokerUserId: input.invokerUserId ?? null,
+      invokerApiKeyId: input.invokerApiKeyId ?? null,
+      invokerOwnerUserId: input.invokerOwnerUserId ?? null,
+      principalId: input.principalId ?? null,
+      principalUserId: input.principalUserId ?? null,
+      onBehalfOfUserId: input.onBehalfOfUserId ?? null,
+      entryPoint: input.entryPoint ?? null,
+      channel: input.channel ?? null,
+      correlationId: input.correlationId ?? null,
+      definitionHash: input.definitionHash ?? null,
+      captureLevel: input.captureLevel ?? null,
     })
     em.persist(run)
     await em.flush()
@@ -186,6 +228,7 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { ru
     run.resultKind = input.resultKind ?? null
     if (input.confidence !== undefined) run.confidence = input.confidence
     await applyUsageStamp(run, input, ctx.container)
+    applyIntegrityStamp(run, input)
     // Forensic fact: stamped once at the terminal transition, never overwritten
     // (same flush as the status change — atomic per row).
     if (!run.completedAt) run.completedAt = new Date()
@@ -221,6 +264,7 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
     run.errorMessage = input.errorMessage
     // Failed runs still consumed tokens — stamp usage/cost when supplied.
     await applyUsageStamp(run, input, ctx.container)
+    applyIntegrityStamp(run, input)
     if (!run.completedAt) run.completedAt = new Date()
     run.updatedAt = new Date()
     await em.flush()
