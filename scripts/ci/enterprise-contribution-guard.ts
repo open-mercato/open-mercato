@@ -129,7 +129,7 @@ export function formatSummaryMarkdown(violations: Violation[], prAuthorViolation
   return lines.join('\n')
 }
 
-async function paginate<T>(fetchPage: (page: number) => Promise<T[]>): Promise<T[]> {
+export async function paginate<T>(fetchPage: (page: number) => Promise<T[]>): Promise<T[]> {
   const results: T[] = []
   let page = 1
   for (;;) {
@@ -146,7 +146,7 @@ interface GithubRequestOptions {
   apiUrl: string
 }
 
-async function githubRequest(path: string, { token, apiUrl }: GithubRequestOptions): Promise<any> {
+export async function githubRequest(path: string, { token, apiUrl }: GithubRequestOptions): Promise<any> {
   const response = await fetch(`${apiUrl}${path}`, {
     headers: {
       Authorization: `Bearer ${token}`,
