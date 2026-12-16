@@ -69,6 +69,8 @@ export type S3DriverConfig = {
   sessionToken?: string
   organizationId?: string | null
   tenantId?: string | null
+  /** Explicit provenance for credential policy enforcement. */
+  credentialSource?: 'operator' | 'tenant_integration'
   /** Optional env map override for credentialsEnvPrefix resolution */
   env?: Record<string, string | undefined>
 }
