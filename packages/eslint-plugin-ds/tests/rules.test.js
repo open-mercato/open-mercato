@@ -651,7 +651,7 @@ test('prefer-business-block avoids polynomial backtracking on pathological compo
   const linter = new Linter({ configType: 'flat' })
   const config = [
     {
-      files: ['**/*.tsx'],
+      files: ['**/*.ts', '**/*.tsx'],
       languageOptions: {
         parser: tsParser,
         ecmaVersion: 2022,
@@ -666,4 +666,5 @@ test('prefer-business-block avoids polynomial backtracking on pathological compo
   const startPath = performance.now()
   assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: longPath }), [])
   assert.ok(performance.now() - startPath < 500)
+  assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: '/repo/.tsx' }), [])
 })
