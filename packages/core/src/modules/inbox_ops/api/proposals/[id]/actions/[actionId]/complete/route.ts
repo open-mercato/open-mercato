@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { reportError } from '@open-mercato/telemetry'
 import { InboxProposal, InboxProposalAction } from '../../../../../../data/entities'
 import { ACTION_EXECUTABLE_STATUSES, recalculateProposalStatus } from '../../../../../../lib/executionEngine'
 import { formatZodErrors } from '../../../../../../lib/validation'
@@ -52,27 +56,42 @@ export async function PATCH(req: Request) {
 
     const em = ctx.em.fork()
     const executedAt = new Date()
-    const claimed = await em.nativeUpdate(
-      InboxProposalAction,
-      {
-        id: action.id,
-        proposalId: action.proposalId,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        status: { $in: ACTION_EXECUTABLE_STATUSES },
-        deletedAt: null,
-      },
-      {
-        status: 'executed',
-        executedAt,
-        executedByUserId: ctx.userId,
-        createdEntityId: parsed.data.createdEntityId,
-        createdEntityType: parsed.data.createdEntityType,
-        executionError: null,
-        updatedAt: executedAt,
-      },
-    )
-    if (claimed === 0) {
+    const { createdEntityId, createdEntityType } = parsed.data
+    const eventId = 'inbox_ops.action.executed'
+    const claimed = await em.transactional(async (transaction) => {
+      const updated = await transaction.nativeUpdate(
+        InboxProposalAction,
+        {
+          id: action.id,
+          proposalId: action.proposalId,
+          ...ctx.scope,
+          status: { $in: ACTION_EXECUTABLE_STATUSES },
+          deletedAt: null,
+        },
+        {
+          status: 'executed',
+          executedAt,
+          executedByUserId: ctx.userId,
+          createdEntityId,
+          createdEntityType,
+          executionError: null,
+          updatedAt: executedAt,
+        },
+      )
+      if (updated === 0) return false
+
+      const actionLogService = tryResolve<ActionLogService>(ctx.container, 'actionLogService')
+      await actionLogService?.log({
+        ...ctx.scope,
+        actorUserId: ctx.userId,
+        commandId: eventId,
+        resourceKind: `inbox_ops.${action.actionType}`,
+        resourceId: action.id,
+        commandPayload: { proposalId: proposal.id, actionType: action.actionType, createdEntityId, createdEntityType },
+      }, transaction)
+      return true
+    })
+    if (!claimed) {
       return NextResponse.json(
         { error: 'Action already processed' },
         { status: 409 },
@@ -80,6 +99,20 @@ export async function PATCH(req: Request) {
     }
 
     await recalculateProposalStatus(em, proposal.id, ctx.scope)
+
+    try {
+      await ctx.eventBus?.emit(eventId, {
+        actionId: action.id,
+        proposalId: proposal.id,
+        actionType: action.actionType,
+        createdEntityId,
+        createdEntityType,
+        executedByUserId: ctx.userId,
+        ...ctx.scope,
+      }, { ...organizationEventScope(ctx), persistent: true })
+    } catch (error) {
+      reportError(error, { module: 'inbox_ops', code: 'inbox_ops.action_executed_emit_failed' })
+    }
 
     const freshProposal = await findOneWithDecryption(
       em,
@@ -97,8 +130,8 @@ export async function PATCH(req: Request) {
       action: {
         id: action.id,
         status: 'executed',
-        createdEntityId: parsed.data.createdEntityId,
-        createdEntityType: parsed.data.createdEntityType,
+        createdEntityId,
+        createdEntityType,
         executedAt,
       },
       proposal: freshProposal ? {
