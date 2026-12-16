@@ -621,6 +621,7 @@ All changes are **additive-only** → no deprecation protocol required (per `BAC
 
 ### Integration tests (shipped)
 - `TC-CAT-OMNI-001` … `TC-CAT-OMNI-004` — history capture, EU reference price, config/ACL/isolation, settings panel (Phases 1–3).
+- `TC-CAT-OMNI-002` also provisions an isolated tenant with persisted Sale 20→10 and Regular 50→30 histories, configures Sale, and alternates real preview requests to assert references 20/50 and cache isolation. Product-list requests for either kind retain the configured Sale reference.
 - `TC-CAT-OMNI-005` — member-state derogations: product `omnibus_exempt` / `first_listed_at` through the products API, perishable `exempt` and `last_price`, new-arrival reduced window, invalid rule rejected (C5–C7).
 - `TC-SALES-045` — order-line snapshot captured on order create and on line upsert, unchanged after a line edit with Omnibus disabled, absent on a line added while disabled (C14, EC-24).
 
