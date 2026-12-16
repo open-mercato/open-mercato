@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
-import { CalendarSyncSettings } from '../../data/entities'
+import {
+  CalendarChannelSetup,
+  CalendarConnection,
+  CalendarEventLink,
+  CalendarExternalEvent,
+  CalendarSeriesIdentity,
+  CalendarSyncSettings,
+} from '../../data/entities'
+import { createCalendarSyncPrivacyHandler } from '../actorPrivacy'
 import { Migration20261215123000_calendar_sync } from '../../migrations/Migration20261215123000_calendar_sync'
 import { createAutoCreatePeopleHandler } from '../auto-create-people'
 import type { HubCommandRunner } from '../demotion'
@@ -13,7 +21,10 @@ describePostgres('calendar sync on PostgreSQL', () => {
   const schema = `calendar_test_${randomUUID().replaceAll('-', '')}`
 
   beforeAll(async () => {
-    orm = await MikroORM.init({ clientUrl: postgresUrl, entities: [CalendarSyncSettings] })
+    orm = await MikroORM.init({
+      clientUrl: postgresUrl,
+      entities: [CalendarSyncSettings, CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity],
+    })
     await orm.em.execute(`create schema "${schema}"`)
   })
 
@@ -35,6 +46,37 @@ describePostgres('calendar sync on PostgreSQL', () => {
         for (const statement of migration.getQueries()) await transaction.execute(statement)
         expect(await tables()).toHaveLength(direction === 'up' ? 7 : 0)
       }
+    })
+  })
+
+  it('reports retained owner and participant records only within the requested scope', async () => {
+    await orm.em.fork().transactional(async transaction => {
+      await transaction.execute(`set local search_path to "${schema}"`)
+      const migration = new Migration20261215123000_calendar_sync(transaction.getDriver(), orm.config)
+      migration.up()
+      for (const statement of migration.getQueries()) await transaction.execute(statement)
+      const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+      const userId = randomUUID()
+      const personId = randomUUID()
+      const connectionId = randomUUID()
+      await transaction.execute(
+        `insert into calendar_sync_connections (id, tenant_id, organization_id, provider_key, channel_id, user_id, external_calendar_id)
+         values (?, ?, ?, 'test', gen_random_uuid(), ?, 'primary')`,
+        [connectionId, scope.tenantId, scope.organizationId, userId],
+      )
+      await transaction.execute(
+        `insert into calendar_sync_event_links (tenant_id, organization_id, connection_id, provider_key, placement, origin, managed_person_ids)
+         values (?, ?, ?, 'test', 'interaction', 'provider', ?::jsonb)`,
+        [scope.tenantId, scope.organizationId, connectionId, JSON.stringify([personId])],
+      )
+      const handler = createCalendarSyncPrivacyHandler(transaction)
+      const lookup = { identifiers: [{ kind: 'user_id', value: userId }, { kind: 'person_id', value: personId }] }
+      const subjects = await handler.findSubjects!(scope, lookup)
+      expect(subjects).toEqual([{ kind: 'auth:user', id: userId }, { kind: 'customers:person', id: personId }])
+      expect(await handler.findSubjects!({ ...scope, organizationId: randomUUID() }, lookup)).toEqual([])
+      expect(await handler.findSubjects!({ ...scope, tenantId: randomUUID() }, lookup)).toEqual([])
+      const result = await handler.eraseSubject!({ scope, subject: subjects[1], lookup }, { dryRun: true, mode: 'hard_delete' })
+      expect(result.blockers).toMatchObject([{ table: 'calendar_sync_event_links', count: 1 }])
     })
   })
 

@@ -1,3 +1,5 @@
+import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { createCalendarSyncPrivacyHandler } from './lib/actorPrivacy'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -72,6 +74,7 @@ registerOptimisticLockReaders({
 
 export function register(container: AppContainer): void {
   container.register({
+    calendarSyncPrivacyHandler: asScopedService((scope) => createCalendarSyncPrivacyHandler(scope.resolve<EntityManager>('em'))),
     CalendarConnection: asValue(CalendarConnection),
     CalendarEventLink: asValue(CalendarEventLink),
     CalendarExternalEvent: asValue(CalendarExternalEvent),
