@@ -119,6 +119,41 @@ describe('create activity type dictionary entry', () => {
     await expect(command.execute(createOnlyInput, ctx)).rejects.toBe(scopedUniqueViolation)
   })
 
+  it('rejects with 409 when an authorized create sees an entry appear before commit', async () => {
+    const { ctx, em, row } = setup()
+    find.mockResolvedValueOnce(row)
+
+    await expect(
+      command.execute({ ...input, expectedOperation: 'create', expectedEntryId: null }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects with 409 when an authorized create hits a concurrent unique violation on flush', async () => {
+    const { ctx, em } = setup()
+    find.mockResolvedValueOnce(null)
+    em.flush.mockRejectedValueOnce(scopedUniqueViolation)
+
+    await expect(
+      command.execute({ ...input, expectedOperation: 'create', expectedEntryId: null }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('rejects with 409 when an authorized update targets a missing or different entry id', async () => {
+    const { ctx, em, row } = setup(savedVersion)
+    find.mockResolvedValueOnce(null)
+
+    await expect(
+      command.execute({ ...input, expectedOperation: 'update', expectedEntryId: row.id }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+
+    find.mockResolvedValueOnce({ ...row, id: '99999999-9999-4999-8999-999999999999' })
+    await expect(
+      command.execute({ ...input, expectedOperation: 'update', expectedEntryId: row.id }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('does not retry the lookup on an unrelated unique violation', async () => {
     const { ctx, em } = setup()
     const violation = { code: '23505', constraint: 'customer_dictionary_entries_pkey' }

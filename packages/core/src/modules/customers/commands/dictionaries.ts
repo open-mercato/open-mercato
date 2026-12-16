@@ -194,6 +194,28 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     const entryFilter = { ...scope, kind: parsed.kind, normalizedValue: value.normalized }
     const existing = await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, {}, scope)
 
+    if (parsed.expectedOperation === 'create' && existing && !parsed.createOnly) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate(
+          'customers.errors.dictionary_guard_target_changed',
+          'Dictionary target changed while validating mutation guards; retry the request.',
+        ),
+      })
+    }
+    if (
+      parsed.expectedOperation === 'update' &&
+      (!existing || (parsed.expectedEntryId !== undefined && existing.id !== parsed.expectedEntryId))
+    ) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate(
+          'customers.errors.dictionary_guard_target_changed',
+          'Dictionary target changed while validating mutation guards; retry the request.',
+        ),
+      })
+    }
+
     if (existing) {
       if (parsed.createOnly) throw activityTypeCreateConflict(existing)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -259,9 +281,19 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     try {
       await em.flush()
     } catch (error) {
-      if (parsed.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
-        const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
-        if (winner) throw activityTypeCreateConflict(winner)
+      if (isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
+        if (parsed.createOnly) {
+          const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
+          if (winner) throw activityTypeCreateConflict(winner)
+        } else if (parsed.expectedOperation === 'create') {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(409, {
+            error: translate(
+              'customers.errors.dictionary_guard_target_changed',
+              'Dictionary target changed while validating mutation guards; retry the request.',
+            ),
+          })
+        }
       }
       throw error
     }
