@@ -19,6 +19,7 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime', (
 
 const createRunMock = jest.fn<Promise<string>, unknown[]>()
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,

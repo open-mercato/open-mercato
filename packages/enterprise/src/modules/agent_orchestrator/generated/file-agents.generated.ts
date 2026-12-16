@@ -46,6 +46,7 @@ export type FileAgentGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 export type FileAgentDescriptor = {

@@ -209,6 +209,33 @@ describe('LocalSchedulerService', () => {
 
       expect(mockForkedEm.find).toHaveBeenCalled()
     })
+
+    it('should skip overlapping timer ticks while a poll is still active', async () => {
+      mockForkedEm.find.mockResolvedValueOnce([])
+      await service.start()
+      mockForkedEm.find.mockClear()
+
+      let finishPoll: (() => void) | undefined
+      mockForkedEm.find.mockImplementationOnce(
+        () => new Promise<ScheduledJob[]>((resolve) => { finishPoll = () => resolve([]) }),
+      )
+
+      jest.advanceTimersByTime(1000)
+      expect(mockForkedEm.find).toHaveBeenCalledTimes(1)
+
+      // Subsequent interval ticks must not overlap the in-flight poll
+      jest.advanceTimersByTime(3000)
+      expect(mockForkedEm.find).toHaveBeenCalledTimes(1)
+      expect(loggerDebug).toHaveBeenCalledWith('Scheduler tick skipped: previous poll still active')
+
+      finishPoll?.()
+      await jest.advanceTimersByTimeAsync(0)
+
+      // Once finished, the next tick polls normally
+      mockForkedEm.find.mockResolvedValueOnce([])
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(mockForkedEm.find).toHaveBeenCalledTimes(2)
+    })
   })
 
   describe('stop', () => {

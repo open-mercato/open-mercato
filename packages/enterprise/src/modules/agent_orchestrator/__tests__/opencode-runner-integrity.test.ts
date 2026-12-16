@@ -218,6 +218,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     expect(result).toEqual({ kind: 'research', data: finalData })
     const complete = harness.calls.find((call) => call.id === 'agent_orchestrator.runs.complete')
     expect(complete?.input.output).toEqual({ kind: 'research', data: finalData })
+    expect(complete?.input).toMatchObject({ integrityOutcome: 'repaired', rawOutputKey: 'raw-output-key' })
     expect(harness.calls.map((call) => call.id)).not.toContain('agent_orchestrator.runs.fail')
 
     expect(persistVerdictMock).toHaveBeenCalledTimes(1)
@@ -322,6 +323,9 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const ids = harness.calls.map((call) => call.id)
     expect(ids).toContain('agent_orchestrator.runs.fail')
     expect(ids).not.toContain('agent_orchestrator.runs.complete')
+    expect(harness.calls.find((call) => call.id === 'agent_orchestrator.runs.fail')?.input).toMatchObject({
+      integrityOutcome: 'flagged',
+    })
     const persisted = persistVerdictMock.mock.calls[0][2] as PersistedVerdict
     expect(persisted.verdict.result).toBe('block')
     expect(emitRunReviewRequestedMock).not.toHaveBeenCalled()
@@ -408,6 +412,9 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     expect(result).toEqual(RAW_OUTCOME)
     expect(harness.calls.find((call) => call.id === 'agent_orchestrator.runs.complete')?.input.output).toEqual(
       RAW_OUTCOME,
+    )
+    expect(harness.calls.find((call) => call.id === 'agent_orchestrator.runs.complete')?.input).not.toHaveProperty(
+      'integrityOutcome',
     )
     expect(persistVerdictMock).toHaveBeenCalledTimes(1)
     const persisted = persistVerdictMock.mock.calls[0][2] as PersistedVerdict
