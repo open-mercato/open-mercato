@@ -40,13 +40,15 @@ Consolidate 12 maintainer-approved (`@pkarw`) reworked security-hardening, concu
 
 ## Progress
 
+PR: #12786
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Enterprise Security, Audit Replay & Catalog Offer-Set Writes
 
-- [ ] 1.1 Port #9838 (enterprise/security): step-up and verified Email OTP enrollment + review fixes + notes
-- [ ] 1.2 Port #11015 (audit_logs/shared/enterprise): replay history ordering + BC/crash recovery/concurrency test
-- [ ] 1.3 Port #12219 (catalog/enterprise): versioned product offer-set writes + fix Record Locks consecutive saves
+- [x] 1.1 Port #9838 (enterprise/security): step-up and verified Email OTP enrollment + review fixes + notes — 53880ce989
+- [x] 1.2 Port #11015 (audit_logs/shared/enterprise): replay history ordering + BC/crash recovery/concurrency test — a7494ee53a
+- [x] 1.3 Port #12219 (catalog/enterprise): versioned product offer-set writes + fix Record Locks consecutive saves — 9cfd2225ad
 
 ### Phase 2: Custom Domains TXT Proof, Payment Reconciliation & Mutation Guards
 
