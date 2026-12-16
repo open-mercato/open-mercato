@@ -154,7 +154,7 @@ function setupLookups() {
       return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
     }
     if (entity === WarehouseLocation) {
-      return { id: where.id, warehouse: { id: WAREHOUSE_ID }, tenantId: TENANT, organizationId: ORG }
+      return { id: where.id, warehouse: { id: WAREHOUSE_ID }, tenantId: TENANT, organizationId: ORG, isActive: true }
     }
     if (entity === InventoryLot) {
       return (

@@ -705,6 +705,35 @@ async function assertLocationHasNoStock(
   })
 }
 
+/** Call inside the transaction that sets `deletedAt`, after locking the lot row; inventory commands take a share lock on the lot (`requireLot`), so archiving it and a concurrent stock write into it serialize. */
+async function assertLotHasNoStock(em: EntityManager, lot: Pick<InventoryLot, 'id' | 'tenantId'>): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      lot: lot.id,
+      tenantId: lot.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: lot.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.lot.deleteHasStock',
+      'This lot still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before deleting it.',
+    ),
+    code: 'lot_has_stock',
+  })
+}
+
 async function assertLocationHasNoStockOutsideWarehouse(
   em: EntityManager,
   location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
@@ -2452,10 +2481,26 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   async execute(input, ctx) {
     const lotId = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)
-    const lot = await loadLot(em, ctx, lotId)
-    lot.deletedAt = new Date()
-    await em.flush()
-    return { lotId: lot.id }
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const initial = await loadLot(em, ctx, lotId)
+          const locked = await findOneWithDecryption(
+            em,
+            InventoryLot,
+            { id: initial.id, tenantId: initial.tenantId, organizationId: initial.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            resolveScope(ctx, { tenantId: initial.tenantId, organizationId: initial.organizationId }),
+          )
+          if (!locked) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
+          await assertLotHasNoStock(em, locked)
+          locked.deletedAt = new Date()
+        },
+      ],
+      { transaction: true, label: 'wms.lots.delete' },
+    )
+    return { lotId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
     const base = await buildCrudLog(ctx, input, result?.lotId ?? null, 'wms.audit.lot.delete', 'Delete inventory lot', 'wms.inventoryLot')

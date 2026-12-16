@@ -29,6 +29,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -259,7 +260,7 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
       organizationId: resolvedScope.organizationId,
       deletedAt: null,
     },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_READ },
     resolvedScope,
   )
   if (!lot) {
