@@ -87,17 +87,17 @@ snapshot is updated alongside. Each step changes the entity, its writers/readers
 
 ### Phase 1: Drop dead fields
 
-- [ ] 1.1 Drop process_definitions ui_metadata and outcome_schema
-- [ ] 1.2 Drop process_instances assignee_user_id and team_id
-- [ ] 1.3 Drop agent_runs context_routing and human_confirmed_at, fix Gated badge
-- [ ] 1.4 Remove the overridden run filter facet
+- [x] 1.1 Drop process_definitions ui_metadata and outcome_schema — 5f49a75dfd5
+- [x] 1.2 Drop process_instances assignee_user_id and team_id — 8dfdc337ddc
+- [x] 1.3 Drop agent_runs context_routing and human_confirmed_at, fix Gated badge — 92add6e919b
+- [x] 1.4 Remove the overridden run filter facet — c38e7a006b8
 
 ### Phase 2: Entity hygiene and bug fixes
 
-- [ ] 2.1 ProcessDefinition workflow_mode column
-- [ ] 2.2 ProcessInstance docs_requested and question_open columns
-- [ ] 2.3 ProcessInstance triggered_by columns and indexed debounce
-- [ ] 2.4 AgentEvalCase manual source, external_key, input_key on POST and PUT
+- [x] 2.1 ProcessDefinition workflow_mode column — 077e5f71c66
+- [x] 2.2 ProcessInstance docs_requested and question_open columns — 2d22a68aef7
+- [x] 2.3 ProcessInstance triggered_by columns and indexed debounce — 16279f24d8a
+- [x] 2.4 AgentEvalCase manual source, external_key, input_key on POST and PUT — 7a9e02757f3
 - [ ] 2.5 AgentProposal disposition_by split
 - [ ] 2.6 AgentRunSession expires_at TTL
 - [ ] 2.7 updated_at on eval case runs and run artifacts, JSDoc cleanup
