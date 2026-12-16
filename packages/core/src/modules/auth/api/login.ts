@@ -220,14 +220,6 @@ async function handleLoginRequest(req: Request) {
       return NextResponse.json({ ok: false, error: translate('auth.login.errors.permissionDenied', 'Not authorized for this area') }, { status: 403 })
     }
   }
-<<<<<<< HEAD
-  await auth.updateLastLoginAt(user)
-  // Reset rate limit counter on successful login so legitimate users aren't penalized for prior typos
-  if (rateLimitCompoundKey) {
-    await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
-  }
-=======
->>>>>>> cfd8282085 (fix(auth): record password login bookkeeping after session eligibility (#8138) (#12072))
   const resolvedTenantId = tenantId ?? (user.tenantId ? String(user.tenantId) : null)
   const userRoleNames = await auth.getUserRoles(user, resolvedTenantId)
   try {
@@ -252,13 +244,8 @@ async function handleLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   const { session: loginSession, token: sessionRefreshToken } = createdSession
-<<<<<<< HEAD
-=======
   try {
     await auth.updateLastLoginAt(user)
-    if (typeof auth.rehashPasswordIfNeeded === 'function') {
-      await auth.rehashPasswordIfNeeded(user, parsed.data.password)
-    }
     if (rateLimitCompoundKey) {
       await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
     }
@@ -266,8 +253,6 @@ async function handleLoginRequest(req: Request) {
     await revokeProvisionalSession(auth, String(loginSession.id))
     throw error
   }
-  const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
->>>>>>> cfd8282085 (fix(auth): record password login bookkeeping after session eligibility (#8138) (#12072))
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
