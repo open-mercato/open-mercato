@@ -40,6 +40,7 @@ type DealDetailHeaderProps = {
   }
   owner?: { id: string; name: string; email: string } | null
   createdByUserId?: string | null
+  createdByName?: string | null
   people: DealAssociation[]
   companies: DealAssociation[]
   pipelineName?: string | null
@@ -127,6 +128,7 @@ export function DealDetailHeader({
   deal,
   owner,
   createdByUserId,
+  createdByName,
   people,
   companies,
   pipelineName,
@@ -212,6 +214,7 @@ export function DealDetailHeader({
             ) : null}
             <CreatedByFact
               createdByUserId={createdByUserId}
+              createdByName={createdByName}
               ownerUserId={owner?.id}
               ownerName={owner?.name}
             />

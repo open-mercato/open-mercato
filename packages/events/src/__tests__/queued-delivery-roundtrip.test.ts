@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { createQueue } from '@open-mercato/queue/factory'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createEventBus } from '@open-mercato/events/index'
 import handle from '@open-mercato/events/modules/events/workers/events.worker'
 import type { EventBus } from '@open-mercato/events/types'
@@ -73,6 +75,65 @@ describe('queued persistent delivery round trip (no CLI module registry)', () =>
       },
     }
   }
+
+  it.each([undefined, 'duplicate'])('exhausts the original job for ambiguous subscriber id %s', async (id) => {
+    const bus = createEventBus({ resolve: () => { throw new Error('[internal] Unexpected resolution') } })
+    const success = jest.fn()
+    const failure = jest.fn(async () => { throw new Error('delivery failure') })
+    bus.on('user.created', success, { persistent: true, id })
+    bus.on('user.created', failure, { persistent: true, id })
+    const queue = createQueue<Parameters<typeof handle>[0]['payload']>('events', 'local')
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now')
+    try {
+      await bus.emit('user.created', {}, { persistent: true })
+      const [original] = readQueuedJobs()
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        clock.mockReturnValue(now + attempt * 60_000)
+        const result = await queue.process(
+          (job, context) => handle(job, { ...context, resolve: workerContext(bus).resolve }),
+          { limit: 1 },
+        )
+        expect(result).toMatchObject({ failed: 1, lastJobId: original.id })
+      }
+      expect(await queue.getJobCounts()).toMatchObject({ failed: 1, waiting: 0, completed: 0 })
+      expect(success).toHaveBeenCalledTimes(3)
+      expect(failure).toHaveBeenCalledTimes(3)
+    } finally {
+      clock.mockRestore()
+      await queue.close()
+    }
+  })
+
+  it('reports the isolated failure even if its targeted retry succeeds', async () => {
+    const bus = createEventBus({ resolve: () => { throw new Error('[internal] Unexpected resolution') } })
+    const success = jest.fn()
+    const flaky = jest.fn().mockRejectedValueOnce(new Error('sensitive subscriber error'))
+    bus.on('user.created', success, { id: 'success', persistent: true })
+    bus.on('user.created', flaky, { id: 'flaky', persistent: true })
+    const queue = createQueue<Parameters<typeof handle>[0]['payload']>('events', 'local')
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    try {
+      await bus.emit('user.created', { data: 'private' }, { persistent: true })
+      const processNext = () => queue.process(
+        (job, context) => handle(job, { ...context, resolve: workerContext(bus).resolve }),
+        { limit: 1 },
+      )
+      expect(await processNext()).toMatchObject({ processed: 1 })
+      expect(report).toHaveBeenCalledWith(
+        new Error('[internal] Isolated event subscriber failed'),
+        { module: 'events', code: 'events.subscriber_failed' },
+      )
+      expect(await processNext()).toMatchObject({ processed: 1 })
+      expect(success).toHaveBeenCalledTimes(1)
+      expect(flaky).toHaveBeenCalledTimes(2)
+      expect(await queue.getJobCounts()).toMatchObject({ completed: 2, waiting: 0, failed: 0 })
+    } finally {
+      unregister()
+      await queue.close()
+    }
+  })
 
   it('delivers a wildcard persistent subscriber that inline delivery deliberately skipped', async () => {
     const ran: Array<{ event?: string; payload: unknown; tenantId?: string | null }> = []
