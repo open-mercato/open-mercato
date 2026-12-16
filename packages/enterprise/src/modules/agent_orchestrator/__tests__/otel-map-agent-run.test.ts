@@ -87,6 +87,13 @@ function buildRun(overrides: Partial<RunExportRun> = {}): RunExportRun {
     latencyMs: 5000,
     resultKind: 'proposal',
     agentType: 'decision_maker',
+    invokerKind: null,
+    invokerUserId: null,
+    entryPoint: null,
+    channel: null,
+    correlationId: null,
+    definitionHash: null,
+    captureLevel: null,
     createdAt: T0,
     completedAt: at(5000),
     ...overrides,
@@ -127,15 +134,18 @@ function buildBundle(overrides: Partial<MapAgentRunBundle> = {}): MapAgentRunBun
 
 function standaloneBundle(): MapAgentRunBundle {
   return buildBundle({
+    run: buildRun({
+      definitionHash: 'def-hash-1',
+      entryPoint: 'playground',
+      channel: 'backend',
+      correlationId: 'corr-1',
+      invokerKind: 'user',
+      invokerUserId: USER_ID,
+    }),
     manifest: {
-      'om.agent.definition_hash': 'def-hash-1',
       'om.prompt.override': { id: 'override-1', version: 4 },
       'om.tools.sha256': 'tools-hash-1',
       'om.knowledge': { pricing: 'v7' },
-      'om.entry_point': 'playground',
-      'om.channel': 'backend',
-      'om.correlation_id': 'corr-1',
-      'om.invoker': { kind: 'user', userId: USER_ID },
       'om.platform_trace': { traceparent: `00-${PLATFORM_TRACE_ID}-${PLATFORM_SPAN_ID}-01` },
     },
     spans: [
@@ -774,8 +784,8 @@ describe('mapAgentRunToOtlp', () => {
   test('string attributes are redacted before export', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
+        run: buildRun({ channel: 'ops@example.com' }),
         manifest: {
-          'om.channel': 'ops@example.com',
           'om.knowledge': { token_source: 'Bearer abc.def.ghi' },
         },
       }),

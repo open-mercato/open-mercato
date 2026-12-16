@@ -6,6 +6,7 @@ import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -62,7 +63,9 @@ type OrderLineItem = {
 
 type OrderLinesResponse = {
   items?: OrderLineItem[]
+  pageSize?: number
   totalPages?: number
+  totalIsCapped?: boolean
 }
 
 type ProductMappingItem = {
@@ -104,35 +107,36 @@ function createEmptyStatementValues(): StatementFormValues {
 
 async function loadOrderCommodity(orderId: string): Promise<string | null> {
   const productIds = new Set<string>()
-  let reachedLastPage = false
 
   try {
-    for (let page = 1; page <= ORDER_LINES_PAGE_CAP; page += 1) {
-      const call = await apiCall<OrderLinesResponse>(
-        `/api/sales/order-lines?orderId=${encodeURIComponent(orderId)}&page=${page}&pageSize=${ORDER_LINES_PAGE_SIZE}`,
-        SEEDING_REQUEST_INIT,
-        { fallback: { items: [] } },
-      )
-      if (!call.ok) return null
-
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      for (const item of items) {
-        if (typeof item.product_id === 'string' && item.product_id.trim()) {
-          productIds.add(item.product_id.trim())
+    const collected = await collectPaginatedPages<OrderLineItem>(
+      async (page) => {
+        const call = await apiCall<OrderLinesResponse>(
+          `/api/sales/order-lines?orderId=${encodeURIComponent(orderId)}&page=${page}&pageSize=${ORDER_LINES_PAGE_SIZE}`,
+          SEEDING_REQUEST_INIT,
+          { fallback: { items: [] } },
+        )
+        if (!call.ok) {
+          throw new Error('[internal] order lines page request failed')
         }
-      }
+        return {
+          items: Array.isArray(call.result?.items) ? call.result.items : [],
+          pageSize: typeof call.result?.pageSize === 'number' ? call.result.pageSize : null,
+          totalPages: typeof call.result?.totalPages === 'number' ? call.result.totalPages : null,
+          totalIsCapped: call.result?.totalIsCapped === true,
+        }
+      },
+      { pageSize: ORDER_LINES_PAGE_SIZE, maxPages: ORDER_LINES_PAGE_CAP },
+    )
 
-      const totalPages = typeof call.result?.totalPages === 'number'
-        && Number.isFinite(call.result.totalPages)
-        ? Math.max(0, Math.floor(call.result.totalPages))
-        : null
-      if ((totalPages !== null && page >= totalPages) || items.length < ORDER_LINES_PAGE_SIZE) {
-        reachedLastPage = true
-        break
+    if (!collected.complete) return null
+    for (const item of collected.items) {
+      if (typeof item.product_id === 'string' && item.product_id.trim()) {
+        productIds.add(item.product_id.trim())
       }
     }
 
-    if (!reachedLastPage || productIds.size === 0) return null
+    if (productIds.size === 0) return null
     const allProductIds = Array.from(productIds)
     const mappings: Array<{ commodity: string; isInScope: boolean }> = []
     for (let offset = 0; offset < allProductIds.length; offset += 100) {

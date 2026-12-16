@@ -78,6 +78,7 @@ const TRACE_STATUS_VARIANT: Record<string, 'info' | 'error' | 'neutral'> = {
   running: 'info',
   ok: 'neutral',
   error: 'error',
+  cancelled: 'neutral',
 }
 
 function confidencePctOf(confidence: number | null): number | null {

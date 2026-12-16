@@ -7,8 +7,7 @@ import {
 import { buildNativeTracePayload, type NativeStepRecord } from '../lib/runtime/nativeTraceCapture'
 import { registerAgentSkills, clearAgentSkills } from '../lib/runtime/fileAgentSkills'
 import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
-import { resolveAgentDefinitionHash } from '../lib/trace/definitionHash'
-import type { AgentInvoker } from '../lib/runtime/persistence'
+import { buildRunInvocationStamp, type AgentInvoker, type RunInvocationStamp } from '../lib/runtime/persistence'
 import {
   RUN_MANIFEST_MAX_CHARS,
   RUN_MANIFEST_SPAN_NAME,
@@ -21,12 +20,13 @@ import {
   buildRunManifestSpan,
   captureManifestTraceparent,
   computeManifestToolsSha256,
-  toManifestInvoker,
 } from '../lib/trace/runManifestEntry'
 
 const RUN_ID = '018f6f2a-0000-4000-8000-0000000000aa'
 const USER_ID = '018f6f2a-0000-4000-8000-0000000000bb'
 const AGENT_USER_ID = '018f6f2a-0000-4000-8000-0000000000cc'
+const TENANT_ID = '018f6f2a-0000-4000-8000-000000000011'
+const ORG_ID = '018f6f2a-0000-4000-8000-000000000022'
 const T0 = Date.parse('2026-10-26T10:00:00.000Z')
 
 const STEPS: NativeStepRecord[] = [
@@ -101,7 +101,6 @@ describe('native trace payload with a run manifest', () => {
       endedAtMs: T0 + 150,
       manifest: buildAgentRunManifestInput({
         entry,
-        ctx: { userId: USER_ID },
         runtime: 'native',
         promptResolved: {
           systemPrompt: 'You are a deal analyst.',
@@ -129,7 +128,7 @@ describe('native trace payload with a run manifest', () => {
     expect(attributes['om.runtime']).toBe('native')
     expect(attributes['om.agent.id']).toBe(entry.id)
     expect(attributes['om.agent.source']).toBe('code')
-    expect(attributes['om.agent.definition_hash']).toBe(resolveAgentDefinitionHash(entry))
+    expect(attributes).not.toHaveProperty(['om.agent.definition_hash'])
     expect(attributes['om.prompt.override']).toEqual({ id: 'override-1', version: 4 })
     expect(attributes['om.prompt.system.sha256']).toBe(computeManifestSha256('You are a deal analyst.'))
     expect(attributes['om.tools.names']).toEqual(['customers.get_deal', 'customers.list_deals'])
@@ -140,8 +139,8 @@ describe('native trace payload with a run manifest', () => {
     expect(attributes['om.model.resolved']).toBe('gpt-5-mini')
     expect(attributes['om.provider']).toBe('openai')
     expect(attributes['om.knowledge']).toEqual({ 'rules.rule_set': '2026-10-20.3' })
-    expect(attributes['om.invoker']).toEqual({ kind: 'user', userId: USER_ID, apiKeyId: null, ownerUserId: null })
-    expect(attributes['om.principal']).toBeUndefined()
+    expect(attributes).not.toHaveProperty(['om.invoker'])
+    expect(attributes).not.toHaveProperty(['om.principal'])
     expect(attributes['om.platform_trace']).toBeUndefined()
   })
 
@@ -154,7 +153,7 @@ describe('native trace payload with a run manifest', () => {
       startedAtMs: T0,
       endedAtMs: T0 + 80,
       fallbackModel: 'gpt-5-mini',
-      manifest: buildAgentRunManifestInput({ entry, ctx: { userId: USER_ID }, runtime: 'native' }),
+      manifest: buildAgentRunManifestInput({ entry, runtime: 'native' }),
     })
     const spans = payload.spans ?? []
     expect(spans.map((span) => [span.kind, span.sequence])).toEqual([
@@ -175,7 +174,7 @@ describe('native trace payload with a run manifest', () => {
     expect((payload.spans ?? []).some((span) => span.name === RUN_MANIFEST_SPAN_NAME)).toBe(false)
   })
 
-  it('records the bound principal and the platform traceparent when telemetry is on', () => {
+  it('records the platform traceparent when telemetry is on and leaves the principal to the run row', () => {
     expect(captureManifestTraceparent()).toBeNull()
     registerTelemetryRuntime(telemetryRuntime('00-trace-span-01'))
     const span = buildRunManifestSpan({
@@ -184,18 +183,21 @@ describe('native trace payload with a run manifest', () => {
       recordedAtMs: T0,
       manifest: buildAgentRunManifestInput({
         entry: codeAgent(),
-        ctx: { userId: USER_ID, runAs: { agentUserId: AGENT_USER_ID, onBehalfOfUserId: USER_ID } },
         runtime: 'native',
         traceparent: captureManifestTraceparent(),
       }),
     })
     const attributes = span.attributes as RunManifestAttributes
     expect(attributes['om.platform_trace']).toEqual({ traceparent: '00-trace-span-01' })
-    expect(attributes['om.principal']).toEqual({
-      agentPrincipalId: null,
-      agentUserId: AGENT_USER_ID,
-      onBehalfOfUserId: USER_ID,
-    })
+    expect(attributes).not.toHaveProperty(['om.principal'])
+    expect(
+      buildRunInvocationStamp({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        userId: USER_ID,
+        runAs: { agentUserId: AGENT_USER_ID, onBehalfOfUserId: USER_ID },
+      }),
+    ).toMatchObject({ principalId: null, principalUserId: AGENT_USER_ID, onBehalfOfUserId: USER_ID })
   })
 })
 
@@ -209,96 +211,96 @@ describe('OpenCode run manifest input', () => {
       runId: RUN_ID,
       sequence: 0,
       recordedAtMs: T0,
-      manifest: buildAgentRunManifestInput({ entry, ctx: { userId: USER_ID }, runtime: 'opencode' }),
+      manifest: buildAgentRunManifestInput({ entry, runtime: 'opencode' }),
     })
     const attributes = span.attributes as RunManifestAttributes
     expect(attributes['om.runtime']).toBe('opencode')
     expect(attributes['om.agent.source']).toBe('file')
-    expect(attributes['om.agent.definition_hash']).toBe(resolveAgentDefinitionHash(entry))
+    expect(attributes).not.toHaveProperty(['om.agent.definition_hash'])
     expect(attributes['om.model.declared']).toBe('claude-sonnet-4-5')
-    expect(attributes).not.toHaveProperty('om.model.resolved')
-    expect(attributes).not.toHaveProperty('om.provider')
-    expect(attributes).not.toHaveProperty('om.prompt.system.sha256')
+    expect(attributes).not.toHaveProperty(['om.model.resolved'])
+    expect(attributes).not.toHaveProperty(['om.provider'])
+    expect(attributes).not.toHaveProperty(['om.prompt.system.sha256'])
     expect(attributes['om.skills']).toHaveLength(1)
     expect(attributes['om.skills'][0].id).toBe('stage_playbook')
     expect(attributes['om.skills'][0].sha256).toMatch(/^sha256:[0-9a-f]+$/)
   })
 })
 
-describe('run manifest invoker, entry point, channel and correlation', () => {
+describe('run invoker, entry point, channel and correlation on the run row', () => {
   const API_KEY_ID = '018f6f2a-0000-4000-8000-0000000000dd'
   const GRANT_ID = '018f6f2a-0000-4000-8000-0000000000ee'
   const CORRELATION_ID = '018f6f2a-0000-4000-8000-0000000000ff'
+  const RUN_ROW_KEYS = ['om.invoker', 'om.entry_point', 'om.channel', 'om.correlation_id', 'om.principal'] as const
 
-  function manifestFor(ctx: Parameters<typeof buildAgentRunManifestInput>[0]['ctx'], entry = codeAgent()) {
+  function stampFor(ctx: Omit<Parameters<typeof buildRunInvocationStamp>[0], 'tenantId' | 'organizationId'>) {
+    return buildRunInvocationStamp({ tenantId: TENANT_ID, organizationId: ORG_ID, ...ctx })
+  }
+
+  function manifestFor(entry = codeAgent()) {
     return buildRunManifestSpan({
       runId: RUN_ID,
       sequence: 0,
       recordedAtMs: T0,
-      manifest: buildAgentRunManifestInput({ entry, ctx, runtime: 'native' }),
+      manifest: buildAgentRunManifestInput({ entry, runtime: 'native' }),
     }).attributes as RunManifestAttributes
   }
 
-  it.each<[AgentInvoker, RunManifestAttributes['om.invoker']]>([
-    [{ kind: 'user', userId: USER_ID }, { kind: 'user', userId: USER_ID, apiKeyId: null, ownerUserId: null }],
+  type InvokerColumns = Pick<RunInvocationStamp, 'invokerKind' | 'invokerUserId' | 'invokerApiKeyId' | 'invokerOwnerUserId'>
+
+  it.each<[AgentInvoker, InvokerColumns]>([
+    [{ kind: 'user', userId: USER_ID }, { invokerKind: 'user', invokerUserId: USER_ID, invokerApiKeyId: null, invokerOwnerUserId: null }],
     [
       { kind: 'api_key', apiKeyId: API_KEY_ID, ownerUserId: USER_ID },
-      { kind: 'api_key', userId: null, apiKeyId: API_KEY_ID, ownerUserId: USER_ID },
+      { invokerKind: 'api_key', invokerUserId: null, invokerApiKeyId: API_KEY_ID, invokerOwnerUserId: USER_ID },
     ],
     [
       { kind: 'api_key', apiKeyId: API_KEY_ID, ownerUserId: null },
-      { kind: 'api_key', userId: null, apiKeyId: API_KEY_ID, ownerUserId: null },
+      { invokerKind: 'api_key', invokerUserId: null, invokerApiKeyId: API_KEY_ID, invokerOwnerUserId: null },
     ],
-    [{ kind: 'workflow', actingUserId: USER_ID }, { kind: 'workflow', userId: USER_ID, apiKeyId: null, ownerUserId: null }],
+    [
+      { kind: 'workflow', actingUserId: USER_ID },
+      { invokerKind: 'workflow', invokerUserId: USER_ID, invokerApiKeyId: null, invokerOwnerUserId: null },
+    ],
     [
       { kind: 'agent_token', agentUserId: AGENT_USER_ID, onBehalfOfUserId: USER_ID, grantId: GRANT_ID },
-      { kind: 'agent_token', userId: AGENT_USER_ID, apiKeyId: null, ownerUserId: USER_ID },
+      { invokerKind: 'agent_token', invokerUserId: AGENT_USER_ID, invokerApiKeyId: null, invokerOwnerUserId: USER_ID },
     ],
-  ])('serializes a %o invoker without secrets or grant ids', (invoker, expected) => {
-    expect(toManifestInvoker(invoker)).toEqual(expected)
-    const attributes = manifestFor({ userId: USER_ID, invoker })
-    expect(attributes['om.invoker']).toEqual(expected)
-    expect(JSON.stringify(attributes)).not.toContain(GRANT_ID)
+  ])('stamps a %o invoker on the run row without secrets or grant ids', (invoker, expected) => {
+    const stamp = stampFor({ userId: USER_ID, invoker })
+    expect(stamp).toMatchObject(expected)
+    expect(JSON.stringify(stamp)).not.toContain(GRANT_ID)
   })
 
-  it('records the entry point and correlation id from the run context', () => {
-    const attributes = manifestFor({ userId: USER_ID, entryPoint: 'workflow', correlationId: CORRELATION_ID })
-    expect(attributes['om.entry_point']).toBe('workflow')
-    expect(attributes['om.correlation_id']).toBe(CORRELATION_ID)
+  it('stamps the entry point and correlation id from the run context', () => {
+    const stamp = stampFor({ userId: USER_ID, entryPoint: 'workflow', correlationId: CORRELATION_ID })
+    expect(stamp.entryPoint).toBe('workflow')
+    expect(stamp.correlationId).toBe(CORRELATION_ID)
   })
 
-  it('records the channel only for ai_assistant and tool entry points', () => {
-    expect(manifestFor({ userId: USER_ID, entryPoint: 'ai_assistant', channel: 'chat' })['om.channel']).toBe('chat')
-    expect(manifestFor({ userId: USER_ID, entryPoint: 'tool', channel: 'mcp' })['om.channel']).toBe('mcp')
-    expect(manifestFor({ userId: USER_ID, entryPoint: 'run_api', channel: 'internal' })).not.toHaveProperty('om.channel')
-    expect(manifestFor({ userId: USER_ID, channel: 'chat' })).not.toHaveProperty('om.channel')
+  it('stamps the channel only for ai_assistant and tool entry points', () => {
+    expect(stampFor({ userId: USER_ID, entryPoint: 'ai_assistant', channel: 'chat' }).channel).toBe('chat')
+    expect(stampFor({ userId: USER_ID, entryPoint: 'tool', channel: 'mcp' }).channel).toBe('mcp')
+    expect(stampFor({ userId: USER_ID, entryPoint: 'run_api', channel: 'internal' }).channel).toBeNull()
+    expect(stampFor({ userId: USER_ID, channel: 'chat' }).channel).toBeNull()
   })
 
-  it('keeps the default user invoker and omits the entry point when the context lacks them', () => {
-    const attributes = manifestFor({ userId: USER_ID })
-    expect(attributes['om.invoker']).toEqual({ kind: 'user', userId: USER_ID, apiKeyId: null, ownerUserId: null })
-    expect(attributes).not.toHaveProperty('om.entry_point')
-    expect(attributes).not.toHaveProperty('om.channel')
-    expect(attributes['om.correlation_id']).toBeNull()
+  it('keeps the default user invoker and leaves the entry point empty when the context lacks them', () => {
+    expect(stampFor({ userId: USER_ID })).toMatchObject({
+      invokerKind: 'user',
+      invokerUserId: USER_ID,
+      entryPoint: null,
+      channel: null,
+      correlationId: null,
+    })
   })
 
-  it('keeps identity keys while trimming an oversized manifest under the cap', () => {
+  it('keeps the run-row facts off the manifest, including an oversized one trimmed under the cap', () => {
+    for (const key of RUN_ROW_KEYS) expect(manifestFor()).not.toHaveProperty([key])
     const entry = { ...codeAgent(), tools: Array.from({ length: 400 }, (_, index) => `module_${index}.tool_${index}`) }
-    const attributes = manifestFor(
-      {
-        userId: USER_ID,
-        invoker: { kind: 'api_key', apiKeyId: API_KEY_ID, ownerUserId: USER_ID },
-        entryPoint: 'tool',
-        channel: 'mcp',
-        correlationId: CORRELATION_ID,
-      },
-      entry,
-    )
+    const attributes = manifestFor(entry)
     expect(attributes['om.manifest.truncated']).toBe(true)
     expect(measureRunManifest(attributes)).toBeLessThanOrEqual(RUN_MANIFEST_MAX_CHARS)
-    expect(attributes['om.invoker'].apiKeyId).toBe(API_KEY_ID)
-    expect(attributes['om.entry_point']).toBe('tool')
-    expect(attributes['om.channel']).toBe('mcp')
-    expect(attributes['om.correlation_id']).toBe(CORRELATION_ID)
+    for (const key of RUN_ROW_KEYS) expect(attributes).not.toHaveProperty([key])
   })
 })

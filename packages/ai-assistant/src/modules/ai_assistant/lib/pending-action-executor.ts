@@ -17,6 +17,7 @@
  *   The handler's own transaction boundary (typically a command) is the
  *   unit of atomicity for the underlying data change.
  */
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { AiPendingActionStateError } from './pending-action-types'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -100,9 +101,7 @@ type ConfirmedEmitter = (
 ) => Promise<void>
 
 const defaultConfirmedEmitter: ConfirmedEmitter = async (eventId, payload) => {
-  await emitAiAssistantEvent(eventId, payload as unknown as Record<string, unknown>, {
-    persistent: true,
-  })
+  await emitAiAssistantEvent(eventId, payload as unknown as Record<string, unknown>, { persistent: true, ...organizationEventScope(payload) })
 }
 
 async function emitConfirmed(

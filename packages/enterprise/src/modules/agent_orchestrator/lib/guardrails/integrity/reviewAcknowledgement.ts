@@ -1,5 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
 import type { AgentRunReviewDisposition } from '../../../data/entities'
 import { LOW_CONFIDENCE_REVIEW_THRESHOLD, isRunReviewEligible } from '../../../data/validators'
 export { LOW_CONFIDENCE_REVIEW_THRESHOLD, isRunReviewEligible }
@@ -33,16 +32,9 @@ type ReviewLookupDb = {
     eval_passed: boolean | null
     confidence: number | null
     flagged_at: Date | null
+    integrity_outcome: string | null
     created_at: Date
     deleted_at: Date | null
-  }
-  agent_guardrail_checks: {
-    agent_run_id: string
-    tenant_id: string
-    organization_id: string
-    kind: string
-    result: string
-    evidence: unknown
   }
 }
 
@@ -117,26 +109,14 @@ export async function hasUnreviewedRunsForAgent(
       .where('agent_runs.proposal_id', 'is', null)
       .where('agent_run_reviews.id', 'is', null)
       .where((eb) => eb.or([eb('agent_runs.result_kind', 'is', null), eb('agent_runs.result_kind', '!=', 'proposal')]))
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('agent_guardrail_checks')
-            .select(sql.lit(1).as('one'))
-            .whereRef('agent_guardrail_checks.agent_run_id', '=', 'agent_runs.id')
-            .where('agent_guardrail_checks.tenant_id', '=', scope.tenantId)
-            .where('agent_guardrail_checks.organization_id', '=', scope.organizationId)
-            .where('agent_guardrail_checks.kind', '=', 'abstain_or_review')
-            .where('agent_guardrail_checks.result', '=', 'pass')
-            .where(sql<string>`agent_guardrail_checks.evidence->>'outcome'`, '=', 'not_applicable'),
-        ),
-      )
+      .where('agent_runs.integrity_outcome', '=', 'not_applicable')
       .limit(1)
       .execute()
     return rows.length > 0
   }
 
   // needs-review: non-proposal runtime run without a review row matching
-  // eval_passed = false OR confidence < 0.5 OR abstain_or_review warn check.
+  // eval_passed = false OR confidence < 0.5 OR run-level `needs_review` integrity outcome.
   const rows = await em
     .getKysely<ReviewLookupDb>()
     .selectFrom('agent_runs')
@@ -159,16 +139,7 @@ export async function hasUnreviewedRunsForAgent(
       eb.or([
         eb('agent_runs.eval_passed', '=', false),
         eb('agent_runs.confidence', '<', LOW_CONFIDENCE_REVIEW_THRESHOLD),
-        eb.exists(
-          eb
-            .selectFrom('agent_guardrail_checks')
-            .select(sql.lit(1).as('one'))
-            .whereRef('agent_guardrail_checks.agent_run_id', '=', 'agent_runs.id')
-            .where('agent_guardrail_checks.tenant_id', '=', scope.tenantId)
-            .where('agent_guardrail_checks.organization_id', '=', scope.organizationId)
-            .where('agent_guardrail_checks.kind', '=', 'abstain_or_review')
-            .where('agent_guardrail_checks.result', '=', 'warn'),
-        ),
+        eb('agent_runs.integrity_outcome', '=', 'needs_review'),
       ]),
     )
     .limit(1)

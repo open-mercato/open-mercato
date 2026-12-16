@@ -1,17 +1,18 @@
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { AgentRun } from '../../data/entities'
-import {
-  findNotApplicableRunIds,
-  findReviewRequestedRunIds,
-  type ReviewRequestedRunScope,
-} from '../../lib/guardrails/integrity/reviewRequestedRuns'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   LOW_CONFIDENCE_REVIEW_THRESHOLD,
   loadRunReviewStatusMap,
 } from '../../lib/guardrails/integrity/reviewAcknowledgement'
-import { runIdPrefixRange, runListQuerySchema, runReviewDispositionSchema, runSourceSchema } from '../../data/validators'
+import {
+  runIdPrefixRange,
+  runIntegrityOutcomeSchema,
+  runListQuerySchema,
+  runReviewDispositionSchema,
+  runSourceSchema,
+} from '../../data/validators'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -25,7 +26,6 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-const NO_RUN_ID = '00000000-0000-0000-0000-000000000000'
 const WINDOW_MS: Record<string, number> = {
   '24h': 24 * 60 * 60 * 1000,
   '7d': 7 * 24 * 60 * 60 * 1000,
@@ -80,6 +80,16 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       'workflow_instance_id',
       'proposal_id',
       'human_confirmed_at',
+      'invoker_kind',
+      'invoker_user_id',
+      'invoker_api_key_id',
+      'principal_id',
+      'entry_point',
+      'channel',
+      'correlation_id',
+      'definition_hash',
+      'capture_level',
+      'integrity_outcome',
       'organization_id',
       'tenant_id',
       'created_at',
@@ -98,7 +108,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       updatedAt: 'updated_at',
     },
     defaultSort: { field: 'created_at', dir: 'desc' },
-    buildFilters: async (query, ctx) => {
+    buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
       // Prefix search uses UUID ordering, which matches the hexadecimal prefix range.
       const idRange = !query.id && query.idPrefix ? runIdPrefixRange(query.idPrefix) : undefined
@@ -113,6 +123,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       if (query.agentType) filters.agent_type = { $eq: query.agentType }
       if (query.workflowInstanceId) filters.workflow_instance_id = { $eq: query.workflowInstanceId }
       if (query.flagged) filters.flagged_at = { $ne: null }
+      if (query.entryPoint) filters.entry_point = { $eq: query.entryPoint }
+      if (query.correlationId) filters.correlation_id = { $eq: query.correlationId }
+      if (query.invokerUserId) filters.invoker_user_id = { $eq: query.invokerUserId }
+      if (query.integrityOutcome) filters.integrity_outcome = { $eq: query.integrityOutcome }
       const createdAtRange: Record<string, string> = {}
       if (query.window && WINDOW_MS[query.window]) {
         createdAtRange.$gte = new Date(Date.now() - WINDOW_MS[query.window]).toISOString()
@@ -123,45 +137,20 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       // the self-contained facets are honored.
       if (query.filter === 'eval-fail') filters.eval_passed = { $eq: false }
       else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD }
-      const includeReviewed = query.includeReviewed === true
-      const facetRunScope = (): ReviewRequestedRunScope => ({
-        tenantId: ctx?.auth?.tenantId,
-        organizationIds: ctx?.organizationIds ?? null,
-        createdAfter: createdAtRange.$gte ? new Date(createdAtRange.$gte) : null,
-        createdBefore: createdAtRange.$lt ? new Date(createdAtRange.$lt) : null,
-        agentId: query.agentId ?? null,
-        source: query.source ?? null,
-        status: query.status ?? null,
-        resultKind: query.resultKind ?? null,
-        agentType: query.agentType ?? null,
-        flagged: query.flagged ?? null,
-        includeReviewed,
-        runId: query.id,
-        runIdRange: idRange ?? undefined,
-      })
+      const isReviewQueue = query.filter === 'needs-review' || query.filter === 'not-applicable'
+      if (isReviewQueue && query.includeReviewed !== true) filters['run_reviews.id'] = { $exists: false }
       if (query.filter === 'needs-review') {
         // The traces-list union facet: failed eval OR low confidence OR an
-        // integrity rule that asked for a human (`abstain_or_review` warn).
-        // Already-reviewed runs are hidden by default unless `includeReviewed=true`.
-        const reviewRequestedRunIds = ctx
-          ? await findReviewRequestedRunIds((ctx.container.resolve('em') as EntityManager).fork(), facetRunScope())
-          : []
-        if (!includeReviewed) filters['run_reviews.id'] = { $exists: false }
+        // integrity rule that asked for a human (run-level `needs_review`).
         filters.$or = [
           { eval_passed: { $eq: false } },
           { confidence: { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD } },
-          ...(reviewRequestedRunIds.length > 0 ? [{ id: { $in: reviewRequestedRunIds } }] : []),
+          { integrity_outcome: { $eq: 'needs_review' } },
         ]
       } else if (query.filter === 'not-applicable') {
-        // Runs whose `abstain_or_review` rule recorded a not-applicable outcome,
-        // for sampling abstentions without notifications. ANDed with any id
-        // filter above; no match yields an id no run can have.
-        const notApplicableRunIds = ctx
-          ? await findNotApplicableRunIds((ctx.container.resolve('em') as EntityManager).fork(), facetRunScope())
-          : []
-        filters.$and = [
-          notApplicableRunIds.length > 0 ? { id: { $in: notApplicableRunIds } } : { id: { $eq: NO_RUN_ID } },
-        ]
+        // Runs whose integrity outcome is not-applicable (an abstention), for
+        // sampling abstentions without notifications. ANDed with any other filter.
+        filters.$and = [{ integrity_outcome: { $eq: 'not_applicable' } }]
       }
       return filters
     },
@@ -220,6 +209,16 @@ const runListItemSchema = z.object({
   workflow_instance_id: z.string().uuid().nullable().optional(),
   proposal_id: z.string().uuid().nullable().optional(),
   human_confirmed_at: z.string().nullable().optional(),
+  invoker_kind: z.string().nullable().optional(),
+  invoker_user_id: z.string().uuid().nullable().optional(),
+  invoker_api_key_id: z.string().uuid().nullable().optional(),
+  principal_id: z.string().uuid().nullable().optional(),
+  entry_point: z.string().nullable().optional(),
+  channel: z.string().nullable().optional(),
+  correlation_id: z.string().nullable().optional(),
+  definition_hash: z.string().nullable().optional(),
+  capture_level: z.string().nullable().optional(),
+  integrity_outcome: runIntegrityOutcomeSchema.nullable().optional(),
   review: z
     .object({
       disposition: runReviewDispositionSchema,

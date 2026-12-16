@@ -122,7 +122,7 @@ describe('customer account staff notifications', () => {
       ...scope,
       recipientUserId: 'authorized',
       type,
-    }))
+    }), scope)
     expect(emitEvent).not.toHaveBeenCalled()
   })
 

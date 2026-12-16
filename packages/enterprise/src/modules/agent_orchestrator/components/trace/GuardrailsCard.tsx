@@ -249,6 +249,14 @@ export function GuardrailsCard({
                       {check.holdsAutoApproval ? (
                         <StatusBadge variant="warning">{t('agent_orchestrator.traces.detail.integrity.holdsApproval')}</StatusBadge>
                       ) : null}
+                      {check.outcome === 'needs_review' || check.outcome === 'not_applicable' ? (
+                        <StatusBadge variant={INTEGRITY_OUTCOME_VARIANT[check.outcome]}>
+                          {t(`agent_orchestrator.traces.detail.integrity.outcome.${check.outcome}`, check.outcome)}
+                        </StatusBadge>
+                      ) : null}
+                      {check.shadow ? (
+                        <StatusBadge variant="neutral">{t('agent_orchestrator.traces.detail.integrity.shadow')}</StatusBadge>
+                      ) : null}
                       {check.ruleId ? (
                         <code
                           className="min-w-0 max-w-full truncate font-mono"
