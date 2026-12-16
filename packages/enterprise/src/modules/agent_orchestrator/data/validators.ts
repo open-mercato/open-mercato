@@ -786,7 +786,7 @@ export const EVAL_CASE_EXPORT_VERSION = 1 as const
 
 export type EvalCaseExportItem = {
   id: string
-  sourceType: 'correction' | 'golden_run' | 'file'
+  sourceType: 'correction' | 'golden_run' | 'file' | 'manual'
   agentDefinitionId: string
   processType: string | null
   input: unknown
@@ -812,7 +812,7 @@ export const evalCaseExportQuerySchema = z
 export type EvalCaseExportQuery = z.infer<typeof evalCaseExportQuerySchema>
 
 export const evalCaseStatusSchema = z.enum(['draft', 'approved', 'archived'])
-export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file'])
+export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file', 'manual'])
 
 /**
  * Query schema for the read-only GET /eval-cases list. The route projects

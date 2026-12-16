@@ -1789,7 +1789,7 @@
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1867,6 +1867,23 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "external_key": {
+          "name": "external_key",
+          "type": "varchar(200)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 200,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
         }
       },
       "indexes": [
@@ -1927,6 +1944,15 @@
           "keyName": "agent_eval_cases_tenant_org_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "columnNames": [],
+          "keyName": "agent_eval_cases_external_key_idx",
+          "expression": "create index \"agent_eval_cases_external_key_idx\" on \"agent_eval_cases\" (\"organization_id\", \"agent_definition_id\", \"external_key\") where \"external_key\" is not null"
         }
       ],
       "checks": [],

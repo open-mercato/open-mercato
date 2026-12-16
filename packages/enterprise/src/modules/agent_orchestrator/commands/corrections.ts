@@ -231,10 +231,10 @@ const approveEvalCaseCommand: CommandHandler<ApproveEvalCaseCommandInput, Approv
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     // Decrypt the input so the match key is recomputed over PLAINTEXT — the same
-    // basis `evaluateRun` uses to golden-match a live run. Legacy/pre-feature
-    // rows carry a null `input_key` (and an edited input can drift), so an
-    // "Approved" case could silently be unmatchable; recomputing on approve
-    // guarantees an approved case is always match-eligible against its input.
+    // basis `evaluateRun` uses to golden-match a live run. Every write path now
+    // stamps `input_key`, but rows written before it did carry a null key that no
+    // migration can compute (the input is encrypted), so approve still recomputes
+    // it to guarantee an approved case is always match-eligible against its input.
     const evalCase = await findOneWithDecryption(
       em,
       AgentEvalCase,

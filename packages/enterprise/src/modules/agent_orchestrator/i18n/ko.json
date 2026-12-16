@@ -744,6 +744,7 @@
   "agent_orchestrator.evalCases.sourceType.correction": "수정",
   "agent_orchestrator.evalCases.sourceType.file": "평가 세트 파일",
   "agent_orchestrator.evalCases.sourceType.goldenRun": "골든 실행",
+  "agent_orchestrator.evalCases.sourceType.manual": "수동",
   "agent_orchestrator.evalCases.status.approved": "승인됨",
   "agent_orchestrator.evalCases.status.archived": "보관됨",
   "agent_orchestrator.evalCases.status.draft": "초안",

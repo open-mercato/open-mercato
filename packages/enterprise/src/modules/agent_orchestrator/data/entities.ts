@@ -571,11 +571,12 @@ export class AgentCorrection {
   createdAt: Date = new Date()
 }
 
-export type AgentEvalCaseSourceType = 'correction' | 'golden_run' | 'file'
+export type AgentEvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
 export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 
 /**
- * A regression eval case promoted from a correction or a golden run. Editable
+ * A regression eval case promoted from a correction or a golden run, imported
+ * from an eval-set file, or authored by hand (`manual`, no source row). Editable
  * (carries `updated_at` → optimistic lock); an engineer approves a draft before
  * it is exported to the lifecycle gate. Other modules referenced by FK id only.
  */
@@ -584,9 +585,15 @@ export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 @Index({ name: 'agent_eval_cases_agent_status_idx', properties: ['organizationId', 'agentDefinitionId', 'status'] })
 @Index({ name: 'agent_eval_cases_agent_input_key_idx', properties: ['organizationId', 'agentDefinitionId', 'inputKey'] })
 @Index({ name: 'agent_eval_cases_source_idx', properties: ['organizationId', 'agentDefinitionId', 'sourceType', 'sourceId'] })
+@Index({
+  name: 'agent_eval_cases_external_key_idx',
+  expression:
+    `create index "agent_eval_cases_external_key_idx" on "agent_eval_cases" ("organization_id", "agent_definition_id", "external_key") where "external_key" is not null`,
+})
 export class AgentEvalCase {
   [OptionalProps]?:
-    | 'name' | 'processType' | 'inputKey' | 'expected' | 'assertions' | 'status' | 'approvedByUserId'
+    | 'sourceId' | 'externalKey' | 'name' | 'processType' | 'inputKey' | 'expected' | 'assertions' | 'status'
+    | 'approvedByUserId'
     | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -601,9 +608,17 @@ export class AgentEvalCase {
   @Property({ name: 'source_type', type: 'varchar', length: 20 })
   sourceType!: AgentEvalCaseSourceType
 
-  /** FK id → agent_corrections or agent_runs (per sourceType). */
-  @Property({ name: 'source_id', type: 'uuid' })
-  sourceId!: string
+  /**
+   * FK id → agent_corrections (`correction`) or agent_runs (`golden_run`). Null for
+   * a `manual` case, which has no source row, and for a `file` case, which is
+   * identified by `externalKey`.
+   */
+  @Property({ name: 'source_id', type: 'uuid', nullable: true })
+  sourceId?: string | null
+
+  /** The eval-set file's case key for a `file` case; null for every other source. */
+  @Property({ name: 'external_key', type: 'varchar', length: 200, nullable: true })
+  externalKey?: string | null
 
   @Property({ name: 'agent_definition_id', type: 'varchar', length: 100 })
   agentDefinitionId!: string

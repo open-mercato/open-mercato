@@ -36,9 +36,27 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
       where jsonb_typeof("triggered_by") = 'object';
     `)
     this.addSql(`create index "process_instances_trigger_debounce_idx" on "process_instances" ("organization_id", "process_definition_id", "triggered_by_kind", "triggered_by_ref", "created_at" desc);`)
+
+    // ── agent_eval_cases: honest sources — manual cases point at nothing, file cases carry their key ──
+    this.addSql(`alter table "agent_eval_cases" alter column "source_id" drop not null, add column "external_key" varchar(200) null;`)
+    this.addSql(`
+      update "agent_eval_cases" as "eval_case" set "source_type" = 'manual', "source_id" = null
+      where "eval_case"."source_type" = 'golden_run'
+        and not exists (
+          select 1 from "agent_runs" as "run"
+          where "run"."id" = "eval_case"."source_id"
+            and "run"."tenant_id" = "eval_case"."tenant_id"
+            and "run"."organization_id" = "eval_case"."organization_id"
+        );
+    `)
+    this.addSql(`create index "agent_eval_cases_external_key_idx" on "agent_eval_cases" ("organization_id", "agent_definition_id", "external_key") where "external_key" is not null;`)
   }
 
   override down(): void {
+    this.addSql(`drop index if exists "agent_eval_cases_external_key_idx";`)
+    this.addSql(`update "agent_eval_cases" set "source_type" = 'golden_run', "source_id" = gen_random_uuid() where "source_type" = 'manual';`)
+    this.addSql(`update "agent_eval_cases" set "source_id" = gen_random_uuid() where "source_id" is null;`)
+    this.addSql(`alter table "agent_eval_cases" drop column if exists "external_key", alter column "source_id" set not null;`)
     this.addSql(`drop index if exists "process_instances_trigger_debounce_idx";`)
     this.addSql(`alter table "process_instances" drop column if exists "triggered_by_kind", drop column if exists "triggered_by_ref";`)
     this.addSql(`
