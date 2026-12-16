@@ -4,7 +4,7 @@
 |-------|-------|
 | **Status** | Proposed |
 | **Created** | 2026-08-10 (version 1), 2026-10-07 (version 4), 2026-10-27 (version 4.3) |
-| **Related** | `packages/core/src/modules/planner`, `resources`, `staff`, `customers`, `catalog`, `checkout`; `.ai/specs/2026-07-15-staff-member-directory.md`; `.ai/specs/implemented/2026-05-08-staff-decouple-from-core.md`; `.ai/prototypes/bookings-module/` (interactive prototype of every screen of phases 1–4, for design review) |
+| **Related** | `packages/core/src/modules/planner`, `resources`, `staff`, `customers`, `catalog`, `checkout`; `.ai/specs/2026-07-15-staff-member-directory.md`; `.ai/specs/implemented/2026-05-08-staff-decouple-from-core.md`; `.ai/specs/2026-11-15-modularize-core-business-modules.md` (the module is its own package, section 14); `.ai/prototypes/bookings-module/` (interactive prototype of every screen of phases 1–4, for design review) |
 
 Where the required spec sections are: Overview and Problem Statement — sections 1–3; User Stories —
 section 4; Proposed Solution and Architecture — sections 5, 6, 8–11, 15–20; Data Models — section 7;
@@ -695,6 +695,14 @@ This table is the one list; section 14 refers to it.
 | `catalog` | optional, phase 3 | soft dependency | no services, no prices |
 | `checkout` | optional, phase 4 | soft dependency | public pages without payment |
 | `customer_accounts` | optional, phase 4 | soft dependency | public pages without customer login |
+
+The module lives in its own package, `@open-mercato/bookings` (section 14), so "declared directly"
+means both a module requirement and a dependency in that package's `package.json`. While
+`resources` and `planner` are in `packages/core`, the package depends on `@open-mercato/core` for
+them. Once the core modularization specification moves them out as `@open-mercato/resources` and
+`@open-mercato/planner`, the package depends on those packages instead and imports nothing from
+their old `@open-mercato/core/modules/...` paths. Which modules are required and which are optional
+does not change.
 
 ### What we must add to `planner`
 
@@ -2667,8 +2675,13 @@ bookings.clear_job_failed        phase 4: a clear job failed and waits for the s
 
 ### Where the module lives
 
-It lives in the core repository as a module in `packages/core/src/modules/bookings`, next to
-`planner`, `staff` and `resources`, and is enabled separately in each application, because not
+It lives in the core repository as its own package, `packages/bookings` published as
+`@open-mercato/bookings`, with the module in `packages/bookings/src/modules/bookings`, the way
+`checkout`, `documents`, `webhooks` and `cart` are. This follows the merged core modularization
+specification (`.ai/specs/2026-11-15-modularize-core-business-modules.md`): `packages/core` becomes
+the platform kernel and every business domain lives in its own package, so a new business module
+does not start inside it. The package is part of the core repository and is released with it; an
+application installs the package and enables the module separately, because not
 every application books anything. The timeline library does not reach applications that do not
 use it: it is loaded lazily, only on the timeline screen (section 11). Reservations are a layer
 above the resources registry, HR and the availability schedules, not a foundation they stand on.
@@ -2682,15 +2695,12 @@ driven by a hand-kept map with paths    the editable-entities guard and the reco
 under packages/core/src/modules
 ```
 
-As a module in `packages/core` it is covered by all five: the change adds its entities to the map
-of the editable-entities guard, and the record-locks audit reads that same map.
-
-The alternative is its own package in the same repository, `packages/bookings` published as
-`@open-mercato/bookings`, the way `checkout`, `documents` and `webhooks` are. It is just as much
-part of the core repository and is released with it; an application installs the package and
-enables the module. The cost: the first three guard tests see it by themselves, and the change
-must extend the editable-entities guard and the record-locks audit to read entities outside
-`packages/core`. We propose `packages/core`; the choice is the maintainers' (section 21).
+As its own package, the first three guard tests see it by themselves. The editable-entities guard
+and the record-locks audit read a map with paths under `packages/core/src/modules`, so the change
+must extend both to read entities outside `packages/core`, then add the module's entities to the
+map of the editable-entities guard; the record-locks audit reads that same map. The modularization
+specification needs the same extension for every domain it moves out; whichever lands first
+provides it.
 
 Beyond that, the module follows the repository's conventions for a new module:
 
@@ -2845,7 +2855,7 @@ A product module — a clinic, a hotel — can ship its services in code, so a n
 with them instead of an administrator entering each one:
 
 ```ts
-import { defineBookableService } from '@open-mercato/core/modules/bookings/lib/services'
+import { defineBookableService } from '@open-mercato/bookings/modules/bookings/lib/services'
 
 export const checkup = defineBookableService({
   key: 'clinic.checkup',
@@ -3679,8 +3689,8 @@ overlap, the dropping of mirrors and the severities stay in the engine, so a rep
 bypass them. When the service itself throws, the engine asks directly only the built-in sources the
 service lists — none when listing fails too — treats its product sources as `unknown` and logs the
 key, so a source the application removed never comes back.
-Removing a source means building the service from a list without it. The import path assumes the
-module lives in `packages/core` (section 21). `lib/availability` is safe for the browser — the
+Removing a source means building the service from a list without it. The import path is that of the
+module's own package, `@open-mercato/bookings` (section 14). `lib/availability` is safe for the browser — the
 factory and the list import no ORM or server-only code, and a source gets its entity manager from
 the question — because `modules.ts` is also loaded in the browser. An application whose sources
 need server-only code builds the set in `src/di.ts` instead. The example is the application's
@@ -3693,12 +3703,12 @@ import type { DiBindingOverrideDefinition } from '@open-mercato/shared/modules/o
 import {
   createBookingsAvailabilityService,
   listBookingsOccupancySources,
-} from '@open-mercato/core/modules/bookings/lib/availability'
+} from '@open-mercato/bookings/modules/bookings/lib/availability'
 
 export const enabledModules: ModuleEntry[] = [
   {
     id: 'bookings',
-    from: '@open-mercato/core',
+    from: '@open-mercato/bookings',
     overrides: {
       di: {
         bookingsAvailabilityService: {
@@ -3869,8 +3879,8 @@ Answering the core maintainers' comment of 2 October: the module should live in 
 whole booking domain and be extensible, with phases chosen to fit a first delivery. Compared with
 version 3.2 (the version under review in PR #33), heaviest first.
 
-**Where it lives.** In the core repository; a module in `packages/core` is proposed, its own
-package in the same repository is the alternative (14, 21). The read method in `planner` ships with
+**Where it lives.** In the core repository, as its own package `@open-mercato/bookings`, following
+the core modularization specification; version 4.3 proposed a module in `packages/core` (14). The read method in `planner` ships with
 phase 1, so the peer dependency, the startup check and the copied guard tests of version 3 are gone
 (5, 14).
 
@@ -4031,9 +4041,6 @@ cover five languages.
   deployment is affected today; if one appears, the fix is on the planner write side.
 - Whether the maintainers confirm `bookings` as the module identifier. Today the rename is
   text; after the first release it would follow the compatibility protocol.
-- Where in the core repository the module lives: a module in `packages/core`, as proposed, or its
-  own package `packages/bookings`, like `checkout`. Both keep it out of `official-modules`; the
-  package costs an extension of two guard tests (section 14).
 - Whether this document should be split, the way `wms` is: a roadmap for all four phases and a
   specification per phase, starting with phase 1. The rule of `om-spec-writing` asks to raise it,
   because phases 3 and 4 are capabilities of their own.
@@ -4068,10 +4075,14 @@ after any step, and what is not built yet is simply not there.
    windows for a list of subjects in a range, the subject's own rules before its schedule, one-off
    rules expanded as stored, each window with its rule's zone. Unit and integration tests from
    section 13. Nothing calls it yet.
-2. **Module skeleton.** `packages/core/src/modules/bookings`: entities of section 7 with their
+2. **Module skeleton.** The package `packages/bookings` (`@open-mercato/bookings`, with its
+   `package.json`, `AGENTS.md`, `README.md` and build setup) and the module in
+   `packages/bookings/src/modules/bookings`: entities of section 7 with their
    constraints, the migration and the schema snapshot, `acl.ts`, `setup.ts` with
    `defaultRoleFeatures`, `encryption.ts`, `events.ts`, the `om-ds/*` lint override, the row in
-   `.ai/specs/README.md`, the entities added to the editable-entities guard map. The module enables
+   `.ai/specs/README.md`, the editable-entities guard and the record-locks audit extended to read
+   entities outside `packages/core` unless the modularization work already did, and the module's
+   entities added to the editable-entities guard map. The module enables
    and shows nothing.
 3. **Pure engine.** Intervals, overlap and unavailability conflicts, the status matrix, working-day
    arithmetic, the coverage-gap count, the day-of-window rule. Pure functions with unit tests, no
@@ -4560,6 +4571,16 @@ Ready for review as a design of phase 1 and a plan of phases 2–4. Each phase r
 against its code.
 
 ## Changelog
+
+### 2026-12-16
+- Move the planned module from `packages/core/src/modules/bookings` to its own package,
+  `packages/bookings` (`@open-mercato/bookings`), following the merged core modularization
+  specification (`.ai/specs/2026-11-15-modularize-core-business-modules.md`, #9678), which makes
+  `packages/core` the platform kernel. Updated the location (14), the import examples (16, 20),
+  the dependency note on `resources` and `planner` moving to their own packages (5), the module
+  skeleton step (22) and the open questions (21). Extending the editable-entities guard and the
+  record-locks audit beyond `packages/core` becomes required. Scope, behavior, data, APIs and
+  required/optional dependencies are unchanged.
 
 ### 2026-11-05
 - Repair prototype navigation across phase filters and Presentation toolbar links; add loading,

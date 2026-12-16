@@ -43,7 +43,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 422, description: 'Invalid location', schema: errorSchema },
+        { status: 422, description: 'Invalid or inactive location', schema: errorSchema },
       ],
     },
   },

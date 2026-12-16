@@ -313,6 +313,11 @@ export interface NotificationService {
     sourceEntityId: string,
     ctx: NotificationServiceContext
   ): Promise<number>
+  deleteByGroupKey?(
+    type: string,
+    groupKey: string,
+    ctx: NotificationServiceContext
+  ): Promise<number>
 }
 
 export interface NotificationServiceDeps {
@@ -1013,6 +1018,40 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .executeTakeFirst() as { numDeletedRows?: bigint | number } | undefined
 
+      const deletedCount = Number(deleteResult?.numDeletedRows ?? 0)
+      if (deletedCount > 0) {
+        await invalidateNotificationCache(container, ctx, 'deleted')
+      }
+
+      return deletedCount
+    },
+
+    async deleteByGroupKey(type, groupKey, ctx) {
+      if (!type.trim() || !groupKey.trim()) return 0
+      // Fork isolates the bulk delete from any caller-scoped identity map.
+      const em = rootEm.fork()
+      type NotificationGroupDeleteDb = {
+        notifications: {
+          type: string
+          group_key: string | null
+          tenant_id: string
+          organization_id: string | null
+        }
+      }
+      const db = em.getKysely<NotificationGroupDeleteDb>()
+      const orgScope = normalizeOrgScope(ctx.organizationId)
+
+      let query = db
+        .deleteFrom('notifications')
+        .where('type', '=', type)
+        .where('group_key', '=', groupKey)
+        .where('tenant_id', '=', ctx.tenantId)
+
+      query = orgScope
+        ? query.where('organization_id', '=', orgScope)
+        : query.where('organization_id', 'is', null)
+
+      const deleteResult = await query.executeTakeFirst()
       const deletedCount = Number(deleteResult?.numDeletedRows ?? 0)
       if (deletedCount > 0) {
         await invalidateNotificationCache(container, ctx, 'deleted')

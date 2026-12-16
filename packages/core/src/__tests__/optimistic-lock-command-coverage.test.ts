@@ -26,7 +26,7 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 34
+const COMMAND_GUARD_CEILING = 35
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
@@ -78,6 +78,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   },
   'packages/core/src/modules/currencies/api/fetch-configs/route.ts': {
     reason: 'OSS-only — currency fetch-config admin settings added on develop; OSS floor guards concurrent admin edits. Enterprise record_locks migration deferred.',
+    issue: '#12237',
+  },
+  'packages/core/src/modules/configs/api/date-locale/route.ts': {
+    reason: 'OSS-only — tenant date/locale settings (configs.date_locale) are a single module_configs row edited by admins; the OSS floor guards the two-tab admin race. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
   'packages/core/src/modules/feature_toggles/commands/global.ts': {
