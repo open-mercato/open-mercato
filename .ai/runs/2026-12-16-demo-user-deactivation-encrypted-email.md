@@ -9,7 +9,7 @@ Make self-service setup deactivate seeded demo accounts when their email is stor
 
 ## Scope
 
-Deactivate demo accounts by their provisioned IDs in either email storage format. Keep the existing setup flags and restrict cleanup to demo identities created by the current provisioning run. Cover CLI and development-wrapper defaults, tenant setup and both email storage formats with regression tests.
+Deactivate demo accounts by their provisioned IDs in either email storage format. Keep the existing setup flags and restrict cleanup to demo identities created by the current provisioning run. Cover CLI and Compose defaults in both profiles, tenant setup and both email storage formats with regression tests.
 
 ## Implementation Plan
 
@@ -35,8 +35,8 @@ PR: #12712
 
 ### Phase 1: Auth fix
 
-- [x] 1.1 Resolve seeded demo users using both supported email storage formats. — 56ddc284d983856b9865631a305808dae0b12aa2
-- [x] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite. — 56ddc284d983856b9865631a305808dae0b12aa2
+- [x] 1.1 Resolve seeded demo users using both supported email storage formats. — 1cfbeb52610af27e3c990ec376c3a86e86336e57
+- [x] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite. — 1cfbeb52610af27e3c990ec376c3a86e86336e57
 
 ### Phase 2: Verification
 
