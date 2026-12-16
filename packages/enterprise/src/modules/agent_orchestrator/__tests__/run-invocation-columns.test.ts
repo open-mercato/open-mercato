@@ -142,7 +142,11 @@ describe('integrity stamps at the terminal transition', () => {
 
   function runCommandEnv(row: Record<string, unknown>) {
     const em = { findOne: async () => row, flush: async () => undefined }
-    return { container: { resolve: (name: string) => (name === 'em' ? { fork: () => em } : undefined) } }
+    return {
+      container: { resolve: (name: string) => (name === 'em' ? { fork: () => em } : undefined) },
+      auth: { tenantId: TENANT },
+      selectedOrganizationId: ORG,
+    }
   }
 
   it('derives the run-level integrity outcome from in-memory output checks', () => {

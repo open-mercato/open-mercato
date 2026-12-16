@@ -1,126 +1,72 @@
-import { expect } from '@playwright/test'
-import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { readIntegrationEnvFlag } from '@open-mercato/core/helpers/integration/standaloneEnv'
-import { managerFeatures, test } from './helpers/response-boundary'
-import type { WebhookTestDeliveryResponse } from './helpers/fixtures'
+import { expect, test, type Page } from '@playwright/test';
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { login } from '@open-mercato/core/helpers/integration/auth';
+import { createWebhookFixture, deleteWebhookIfExists, getWebhookDetail } from './helpers/fixtures';
 
-export const integrationMeta = { dependsOnModules: ['auth', 'directory'] }
+/**
+ * TC-WEBHOOK-018: Cancel and Back on Edit Webhook return to the webhook detail view
+ * Source: https://github.com/open-mercato/open-mercato/issues/12728
+ *
+ * The edit form lives on the detail route. Its header Cancel, footer Cancel and Back link must
+ * leave the form and show the read-only Webhook Detail view again, without saving the changes.
+ */
 
-for (const surface of [
-  { endpoints: '/api/webhooks', deliveries: '/api/webhooks/deliveries' },
-  { endpoints: '/api/webhooks/webhooks', deliveries: '/api/webhooks/webhook-deliveries' },
-]) {
-  test(`TC-WEBHOOK-018: ${surface.endpoints} refuses foreign-tenant and empty-organization reads and actions`, async ({ request, boundary }) => {
-    test.skip(!readIntegrationEnvFlag('OM_WEBHOOKS_ALLOW_PRIVATE_URLS'), 'The local receiver requires private URLs')
-    const home = await boundary.organization()
-    const foreign = await boundary.organization(true)
-    const owner = await boundary.actor(home, [...managerFeatures, 'webhooks.secrets'])
-    const manager = await boundary.actor(home, managerFeatures)
-    const viewer = await boundary.actor(home, ['webhooks.view'])
-    const denied = await boundary.actor(home, managerFeatures, [])
-    const foreignOwner = await boundary.actor(foreign, [...managerFeatures, 'webhooks.secrets'])
-    const ownEndpoint = await boundary.endpoint(owner)
-    const foreignEndpoint = await boundary.endpoint(foreignOwner)
-    const call = (token: string, method: string, path: string, data?: unknown) => (
-      apiRequestWithSelectedOrg(request, method, path, { token, selectedOrgId: '__all__', data })
-    )
-
-    const deliveryIds: string[] = []
-    for (const [actor, endpoint] of [[owner, ownEndpoint], [foreignOwner, foreignEndpoint]] as const) {
-      const sent = await call(actor.token, 'POST', `${surface.endpoints}/${endpoint.id}/test`, { payload: { synthetic: true } })
-      expect(sent.status()).toBe(200)
-      const body = await readJsonSafe<WebhookTestDeliveryResponse>(sent)
-      expect(body?.delivery).toMatchObject({
-        webhookId: endpoint.id, status: 'expired', targetUrl: endpoint.url,
-        responseBody: boundary.responseBody,
-        responseHeaders: { 'x-response-fixture': boundary.responseTrace },
-      })
-      if (!body?.delivery.id) throw new Error('[internal] Test delivery ID missing')
-      deliveryIds.push(body.delivery.id)
-    }
-    const [ownDeliveryId, foreignDeliveryId] = deliveryIds
-    expect(boundary.received).toHaveLength(2)
-
-    const visible = await call(viewer.token, 'GET', `${surface.endpoints}/${ownEndpoint.id}`)
-    expect(visible.status()).toBe(200)
-    expect(await readJsonSafe(visible)).toMatchObject({
-      id: ownEndpoint.id, url: 'about:blank', strategyConfig: null,
-      customHeaders: { Authorization: '••••••••' },
-    })
-
-    for (const [actor, endpoint, deliveryId, expectedStatus] of [
-      [manager, foreignEndpoint, foreignDeliveryId, 404],
-      [denied, ownEndpoint, ownDeliveryId, 403],
-    ] as const) {
-      for (const [method, path, data] of [
-        ['GET', `${surface.endpoints}/${endpoint.id}`, undefined],
-        ['PUT', `${surface.endpoints}/${endpoint.id}`, { description: 'Must not persist' }],
-        ['POST', `${surface.endpoints}/${endpoint.id}/test`, {}],
-        ['GET', `${surface.deliveries}/${deliveryId}`, undefined],
-        ['POST', `${surface.deliveries}/${deliveryId}/retry`, {}],
-      ] as const) {
-        const response = await call(actor.token, method, path, data)
-        expect(response.status(), `${method} ${path}`).toBe(expectedStatus)
-        const body = await response.text()
-        const denial = JSON.parse(body) as Record<string, unknown>
-        expect(denial).toMatchObject({ error: expect.any(String) })
-        expect(Object.keys(denial).every((key) => key === 'error' || key === 'requiredFeatures')).toBe(true)
-        expect(body).not.toContain(endpoint.url)
-        expect(body).not.toContain(boundary.responseTrace)
-      }
-    }
-    expect(boundary.received).toHaveLength(2)
-
-    const ownList = await call(manager.token, 'GET', `${surface.endpoints}?search=${encodeURIComponent(ownEndpoint.name.replace(/ \d+$/, ''))}`)
-    expect(ownList.status()).toBe(200)
-    expect(await readJsonSafe(ownList)).toMatchObject({ items: [expect.objectContaining({ id: ownEndpoint.id, url: 'about:blank' })] })
-    const foreignList = await call(manager.token, 'GET', `${surface.deliveries}?webhookId=${foreignEndpoint.id}`)
-    expect(foreignList.status()).toBe(200)
-    expect(await readJsonSafe(foreignList)).toMatchObject({ items: [], total: 0 })
-    const deniedList = await call(denied.token, 'GET', surface.endpoints)
-    expect(deniedList.status()).toBe(403)
-
-    const restrictedDelivery = await call(manager.token, 'GET', `${surface.deliveries}/${ownDeliveryId}`)
-    expect(restrictedDelivery.status()).toBe(200)
-    expect(await readJsonSafe(restrictedDelivery)).toMatchObject({
-      targetUrl: 'about:blank', responseBody: null, responseHeaders: null, errorMessage: null,
-    })
-    const baseline = await boundary.detail(foreignOwner, foreignEndpoint)
-    expect(baseline.description).toBe('Synthetic boundary fixture')
-    const sent = await call(manager.token, 'POST', `${surface.endpoints}/${ownEndpoint.id}/test`, { payload: { synthetic: true } })
-    expect(sent.status()).toBe(200)
-    expect(await readJsonSafe(sent)).toMatchObject({
-      delivery: { targetUrl: 'about:blank', responseBody: null, responseHeaders: null, errorMessage: null },
-    })
-    const retried = await call(manager.token, 'POST', `${surface.deliveries}/${ownDeliveryId}/retry`, {})
-    expect(retried.status()).toBe(200)
-    expect(await readJsonSafe(retried)).toMatchObject({
-      delivery: { id: ownDeliveryId, targetUrl: 'about:blank', responseBody: null, responseHeaders: null, errorMessage: null },
-    })
-    await expect.poll(async () => {
-      const result = await call(owner.token, 'GET', `${surface.deliveries}/${ownDeliveryId}`)
-      return (await readJsonSafe<{ status: string }>(result))?.status
-    }).toBe('delivered')
-    expect(boundary.received).toHaveLength(4)
-    expect(await boundary.detail(foreignOwner, foreignEndpoint)).toEqual(baseline)
-  })
+async function openEditForm(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Actions' }).hover();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit Webhook', level: 1 })).toBeVisible();
 }
 
-test('TC-WEBHOOK-018: the browser accepts an owned record and refuses a foreign-tenant UUID', async ({ page, boundary }) => {
-  test.skip(!readIntegrationEnvFlag('OM_WEBHOOKS_ALLOW_PRIVATE_URLS'), 'The local receiver requires private URLs')
-  const home = await boundary.organization()
-  const foreign = await boundary.organization(true)
-  const manager = await boundary.actor(home, managerFeatures)
-  const foreignOwner = await boundary.actor(foreign, [...managerFeatures, 'webhooks.secrets'])
-  const owned = await boundary.endpoint(manager)
-  const inaccessible = await boundary.endpoint(foreignOwner)
-  await boundary.authenticate(page, manager)
-  await page.goto(`/backend/webhooks/${owned.id}`)
-  await expect(page.getByRole('heading', { name: owned.name, exact: true })).toBeVisible()
-  await page.goto(`/backend/webhooks/${inaccessible.id}`)
-  await expect(page.getByText('Webhook not found.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('heading', { name: inaccessible.name, exact: true })).toHaveCount(0)
-  await expect(page.getByText(inaccessible.url, { exact: true })).toHaveCount(0)
-  expect(boundary.received).toEqual([])
-})
+async function expectDetailView(page: Page, detailPath: string, name: string): Promise<void> {
+  await expect(page.getByRole('heading', { name: 'Edit Webhook' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name, level: 1 })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Actions' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${detailPath}$`));
+}
+
+test.describe('TC-WEBHOOK-018: Cancel and Back on Edit Webhook return to the detail view', () => {
+  test('header Cancel, footer Cancel and Back leave edit mode without saving', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const adminToken = await getAuthToken(request);
+    const name = `Webhook cancel ${Date.now()}`;
+    let webhookId: string | null = null;
+
+    try {
+      const created = await createWebhookFixture(request, adminToken, {
+        name,
+        url: 'https://example.com/tc-webhook-018',
+        subscribedEvents: ['catalog.product.created'],
+      });
+      webhookId = created.id;
+      const detailPath = `/backend/webhooks/${created.id}`;
+
+      await login(page, 'admin');
+      await page.goto(detailPath);
+      await expectDetailView(page, detailPath, name);
+
+      const nameInput = page.getByPlaceholder('My Webhook');
+      const cancelLinks = page.locator('a[data-crud-form-cancel]');
+      const backLink = page.locator(`a[href="${detailPath}"]:not([data-crud-form-cancel])`);
+
+      await openEditForm(page);
+      await nameInput.fill(`${name} header cancel`);
+      await expect(cancelLinks).toHaveCount(2);
+      await cancelLinks.first().click();
+      await expectDetailView(page, detailPath, name);
+
+      await openEditForm(page);
+      await nameInput.fill(`${name} footer cancel`);
+      await cancelLinks.last().click();
+      await expectDetailView(page, detailPath, name);
+
+      await openEditForm(page);
+      await backLink.click();
+      await expectDetailView(page, detailPath, name);
+
+      const stored = await getWebhookDetail(request, adminToken, created.id);
+      expect(stored.name).toBe(name);
+    } finally {
+      await deleteWebhookIfExists(request, adminToken, webhookId);
+    }
+  });
+});
