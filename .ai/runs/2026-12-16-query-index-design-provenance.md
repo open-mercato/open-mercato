@@ -8,7 +8,7 @@ Source doc: .ai/specs/2026-12-14-query-index-entity-exclusions.md
 Source PR: https://github.com/open-mercato/open-mercato/pull/12516
 Source SHA: 641f01dbea2512fbae85ab6abea5c2288341a2ad
 Runtime merge: 0920ce4f5a2e5a421788962c11de02c5bf6b00dc
-Base: d6b3e3a7cd (fresh origin/main; full SHA recorded in external evidence)
+Base: d6b3e3a7cd111c5733e8d5a4493f66aa80d3fa5f (fresh origin/main)
 Claim-Run: b55fad90-158e-4b0e-8227-75c2412a8f12
 
 ## Scope
@@ -39,16 +39,18 @@ Merged code does not establish deployment. Historical rows and tokens require di
 
 ## Progress
 
+PR: #12869
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Preserve and reconcile
 
-- [ ] 1.1 Publish this plan as an immediate draft PR.
-- [ ] 1.2 Carry the original authored spec commit and reconcile it with current code, tests and docs.
+- [x] 1.1 Publish this plan as an immediate draft PR.
+- [x] 1.2 Carry the original authored spec commit and reconcile it with current code, tests and docs.
 
 ### Phase 2: Review and documentary verification
 
-- [ ] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries.
+- [x] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries.
 - [ ] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage.
 - [ ] 2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown.
 - [ ] 2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
