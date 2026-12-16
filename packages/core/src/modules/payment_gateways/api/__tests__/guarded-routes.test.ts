@@ -21,21 +21,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
 
-<<<<<<< HEAD
-=======
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: jest.fn(),
 }))
 
-const mockFindOneWithDecryption = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
-  findWithDecryption: jest.fn(),
-}))
-
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 jest.mock('../guards', () => ({
   resolveUserFeatures: jest.fn(() => []),
   runPaymentGatewayMutationGuards: jest.fn(),
@@ -211,21 +201,6 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       const response = await capturePayment(buildRequest(body))
       expect(response.status).toBe(423)
       expect(service.capturePayment).not.toHaveBeenCalled()
-<<<<<<< HEAD
-=======
-      expect(service.findTransaction).not.toHaveBeenCalled()
-    })
-
-    it('returns 404 for a transaction outside the current scope without capture', async () => {
-      service.findTransaction.mockResolvedValue(null)
-
-      const response = await capturePayment(buildRequest(body))
-
-      expect(response.status).toBe(404)
-      expect(await response.json()).toEqual({ error: 'Transaction not found' })
-      expect(service.findTransaction).toHaveBeenCalledWith(TXN_ID, { organizationId: 'o1', tenantId: 't1' })
-      expect(service.capturePayment).not.toHaveBeenCalled()
-      expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
     it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502 without leaking details: %s', async (message) => {
@@ -248,7 +223,6 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(response.status).toBe(409)
       expect(await response.json()).toEqual({ error: 'Invalid payment status transition' })
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
     })
 
     it('runs after-success hooks once the capture succeeds', async () => {
@@ -281,21 +255,6 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       const response = await refundPayment(buildRequest(body))
       expect(response.status).toBe(423)
       expect(service.refundPayment).not.toHaveBeenCalled()
-<<<<<<< HEAD
-=======
-      expect(service.findTransaction).not.toHaveBeenCalled()
-    })
-
-    it('returns 404 for a transaction outside the current scope without refund', async () => {
-      service.findTransaction.mockResolvedValue(null)
-
-      const response = await refundPayment(buildRequest(body))
-
-      expect(response.status).toBe(404)
-      expect(await response.json()).toEqual({ error: 'Transaction not found' })
-      expect(service.findTransaction).toHaveBeenCalledWith(TXN_ID, { organizationId: 'o1', tenantId: 't1' })
-      expect(service.refundPayment).not.toHaveBeenCalled()
-      expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
     it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502 without leaking details: %s', async (message) => {
@@ -318,7 +277,6 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(response.status).toBe(409)
       expect(await response.json()).toEqual({ error: 'Invalid payment status transition' })
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
->>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
     })
 
     it('runs after-success hooks once the refund succeeds', async () => {

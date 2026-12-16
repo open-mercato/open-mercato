@@ -1,4 +1,3 @@
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -288,8 +287,7 @@ async function setInteractionCustomFields(
 async function emitLifecycleEvent(
   ctx: CommandRuntimeContext,
   eventId: string,
-  payload: Record<string, unknown>,
-  scope: { tenantId?: string | null; organizationId?: string | null },
+  payload: Record<string, unknown>
 ): Promise<void> {
   let bus: { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> } | null = null
   try {
@@ -300,7 +298,7 @@ async function emitLifecycleEvent(
   }
   if (!bus) return
   await bus
-    .emitEvent(eventId, payload, { persistent: true, ...organizationEventScope(scope) })
+    .emitEvent(eventId, payload, { persistent: true })
     .catch((err) => {
       logger.warn('Event emit failed', { component: 'commands.interactions', eventId, err })
       return undefined
@@ -321,7 +319,7 @@ async function emitInteractionRevertedEvent(
     status: interaction.status,
     occurredAt: interaction.occurredAt?.toISOString() ?? null,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-  }, interaction)
+  })
 }
 
 type InteractionIdentifiers = {
@@ -391,7 +389,7 @@ async function emitNextInteractionUpdatedEvent(
     nextInteractionId: projection.nextInteractionId,
     organizationId: identifiers.organizationId,
     tenantId: identifiers.tenantId,
-  }, identifiers)
+  })
 }
 
 // ─── Create ─────────────────────────────────────────────────────────
@@ -1081,13 +1079,8 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
       source: interaction.source ?? null,
       occurredAt: interaction.occurredAt?.toISOString() ?? null,
       ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-<<<<<<< HEAD
     })
     await emitNextInteractionUpdatedEvent(ctx, { entityId, nextInteractionId }, identifiers)
-=======
-    }, identifiers)
-    await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
     return { interactionId: interaction.id }
   },
@@ -1226,13 +1219,8 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
       status: interaction.status,
       source: interaction.source ?? null,
       ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-<<<<<<< HEAD
     })
     await emitNextInteractionUpdatedEvent(ctx, { entityId, nextInteractionId }, identifiers)
-=======
-    }, identifiers)
-    await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
     return { interactionId: interaction.id }
   },

@@ -89,25 +89,4 @@ describe('admin customer-user actions — target organization scope', () => {
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
-<<<<<<< HEAD
-=======
-
-  it('clears the pending password and revokes sessions when staff verifies a local account', async () => {
-    mockEmFindOne.mockResolvedValueOnce({
-      ...foreignUser, organizationId: orgId, isActive: true, createdAt: new Date(),
-    })
-    const req = new Request(`http://localhost/api/customer_accounts/admin/users/${userId}/verify-email`, { method: 'POST' })
-
-    expect((await verifyEmail(req, { params: { id: userId } })).status).toBe(200)
-    expect(mockEmNativeUpdate).toHaveBeenCalledWith(expect.anything(), {
-      id: userId, tenantId, organizationId: orgId,
-    }, { emailVerifiedAt: expect.any(Date), passwordHash: null })
-    expect(mockRevoke).toHaveBeenCalledWith(userId, mockTx)
-    expect(mockEmit).toHaveBeenCalledWith(
-      'customer_accounts.email.verified',
-      expect.objectContaining({ userId, verifiedBy: adminId }),
-      { tenantId, organizationId: orgId },
-    )
-  })
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 })

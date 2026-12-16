@@ -234,7 +234,6 @@ describe('executeScheduleWorker command actor attribution', () => {
     expect(emitSchedulerEvent).toHaveBeenCalledWith(
       'scheduler.job.failed',
       expect.objectContaining({ id: scheduleId, error: 'Scheduled command actor is not authorized' }),
-      { tenantId: 'tenant-a', organizationId: 'org-a' },
     )
   })
 
@@ -246,7 +245,7 @@ describe('executeScheduleWorker command actor attribution', () => {
     const { promise } = runWorker(schedule, {}, context)
 
     await expect(promise).rejects.toThrow('rbac store unavailable')
-    expect(jest.mocked(emitSchedulerEvent).mock.calls.map(([event]) => event)).not.toContain('scheduler.job.failed')
+    expect(emitSchedulerEvent).not.toHaveBeenCalledWith('scheduler.job.failed', expect.anything())
   })
 
   it('falls back to the creator when a manual trigger carries no user (API-key caller)', async () => {
@@ -307,43 +306,7 @@ describe('executeScheduleWorker queue target payload contract', () => {
   beforeEach(() => {
     enqueue.mockClear()
     close.mockClear()
-<<<<<<< HEAD
     ;(createQueue as jest.Mock).mockReturnValue({ enqueue, close })
-=======
-    jest.mocked(getQueueRedisConnectionOptions).mockReset()
-    ;(createQueue as jest.Mock).mockClear().mockReturnValue({ enqueue, close })
-  })
-
-  it('advances the next run without dispatching a schedule whose source module is disabled (#8381)', async () => {
-    const environment = jest.replaceProperty(process, 'env', { ...process.env, QUEUE_STRATEGY: 'async' })
-    try {
-      emitSchedulerEvent.mockClear()
-      const schedule = buildQueueSchedule({ sourceModule: 'push_notifications' })
-      const nextRunAt = new Date(Date.now() + 60_000)
-      jest.mocked(readBullmqNextRun).mockResolvedValue({ nextRunAt, pattern: schedule.scheduleValue, timezone: 'UTC' })
-
-      const execute = await runWorker(schedule)
-
-      expect(readBullmqNextRun).toHaveBeenCalledWith(scheduleId)
-      expect(execute).toHaveBeenCalledWith(
-        expect.stringContaining('set next_run_at = ?'),
-        [nextRunAt, scheduleId, 'tenant-a', 'org-a', 'cron', schedule.scheduleValue, 'UTC', nextRunAt, nextRunAt],
-        'run',
-      )
-    } finally {
-      environment.restore()
-      jest.mocked(readBullmqNextRun).mockReset()
-    }
-
-    expect(enqueue).not.toHaveBeenCalled()
-    expect(emitSchedulerEvent).toHaveBeenCalledTimes(1)
-    expect(emitSchedulerEvent).toHaveBeenCalledWith('scheduler.job.skipped', {
-      id: scheduleId,
-      tenantId: 'tenant-a',
-      organizationId: 'org-a',
-      reason: 'Source module is not enabled: push_notifications',
-    }, { tenantId: 'tenant-a', organizationId: 'org-a' })
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   })
 
   it('delivers the flat targetPayload contract with scheduler-owned fields applied last (#5213)', async () => {

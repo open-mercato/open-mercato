@@ -63,27 +63,7 @@ export class CustomerTokenService {
     return rawToken
   }
 
-<<<<<<< HEAD
   async verifyEmailToken(token: string, purpose: string, tenantId?: string): Promise<{ userId: string; tenantId: string } | null> {
-=======
-  async findActiveTokenTenant(token: string, purpose: CustomerTokenPurpose): Promise<string | null> {
-    const where = { token: hashToken(token), usedAt: null, expiresAt: { $gt: new Date() } }
-    const record = purpose === 'password_reset'
-      ? await this.em.findOne(CustomerUserPasswordReset, where, { populate: ['user'] })
-      : await this.em.findOne(CustomerUserEmailVerification, { ...where, purpose }, { populate: ['user'] })
-    const tenantId = record?.user?.tenantId
-    if (!tenantId) return null
-    if (purpose === 'magic_link' && !(await isCustomerTenantActive(this.em, tenantId))) return null
-    return tenantId
-  }
-
-  async verifyEmailToken(
-    token: string,
-    purpose: string,
-    tenantId?: string,
-    em = this.em,
-  ): Promise<{ userId: string; tenantId: string; organizationId?: string } | null> {
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     const tokenHashed = hashToken(token)
     const record = await this.em.findOne(CustomerUserEmailVerification, {
       token: tokenHashed,
@@ -110,11 +90,7 @@ export class CustomerTokenService {
 
     const resolvedUserId = typeof user === 'string' ? user : user.id
     const resolvedTenantId = typeof user === 'string' ? '' : user.tenantId
-    return {
-      userId: resolvedUserId,
-      tenantId: resolvedTenantId,
-      ...(purpose === 'email_verification' && typeof user !== 'string' ? { organizationId: user.organizationId } : {}),
-    }
+    return { userId: resolvedUserId, tenantId: resolvedTenantId }
   }
 
   async verifyPasswordResetToken(token: string, tenantId?: string): Promise<{ userId: string; tenantId: string } | null> {

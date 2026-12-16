@@ -1,8 +1,3 @@
-<<<<<<< HEAD
-=======
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
-import { NextResponse } from 'next/server'
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { staffTimeProjectMemberCrudEvents } from '../../../../../lib/crud'
@@ -135,7 +130,7 @@ const crud = makeCrudRoute({
             id: timeProjectMemberId,
             tenantId: ctx.auth?.tenantId ?? null,
             organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-          }, { persistent: true, ...organizationEventScope({ tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null }) }).catch((err) => {
+          }, { persistent: true }).catch((err) => {
             logger.error('staff.timesheets emit time_project_access.granted failed', { err })
           })
         }

@@ -199,37 +199,12 @@ async function handleLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   const { session: loginSession, token: sessionRefreshToken } = createdSession
-<<<<<<< HEAD
-=======
-  try {
-    await auth.updateLastLoginAt(user)
-    if (typeof auth.rehashPasswordIfNeeded === 'function') {
-      await auth.rehashPasswordIfNeeded(user, parsed.data.password)
-    }
-    if (rateLimitCompoundKey) {
-      await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
-    }
-  } catch (error) {
-    await revokeProvisionalSession(auth, String(loginSession.id))
-    throw error
-  }
-  const loginScope = {
-    tenantId: resolvedTenantId,
-    organizationId: user.organizationId ? String(user.organizationId) : null,
-  }
-  const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
-<<<<<<< HEAD
     orgId: user.organizationId ? String(user.organizationId) : null,
     email: user.email,
-=======
-    orgId: loginScope.organizationId,
-    email: sessionEmail,
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     roles: userRoleNames
   })
   void emitAuthEvent('auth.login.success', { id: String(user.id), email: user.email, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
@@ -267,29 +242,7 @@ async function handleLoginRequest(req: Request) {
     },
   })
   if (!interceptedResponse.ok) {
-<<<<<<< HEAD
     return NextResponse.json(interceptedResponse.body, { status: interceptedResponse.statusCode })
-=======
-    const interceptorError = new Error(`Login after-interceptor failed with status ${interceptedResponse.statusCode}`)
-    reportLoginFailure(
-      interceptorError,
-      'auth.login_interceptor_failed',
-      'Login after-interceptor failed; revoking provisional session and denying login',
-      { statusCode: interceptedResponse.statusCode },
-    )
-    await revokeProvisionalSession(auth, String(loginSession.id))
-    emitLoginFailure('after_interceptor_failed')
-    return NextResponse.json(
-      { ok: false, error: translate('auth.login.errors.generic', 'An error occurred. Please try again.') },
-      { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
-    )
-  }
-  const successPayload = { id: String(user.id), email: sessionEmail }
-  if (signInEventsEnabled) {
-    void emitLoginEvent('auth.login.success', successPayload, String(loginSession.id))
-  } else {
-    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   }
 
   const interceptedBody = interceptedResponse.body

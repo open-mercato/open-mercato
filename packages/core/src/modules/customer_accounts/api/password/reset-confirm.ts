@@ -35,21 +35,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
   }
 
-<<<<<<< HEAD
   const user = await customerUserService.findById(result.userId, result.tenantId)
   if (!user) {
     return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
   }
-=======
-    const eventScope = { tenantId: user.tenantId, organizationId: user.organizationId ?? null }
-    await emitCustomerAccountsEvent('customer_accounts.password.changed', {
-      userId: user.id,
-      ...eventScope,
-      changedBy: 'reset',
-      changedById: null,
-      at: new Date().toISOString(),
-    }, eventScope).catch(() => undefined)
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   const em = container.resolve('em') as EntityManager
   await em.transactional(async (trx) => {

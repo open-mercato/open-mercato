@@ -1,4 +1,3 @@
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -252,7 +251,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     tenantId: auth.tenantId,
     organizationId,
     userId: auth.sub,
-  }, organizationEventScope(scope))
+  })
 
   await runIntegrationMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
       tenantId: auth.tenantId,

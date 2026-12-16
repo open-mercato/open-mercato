@@ -100,8 +100,6 @@ function getUpdateHandler(): CommandHandler {
   return handler
 }
 
-const passwordChangedEventOptions = { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' }
-
 describe('auth.users.update — auth.password.changed event', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -117,7 +115,7 @@ describe('auth.users.update — auth.password.changed event', () => {
       changedBy: 'self',
       changedById: USER_ID,
       at: expect.any(String),
-    }, passwordChangedEventOptions)
+    }, { persistent: true })
   })
 
   it('reports changedBy admin when another user sets the password', async () => {
@@ -126,7 +124,7 @@ describe('auth.users.update — auth.password.changed event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.password.changed',
       expect.objectContaining({ id: USER_ID, changedBy: 'admin', changedById: ADMIN_ID }),
-      passwordChangedEventOptions,
+      { persistent: true },
     )
   })
 
@@ -136,7 +134,7 @@ describe('auth.users.update — auth.password.changed event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.password.changed',
       expect.objectContaining({ id: USER_ID, changedBy: 'system', changedById: null }),
-      passwordChangedEventOptions,
+      { persistent: true },
     )
   })
 
@@ -146,7 +144,7 @@ describe('auth.users.update — auth.password.changed event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.password.changed',
       expect.objectContaining({ id: USER_ID, changedBy: 'system', changedById: ADMIN_ID }),
-      passwordChangedEventOptions,
+      { persistent: true },
     )
   })
 

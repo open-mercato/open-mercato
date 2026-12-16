@@ -133,14 +133,6 @@ describe('reapply rounding route', () => {
       progressJobId,
       scope: { tenantId, organizationIds: [organizationId], userId },
     })
-<<<<<<< HEAD
-=======
-    expect(emitStaffEvent).toHaveBeenCalledWith(
-      'staff.timesheets.time_tracking.rounding_reapplied',
-      { tenantId, organizationId, progressJobId, candidateCount: 5 },
-      { persistent: true, tenantId, organizationId },
-    )
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   })
 
   it('does nothing at all when there is nothing to restate', async () => {

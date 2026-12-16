@@ -16,7 +16,6 @@
  * command excludes them again, independently.
  */
 
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../lib/time-tracking/featureAccess'
 import { z } from 'zod'
@@ -163,7 +162,6 @@ export async function POST(req: Request) {
 
     await guardResult.runAfterSuccess()
 
-<<<<<<< HEAD
     void emitStaffEvent('staff.timesheets.time_tracking.rounding_reapplied', {
       tenantId,
       organizationId,
@@ -172,18 +170,6 @@ export async function POST(req: Request) {
     }, { persistent: true }).catch((err) => {
       logger.error('staff.timesheets emit time_tracking.rounding_reapplied failed', { err })
     })
-=======
-    if (progressJobId) {
-      void emitStaffEvent('staff.timesheets.time_tracking.rounding_reapplied', {
-        tenantId,
-        organizationId,
-        progressJobId,
-        candidateCount,
-      }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
-        logger.error('staff.timesheets emit time_tracking.rounding_reapplied failed', { err })
-      })
-    }
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
     return session.respond(202, responseSchema.parse({ ok: true, progressJobId: progressJob.id, candidateCount }))
   } catch (err) {

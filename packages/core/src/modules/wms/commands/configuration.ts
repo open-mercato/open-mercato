@@ -28,7 +28,6 @@
 //     and update undo payloads capture `demotedPrimariesBefore` so undo restores
 //     the previous primary flag on affected siblings.
 // =============================================================================
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -835,7 +834,7 @@ const createWarehouseCommand: CommandHandler<
       warehouseId: warehouse.id,
       tenantId: warehouse.tenantId,
       organizationId: warehouse.organizationId,
-    }, organizationEventScope(warehouse)).catch(() => undefined)
+    }).catch(() => undefined)
     return {
       warehouseId: warehouse.id,
       updatedAt: isoOrNull(warehouse.updatedAt),
@@ -966,7 +965,7 @@ const updateWarehouseCommand: CommandHandler<
       warehouseId: warehouse.id,
       tenantId: warehouse.tenantId,
       organizationId: warehouse.organizationId,
-    }, organizationEventScope(warehouse)).catch(() => undefined)
+    }).catch(() => undefined)
     return {
       warehouseId: warehouse.id,
       ...(demotedPrimariesBefore.length > 0 ? { demotedPrimariesBefore } : {}),
@@ -1186,7 +1185,7 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
       warehouseId: typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id,
       tenantId: zone.tenantId,
       organizationId: zone.organizationId,
-    }, organizationEventScope(zone)).catch(() => undefined)
+    }).catch(() => undefined)
     return { zoneId: zone.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1253,7 +1252,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
       warehouseId: typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id,
       tenantId: zone.tenantId,
       organizationId: zone.organizationId,
-    }, organizationEventScope(zone)).catch(() => undefined)
+    }).catch(() => undefined)
     return { zoneId: zone.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1392,7 +1391,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
       warehouseId: typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id,
       tenantId: location.tenantId,
       organizationId: location.organizationId,
-    }, organizationEventScope(location)).catch(() => undefined)
+    }).catch(() => undefined)
     return { locationId: location.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1456,7 +1455,6 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     if (parsed.metadata !== undefined) location.metadata = toJsonValue(parsed.metadata)
     await em.flush()
     void emitWmsEvent('wms.location.updated', {
-<<<<<<< HEAD
       id: location.id,
       locationId: location.id,
       warehouseId: typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id,
@@ -1464,15 +1462,6 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       organizationId: location.organizationId,
     }).catch(() => undefined)
     return { locationId: location.id }
-=======
-      id: updatedLocation.id,
-      locationId: updatedLocation.id,
-      warehouseId: getLocationWarehouseId(updatedLocation),
-      tenantId: updatedLocation.tenantId,
-      organizationId: updatedLocation.organizationId,
-    }, organizationEventScope(updatedLocation)).catch(() => undefined)
-    return { locationId: updatedLocation.id }
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   },
   captureAfter: async (_input, result, ctx) => {
     const em = resolveEm(ctx)
@@ -1543,31 +1532,6 @@ function restoreInventoryProfileFromSnapshot(em: EntityManager, before: ProductI
   record.deletedAt = null
 }
 
-<<<<<<< HEAD
-=======
-type InventoryProfileEventSource = {
-  id: string
-  catalogProductId: string
-  catalogVariantId?: string | null
-  tenantId: string
-  organizationId: string
-}
-
-function emitInventoryProfileEvent(
-  eventId: 'wms.inventory_profile.created' | 'wms.inventory_profile.updated' | 'wms.inventory_profile.deleted',
-  profile: InventoryProfileEventSource,
-): void {
-  void emitWmsEvent(eventId, {
-    id: profile.id,
-    profileId: profile.id,
-    catalogProductId: profile.catalogProductId,
-    catalogVariantId: profile.catalogVariantId ?? null,
-    tenantId: profile.tenantId,
-    organizationId: profile.organizationId,
-  }, organizationEventScope(profile)).catch(() => undefined)
-}
-
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfileCreateInput, { profileId: string }> = {
   id: 'wms.inventoryProfiles.create',
   async execute(rawInput, ctx) {
