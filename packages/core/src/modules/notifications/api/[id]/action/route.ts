@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { executeActionSchema } from '../../../data/validators'
 import { actionConflictResponseSchema, actionResultResponseSchema, errorResponseSchema } from '../../openapi'
 import {
@@ -16,11 +17,22 @@ export const metadata = {
   POST: { requireAuth: true },
 }
 
-export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params
-  const { service, scope, ctx } = await resolveNotificationContext(req)
+const pathParamsSchema = z.object({ id: z.string().uuid() })
 
-  const body = await req.json().catch(() => ({}))
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const pathParams = pathParamsSchema.safeParse(await params)
+  if (!pathParams.success) return notificationValidationErrorResponse(pathParams.error)
+  const { id } = pathParams.data
+
+  const { service, scope, ctx } = await resolveNotificationContext(req)
+  if (scope.selectionRejected) {
+    return Response.json({
+      error: ctx.translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
+      code: 'organization_selection_invalid',
+    }, { status: 422 })
+  }
+
+  const body = await readJsonSafe<unknown>(req, {})
   const parsed = executeActionSchema.safeParse(body)
   if (!parsed.success) {
     return notificationValidationErrorResponse(parsed.error)
@@ -40,7 +52,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       },
       () => service.executeAction(id, input, {
         ...scope,
-        organizationIds: scope.selectionRejected ? [] : scope.organizationIds,
         request: req,
         actorRoles: ctx.auth?.roles,
       }),
@@ -69,7 +80,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Notifications',
-  pathParams: z.object({ id: z.string().uuid() }),
+  pathParams: pathParamsSchema,
   methods: {
     POST: {
       summary: 'Execute notification action',
@@ -90,7 +101,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'The action was already executed or changed, or a guard or command reported a conflict',
           schema: actionConflictResponseSchema,
         },
-        { status: 422, description: 'A mutation guard refused the action', schema: actionConflictResponseSchema },
+        { status: 422, description: 'The selected organization is invalid, or a mutation guard refused the action', schema: actionConflictResponseSchema },
         { status: 423, description: 'The notification or target resource is locked', schema: actionConflictResponseSchema },
       ],
     },

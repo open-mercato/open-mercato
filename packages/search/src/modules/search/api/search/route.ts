@@ -10,7 +10,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import type { SearchService } from '@open-mercato/search'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
 import type { EmbeddingService } from '../../../../vector'
-import { resolveEmbeddingConfig } from '../../lib/embedding-config'
+import { resolveEmbeddingRuntimeConfig } from '../../lib/embedding-config'
 import { UnsafeOllamaBaseUrlError } from '../../../../vector/lib/ollama-url-safety'
 import {
   filterSearchResultsByEntityAccess,
@@ -106,10 +106,10 @@ export async function GET(req: Request) {
     // Load embedding config for vector strategy (same as Vector Search playground)
     let effectiveStrategies = strategies
     try {
-      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null, scope: { tenantId: auth.tenantId } })
+      const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(container, { defaultValue: null, scope: { tenantId: auth.tenantId } })
       if (embeddingConfig) {
         const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-        embeddingService.updateConfig(embeddingConfig)
+        embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
       }
     } catch (err) {
       if (err instanceof UnsafeOllamaBaseUrlError) {

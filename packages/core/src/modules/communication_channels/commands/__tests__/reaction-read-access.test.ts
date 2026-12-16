@@ -35,6 +35,7 @@ function setup(options: {
   channelOwner?: string | null
   channelDeleted?: boolean
   channelOrgId?: string | null
+  linkedConversationId?: string
   missingMapping?: boolean
   extraChannel?: { id: string; userId: string | null; deletedAt?: Date | null }
   canView?: boolean
@@ -76,9 +77,9 @@ function setup(options: {
   const mappings = options.missingMapping
     ? []
     : [
-        { messageThreadId: messageId, externalConversationId: 'conv-1', channelId: primaryChannel.id },
+        { messageThreadId: messageId, externalConversationId: 'conv-1', channelId: primaryChannel.id, externalThreadRef: 'native-conversation-1' },
         ...(options.extraChannel
-          ? [{ messageThreadId: messageId, externalConversationId: 'conv-2', channelId: options.extraChannel.id }]
+          ? [{ messageThreadId: messageId, externalConversationId: 'conv-2', channelId: options.extraChannel.id, externalThreadRef: 'native-conversation-2' }]
           : []),
       ]
 
@@ -91,8 +92,14 @@ function setup(options: {
       sourceEntityType: options.channelSource === false ? null : 'communication_channels.external_conversation',
     }
     if (entity === MessageRecipient) return options.recipient ? { id: 'recipient' } : null
-    if (entity === MessageChannelLink) return options.linked === false ? null : { id: 'link', providerKey: 'slack' }
-    if (entity === ChannelThreadMapping) return mappings[0] ?? null
+    if (entity === MessageChannelLink) return options.linked === false ? null : {
+      id: 'link',
+      providerKey: 'slack',
+      externalConversationId: options.linkedConversationId ?? 'conv-1',
+    }
+    if (entity === ChannelThreadMapping) {
+      return mappings.find((mapping) => mapping.externalConversationId === where.externalConversationId) ?? null
+    }
     if (entity === CommunicationChannel) {
       const channel = allChannels.find((c) => c.id === where.id)
       if (!channel) return null
@@ -238,6 +245,19 @@ describe('reaction message read access (#7671)', () => {
       tenantId,
       $or: [{ organizationId }, { organizationId: null }],
     })
+  })
+
+  it('uses the specific mapped conversation for a reaction on a multi-channel thread', async () => {
+    const fixture = setup({
+      linkedConversationId: 'conv-2',
+      extraChannel: { id: 'other-channel', userId: null },
+    })
+
+    expect((await fixture.execute('add')).status).toBe('added')
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({
+      channelId: 'other-channel',
+      conversationId: 'native-conversation-2',
+    }))
   })
 
   it.each([{ sender: true }, { recipient: true }])('allows participants without the broad read feature: %p', async (options) => {

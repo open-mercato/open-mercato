@@ -1,6 +1,3 @@
-jest.mock('@open-mercato/core/modules/configs/lib/module-config-service', () => ({
-  createModuleConfigService: (container: { resolve: (name: string) => unknown }) => container.resolve('moduleConfigService'),
-}))
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
   withAdvisoryXactLock: (
     em: { transactional: (callback: () => Promise<unknown>) => Promise<unknown> },
@@ -47,6 +44,7 @@ jest.mock('../../../lib/auto-indexing', () => ({
   SEARCH_AUTO_INDEX_CONFIG_KEY: 'auto_indexing_enabled',
 }))
 
+import { asValue, createContainer } from 'awilix'
 import { POST } from '../route'
 
 const ORIGINAL_ENV = { ...process.env }
@@ -76,18 +74,14 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
       setValue: jest.fn().mockResolvedValue(undefined),
       invalidate: jest.fn().mockResolvedValue(undefined),
     }
-    mockCreateRequestContainer.mockResolvedValue({
-      resolve: jest.fn((name: string) => {
-        if (name === 'moduleConfigService') return moduleConfigService
-        if (name === 'embeddingProviderProbe') {
-          return { checkAvailability: mockCheckAvailability }
-        }
-        if (name === 'em') return { transactional: (callback: () => Promise<void>) => callback() }
-        if (name === 'vectorDrivers') return [{ id: 'pgvector', getTableDimension: async () => 768 }]
-        throw new Error(`unexpected resolve(${name})`)
-      }),
-      dispose: jest.fn(),
+    const container = createContainer()
+    container.register({
+      moduleConfigService: asValue(moduleConfigService),
+      embeddingProviderProbe: asValue({ checkAvailability: mockCheckAvailability }),
+      em: asValue({ transactional: (callback: () => Promise<void>) => callback() }),
+      vectorDrivers: asValue([{ id: 'pgvector', getTableDimension: async () => 768 }]),
     })
+    mockCreateRequestContainer.mockResolvedValue(container)
 
     mockResolveEmbeddingConfig.mockResolvedValue(null)
     mockResolveEmbeddingConfigResult.mockResolvedValue({ config: null, source: 'env' })
@@ -184,6 +178,7 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
     expect(mockCheckAvailability).toHaveBeenCalledWith('ollama', {
       force: true,
       baseUrl: 'https://ollama.internal.example.com:11434',
+      enforceTenantDestinationPolicy: true,
     })
     const savedConfig = mockSaveEmbeddingConfig.mock.calls[0][1] as { baseUrl?: string }
     expect(savedConfig.baseUrl).toBe('https://ollama.internal.example.com:11434')

@@ -44,7 +44,7 @@ This narrows accepted message action destinations in the stable compose and draf
 
 Client integrators should replace external button destinations with relative destinations and put any intended external link in the message body. Operators can leave stored messages in place. Replace off-origin actions in existing drafts before sending, and send a replacement message when recipients need a corrected action.
 
-The security exception record and upgrade note document the change and migration. A named maintainer must approve the Emergency Security Exception before merge. [Security exception record](../../upgrade-notes/security-exceptions/2026-11-26-message-action-link-policy.md) · [Upgrade note](../../upgrade-notes/unreleased/2026-11-26-message-action-link-policy.md)
+The security exception record and upgrade note document the change and migration. Core-team maintainer `@pkarw` approved the Emergency Security Exception for steps 1–3 on 2026-12-16. [Security exception record](../../upgrade-notes/security-exceptions/2026-11-26-message-action-link-policy.md) · [Upgrade note](../../upgrade-notes/unreleased/2026-11-26-message-action-link-policy.md)
 
 ## Risks & Impact Review
 
@@ -58,7 +58,7 @@ The Messages validator, resolver, execute command, draft command and action rout
 
 ## Final Compliance Report
 
-The behavioral change is confined to Messages action input validation and execution. The server still checks access and applies existing command guards. The compatibility exception is awaiting human sign-off.
+The behavioral change is confined to Messages action input validation and execution. The server still checks access and applies existing command guards. The Emergency Security Exception applies to the destination policy described above.
 
 ## Changelog
 

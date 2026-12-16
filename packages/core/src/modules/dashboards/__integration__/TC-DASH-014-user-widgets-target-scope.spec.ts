@@ -81,30 +81,35 @@ async function createActor(
 ): Promise<Actor> {
   const id = uniqueId(input.prefix)
   const email = `${id}@dashboards.example.com`
-  const password = 'Valid1!Pass'
+  const password = `Valid1!${randomUUID()}`
   const actor: Actor = { roleIds: [], userId: null, token: '' }
   const grants = input.grants ?? [{ features: input.features ?? [], organizations: null }]
   const roleNames: string[] = []
-  for (const [index, grant] of grants.entries()) {
-    const roleName = `qa_dash_${id.replace(/-/g, '_')}_${index}`
-    const roleId = await createRoleFixture(request, input.superadminToken, { name: roleName, tenantId: input.tenantId })
-    actor.roleIds.push(roleId)
-    roleNames.push(roleName)
-    await setRoleAclFeatures(request, input.superadminToken, {
-      roleId,
-      features: grant.features,
-      organizations: grant.organizations,
+  try {
+    for (const [index, grant] of grants.entries()) {
+      const roleName = `qa_dash_${id.replace(/-/g, '_')}_${index}`
+      const roleId = await createRoleFixture(request, input.superadminToken, { name: roleName, tenantId: input.tenantId })
+      actor.roleIds.push(roleId)
+      roleNames.push(roleName)
+      await setRoleAclFeatures(request, input.superadminToken, {
+        roleId,
+        features: grant.features,
+        organizations: grant.organizations,
+      })
+    }
+    actor.userId = await createUserFixture(request, input.superadminToken, {
+      email,
+      password,
+      organizationId: input.organizationId,
+      roles: roleNames,
+      name: `QA Dash ${input.prefix}`,
     })
+    actor.token = await getAuthToken(request, email, password)
+    return actor
+  } catch (error) {
+    await cleanupActor(request, input.superadminToken, actor)
+    throw error
   }
-  actor.userId = await createUserFixture(request, input.superadminToken, {
-    email,
-    password,
-    organizationId: input.organizationId,
-    roles: roleNames,
-    name: `QA Dash ${input.prefix}`,
-  })
-  actor.token = await getAuthToken(request, email, password)
-  return actor
 }
 
 async function cleanupActor(request: APIRequestContext, superadminToken: string | null, actor: Actor | null): Promise<void> {
@@ -190,7 +195,7 @@ test.describe('TC-DASH-014: user widget overrides follow the target user scope',
     } finally {
       if (target?.userId) {
         await apiRequest(request, 'PUT', API.userWidgets, {
-          token: adminToken,
+          token: superadminToken,
           data: { userId: target.userId, mode: 'inherit', widgetIds: [] },
         }).catch(() => undefined)
       }
@@ -256,7 +261,7 @@ test.describe('TC-DASH-014: user widget overrides follow the target user scope',
     } finally {
       if (target?.userId) {
         await apiRequest(request, 'PUT', API.userWidgets, {
-          token: adminToken,
+          token: superadminToken,
           data: { userId: target.userId, mode: 'inherit', widgetIds: [] },
         }).catch(() => undefined)
       }
@@ -396,7 +401,7 @@ test.describe('TC-DASH-014: user widget overrides follow the target user scope',
     } finally {
       if (target?.userId) {
         await apiRequest(request, 'PUT', API.userWidgets, {
-          token: adminToken,
+          token: superadminToken,
           data: { userId: target.userId, mode: 'inherit', widgetIds: [] },
         }).catch(() => undefined)
       }

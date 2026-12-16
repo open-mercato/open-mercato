@@ -91,11 +91,23 @@ describe('Tpay settlement status reconciliation', () => {
     global.fetch = originalFetch
   })
 
+  it('keeps settled responses pending when the stored amount cannot be determined', async () => {
+    const { stored, emit, poll } = fixture()
+    stored.amount = ''
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'test-token' }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'paid', amount: 100, payments: { amountPaid: 100 } }))
+    await poll()
+    expect(stored).toMatchObject({ unifiedStatus: 'pending', capturedAmount: '0' })
+    expect(emit).not.toHaveBeenCalled()
+  })
+
   it.each([
     { name: 'missing both amounts', amounts: {} },
     { name: 'missing expected amount', amounts: { payments: { amountPaid: 100 } } },
     { name: 'zero expected amount', amounts: { amount: 0, payments: { amountPaid: 100 } } },
     { name: 'agreeing positive underpayment below stored transaction amount', amounts: { amount: 10, payments: { amountPaid: 10 } } },
+    { name: 'sub-grosz underpayment', amounts: { amount: 100, payments: { amountPaid: '99.999' } } },
     { name: 'mismatched provider currency', amounts: { amount: 100, currency: 'EUR', payments: { amountPaid: 100 } } },
   ])('preserves the payment for $name, then captures once after valid settlement', async ({ amounts }) => {
     const { stored, emit, em, service, poll } = fixture()

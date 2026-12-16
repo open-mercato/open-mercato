@@ -91,7 +91,7 @@ describeWithPostgres('authenticated CRUD fails closed on a real directory lookup
     const otherOrganization = em.create(Organization, { id: randomUUID(), tenant, name: 'Other' })
     const user = em.create(User, { id: randomUUID(), tenantId: tenant.id, organizationId: organization.id, email: `${randomUUID()}@example.test` })
     const session = em.create(Session, { id: randomUUID(), user, token: randomUUID(), expiresAt: new Date(Date.now() + 600_000) })
-    em.create(UserAcl, { user, tenantId: tenant.id, organizationId: organization.id, featuresJson: [], organizationsJson: [organization.id] })
+    em.create(UserAcl, { user, tenantId: tenant.id, organizationId: organization.id, featuresJson: [], organizationsJson: [organization.id, otherOrganization.id] })
     const record = em.create(ScopeFixture, { tenantId: tenant.id, organizationId: organization.id, title: 'Home' })
     em.create(ScopeFixture, { tenantId: tenant.id, organizationId: otherOrganization.id, title: 'Other' })
     await em.flush()
@@ -161,14 +161,19 @@ describeWithPostgres('authenticated CRUD fails closed on a real directory lookup
     expect(await orm.em.fork().find(ScopeFixture, {})).toEqual(before)
   })
 
-  it('serves only the resolved organization and allows a valid scoped write', async () => {
-    const listResponse = await route.GET(request('GET'))
-    expect(listResponse.status).toBe(200)
-    expect(await listResponse.json()).toMatchObject({ items: [{ id: recordId, title: 'Home' }], total: 1 })
-    const createResponse = await route.POST(request('POST'))
+  it('serves only the resolved organization and writes to the selected non-home organization', async () => {
+    const home = await route.GET(request('GET'))
+    expect(home.status).toBe(200)
+    expect(await home.json()).toMatchObject({ items: [{ id: recordId, title: 'Home' }], total: 1 })
+
+    const switched = await route.GET(request('GET', otherOrganizationId))
+    expect(switched.status).toBe(200)
+    expect(await switched.json()).toMatchObject({ items: [{ title: 'Other' }], total: 1 })
+
+    const createResponse = await route.POST(request('POST', otherOrganizationId))
     expect(createResponse.status).toBe(201)
     const created = await orm.em.fork().findOneOrFail(ScopeFixture, { title: 'Must not persist' })
     expect(created.tenantId).toBe(tenantId)
-    expect(created.organizationId).toBe(organizationId)
+    expect(created.organizationId).toBe(otherOrganizationId)
   })
 })

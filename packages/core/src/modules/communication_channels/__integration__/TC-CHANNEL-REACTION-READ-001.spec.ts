@@ -2,13 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import {
-  createRoleFixture,
-  createUserFixture,
-  deleteRoleIfExists,
-  deleteUserIfExists,
-  setRoleAclFeatures,
-} from '@open-mercato/core/helpers/integration/authFixtures'
+import { createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   deleteChannelIfExists,
   ingestInboundChatMessage,
@@ -25,26 +19,18 @@ export const integrationMeta = {
 test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read access and enrich readable public threads', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'admin')
   test.skip(!(await isChannelSeedingAvailable(request, adminToken)), 'Channel seeding is not enabled')
-  const { tenantId, organizationId, userId: adminUserId } = getTokenScope(adminToken)
+  const { tenantId, userId: adminUserId } = getTokenScope(adminToken)
   const stamp = randomUUID()
-  const password = `Valid1!${stamp}`
-  let roleId: string | null = null
-  let userId: string | null = null
+  let actor: ScopedActor | null = null
   let channelId: string | null = null
   let messageId: string | null = null
   let seeded: { channelLinkId: string; messageId: string; conversationId: string } | null = null
   try {
-    roleId = await createRoleFixture(request, adminToken, { name: `reaction-reader-${stamp}`, tenantId })
-    await setRoleAclFeatures(request, adminToken, {
-      roleId,
+    actor = await createMultiOrgAdmin(request, {
+      label: 'reaction-reader',
       features: ['messages.view', 'communication_channels.view', 'communication_channels.react'],
-      organizations: [organizationId],
     })
-    const email = `reaction-reader-${stamp}@test.invalid`
-    userId = await createUserFixture(request, adminToken, {
-      email, password, organizationId, roles: [roleId],
-    })
-    const token = await getAuthToken(request, email, password)
+    const { token, selectedOrgHeaders } = actor
     channelId = await seedConnectedChannel(request, adminToken, {
       displayName: `Reaction read ${stamp}`, providerFlavor: 'chat',
     })
@@ -84,6 +70,17 @@ test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read acc
     const added = await apiRequest(request, 'POST', reactionPath, { token, data: { emoji: '👍' } })
     expect(added.status()).toBe(201)
     const reactionId = expectId((await readJsonSafe<{ id?: string }>(added))?.id, 'Reaction must be created')
+
+    const otherOrgAdd = await apiRequest(request, 'POST', reactionPath, {
+      token, headers: selectedOrgHeaders, data: { emoji: '👎' },
+    })
+    expect(otherOrgAdd.status()).toBe(404)
+    expect(await readJsonSafe(otherOrgAdd)).toEqual(unknownAddBody)
+    const otherOrgRemove = await apiRequest(request, 'DELETE', `${reactionPath}/${reactionId}`, {
+      token, headers: selectedOrgHeaders,
+    })
+    expect(otherOrgRemove.status()).toBe(404)
+    expect(await readJsonSafe(otherOrgRemove)).toEqual(unknownRemoveBody)
 
     const detailAfterAdd = await apiRequest(request, 'GET', `/api/messages/${messageId}?skipMarkRead=1`, { token })
     expect(detailAfterAdd.status()).toBe(200)
@@ -202,7 +199,6 @@ test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read acc
     }
     await purgeSeededInboundMessage(request, adminToken, channelId, seeded)
     await deleteChannelIfExists(request, adminToken, channelId)
-    await deleteUserIfExists(request, adminToken, userId)
-    await deleteRoleIfExists(request, adminToken, roleId)
+    await actor?.cleanup()
   }
 })

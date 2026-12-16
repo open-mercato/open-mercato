@@ -227,7 +227,7 @@ with the optional `resume_form_id` query parameter ([#7067](https://github.com/o
 
 `GET /api/forms/form-submissions/:id` requires a current, non-revoked, non-deleted actor assignment for the authenticated portal customer. A missing assignment returns `404 NOT_FOUND` before the route reads the submission details. Active participants keep the existing response schema and answer-field permissions. Staff detail, invitation resume and internal projection keep their existing access paths.
 
-This changes the authorization behavior of a STABLE API route (section 7). A compatibility bridge that still serves detail without an assignment would preserve the authorization flaw. The emergency security exception requires a named core-team maintainer's waiver before merge. Clients should open submissions through the authenticated runner or an invitation that grants legitimate access. Operators can use the existing actor-assignment workflow for intended participants and retain staff reads through the staff API. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-12-forms-portal-submission-access.md) and [exception record](../../upgrade-notes/security-exceptions/2026-12-12-forms-portal-submission-access.md).
+This changes the authorization behavior of a STABLE API route (section 7). A compatibility bridge that still serves detail without an assignment would preserve the authorization flaw. Core-team maintainer @pkarw approved the Emergency Security Exception on 2026-12-16. Clients should open submissions through the authenticated runner or an invitation that grants legitimate access. Operators can use the existing actor-assignment workflow for intended participants and retain staff reads through the staff API. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-12-forms-portal-submission-access.md) and [exception record](../../upgrade-notes/security-exceptions/2026-12-12-forms-portal-submission-access.md).
 
 ## Integration Coverage
 
@@ -250,7 +250,7 @@ areas — the P0/P1/P2 breakdown lives in
 - the portal pages under `frontend/[orgSlug]/portal/forms/**`
 - authenticated draft discovery and continuation via the scoped by-subject list, the draft detail, and the portal runner (`TC-FORMS-PORTAL-003`)
 
-Mocked handler tests in `runtime-submission-id.test.ts` cover the active actor requirement, including absent, revoked and deleted assignments, and verify that an active participant's role and session scope reach the submission service. `submission-service.test.ts` covers role slicing, invitation resume and internal projection.
+`TC-FORMS-RUN-030` verifies that the participant can read their submission and another authenticated customer in the same organization receives `404 NOT_FOUND`. Mocked handler tests in `runtime-submission-id.test.ts` cover the active actor requirement, including absent, revoked and deleted assignments, and verify that an active participant's role and session scope reach the submission service. `submission-service.test.ts` covers role slicing, invitation resume and internal projection.
 
 Studio interactions that depend on real drag-and-drop go to browser QA rather than integration
 tests.

@@ -35,7 +35,7 @@ jest.mock('../../../../queue/vector-indexing', () => ({ createVectorIndexingQueu
 jest.mock('../../../../queue/fulltext-indexing', () => ({ createFulltextIndexingQueue: () => ({ close: async () => {} }) }))
 
 import { register } from '../../di'
-import { registerSearchModule } from '../../../../di'
+import { registerScopedSearchModule } from '../../../../di'
 import { POST as saveSettings } from '../embeddings/route'
 import { GET as globalSearch } from '../search/global/route'
 import { GET as hybridSearch } from '../search/route'
@@ -46,8 +46,8 @@ const tenantConfig: EmbeddingProviderConfig = {
   baseUrl: 'https://tenant-a.example', updatedAt: '2026-01-01T00:00:00Z',
 }
 
-function requestContainer(configs: Map<string, EmbeddingProviderConfig>, instanceConfig?: EmbeddingProviderConfig) {
-  const container = createContainer() as AppContainer
+function requestContainer(root: AppContainer, configs: Map<string, EmbeddingProviderConfig>, instanceConfig?: EmbeddingProviderConfig) {
+  const container = root.createScope()
   const getValue = jest.fn(async (_module: string, _key: string, options: { scope?: { tenantId?: string } }) =>
     configs.get(options.scope?.tenantId ?? '') ?? instanceConfig ?? null)
   const getRecord = jest.fn(async (_module: string, _key: string, scope?: { tenantId?: string }) => {
@@ -64,26 +64,30 @@ function requestContainer(configs: Map<string, EmbeddingProviderConfig>, instanc
     em: asValue({ transactional: async (callback: () => Promise<void>) => callback() }),
     rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }) }),
   })
-  register(container)
-  registerSearchModule(container, { skipTokens: true, skipFulltext: true })
   return { container, getValue, getRecord }
 }
 
 describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s search embedding tenant isolation', (_name, search) => {
+  let root: AppContainer
+
   beforeEach(() => {
     jest.resetAllMocks()
     process.env = { ...originalEnv, OPENAI_API_KEY: 'test-placeholder' }
     delete process.env.SEARCH_DISABLE_SINGLETON_CACHE
     delete process.env.DATABASE_URL
     mockEmbed.mockResolvedValue({ embedding: [1, 0] })
+    root = createContainer()
+    register(root)
+    registerScopedSearchModule(root, { skipTokens: true, skipFulltext: true })
   })
+  afterEach(async () => { await root.dispose() })
   afterAll(() => { process.env = originalEnv })
 
   it('saving A settings leaves B on the default provider', async () => {
     process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'tenant-a.example'
     const configs = new Map<string, EmbeddingProviderConfig>()
-    const saved = requestContainer(configs)
-    const victim = requestContainer(configs)
+    const saved = requestContainer(root, configs)
+    const victim = requestContainer(root, configs)
     mockAuth.mockResolvedValueOnce({ tenantId: 'tenant-a', sub: 'user-a' }).mockResolvedValueOnce({ tenantId: 'tenant-b', sub: 'user-b' })
     mockContainer.mockResolvedValueOnce(saved.container).mockResolvedValueOnce(victim.container)
     const save = await saveSettings(new Request('http://localhost/api/search/embeddings', {
@@ -103,8 +107,8 @@ describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s
     const instance = fallback === 'instance'
       ? { ...tenantConfig, providerId: 'openai' as const, model: 'text-embedding-3-small', baseUrl: undefined }
       : undefined
-    const first = requestContainer(configs, instance)
-    const second = requestContainer(configs, instance)
+    const first = requestContainer(root, configs, instance)
+    const second = requestContainer(root, configs, instance)
     mockAuth.mockResolvedValueOnce({ tenantId: 'tenant-a', sub: 'user-a' }).mockResolvedValueOnce({ tenantId: 'tenant-b', sub: 'user-b' })
     mockContainer.mockResolvedValueOnce(first.container).mockResolvedValueOnce(second.container)
 
@@ -121,8 +125,8 @@ describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s
   it('refuses a pre-existing disallowed persisted tenant destination without leaking queries while keeping B on trusted fallback', async () => {
     delete process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST
     const configs = new Map([['tenant-a', tenantConfig]])
-    const first = requestContainer(configs)
-    const second = requestContainer(configs)
+    const first = requestContainer(root, configs)
+    const second = requestContainer(root, configs)
     mockAuth.mockResolvedValueOnce({ tenantId: 'tenant-a', sub: 'user-a' }).mockResolvedValueOnce({ tenantId: 'tenant-b', sub: 'user-b' })
     mockContainer.mockResolvedValueOnce(first.container).mockResolvedValueOnce(second.container)
 
@@ -137,8 +141,8 @@ describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s
   it('keeps overlapping tenant queries on separate provider clients', async () => {
     process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'tenant-a.example'
     const configs = new Map([['tenant-a', tenantConfig]])
-    const first = requestContainer(configs)
-    const second = requestContainer(configs)
+    const first = requestContainer(root, configs)
+    const second = requestContainer(root, configs)
     let releaseFirst: (() => void) | undefined
     let startedFirst: (() => void) | undefined
     const started = new Promise<void>((resolve) => { startedFirst = resolve })

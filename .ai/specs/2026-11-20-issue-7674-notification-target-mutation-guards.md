@@ -6,7 +6,7 @@ Status: Implemented, pending review and QA.
 
 Keep the recipient and tenant lookup, outer notification guard, and required-feature authorization. Only the request holding the provisional notification claim can authorize the target, run its mutation guards, or dispatch the command. The target guard receives the authenticated organization scope, original request headers, stored source ID, and command input.
 
-Built-in commands have known target kinds. Custom actions can declare `mutationGuard` metadata on the server-registered action. Workflow quick completion uses the same visibility and ownership check as its own completion route, before target guards run.
+Built-in commands have known target kinds and require update guards. A rejected organization selection refuses all actions, including link actions, before notification guard validation or lookup. Custom actions can declare `mutationGuard` metadata on the server-registered action. Workflow quick completion uses the same visibility and ownership check as its own completion route, before target guards run.
 
 Target authorization or validation failures release the provisional claim and suppress the command and after-success callbacks. The route preserves mutation guard responses, uses the stored source ID after payload transforms, and runs target callbacks after command success.
 
@@ -19,7 +19,7 @@ The previous command dispatch behavior is a STABLE API contract. Dispatch withou
 ## Verification
 
 - In-process route and service coverage exercises guard denial, authorization ordering, wildcard grants, trusted source ID, request headers, payload updates, callbacks, retry, and concurrent execution.
-- Service and in-process route coverage exercise registered guard metadata, unresolved targets, mismatched organization and source kind, and a grouped notification whose source changes after validation.
+- Service and in-process route coverage exercise registered guard metadata, legacy custom-create guards, unresolved targets, mismatched organization and source kind, rejected organization selections before link actions, and a grouped notification whose source changes after validation.
 - The live API regression verifies that an existing record lock prevents a staff leave decision through either endpoint and that notification approval succeeds after release.
 
 ## Changelog

@@ -29,8 +29,9 @@ import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, t
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemainingExact,
@@ -837,15 +838,16 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction.providerKey,
           { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
         )
-        const hasStoredAmount = transaction.amount !== undefined && transaction.amount !== null
-        const parsedExpectedAmount = hasStoredAmount ? Number(transaction.amount) : undefined
+        const currencyCode = transaction.currencyCode?.trim().toUpperCase()
+        const currencyDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
+        const amount = parseDecimal(transaction.amount)
+        const expectedAmount = amount && currencyCode && currencyDecimalPlaces !== null
+          ? restoreMoney({ amount: amount.toFixed(), currencyCode, currencyDecimalPlaces })
+          : null
         status = await adapter.getStatus({
           sessionId: readProviderSessionId(transaction),
           credentials,
-          ...(hasStoredAmount
-            ? { expectedAmount: Number.isFinite(parsedExpectedAmount) ? parsedExpectedAmount : 0 }
-            : {}),
-          ...(transaction.currencyCode ? { expectedCurrency: transaction.currencyCode } : {}),
+          expectedAmount,
         })
       } catch (error) {
         try {

@@ -62,6 +62,7 @@ export type SafeOllamaFetchDeps = {
   lookupHost?: HostLookup
   fetchImpl?: SafeOutboundFetchOptions['fetchImpl']
   maxRedirects?: number
+  tenantBaseUrl?: string
 }
 
 export async function safeOllamaFetch(
@@ -71,6 +72,12 @@ export async function safeOllamaFetch(
 ): Promise<Response> {
   const request = new Request(input, init)
   const maxRedirects = deps.maxRedirects ?? MAX_OLLAMA_REDIRECTS
+  if (deps.tenantBaseUrl) {
+    assertTenantOllamaBaseUrl(deps.tenantBaseUrl)
+    if (new URL(deps.tenantBaseUrl).origin !== new URL(request.url).origin) {
+      throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
+    }
+  }
   let currentUrl = request.url
   let currentMethod = request.method
   let currentHeaders = new Headers(request.headers)
@@ -113,10 +120,14 @@ export async function safeOllamaFetch(
     await response.body?.cancel()
     const nextUrl = new URL(location, currentUrl)
     assertSafeOllamaBaseUrl(nextUrl.toString())
-    if (new URL(currentUrl).protocol === 'https:' && nextUrl.protocol === 'http:') {
+    const currentOrigin = new URL(currentUrl)
+    if (currentOrigin.protocol === 'https:' && nextUrl.protocol === 'http:') {
       throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
     }
-    if (nextUrl.origin !== new URL(currentUrl).origin) {
+    if (nextUrl.origin !== currentOrigin.origin) {
+      if (deps.tenantBaseUrl && (nextUrl.protocol !== 'https:' || !allowlistMatches(nextUrl.href, getOllamaBaseUrlAllowlist()))) {
+        throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
+      }
       currentHeaders = new Headers(currentHeaders)
       currentHeaders.delete('authorization')
       currentHeaders.delete('cookie')

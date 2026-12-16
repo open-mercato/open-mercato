@@ -296,7 +296,7 @@ export async function POST(req: Request) {
         const availability = await probe.checkAvailability(
           newConfig.providerId,
           newConfig.providerId === 'ollama'
-            ? { force: true, baseUrl: newConfig.baseUrl }
+            ? { force: true, baseUrl: newConfig.baseUrl, enforceTenantDestinationPolicy: newConfig.baseUrl != null }
             : undefined,
         )
         if (!availability.available) {

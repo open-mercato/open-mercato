@@ -240,9 +240,10 @@ export class EmbeddingService {
       }
       case 'ollama': {
         const baseURL = this.config.baseUrl ?? process.env.OLLAMA_BASE_URL ?? 'http://localhost:11434'
+        const tenantBaseUrl = this.enforceTenantDestinationPolicy ? this.config.baseUrl : undefined
         try {
-          if (this.enforceTenantDestinationPolicy && this.config.baseUrl != null) {
-            assertTenantOllamaBaseUrl(baseURL)
+          if (tenantBaseUrl != null) {
+            assertTenantOllamaBaseUrl(tenantBaseUrl)
           } else {
             assertSafeOllamaBaseUrl(baseURL)
           }
@@ -254,7 +255,7 @@ export class EmbeddingService {
           }
           throw err
         }
-        client = createOllama({ baseURL, fetch: safeOllamaFetch })
+        client = createOllama({ baseURL, fetch: (input, init) => safeOllamaFetch(input, init, { tenantBaseUrl }) })
         break
       }
       default:

@@ -1,3 +1,4 @@
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import type { CreateSessionInput } from '@open-mercato/shared/modules/payment_gateways/types'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tpayAdapterV1 } from '../lib/adapters/v1'
@@ -241,6 +242,7 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_abc123',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
+        expectedAmount: restoreMoney({ amount: '123.45', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(fetchMock.mock.calls[1][0]).toBe(`${TPAY_BASE_URLS.sandbox}/transactions/ta_abc123`)
       expect(result).toEqual({
@@ -268,10 +270,16 @@ describe('tpayAdapterV1', () => {
         amountReceived: 123.45,
       },
       {
-        reason: 'paid amount that rounds to zero grosz',
+        reason: 'paid amount with fewer than one grosz',
         providerStatus: 'correct',
         amounts: { payments: { amountPaid: '0.001' } },
         amountReceived: 0.001,
+      },
+      {
+        reason: 'paid amount that would round up to the expected amount',
+        providerStatus: 'correct',
+        amounts: { payments: { amountPaid: '123.449' } },
+        amountReceived: 123.449,
       },
     ])('keeps a settled transaction with $reason pending', async ({ providerStatus, amounts, amountReceived }) => {
       fetchMock
@@ -288,6 +296,7 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_pending',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
+        expectedAmount: restoreMoney({ amount: '123.45', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(result).toMatchObject({ status: 'pending', amountReceived, providerData: { providerStatus } })
     })
@@ -307,6 +316,7 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_under',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
+        expectedAmount: restoreMoney({ amount: '123.45', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(result).toMatchObject({ status: 'pending', amount: 123.45, amountReceived: 100 })
     })
@@ -326,6 +336,7 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_unpaid',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
+        expectedAmount: restoreMoney({ amount: '123.45', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(result).toMatchObject({ status: 'pending', amount: 123.45 })
     })
@@ -345,13 +356,12 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_agreeing_underpayment',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
-        expectedAmount: 100,
-        expectedCurrency: 'PLN',
+        expectedAmount: restoreMoney({ amount: '100', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(result).toMatchObject({ status: 'pending', amount: 10, amountReceived: 10 })
     })
 
-    it('keeps a settled transaction pending when provider currency mismatches expectedCurrency', async () => {
+    it('keeps a settled transaction pending when provider currency mismatches the expected currency', async () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse({ access_token: TOKEN }))
         .mockResolvedValueOnce(
@@ -366,8 +376,7 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_currency_mismatch',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
-        expectedAmount: 100,
-        expectedCurrency: 'PLN',
+        expectedAmount: restoreMoney({ amount: '100', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(result).toMatchObject({ status: 'pending', amount: 100, amountReceived: 100 })
     })
@@ -387,10 +396,27 @@ describe('tpayAdapterV1', () => {
       const result = await tpayAdapterV1.getStatus({
         sessionId: 'ta_exact_match',
         credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
-        expectedAmount: 100,
-        expectedCurrency: 'PLN',
+        expectedAmount: restoreMoney({ amount: '100', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
       })
       expect(result).toMatchObject({ status: 'captured', amount: 100, amountReceived: 100 })
+    })
+
+    it.each([undefined, null])('keeps a settled transaction pending without a trusted expected amount (%p)', async (expectedAmount) => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ access_token: TOKEN }))
+        .mockResolvedValueOnce(jsonResponse({
+          transactionId: 'ta_missing_expected',
+          status: 'paid',
+          amount: 100,
+          currency: 'PLN',
+          payments: { amountPaid: 100 },
+        }))
+      const result = await tpayAdapterV1.getStatus({
+        sessionId: 'ta_missing_expected',
+        credentials: { clientId: 'client-id', clientSecret: CLIENT_SECRET, environment: 'sandbox' },
+        expectedAmount,
+      })
+      expect(result.status).toBe('pending')
     })
 
     it('defaults amount received to zero and maps unknown statuses', async () => {

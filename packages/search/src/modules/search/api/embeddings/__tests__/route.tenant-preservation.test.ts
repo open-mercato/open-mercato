@@ -1,6 +1,3 @@
-jest.mock('@open-mercato/core/modules/configs/lib/module-config-service', () => ({
-  createModuleConfigService: (container: { resolve: (name: string) => unknown }) => container.resolve('moduleConfigService'),
-}))
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
   withAdvisoryXactLock: (
     em: { transactional: (callback: () => Promise<unknown>) => Promise<unknown> },
@@ -9,6 +6,7 @@ jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
   ) => em.transactional(() => callback(em)),
 }))
 
+import { asValue, createContainer } from 'awilix'
 import type { EmbeddingProviderConfig } from '../../../../../vector'
 import { EMBEDDING_CONFIG_KEY } from '../../../../../vector'
 import { SEARCH_AUTO_INDEX_CONFIG_KEY } from '../../../lib/auto-indexing'
@@ -61,26 +59,27 @@ describe('tenant embedding updates preserve the shared index', () => {
       setValue,
       invalidate,
     }
-    mockCreateRequestContainer.mockResolvedValueOnce({
-      resolve: (name: string) => {
-        if (name === 'moduleConfigService') return service
-        if (name === 'commandOptimisticLockGuardService') return { enforce: enforceRecordLock }
-        if (name === 'vectorDrivers') return [{ id: 'pgvector', getTableDimension, recreateWithDimension, count: async () => rows.get(tenantId)?.length ?? 0 }]
-        if (name === 'vectorEmbeddingService') return { updateConfig }
-        if (name === 'em') return {
-          transactional: async <T,>(callback: () => Promise<T>): Promise<T> => {
-            const snapshot = new Map(configs)
-            try { return await callback() } catch (error) {
-              configs.clear()
-              for (const [entryKey, value] of snapshot) configs.set(entryKey, value)
-              throw error
-            }
-          },
-        }
-        throw new Error(`[internal] Unknown service ${name}`)
-      },
-      dispose,
+    const container = createContainer()
+    container.register({
+      moduleConfigService: asValue(service),
+      commandOptimisticLockGuardService: asValue({ enforce: enforceRecordLock }),
+      vectorDrivers: asValue([{ id: 'pgvector', getTableDimension, recreateWithDimension, count: async () => rows.get(tenantId)?.length ?? 0 }]),
+      vectorEmbeddingService: asValue({ updateConfig }),
+      em: asValue({
+        transactional: async <T,>(callback: () => Promise<T>): Promise<T> => {
+          const snapshot = new Map(configs)
+          try {
+            return await callback()
+          } catch (error) {
+            configs.clear()
+            for (const [entryKey, value] of snapshot) configs.set(entryKey, value)
+            throw error
+          }
+        },
+      }),
     })
+    container.dispose = dispose
+    mockCreateRequestContainer.mockResolvedValueOnce(container)
   }
 
   function request(embeddingConfig: unknown = nextConfig, extra: Record<string, unknown> = {}, expectedVersion?: string) {
@@ -172,6 +171,23 @@ describe('tenant embedding updates preserve the shared index', () => {
     prepare()
     expect((await POST(request(originalConfig, {}, '1970-01-01T00:00:00.000Z'))).status).toBe(409)
     expect(configs.get(key('tenant-a', EMBEDDING_CONFIG_KEY))).toEqual(stored)
+  })
+
+  it('can disable auto-indexing while the saved tenant Ollama destination is blocked', async () => {
+    const savedConfig = { ...originalConfig, providerId: 'ollama', baseUrl: 'https://removed.example.invalid' }
+    configs.set(key('tenant-a', EMBEDDING_CONFIG_KEY), savedConfig)
+    prepare()
+
+    const response = await POST(request(null, { embeddingConfig: undefined, autoIndexingEnabled: false }))
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).settings).toMatchObject({
+      embeddingConfig: savedConfig,
+      autoIndexingEnabled: false,
+    })
+    expect(configs.get(key('tenant-a', EMBEDDING_CONFIG_KEY))).toEqual(savedConfig)
+    expect(configs.get(key('tenant-a', SEARCH_AUTO_INDEX_CONFIG_KEY))).toBe(false)
+    expect(configs.get(key('tenant-b', EMBEDDING_CONFIG_KEY))).toEqual(otherTenantConfig)
   })
 
   it('refuses tenantless writes before resolving any persistence service', async () => {

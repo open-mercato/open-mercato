@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { asValue, createContainer } from 'awilix'
+import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { Pool } from 'pg'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -53,18 +55,14 @@ describePostgres('embedding POST with real PostgreSQL settings and shared pgvect
 
   function request(tenantId: string, embeddingConfig: EmbeddingProviderConfig, autoIndexingEnabled?: boolean, expectedVersion?: string) {
     const em = orm.em.fork({ useContext: true })
-    const resolver = {
-      resolve: <T,>(name: string): T => {
-        if (name === 'em') return em as T
-        if (name === 'vectorDrivers') return [driver] as T
-        if (name === 'moduleConfigService') return service as T
-        if (name === 'vectorEmbeddingService') return { updateConfig: () => {} } as T
-        throw new Error(`[internal] Unknown service ${name}`)
-      },
-    }
-    const service = createModuleConfigService(resolver as unknown as AppContainer)
+    const container = createContainer() as AppContainer
+    container.register({
+      em: asValue(em),
+      vectorDrivers: asValue([driver]),
+      moduleConfigService: asScopedService(createModuleConfigService),
+    })
     mockGetAuthFromRequest.mockResolvedValueOnce({ sub: randomUUID(), tenantId })
-    mockCreateRequestContainer.mockResolvedValueOnce(resolver)
+    mockCreateRequestContainer.mockResolvedValueOnce(container)
     return POST(new Request('http://localhost/api/search/embeddings', {
       method: 'POST', headers: {
         'content-type': 'application/json',

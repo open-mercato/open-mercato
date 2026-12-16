@@ -117,8 +117,7 @@ provider send. No schema, public signature, startup command or new setting chang
 
 This narrows STABLE adapter send behavior: an operator-backed send could previously
 use a tenant-selected sender. Retaining that branch as a bridge retains sender
-impersonation. The Emergency Security Exception is proposed for steps 1–3;
-**named human maintainer acknowledgement is pending, so merge is blocked**.
+impersonation. Core-team maintainer `@pkarw` approved the Emergency Security Exception for steps 1–3 on 2026-12-16.
 Clients using the operator transport must accept the operator sender or supply
 independent tenant credentials on Resend/SMTP. Operators must verify the existing
 `NOTIFICATIONS_EMAIL_FROM` / `EMAIL_FROM` / `ADMIN_EMAIL` fallback resolves to one

@@ -167,18 +167,15 @@ const toggleOutboundReactionCommand: CommandHandler<
     if (!channelLink) {
       return { status: 'no_channel_link', reason: 'message is not channel-linked' }
     }
-    // Resolve the channel deterministically from the thread→channel mapping.
-    // We MUST NOT fall back to an arbitrary channel matching only
-    // (tenant, org, providerKey): for a tenant with several same-provider
-    // mailboxes owned by different users that would react from the wrong
-    // user's account.
+    // A thread can span multiple channels. React through the conversation that owns this message.
     const mapping = await findOneWithDecryption(
       em,
       ChannelThreadMapping,
       {
         messageThreadId: message.threadId ?? message.id,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
+        externalConversationId: channelLink.externalConversationId,
+        providerKey: channelLink.providerKey,
+        ...dscope,
       },
       undefined,
       dscope,
@@ -192,6 +189,8 @@ const toggleOutboundReactionCommand: CommandHandler<
       {
         id: mapping.channelId,
         tenantId: input.scope.tenantId,
+        providerKey: channelLink.providerKey,
+        channelType: channelLink.channelType,
         ...channelOrgScopeWhere(input.scope.organizationId),
       },
       undefined,
@@ -267,10 +266,7 @@ const toggleOutboundReactionCommand: CommandHandler<
           messageId: message.id,
           reactionId: reaction.id,
           emoji: input.emoji,
-          conversationId:
-            (channelLink.channelMetadata as Record<string, unknown> | null)?.['thread_id'] as
-              | string
-              | undefined,
+          conversationId: mapping.externalThreadRef,
           scope: {
             tenantId: input.scope.tenantId,
             organizationId: input.scope.organizationId,
@@ -345,10 +341,7 @@ const toggleOutboundReactionCommand: CommandHandler<
         messageId: message.id,
         emoji: input.emoji,
         externalReactionId,
-        conversationId:
-          (channelLink.channelMetadata as Record<string, unknown> | null)?.['thread_id'] as
-            | string
-            | undefined,
+        conversationId: mapping.externalThreadRef,
         scope: {
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId,

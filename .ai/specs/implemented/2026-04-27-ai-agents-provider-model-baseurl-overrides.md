@@ -687,7 +687,7 @@ keeps its name and input shape.
 
 ## Migration & Backward Compatibility
 
-Issue #7616 removes the provider-default retry for a selected saved endpoint that the current allowlist disallows. Retaining a compatibility fallback would send operator-scoped inputs to another destination. Chat and structured-object clients handle HTTP 400 `baseurl_not_allowlisted`. Operators restore, replace, or clear the override per [the upgrade note](../../../UPGRADE_NOTES.md#saved-ai-endpoints-fail-closed-when-no-longer-allowed-7616). Settings adds optional `baseURLBlocked` for affected entries and retains saved values for correction. The deployment and request formats are unchanged. A named maintainer must accept the Emergency Security Exception.
+Issue #7616 removes the provider-default retry for a selected saved endpoint that the current allowlist disallows. Retaining a compatibility fallback would send operator-scoped inputs to another destination. Chat and structured-object clients handle HTTP 400 `baseurl_not_allowlisted`. Operators restore, replace, or clear the override per [the upgrade note](../../../upgrade-notes/unreleased/2026-12-16-ai-assistant-refuse-disallowed-endpoints.md). Settings adds optional `baseURLBlocked` for affected entries and retains saved values for correction. The deployment and request formats are unchanged. Core maintainer @pkarw approved the Emergency Security Exception on 2026-12-16.
 
 ## Final Compliance Report
 

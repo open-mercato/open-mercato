@@ -1,4 +1,5 @@
 import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '../../lib/webhooks/body'
+import type { Money } from '../../lib/money'
 
 // ── Unified Payment Status ──────────────────────────────────────────────────
 
@@ -255,10 +256,8 @@ export interface CancelResult {
 export interface GetStatusInput {
   sessionId: string
   credentials: Record<string, unknown>
-  /** Expected transaction amount from the stored GatewayTransaction so adapters can reject agreeing positive underpayments. */
-  expectedAmount?: number
-  /** Expected transaction currency code (ISO 4217) from the stored GatewayTransaction. */
-  expectedCurrency?: string
+  /** Exact stored transaction amount and currency. Null means the expected settlement could not be determined. */
+  expectedAmount?: Money | null
 }
 
 export interface GatewayPaymentStatus {

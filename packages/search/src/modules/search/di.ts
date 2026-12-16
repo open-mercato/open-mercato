@@ -260,7 +260,7 @@ function getOrCreateSingletons(): {
  * - vectorIndexQueue: Queue for vector indexing jobs
  * - fulltextIndexQueue: Queue for fulltext indexing jobs
  *
- * These are process-scoped singletons (globalThis) to avoid per-request pg.Pool
+ * Drivers and queues are process-scoped singletons (globalThis) to avoid per-request pg.Pool
  * creation, DDL re-runs, and BullMQ/ioredis connection leaks. Disable with
  * SEARCH_DISABLE_SINGLETON_CACHE=1.
  */
@@ -270,7 +270,7 @@ export function register(container: AppContainer) {
 
     let ownedResolver: VectorStoreResolver | undefined
     container.register({
-      vectorEmbeddingService: asValue(new EmbeddingService()),
+      vectorEmbeddingService: asScopedService(() => new EmbeddingService()),
       vectorStoreResolver: asFunction(() => {
         const bundle = resolveOrCreateVectorStoreBundle()
         if (bundle.usesRuntimeProviders) {
@@ -309,7 +309,7 @@ export function register(container: AppContainer) {
   const { resolver, drivers, vectorIndexQueue, fulltextIndexQueue } = getOrCreateSingletons()
 
   container.register({
-    vectorEmbeddingService: asValue(new EmbeddingService()),
+    vectorEmbeddingService: asScopedService(() => new EmbeddingService()),
     vectorStoreResolver: asValue(resolver),
     vectorDrivers: asValue(drivers),
     vectorIndexQueue: asValue(vectorIndexQueue),

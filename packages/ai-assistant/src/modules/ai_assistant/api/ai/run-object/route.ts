@@ -110,7 +110,12 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 400, description: 'Malformed payload or message cap exceeded, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`runtime_override_disabled`).' },
+        {
+          status: 400,
+          description: 'Malformed payload, message cap exceeded, `callSettings` sent to an agent declaring ' +
+            '`allowRuntimeOverride: false` (`runtime_override_disabled`), or a selected saved endpoint outside ' +
+            'the allowlist (`baseurl_not_allowlisted`).',
+        },
         { status: 401, description: 'Unauthenticated caller.' },
         { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
         { status: 404, description: 'Unknown agent id.' },

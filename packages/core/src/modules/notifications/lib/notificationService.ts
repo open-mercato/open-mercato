@@ -827,7 +827,8 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         const resourceKind = (declared.mutationGuard?.resourceKind ?? builtInKind)?.trim()
         const resourceId = notification.sourceEntityId
         const operation = declared.mutationGuard?.operation ?? 'update'
-        if (!resourceKind || !resourceId || (builtInKind && (sourceKind !== builtInKind || resourceKind !== builtInKind))) {
+        if (!resourceKind || !resourceId) throw await actionForbidden()
+        if (builtInKind && (sourceKind !== builtInKind || resourceKind !== builtInKind || operation !== 'update')) {
           throw await actionForbidden()
         }
 
@@ -924,6 +925,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           targetGuard = await runRouteMutationGuards({
             container: commandCtx.container,
             req: ctx.request ?? { method: 'POST', headers: new Headers() },
+            legacyOperation: target.operation,
             auth: {
               userId: target.userId,
               tenantId: ctx.tenantId,

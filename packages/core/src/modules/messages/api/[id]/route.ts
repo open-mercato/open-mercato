@@ -325,7 +325,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   const { ctx, scope } = await resolveMessageContext(req, params.id)
-  const parsed = updateDraftSchema.safeParse(await readJsonSafe(req, {}))
+  const rawBody = await req.text()
+  const parsed = updateDraftSchema.safeParse(await readJsonSafe(rawBody || '{}'))
   if (!parsed.success) {
     const { translate } = await resolveTranslations()
     return Response.json(

@@ -576,6 +576,21 @@ describe('messages /api/messages/[id] PATCH', () => {
     expect(resolve).not.toHaveBeenCalledWith('commandBus')
   })
 
+  it('rejects invalid JSON without executing a draft update', async () => {
+    const resolve = jest.fn()
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, auth: null },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    })
+    const response = await PATCH(new Request('https://example.test/api/messages/draft', {
+      method: 'PATCH',
+      body: '{',
+    }), { params: { id: 'draft' } })
+
+    expect(response.status).toBe(400)
+    expect(resolve).not.toHaveBeenCalledWith('commandBus')
+  })
+
   it('accepts a draft update with an empty body and forwards it to the command bus', async () => {
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
     const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'

@@ -668,6 +668,11 @@ export const embeddingsReindexOpenApi: OpenApiRouteDoc = {
       requestBody: { schema: vectorReindexRequestSchema },
       responses: [
         { status: 200, description: 'Reindex result', schema: vectorReindexResponseSchema },
+        {
+          status: 400,
+          description: 'The saved tenant Ollama destination is disallowed',
+          schema: errorResponseSchema.extend({ reason: z.string() }),
+        },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },

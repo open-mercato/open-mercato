@@ -374,6 +374,25 @@ describe('safeOllamaFetch', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
   })
 
+  it.each([307, 308])('refuses a cross-origin redirect (%s) outside the tenant allowlist', async (status) => {
+    process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'ollama.example.com'
+    const fetchImpl = jest.fn().mockResolvedValueOnce(new Response(null, {
+      status,
+      headers: { location: 'https://other.example.com/api/embed' },
+    })) as jest.MockedFunction<typeof fetch>
+
+    await expect(safeOllamaFetch('https://ollama.example.com/api/embed', {
+      method: 'POST',
+      body: 'fixture embedding text',
+    }, {
+      tenantBaseUrl: 'https://ollama.example.com',
+      lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl,
+    })).rejects.toMatchObject({ reason: 'operator_not_allowed' })
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps HTTPS redirects working without dropping the POST body', async () => {
     process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'ollama.example.com'
     const fetchImpl = jest.fn()
@@ -387,6 +406,7 @@ describe('safeOllamaFetch', () => {
       method: 'POST',
       body: 'fixture embedding text',
     }, {
+      tenantBaseUrl: 'https://ollama.example.com',
       lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
       fetchImpl,
     })).resolves.toMatchObject({ status: 200 })

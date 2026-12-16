@@ -2,6 +2,7 @@
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const selectedOrganizationId = '66666666-6666-4666-8666-666666666666'
 const callerId = '33333333-3333-4333-8333-333333333333'
 const messageId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const reactionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -18,6 +19,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => selectedOrganizationId),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (key: string) => `translated:${key}`,
@@ -29,6 +34,7 @@ jest.mock('../../../../../../lib/route-mutation-guard', () => ({
 }))
 
 import { POST } from '../route'
+import { validateRouteMutationGuard } from '../../../../../../lib/route-mutation-guard'
 
 const auth = { sub: callerId, tenantId, orgId: organizationId }
 
@@ -100,6 +106,13 @@ describe('POST /communication_channels/messages/[messageId]/reactions existence 
     })
     const response = await postReaction()
     expect(response.status).toBe(201)
+    expect(validateRouteMutationGuard).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { ...auth, orgId: selectedOrganizationId },
+    }))
+    expect(commandExecuteMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      input: expect.objectContaining({ scope: { tenantId, organizationId: selectedOrganizationId } }),
+      ctx: expect.objectContaining({ selectedOrganizationId, organizationIds: [selectedOrganizationId] }),
+    }))
     expect(await response.json()).toEqual({
       id: reactionId,
       messageId,

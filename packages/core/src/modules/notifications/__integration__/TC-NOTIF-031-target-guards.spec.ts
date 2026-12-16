@@ -4,8 +4,9 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { listNotifications, dismissNotificationIfExists } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 import { createStaffTeamMemberFixture, deleteStaffEntityIfExists } from '@open-mercato/core/helpers/integration/staffFixtures'
+import { undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
-export const integrationMeta = { dependsOnModules: ['notifications', 'staff', 'record_locks'] }
+export const integrationMeta = { dependsOnModules: ['notifications', 'staff', 'record_locks', 'audit_logs'] }
 
 const resourceKind = 'staff.leave_request'
 
@@ -90,24 +91,36 @@ test('TC-NOTIF-031: a target lock blocks direct and notification approval; relea
     expect(actioned.items.find((item) => item.id === notificationId)?.status).toBe('actioned')
     expect((await apiRequest(request, 'POST', actionPath, { token: adminToken, data: { actionId: 'approve' } })).status()).toBe(409)
   } finally {
-    if (lockToken && leaveId) {
-      await apiRequest(request, 'POST', '/api/record_locks/release', {
-        token: lockOwnerToken, headers: ownerHeaders,
-        data: { resourceKind, resourceId: leaveId, token: lockToken, reason: 'cancelled' },
-      })
-    }
-    if (previousSettings) {
-      expect((await apiRequest(request, 'POST', '/api/record_locks/settings', { token: adminToken, data: previousSettings })).status()).toBe(200)
-    }
-    if (leaveId) {
-      for (const token of [adminToken, lockOwnerToken]) {
-        const { items } = await listNotifications(request, token, { sourceEntityId: leaveId })
-        for (const item of items) {
-          if (typeof item.id === 'string') await dismissNotificationIfExists(request, token, item.id)
+    try {
+      if (lockToken && leaveId) {
+        await apiRequest(request, 'POST', '/api/record_locks/release', {
+          token: lockOwnerToken, headers: ownerHeaders,
+          data: { resourceKind, resourceId: leaveId, token: lockToken, reason: 'cancelled' },
+        })
+      }
+      if (leaveId) {
+        const query = new URLSearchParams({ resourceKind, resourceId: leaveId, undoableOnly: 'true' })
+        const auditResponse = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${query}`, { token: adminToken })
+        expect(auditResponse.status()).toBe(200)
+        const audit = await readJsonSafe<{ items: Array<{ commandId: string; undoToken: string | null }> }>(auditResponse)
+        const approval = audit?.items.find((item) => item.commandId === 'staff.leave-requests.accept')
+        if (approval?.undoToken) await undoOk(request, adminToken, approval.undoToken, 'notification leave approval')
+
+        const deleted = await apiRequest(request, 'DELETE', `/api/staff/leave-requests?id=${leaveId}`, { token: adminToken })
+        expect(deleted.ok(), 'leave request fixture was deleted').toBe(true)
+
+        for (const token of [adminToken, lockOwnerToken]) {
+          const { items } = await listNotifications(request, token, { sourceEntityId: leaveId })
+          for (const item of items) {
+            if (typeof item.id === 'string') await dismissNotificationIfExists(request, token, item.id)
+          }
         }
       }
+    } finally {
+      await deleteStaffEntityIfExists(request, adminToken, '/api/staff/team-members', memberId)
+      if (previousSettings) {
+        expect((await apiRequest(request, 'POST', '/api/record_locks/settings', { token: adminToken, data: previousSettings })).status()).toBe(200)
+      }
     }
-    await deleteStaffEntityIfExists(request, adminToken, '/api/staff/leave-requests', leaveId)
-    await deleteStaffEntityIfExists(request, adminToken, '/api/staff/team-members', memberId)
   }
 })

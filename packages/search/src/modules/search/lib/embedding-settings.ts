@@ -42,7 +42,10 @@ export async function saveEmbeddingSettings(
         if (input.autoIndexingEnabled !== undefined) {
           await service.setValue('vector', SEARCH_AUTO_INDEX_CONFIG_KEY, input.autoIndexingEnabled, scope)
         }
-        return resolveEmbeddingConfig(transactionScope, { scope })
+        return await resolveEmbeddingConfig(transactionScope, {
+          scope,
+          allowDisallowedPersistedTenantBaseUrl: true,
+        })
       } finally {
         await transactionScope.dispose()
       }

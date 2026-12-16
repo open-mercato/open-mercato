@@ -25,6 +25,7 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
 }))
 
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' }
+const homeOrganizationId = 'home-org'
 const notificationId = '9dd23508-2bc2-4bc9-94dd-978d0b2326de'
 const sourceEntityId = 'c857d4df-ebcb-454a-bb68-5ccf7be44c36'
 
@@ -124,7 +125,9 @@ function fixture(actionTarget = staffActionTarget) {
   registerMutationGuards([{ moduleId: 'tests', guards }])
   registerNotificationTypes([...staffNotificationTypes, ...workflowNotificationTypes], { replace: true })
   jest.mocked(resolveRequestContext).mockResolvedValue({ ctx: {
-    container, auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId, roles: ['team-member'] },
+    container,
+    auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: homeOrganizationId, roles: ['team-member'] },
+    translate: (key: string, fallback?: string) => fallback ?? key,
   } } as Awaited<ReturnType<typeof resolveRequestContext>>)
   jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
     tenantId: scope.tenantId, selectedId: scope.organizationId, filterIds: [scope.organizationId],
@@ -309,7 +312,6 @@ describe('notification action route → service → target mutation guard integr
     { selectedId: null, filterIds: null },
     { selectedId: 'other-org', filterIds: ['other-org'] },
     { selectedId: scope.organizationId, filterIds: [] },
-    { selectedId: scope.organizationId, filterIds: [scope.organizationId], selectionRejected: true },
   ])('refuses a command outside its selected organization scope (%j)', async (requestScope) => {
     const state = fixture()
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
@@ -321,6 +323,35 @@ describe('notification action route → service → target mutation guard integr
     expect(state.targetValidate).not.toHaveBeenCalled()
     expect(state.commandBus.execute).not.toHaveBeenCalled()
     expect(state.updates).toHaveLength(0)
+  })
+
+  it('refuses an invalid organization selection before a link action reaches its guards or row', async () => {
+    const state = fixture({ ...staffActionTarget, actionId: 'view' })
+    state.notification.actionData = { actions: [{ id: 'view', label: 'View', href: '/backend/staff/leave-requests' }] }
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      tenantId: scope.tenantId,
+      selectedId: scope.organizationId,
+      allowedIds: [scope.organizationId],
+      filterIds: [scope.organizationId],
+      selectionRejected: true,
+    })
+
+    const response = await state.run()
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(state.notificationValidate).not.toHaveBeenCalled()
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    expect(state.updates).toHaveLength(0)
+  })
+
+  it('validates the notification identifier before resolving the request scope', async () => {
+    const state = fixture()
+    const response = await POST(state.request(), { params: Promise.resolve({ id: 'invalid' }) })
+
+    expect(response.status).toBe(400)
+    expect(resolveRequestContext).not.toHaveBeenCalled()
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it.each([staffActionTarget, workflowActionTarget])('refuses $commandId when its stored source kind differs', async (actionTarget) => {
