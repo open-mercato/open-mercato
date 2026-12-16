@@ -19,9 +19,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => undefined),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -349,7 +348,11 @@ describe('non-HTTP entry points', () => {
       },
     ])
     expect(outcome.ctx.userId).toBe(USER)
-    expect(outcome.ctx.runAs).toEqual({ agentUserId: AGENT_PRINCIPAL_USER, onBehalfOfUserId: USER })
+    expect(outcome.ctx.runAs).toEqual({
+      agentPrincipalId: 'principal-1',
+      agentUserId: AGENT_PRINCIPAL_USER,
+      onBehalfOfUserId: USER,
+    })
     expect(outcome.ctx.invoker).toEqual({ kind: 'user', userId: USER })
   })
 })

@@ -1,3 +1,5 @@
+import type { Manifest } from './schemas'
+
 export type ByteStream = AsyncIterable<Uint8Array>
 export type DatabaseIdentity = {
   clusterIncarnation: string
@@ -40,12 +42,14 @@ export type Snapshot = {
   schema(section: 'pre-data' | 'post-data'): ByteStream
   chunks(entity: Entity, options: { chunkSizeBytes: number; after?: string[]; retainedRows?: string }): AsyncIterable<SourceChunk>
   sequences(): Promise<SequenceState[]>
+  kmsCustody?(): Promise<NonNullable<Manifest['kmsCustody']> | null>
   close(): Promise<void>
 }
 export type BackupSource = { open(): Promise<Snapshot>; close(): Promise<void> }
 export type RestoreRun = { runId: string; backupId: string; manifestSha256: string; confirmation: string }
 export type RestoreChunkWorker = Pick<RestoreTarget, 'chunk' | 'close'>
 export type RestoreTarget = {
+  verifyKmsCustody?(expected: Manifest['kmsCustody']): Promise<{ status: 'passed'; verifiedScopes: number; verifiedEnvelopes: number } | void>
   preflightWorkers?(count: number): Promise<void>
   chunkWorkers?(count: number): Promise<RestoreChunkWorker[]>
   inspectResume?(run: RestoreRun): Promise<boolean>

@@ -1,11 +1,11 @@
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
-import { sanitizeSearchTerm, parseBooleanFlag } from '@open-mercato/core/modules/catalog/api/helpers'
+import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
+import { sanitizeSearchTerm } from '@open-mercato/shared/lib/query/sanitizeSearchTerm'
+import { createCatalogPriceKindList } from '@open-mercato/core/modules/catalog/services/catalogPriceKindList'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/catalog_price_kind'
 import { createPagedListResponseSchema, createSalesCrudOpenApi } from '../openapi'
-import { buildAggregateSearchFilter } from '../utils'
+import { buildFieldSearchFilter } from '../utils'
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['sales.channels.manage'] },
@@ -22,15 +22,8 @@ const listSchema = z
   })
   .passthrough()
 
-const crud = makeCrudRoute({
+export const GET = createCatalogPriceKindList({
   metadata: routeMetadata,
-  orm: {
-    entity: CatalogPriceKind,
-    idField: 'id',
-    orgField: 'organizationId',
-    tenantField: 'tenantId',
-    softDeleteField: 'deletedAt',
-  },
   indexer: { entityType: E.catalog.catalog_price_kind },
   list: {
     schema: listSchema,
@@ -46,7 +39,7 @@ const crud = makeCrudRoute({
     buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
       const term = sanitizeSearchTerm(query.search)
-      const searchFilter = buildAggregateSearchFilter(term)
+      const searchFilter = buildFieldSearchFilter(term, [F.code, F.title, F.currency_code])
       if (searchFilter) Object.assign(filters, searchFilter)
       const isActive = parseBooleanFlag(query.isActive)
       if (isActive !== undefined) {
@@ -56,8 +49,6 @@ const crud = makeCrudRoute({
     },
   },
 })
-
-export const GET = crud.GET
 
 const priceKindSchema = z.object({
   id: z.string().uuid(),

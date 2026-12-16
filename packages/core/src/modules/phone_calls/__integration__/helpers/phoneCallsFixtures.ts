@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { Client } from 'pg'
+import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
+import type { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
+import type { EventBus } from '@open-mercato/events/types'
+import type { IngestPhoneCallInput, RecordTranscriptInput } from '../../data/validators'
+import type { IngestPhoneCallResult } from '../../commands/calls'
+import type { RecordTranscriptResult } from '../../commands/transcripts'
 
 /**
  * Seeds phone calls straight into Postgres.
@@ -58,7 +65,7 @@ export type SeedPhoneCallInput = {
   organizationId: string
   tenantId: string
   externalCallId: string
-  direction: 'inbound' | 'outbound' | 'internal' | 'unknown'
+  direction: 'inbound' | 'outbound' | 'internal' | 'web' | 'unknown'
   status: 'new' | 'ringing' | 'answered' | 'missed' | 'failed' | 'completed' | 'unknown'
   providerKey?: string
   externalConversationId?: string | null
@@ -72,6 +79,10 @@ export type SeedPhoneCallInput = {
    */
   recordingUrl?: string | null
 }
+
+type PhoneCallFixtureScope = ReturnType<typeof getTokenScope>
+
+export const phoneCallEntityType = 'phone_calls:phone_call'
 
 export async function seedPhoneCalls(inputs: SeedPhoneCallInput[]): Promise<string[]> {
   if (!inputs.length) return []
@@ -105,10 +116,129 @@ export async function seedPhoneCalls(inputs: SeedPhoneCallInput[]): Promise<stri
   })
 }
 
+async function createPhoneCallFixtureContainer() {
+  const appRoot = path.resolve(process.env.OM_TEST_APP_ROOT?.trim() || 'apps/mercato')
+  const { bootstrapFromAppRoot } = await importFromAppRuntime<
+    typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+  >('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+  const { createRequestContainer } = await importFromAppRuntime<
+    typeof import('@open-mercato/shared/lib/di/container')
+  >('@open-mercato/shared/lib/di/container')
+  await bootstrapFromAppRoot(appRoot)
+  return createRequestContainer()
+}
+
+async function executeScopedCommand<TInput, TResult>(
+  scope: PhoneCallFixtureScope,
+  commandId: string,
+  input: TInput,
+): Promise<TResult> {
+  const container = await createPhoneCallFixtureContainer()
+  const commandBus = container.resolve<CommandBus>('commandBus')
+  const { tenantId, organizationId, userId } = scope
+  const result = await commandBus.execute<TInput, TResult>(commandId, {
+    input,
+    ctx: {
+      container,
+      auth: { sub: userId, tenantId, orgId: organizationId, isSuperAdmin: false },
+      organizationScope: {
+        selectedId: organizationId,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        tenantId,
+      },
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+    },
+  })
+  return result.result
+}
+
+export async function ingestPhoneCallFixture(
+  scope: PhoneCallFixtureScope,
+  input: Omit<IngestPhoneCallInput, 'tenantId' | 'organizationId'>,
+): Promise<IngestPhoneCallResult> {
+  const { tenantId, organizationId } = scope
+  return executeScopedCommand<IngestPhoneCallInput, IngestPhoneCallResult>(
+    scope,
+    'phone_calls.call.ingest',
+    { ...input, tenantId, organizationId },
+  )
+}
+
+/**
+ * Transcripts are always written through `phone_calls.transcript.record`: `segments`, `text` and
+ * `metadata` are encrypted on the ORM write path, which a direct INSERT would bypass.
+ */
+export async function recordTranscriptFixture(
+  scope: PhoneCallFixtureScope,
+  input: Omit<RecordTranscriptInput, 'tenantId' | 'organizationId'>,
+): Promise<RecordTranscriptResult> {
+  const { tenantId, organizationId } = scope
+  return executeScopedCommand<RecordTranscriptInput, RecordTranscriptResult>(
+    scope,
+    'phone_calls.transcript.record',
+    { ...input, tenantId, organizationId },
+  )
+}
+
+export type RawTranscriptRow = { id: string; version: number; segments: string; text: string; deleted_at: Date | null }
+
+export async function readRawTranscriptRows(phoneCallId: string): Promise<RawTranscriptRow[]> {
+  return withClient(async (client) => {
+    const result = await client.query<RawTranscriptRow>(
+      'select id, version, segments::text as segments, text, deleted_at from phone_call_transcript_versions where phone_call_id = $1 order by version',
+      [phoneCallId],
+    )
+    return result.rows
+  })
+}
+
+export async function countActiveEncryptionMaps(tenantId: string, entityId?: string): Promise<number> {
+  return withClient(async (client) => {
+    const result = await client.query<{ count: string }>(
+      `select count(*)::text as count from encryption_maps
+        where (tenant_id = $1 or tenant_id is null) and deleted_at is null and is_active = true
+          and ($2::text is null or entity_id = $2)`,
+      [tenantId, entityId ?? null],
+    )
+    return Number(result.rows[0]?.count ?? 0)
+  })
+}
+
+export async function readActiveTranscriptPointer(phoneCallId: string): Promise<string | null> {
+  return withClient(async (client) => {
+    const result = await client.query<{ active_transcript_version_id: string | null }>(
+      'select active_transcript_version_id from phone_calls where id = $1',
+      [phoneCallId],
+    )
+    return result.rows[0]?.active_transcript_version_id ?? null
+  })
+}
+
+async function deleteTranscriptRows(client: Client, phoneCallIds: string[]): Promise<void> {
+  await client.query('delete from phone_call_transcript_versions where phone_call_id = any($1::uuid[])', [phoneCallIds])
+}
+
+export async function deleteIngestedPhoneCallFixture(scope: PhoneCallFixtureScope, id: string | null): Promise<void> {
+  if (!id) return
+  const { tenantId, organizationId } = scope
+  await withClient(async (client) => {
+    await deleteTranscriptRows(client, [id])
+    await client.query('delete from phone_calls where id = $1 and tenant_id = $2 and organization_id = $3', [id, tenantId, organizationId])
+  })
+
+  const container = await createPhoneCallFixtureContainer()
+  await container.resolve<EventBus>('eventBus').emitEvent('query_index.delete_one', {
+    entityType: phoneCallEntityType, recordId: id, tenantId, organizationId, suppressCoverage: true,
+  }, { rethrowHandlerErrors: true })
+}
+
 export async function deletePhoneCallsIfExist(ids: Array<string | null>): Promise<void> {
   const present = ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
   if (!present.length) return
   await withClient(async (client) => {
+    await deleteTranscriptRows(client, present)
     await client.query('DELETE FROM phone_calls WHERE id = ANY($1::uuid[])', [present])
   }).catch(() => undefined)
 }

@@ -194,7 +194,8 @@ describe('notification service', () => {
         notificationId: notification.id,
         recipientUserId: baseNotificationInput.recipientUserId,
         tenantId: baseCtx.tenantId,
-      })
+      }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -249,6 +250,7 @@ describe('notification service', () => {
     expect(eventBus.emit).toHaveBeenCalledWith(
       NOTIFICATION_EVENTS.CREATED,
       expect.objectContaining({ recipientUserId: baseNotificationInput.recipientUserId }),
+      { tenantId: null, organizationId: null },
     )
   })
 
@@ -303,6 +305,7 @@ describe('notification service', () => {
       expect.objectContaining({
         notificationId: 'note-existing',
       }),
+      { tenantId: null, organizationId: null },
     )
   })
 
@@ -337,6 +340,7 @@ describe('notification service', () => {
         recipientUserIds: ['e2c9ac54-ecdb-4d79-8d73-8328ca0f16f0', 'e2d9e79c-3f2f-4b8c-9455-6c19b671dc5c'],
         count: 2,
       }),
+      undefined,
     )
   })
 
@@ -403,7 +407,7 @@ describe('notification service', () => {
     })
     expect(eventBus.emit).toHaveBeenCalledWith(NOTIFICATION_EVENTS.CREATED, expect.objectContaining({
       notificationId: result[0].id,
-    }))
+    }), { tenantId: '7f4c85ef-f8f7-4e53-9df1-42e95bd8d48e', organizationId: '05676ba5-0730-420a-b035-1855bd4484bc' })
   })
 
   it.each(['unread', 'read', 'actioned', 'dismissed'] as const)(
@@ -483,13 +487,13 @@ describe('notification service', () => {
     expect(eventBus.emit).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.BATCH_CREATED, expect.objectContaining({
       recipientUserIds: [thirdUserId],
       count: 1,
-    }))
+    }), undefined)
     expect(eventBus.emit).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
       recipientUserId: thirdUserId,
-    }))
+    }), undefined)
     expect(eventBus.emit).toHaveBeenCalledWith(NOTIFICATION_EVENTS.CREATED, expect.objectContaining({
       recipientUserId: thirdUserId,
-    }))
+    }), { tenantId: null, organizationId: null })
   })
 
   it.each([undefined, '', ' \t\n '])('rejects invalid deduplicated group key %p before side effects', async (groupKey) => {
@@ -735,7 +739,8 @@ describe('notification service', () => {
         notificationId: notification.id,
         userId: baseCtx.userId,
         tenantId: baseCtx.tenantId,
-      })
+      }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -762,6 +767,41 @@ describe('notification service', () => {
     em.getKysely.mockReturnValue(db)
     return executeQuery
   }
+
+  it.each(['single', 'bulk'])('keeps personal %s reads internal even with an active organization', async (mode) => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const service = createNotificationService({ em, eventBus })
+    const ctx = { ...baseCtx, organizationId: 'org-1', organizationIds: ['org-1', 'org-2'] }
+    const personal = {
+      id: 'personal-note',
+      tenantId: ctx.tenantId,
+      organizationId: null,
+      recipientUserId: ctx.userId,
+      status: 'unread',
+      createdAt: new Date(),
+    }
+
+    if (mode === 'single') {
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(personal)
+      await service.markAsRead(personal.id, ctx)
+    } else {
+      mockBulkReadDatabase(em).mockResolvedValueOnce({ rows: [{ id: personal.id }] })
+      ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([{ ...personal, status: 'read' }])
+      await expect(service.markAllAsRead(ctx)).resolves.toBe(1)
+      expect(eventBus.emit).toHaveBeenCalledWith(
+        NOTIFICATION_SSE_EVENTS.CREATED,
+        expect.objectContaining({ recipientUserId: ctx.userId, tenantId: ctx.tenantId, organizationId: null }),
+        undefined,
+      )
+    }
+
+    expect(eventBus.emit.mock.calls.filter(([event]) => event === NOTIFICATION_EVENTS.READ)).toEqual([[
+      NOTIFICATION_EVENTS.READ,
+      { notificationId: personal.id, userId: ctx.userId, tenantId: ctx.tenantId },
+      { tenantId: null, organizationId: null },
+    ]])
+  })
 
   it('counts and emits events only for rows each concurrent mark-all-read request updates', async () => {
     const em = buildEm()
@@ -807,7 +847,8 @@ describe('notification service', () => {
       expect(query.sql).toBe(
         'update "notifications" set "status" = $1, "read_at" = now() ' +
         'where "recipient_user_id" = $2 and "tenant_id" = $3 and "status" = $4 ' +
-        'and ("channels" is null or "channels" @> $5::jsonb) and "organization_id" = $6 returning "id"',
+        'and ("channels" is null or "channels" @> $5::jsonb) ' +
+        'and ("expires_at" is null or "expires_at" > CURRENT_TIMESTAMP) and "organization_id" = $6 returning "id"',
       )
       expect(query.parameters).toEqual(['read', ctx.userId, ctx.tenantId, 'unread', '["in_app"]', 'org-1'])
     }
@@ -827,7 +868,8 @@ describe('notification service', () => {
     for (const note of notifications) {
       expect(eventBus.emit).toHaveBeenCalledWith(
         NOTIFICATION_EVENTS.READ,
-        expect.objectContaining({ notificationId: note.id, userId: baseCtx.userId, tenantId: baseCtx.tenantId })
+        expect.objectContaining({ notificationId: note.id, userId: baseCtx.userId, tenantId: baseCtx.tenantId }),
+        { tenantId: '7f4c85ef-f8f7-4e53-9df1-42e95bd8d48e', organizationId: 'org-1' }
       )
       expect(eventBus.emit).toHaveBeenCalledWith(
         NOTIFICATION_SSE_EVENTS.CREATED,
@@ -836,7 +878,8 @@ describe('notification service', () => {
           organizationId: note.organizationId,
           recipientUserId: note.recipientUserId,
           notification: expect.objectContaining({ id: note.id, status: 'read' }),
-        })
+        }),
+        { tenantId: '7f4c85ef-f8f7-4e53-9df1-42e95bd8d48e', organizationId: 'org-1' }
       )
     }
   })
@@ -999,6 +1042,57 @@ describe('notification service', () => {
     })
   })
 
+  it('includes a notification that shares the since cursor timestamp (inclusive bound)', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const since = '2026-07-22T12:00:00.000Z'
+    const tiedNotification = {
+      id: 'tied-notification',
+      createdAt: new Date(since),
+      status: 'unread',
+    } as unknown as Notification
+    em.find.mockResolvedValue([tiedNotification])
+    em.count.mockResolvedValue(0)
+    const service = createNotificationService({ em, eventBus })
+
+    const result = await service.getPollData(baseCtx, since)
+
+    expect(em.find).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      createdAt: { $gte: new Date(since) },
+    }), {
+      orderBy: { createdAt: 'desc' },
+      limit: 50,
+    })
+    expect(result.recent.map((item) => item.id)).toEqual(['tied-notification'])
+    // No notification is strictly newer than `since`, so this is a re-delivery of the
+    // already-seen boundary row, not new data for the caller to surface.
+    expect(result.hasNew).toBe(false)
+  })
+
+  it('reports hasNew only when a notification is strictly newer than the since cursor', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const since = '2026-07-22T12:00:00.000Z'
+    const tiedNotification = {
+      id: 'tied-notification',
+      createdAt: new Date(since),
+      status: 'unread',
+    } as unknown as Notification
+    const newerNotification = {
+      id: 'newer-notification',
+      createdAt: new Date('2026-07-22T12:00:01.000Z'),
+      status: 'unread',
+    } as unknown as Notification
+    em.find.mockResolvedValue([newerNotification, tiedNotification])
+    em.count.mockResolvedValue(0)
+    const service = createNotificationService({ em, eventBus })
+
+    const result = await service.getPollData(baseCtx, since)
+
+    expect(result.hasNew).toBe(true)
+    expect(result.recent.map((item) => item.id)).toEqual(['newer-notification', 'tied-notification'])
+  })
+
   it('executes notification action via command bus', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
@@ -1058,7 +1152,8 @@ describe('notification service', () => {
         actionId: 'approve',
         userId: baseCtx.userId,
         tenantId: baseCtx.tenantId,
-      })
+      }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -1175,7 +1270,7 @@ describe('notification service', () => {
 
     // The failed action did not persist an actioned state or emit the actioned event.
     expect(em.flush).not.toHaveBeenCalled()
-    expect(eventBus.emit).not.toHaveBeenCalledWith(NOTIFICATION_EVENTS.ACTIONED, expect.anything())
+    expect(jest.mocked(eventBus.emit).mock.calls.map(([event]) => event)).not.toContain(NOTIFICATION_EVENTS.ACTIONED)
   })
 
   it('executes the target command at most once for duplicate concurrent requests', async () => {
@@ -1272,7 +1367,7 @@ describe('notification service', () => {
 
       expect(commandBus.execute).not.toHaveBeenCalled()
       expect(notification.status).toBe(status)
-      expect(eventBus.emit).not.toHaveBeenCalledWith(NOTIFICATION_EVENTS.ACTIONED, expect.anything())
+      expect(jest.mocked(eventBus.emit).mock.calls.map(([event]) => event)).not.toContain(NOTIFICATION_EVENTS.ACTIONED)
     },
   )
 
@@ -1312,6 +1407,7 @@ describe('notification service', () => {
       expect(eventBus.emit).toHaveBeenCalledWith(
         NOTIFICATION_EVENTS.RESTORED,
         expect.objectContaining({ notificationId: notification.id, status: 'actioned' }),
+        { tenantId: null, organizationId: null },
       )
     }
   })
@@ -1346,6 +1442,7 @@ describe('notification service', () => {
     expect(eventBus.emit).toHaveBeenLastCalledWith(
       NOTIFICATION_EVENTS.RESTORED,
       expect.objectContaining({ notificationId: notification.id, status: 'read' }),
+      { tenantId: null, organizationId: null },
     )
   })
 

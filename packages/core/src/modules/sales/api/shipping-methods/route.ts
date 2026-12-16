@@ -4,7 +4,7 @@ import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fi
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesShippingMethod } from '../../data/entities'
 import { shippingMethodCreateSchema, shippingMethodUpdateSchema } from '../../data/validators'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import { withExactShippingMethodInput } from '../../lib/exactAmountFields'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_shipping_method'
@@ -66,7 +66,7 @@ const shippingMethodListResponseSchema = createPagedListResponseSchema(shippingM
 
 function buildFilters(query: z.infer<typeof listSchema>): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
-  const searchFilter = buildAggregateSearchFilter(query.search)
+  const searchFilter = buildFieldSearchFilter(query.search, [F.name, F.code, F.description, F.carrier_code, F.provider_key, F.service_level])
   if (searchFilter) Object.assign(filters, searchFilter)
   if (query.currency && query.currency.trim().length > 0) {
     filters.currency_code = query.currency.trim().toUpperCase()

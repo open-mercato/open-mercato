@@ -23,8 +23,9 @@ jest.mock('../../lib/embedding-config', () => ({
   resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
 }))
 
+const mockResolveGlobalSearchStrategies = jest.fn().mockResolvedValue(['tokens'])
 jest.mock('../../lib/global-search-config', () => ({
-  resolveGlobalSearchStrategies: jest.fn().mockResolvedValue(['tokens']),
+  resolveGlobalSearchStrategies: (...args: unknown[]) => mockResolveGlobalSearchStrategies(...args),
 }))
 
 const mockRecordIndexerLog = jest.fn().mockResolvedValue(undefined)
@@ -37,6 +38,9 @@ jest.mock('@open-mercato/core/modules/query_index/lib/coverage', () => ({
   writeCoverageCounts: (...args: unknown[]) => mockWriteCoverageCounts(...args),
 }))
 
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { SearchService } from '../../../../service'
+import type { SearchResult, SearchStrategy } from '../../../../types'
 import { GET as hybridSearchGet } from '../search/route'
 import { GET as globalSearchGet } from '../search/global/route'
 import { GET as indexGet, DELETE as indexDelete } from '../index/route'
@@ -54,7 +58,7 @@ type MockOrganizationScope = {
  * cases are about organization filtering, so the caller is a superadmin and the
  * per-entity gate stays out of the way.
  */
-function createSearchContainer(searchService: { search: jest.Mock }) {
+function createSearchContainer(searchService: Pick<SearchService, 'search'>) {
   const registrations: Record<string, unknown> = {
     searchService,
     searchIndexer: { getEntityConfig: () => undefined, getAllEntityConfigs: () => [] },
@@ -300,5 +304,131 @@ describe('Search API DELETE /api/search/index organizationId scoping (issue #293
     expect(searchIndexer.purgeEntity).toHaveBeenCalledTimes(1)
     const arg = (searchIndexer.purgeEntity as jest.Mock).mock.calls[0][0] as { organizationId?: string | null }
     expect(arg.organizationId).toBeUndefined()
+  })
+})
+
+describe('Search API during a tenant key outage', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 't1', orgId: 'org-A', sub: 'user-1', isSuperAdmin: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'org-A',
+      filterIds: ['org-A'],
+      allowedIds: ['org-A'],
+      tenantId: 't1',
+    } satisfies MockOrganizationScope)
+  })
+
+  test.each([
+    ['/api/search/search', hybridSearchGet, 'http://localhost/api/search/search?q=test'],
+    ['/api/search/search/global', globalSearchGet, 'http://localhost/api/search/search/global?q=test'],
+  ])('%s answers 503 ENCRYPTION_UNAVAILABLE instead of a generic 500', async (_route, handler, url) => {
+    const searchService = { search: jest.fn().mockRejectedValue(new EncryptionUnavailableError()) }
+    mockCreateRequestContainer.mockResolvedValue(createSearchContainer(searchService))
+
+    const res = await handler(new Request(url))
+
+    expect(res.status).toBe(503)
+    const body = await res.json()
+    expect(body.code).toBe('ENCRYPTION_UNAVAILABLE')
+  })
+})
+
+describe('Search API with a real SearchService during a tenant key outage (D48)', () => {
+  const routes = [
+    ['/api/search/search', hybridSearchGet, 'http://localhost/api/search/search?q=test'],
+    ['/api/search/search/global', globalSearchGet, 'http://localhost/api/search/search/global?q=test'],
+  ] as const
+
+  function strategy(id: string, search: jest.Mock): SearchStrategy {
+    return {
+      id,
+      name: id,
+      priority: 10,
+      isAvailable: jest.fn().mockResolvedValue(true),
+      ensureReady: jest.fn().mockResolvedValue(undefined),
+      search,
+      index: jest.fn().mockResolvedValue(undefined),
+      delete: jest.fn().mockResolvedValue(undefined),
+    }
+  }
+
+  function hit(overrides: Partial<SearchResult> = {}): SearchResult {
+    return { entityId: 'demo:item', recordId: 'rec-1', score: 1, source: 'custom', organizationId: 'org-A', presenter: { title: 'Item' }, url: '/backend/demo/rec-1', ...overrides }
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockResolveGlobalSearchStrategies.mockResolvedValue(['tokens', 'fulltext'])
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 't1', orgId: 'org-A', sub: 'user-1', isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'org-A',
+      filterIds: ['org-A'],
+      allowedIds: ['org-A'],
+      tenantId: 't1',
+    } satisfies MockOrganizationScope)
+  })
+
+  afterEach(() => {
+    mockResolveGlobalSearchStrategies.mockResolvedValue(['tokens'])
+  })
+
+  async function call(handler: (req: Request) => Promise<Response>, url: string, service: SearchService) {
+    mockCreateRequestContainer.mockResolvedValue(createSearchContainer(service))
+    const res = await handler(new Request(url))
+    return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers }
+  }
+
+  test.each(routes)('%s answers 503 with no results when only one strategy throws', async (_route, handler, url) => {
+    const service = new SearchService({
+      strategies: [
+        strategy('tokens', jest.fn().mockResolvedValue([hit()])),
+        strategy('fulltext', jest.fn().mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))),
+      ],
+      defaultStrategies: ['tokens', 'fulltext'],
+    })
+
+    const { status, body, headers } = await call(handler, url, service)
+
+    expect(status).toBe(503)
+    expect(body.code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect(body.results).toBeUndefined()
+    expect(headers.get('retry-after')).toBe('30')
+  })
+
+  test.each(routes)('%s answers 503 when a filterResults hook throws it', async (_route, handler, url) => {
+    const service = new SearchService({
+      strategies: [strategy('tokens', jest.fn().mockResolvedValue([hit()]))],
+      defaultStrategies: ['tokens'],
+      resolveResultFilter: () => async () => {
+        throw new EncryptionUnavailableError()
+      },
+    })
+
+    const { status, body } = await call(handler, url, service)
+
+    expect(status).toBe(503)
+    expect(body.code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect(body.results).toBeUndefined()
+  })
+
+  test.each(routes)('%s still degrades on another strategy or hook error', async (_route, handler, url) => {
+    const service = new SearchService({
+      strategies: [
+        strategy('tokens', jest.fn().mockResolvedValue([hit(), hit({ entityId: 'demo:gated', recordId: 'rec-2' })])),
+        strategy('fulltext', jest.fn().mockRejectedValue(new Error('meilisearch down'))),
+      ],
+      defaultStrategies: ['tokens', 'fulltext'],
+      resolveResultFilter: (entityId) => (entityId === 'demo:gated'
+        ? async () => {
+          throw new Error('lookup failed')
+        }
+        : undefined),
+    })
+
+    const { status, body } = await call(handler, url, service)
+
+    expect(status).toBe(200)
+    expect((body.results as SearchResult[]).map((result) => result.recordId)).toEqual(['rec-1'])
   })
 })

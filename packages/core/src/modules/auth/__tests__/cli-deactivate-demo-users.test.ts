@@ -93,22 +93,25 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
     consoleErrorSpy.mockRestore()
   })
 
-  it('A — neutralizes all three demo users (superadmin + admin + employee) when SELF_SERVICE_ONBOARDING_ENABLED=true', async () => {
-    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
-    const { em, rows, flush } = buildEm([
-      { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
-      { email: 'admin@acme.com', passwordHash: 'hash-admin', isConfirmed: true },
-      { email: 'employee@acme.com', passwordHash: 'hash-emp', isConfirmed: true },
-    ])
+  it.each(['true', '1', 'yes', 'y', 'on', 'enable', 'enabled', '  TrUe  '])(
+    'A — neutralizes all three demo users when SELF_SERVICE_ONBOARDING_ENABLED is %j',
+    async (flag) => {
+      process.env.SELF_SERVICE_ONBOARDING_ENABLED = flag
+      const { em, rows, flush } = buildEm([
+        { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
+        { email: 'admin@acme.com', passwordHash: 'hash-admin', isConfirmed: true },
+        { email: 'employee@acme.com', passwordHash: 'hash-emp', isConfirmed: true },
+      ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+      await deactivateDemoUsersIfSelfOnboardingEnabled(em)
 
-    for (const row of rows) {
-      expect(row.passwordHash).toBeNull()
-      expect(row.isConfirmed).toBe(false)
-    }
-    expect(flush).toHaveBeenCalledTimes(3)
-  })
+      for (const row of rows) {
+        expect(row.passwordHash).toBeNull()
+        expect(row.isConfirmed).toBe(false)
+      }
+      expect(flush).toHaveBeenCalledTimes(3)
+    },
+  )
 
   it('B — honors OM_INIT_ADMIN_EMAIL / OM_INIT_EMPLOYEE_EMAIL overrides instead of acme.com defaults', async () => {
     process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
@@ -151,20 +154,24 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
     expect(flush).not.toHaveBeenCalled()
   })
 
-  it('C — is a no-op when SELF_SERVICE_ONBOARDING_ENABLED=false (non-"true" string)', async () => {
-    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'false'
-    const { em, findOne, flush } = buildEm([
-      { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
-    ])
+  it.each(['false', '0', 'off', '', 'unexpected', undefined])(
+    'C — is a no-op when SELF_SERVICE_ONBOARDING_ENABLED is %j',
+    async (flag) => {
+      if (flag === undefined) delete process.env.SELF_SERVICE_ONBOARDING_ENABLED
+      else process.env.SELF_SERVICE_ONBOARDING_ENABLED = flag
+      const { em, findOne, flush } = buildEm([
+        { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
+      ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+      await deactivateDemoUsersIfSelfOnboardingEnabled(em)
 
-    expect(findOne).not.toHaveBeenCalled()
-    expect(flush).not.toHaveBeenCalled()
-  })
+      expect(findOne).not.toHaveBeenCalled()
+      expect(flush).not.toHaveBeenCalled()
+    },
+  )
 
   it('D — keeps ALL demo users (not just superadmin) when shouldKeepDemoSuperadminDuringInit() fires', async () => {
-    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
+    process.env.SELF_SERVICE_ONBOARDING_ENABLED = '1'
     process.env.OM_INIT_FLOW = 'true'
     process.env.OM_INIT_SUPERADMIN_EMAIL = 'customized-super@example.com'
     // DEMO_MODE unset → isDemoModeEnabled() returns true by default

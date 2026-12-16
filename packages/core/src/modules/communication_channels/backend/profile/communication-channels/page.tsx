@@ -30,9 +30,15 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { OAuthProviderSetupHint } from '../../../components/OAuthProviderSetupHint'
 import { ConnectChannelMenu } from './ConnectChannelMenu'
+import { InboundSourcesDialog } from './InboundSourcesDialog'
+import {
+  isInboundSourceIssueError,
+  parseInboundSourceIssueError,
+} from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
 
 type ChannelRow = {
   id: string
@@ -64,6 +70,12 @@ type ChannelRow = {
   supportsRealtimePush: boolean
   /** `true` when the adapter implements `registerPush` (Gmail-style subscriptions). */
   supportsPushRegistration: boolean
+  /** Selected IMAP folders / Gmail labels; `null` reads INBOX. */
+  inboundSources?: string[] | null
+  /** Version token of `inboundSources` for its optimistic-lock header. */
+  inboundSourcesVersion?: string | null
+  /** `true` when the adapter can read selected inbound sources. */
+  supportsInboundSources?: boolean
   createdAt: string | null
 }
 
@@ -80,6 +92,7 @@ type ChannelMutationContext = {
 
 export default function ProfileCommunicationChannelsPage() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const flashType = searchParams?.get(OAUTH_RESULT_QUERY_PARAM)
@@ -94,6 +107,7 @@ export default function ProfileCommunicationChannelsPage() {
   const [automaticSyncEnabled, setAutomaticSyncEnabled] = React.useState(true)
   const [importChannel, setImportChannel] = React.useState<ChannelRow | null>(null)
   const [disconnectChannel, setDisconnectChannel] = React.useState<ChannelRow | null>(null)
+  const [sourcesChannel, setSourcesChannel] = React.useState<ChannelRow | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: PROFILE_CHANNELS_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -442,7 +456,24 @@ export default function ProfileCommunicationChannelsPage() {
       {
         header: t('communication_channels.columns.status', 'Status'),
         accessorKey: 'status',
-        cell: ({ row }) => statusTag(row.original.status, t),
+        cell: ({ row }) => {
+          const sourceIssues = isInboundSourceIssueError(row.original.lastError)
+            ? parseInboundSourceIssueError(row.original.lastError)
+            : []
+          if (sourceIssues.length === 0) return statusTag(row.original.status, t)
+          return (
+            <div className="flex flex-col items-start gap-1">
+              {statusTag(row.original.status, t)}
+              <Tag variant="warning" dot className="max-w-60">
+                {t(
+                  'communication_channels.profile.inboundSources.unavailable',
+                  'Source not found or unreadable: {sources}. Update the inbound sources.',
+                  { sources: sourceIssues.join(', ') },
+                )}
+              </Tag>
+            </div>
+          )
+        },
       },
       {
         id: 'pushStatus',
@@ -530,12 +561,10 @@ export default function ProfileCommunicationChannelsPage() {
         header: t('communication_channels.profile.columns.lastPolled', 'Last synced'),
         accessorKey: 'lastPolledAt',
         cell: ({ row }) =>
-          row.original.lastPolledAt
-            ? new Date(row.original.lastPolledAt).toLocaleString()
-            : '—',
+          formatDisplayDateTime(row.original.lastPolledAt, locale) ?? '—',
       },
     ],
-    [t],
+    [locale, t],
   )
 
   /**
@@ -590,6 +619,20 @@ export default function ProfileCommunicationChannelsPage() {
           id: 'register-push',
           label: t('communication_channels.push.button.reregister', 'Re-register push'),
           onSelect: () => { void onRegisterPush(channel.id) },
+        })
+      }
+
+      if (
+        channel.supportsInboundSources &&
+        channel.isActive &&
+        (channel.status === 'connected' || channel.status === 'error')
+      ) {
+        items.push({
+          id: 'inbound-sources',
+          label: channel.providerKey === 'gmail'
+            ? t('communication_channels.profile.actions.inboundLabels', 'Inbound labels')
+            : t('communication_channels.profile.actions.inboundFolders', 'Inbound folders'),
+          onSelect: () => setSourcesChannel(channel),
         })
       }
 
@@ -717,6 +760,14 @@ export default function ProfileCommunicationChannelsPage() {
           onQueued={() => {
             setImportChannel(null)
             router.refresh()
+          }}
+        />
+        <InboundSourcesDialog
+          channel={sourcesChannel}
+          onClose={() => setSourcesChannel(null)}
+          onSaved={() => {
+            setSourcesChannel(null)
+            setReloadKey((k) => k + 1)
           }}
         />
         <DisconnectChannelDialog
@@ -1070,7 +1121,7 @@ function DisconnectChannelDialog({
           <DialogDescription>
             {t(
               'communication_channels.profile.disconnect.description',
-              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime.',
+              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
             )}
           </DialogDescription>
         </DialogHeader>

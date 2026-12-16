@@ -49,27 +49,38 @@ const { resultSchema } = compileOutcome({
   schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['actions', 'confidence', 'rationale'],
+    required: ['options', 'rationale'],
     properties: {
-      actions: {
+      options: {
         type: 'array',
         minItems: 1,
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['type', 'payload'],
+          required: ['actions', 'confidence'],
           properties: {
-            type: { const: 'set_stage' },
-            payload: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['stage'],
-              properties: { stage: { type: 'string', minLength: 1 } },
+            actions: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['type', 'payload'],
+                properties: {
+                  type: { const: 'set_stage' },
+                  payload: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['stage'],
+                    properties: { stage: { type: 'string', minLength: 1 } },
+                  },
+                },
+              },
             },
+            confidence: { type: 'number', minimum: 0, maximum: 1 },
           },
         },
       },
-      confidence: { type: 'number', minimum: 0, maximum: 1 },
       rationale: { type: 'string', minLength: 1 },
     },
   },
@@ -121,6 +132,7 @@ function makeHarness(capturePolicy?: unknown) {
     rbacService: { loadAcl: async () => ({ isSuperAdmin: false, features: ['agent_orchestrator.agents.run'] }) },
     em: { fork: () => ({}) },
     agentRunSessionStore: new InMemoryAgentRunSessionStore(),
+    tenantEncryptionService: {},
   }
   if (capturePolicy !== undefined) {
     registrations.moduleConfigService = { getRecord: async () => ({ value: capturePolicy }) }
@@ -137,8 +149,7 @@ function makeHarness(capturePolicy?: unknown) {
 const validOutcome = {
   kind: 'proposal',
   proposal: {
-    actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }],
-    confidence: 0.9,
+    options: [{ actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }], confidence: 0.9 }],
     rationale: 'Known issue with a documented fix.',
   },
 }
@@ -414,8 +425,8 @@ describe('OpenCode per-message llm spans', () => {
 
     expect(llmSpans(withMessages.spans)).toHaveLength(0)
     expect(withoutTimes(withMessages.spans)).toEqual(withoutTimes(legacy.spans))
-    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty('om.model.resolved')
-    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty('om.provider')
+    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty(['om.model.resolved'])
+    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty(['om.provider'])
     expect(withMessages.spans.some((span) => span.parentExternalSpanId)).toBe(false)
   })
 

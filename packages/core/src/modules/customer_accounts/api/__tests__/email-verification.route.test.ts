@@ -59,7 +59,7 @@ function request(path: string, password?: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockVerifyToken.mockResolvedValue(identity)
+  mockVerifyToken.mockResolvedValue({ ...identity, organizationId })
   mockFindUser.mockResolvedValue({ ...signup })
   mockCreateSession.mockResolvedValue({ jwt: 'jwt-fixture', rawToken: 'session-fixture' })
   mockEmit.mockResolvedValue(undefined)
@@ -70,6 +70,13 @@ test('email verification without a new password clears the prior digest and sess
 
   expect(response.status).toBe(200)
   expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx)
+  expect(mockFindUser).toHaveBeenCalledWith(
+    mockTx,
+    CustomerUser,
+    { ...scope, deletedAt: null },
+    expect.anything(),
+    { tenantId: identity.tenantId, organizationId },
+  )
   expect(mockTx.nativeUpdate).toHaveBeenCalledWith(CustomerUser, scope, {
     emailVerifiedAt: expect.any(Date),
     passwordHash: null,
@@ -77,21 +84,21 @@ test('email verification without a new password clears the prior digest and sess
   expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
   expect(mockEmit).toHaveBeenCalledWith('customer_accounts.email.verified', expect.objectContaining({
     userId: identity.userId, tenantId: identity.tenantId, organizationId,
-  }))
+  }), { tenantId: identity.tenantId, organizationId })
 })
 
 test('email verification installs the credential chosen by the token holder', async () => {
-  const response = await verifyEmail(request('email/verify', 'password-chosen-after-proof'))
+  const response = await verifyEmail(request('email/verify', 'Password-chosen-after-proof1'))
 
   expect(response.status).toBe(200)
-  expect(mockUpdatePassword).toHaveBeenCalledWith(expect.objectContaining(scope), 'password-chosen-after-proof', mockTx)
+  expect(mockUpdatePassword).toHaveBeenCalledWith(expect.objectContaining(scope), 'Password-chosen-after-proof1', mockTx)
   expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
 })
 
 test('an older verification link cannot replace an established password', async () => {
   mockFindUser.mockResolvedValueOnce({ ...signup, emailVerifiedAt: new Date() })
 
-  expect((await verifyEmail(request('email/verify', 'password-fixture'))).status).toBe(400)
+  expect((await verifyEmail(request('email/verify', 'Password-fixture1'))).status).toBe(400)
   expect(mockUpdatePassword).not.toHaveBeenCalled()
   expect(mockRevoke).not.toHaveBeenCalled()
 })
@@ -111,7 +118,7 @@ test('first magic-link sign-in clears credentials and old sessions before creati
 test('expired pending registrations cannot be activated', async () => {
   mockFindUser.mockResolvedValueOnce({ ...signup, createdAt: new Date(0) })
 
-  expect((await verifyEmail(request('email/verify', 'password-fixture'))).status).toBe(400)
+  expect((await verifyEmail(request('email/verify', 'Password-fixture1'))).status).toBe(400)
   expect(mockUpdatePassword).not.toHaveBeenCalled()
   expect(mockEmit).not.toHaveBeenCalled()
 })

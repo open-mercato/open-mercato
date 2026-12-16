@@ -19,6 +19,8 @@ import {
   drainAndListEmailInteractions,
 } from './helpers/inboundEmail';
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-003: Inbound auto-link across From + To + Cc (3 known People).
  *

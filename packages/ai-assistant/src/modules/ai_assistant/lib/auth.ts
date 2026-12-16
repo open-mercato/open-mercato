@@ -1,3 +1,4 @@
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -18,6 +19,8 @@ export type McpAuthSuccess = {
   tenantId: string | null
   organizationId: string | null
   userId: string
+  /** The verified user a session-bound key acts for; absent for regular keys. */
+  apiKeyUserId?: string
   features: string[]
   isSuperAdmin: boolean
 }
@@ -68,6 +71,9 @@ export async function authenticateMcpRequest(
     const { findApiKeyBySecret } = await import(
       '@open-mercato/core/modules/api_keys/services/apiKeyService'
     )
+    const { resolveVerifiedSessionKeyUserId } = await import(
+      '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
+    )
 
     const apiKey = await findApiKeyBySecret(em, trimmedSecret)
 
@@ -93,6 +99,8 @@ export async function authenticateMcpRequest(
       organizationId: apiKey.organizationId ?? null,
     })
 
+    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, apiKey)
+
     try {
       apiKey.lastUsedAt = new Date()
       await em.persist(apiKey).flush()
@@ -109,10 +117,12 @@ export async function authenticateMcpRequest(
       tenantId: apiKey.tenantId ?? null,
       organizationId: apiKey.organizationId ?? null,
       userId,
+      ...(apiKeyUserId ? { apiKeyUserId } : {}),
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
     }
   } catch (error) {
+    if (error instanceof ApiKeyVerificationRateLimitError) throw error
     const message = error instanceof Error ? error.message : String(error)
     logger.error('MCP authentication failed', { err: error })
     return { success: false, error: 'Authentication failed' }

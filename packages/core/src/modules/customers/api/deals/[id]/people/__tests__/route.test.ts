@@ -14,6 +14,7 @@ const mockResolveOrganizationScopeForRequest = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockIsOrganizationReadAccessAllowed = jest.fn()
+const mockUserHasAllFeatures = jest.fn()
 
 const mockEm = {
   find: jest.fn(),
@@ -23,7 +24,11 @@ const mockEm = {
 mockEm.fork.mockReturnValue(mockEm)
 
 const mockContainer = {
-  resolve: jest.fn((token: string) => (token === 'em' ? mockEm : null)),
+  resolve: jest.fn((token: string) => {
+    if (token === 'em') return mockEm
+    if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+    return null
+  }),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -111,7 +116,7 @@ async function callPeople(id: string, query = '') {
   return { status: response.status, body: await response.json() }
 }
 
-describe('GET /api/customers/deals/[id]/people', () => {
+describe('deal detail association tabs', () => {
   beforeEach(async () => {
     jest.resetModules()
     entities = await import('../../../../../data/entities')
@@ -120,6 +125,7 @@ describe('GET /api/customers/deals/[id]/people', () => {
     mockFindWithDecryption.mockReset()
     mockFindOneWithDecryption.mockReset()
     mockIsOrganizationReadAccessAllowed.mockReset()
+    mockUserHasAllFeatures.mockReset().mockResolvedValue(true)
     mockEm.find.mockReset()
     mockEm.findOne.mockReset()
     mockContainer.resolve.mockClear()
@@ -154,6 +160,31 @@ describe('GET /api/customers/deals/[id]/people', () => {
         ]
       }
       return []
+    })
+  })
+
+  it.each(['people', 'companies'] as const)('checks the %s grant in the deal organization before reading links', async (kind) => {
+    const { GET } = kind === 'people' ? await import('../route') : await import('../../companies/route')
+    const subject = 'api_key:key-1'
+    mockGetAuthFromRequest.mockResolvedValue({ sub: subject, tenantId: 'tenant-1', orgId: 'other-org', isApiKey: true })
+    mockUserHasAllFeatures.mockResolvedValue(false)
+    const response = await GET(new Request(`http://localhost/api/customers/deals/${DEAL_ID}/${kind}?page=2&pageSize=8`), { params: { id: DEAL_ID } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 0, page: 1, pageSize: 8, totalPages: 1 })
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(subject, [`customers.${kind}.view`], { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('returns only scoped, live companies when the caller can view them', async () => {
+    const { GET } = await import('../../companies/route')
+    mockFindWithDecryption.mockResolvedValueOnce([{ company: { id: 'company-1', displayName: 'Example Company' }, createdAt: LINKED_AT }])
+    const response = await GET(new Request(`http://localhost/api/customers/deals/${DEAL_ID}/companies`), { params: { id: DEAL_ID } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ items: [{ id: 'company-1', label: 'Example Company' }] })
+    expect(mockFindWithDecryption.mock.calls[0][2]).toEqual({
+      deal: DEAL_ID, company: { tenantId: 'tenant-1', organizationId: 'org-1', kind: 'company', deletedAt: null },
     })
   })
 
@@ -195,6 +226,9 @@ describe('GET /api/customers/deals/[id]/people', () => {
   it('resolves profile fields in one batched query rather than one per row', async () => {
     await callPeople(DEAL_ID)
 
+    expect(mockFindWithDecryption.mock.calls[0][2]).toEqual({
+      deal: DEAL_ID, person: { tenantId: 'tenant-1', organizationId: 'org-1', kind: 'person', deletedAt: null },
+    })
     const profileCalls = mockFindWithDecryption.mock.calls.filter(
       (call) => call[1] === entities.CustomerPersonProfile,
     )

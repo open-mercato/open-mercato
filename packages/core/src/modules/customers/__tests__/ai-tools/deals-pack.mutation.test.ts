@@ -41,10 +41,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -53,6 +53,7 @@ jest.mock(
   },
 )
 
+import './scope-fixture'
 import dealsAiTools from '../../ai-tools/deals-pack'
 import { knownFeatureIds } from './shared'
 
@@ -69,6 +70,7 @@ type FakeContainer = {
 function makeMutationCtx(options: {
   tenantId?: string | null
   organizationId?: string | null
+  allowedOrganizationIds?: string[]
   em?: { findOne: jest.Mock }
   userFeatures?: string[]
 } = {}) {
@@ -82,6 +84,7 @@ function makeMutationCtx(options: {
   return {
     tenantId: 'tenantId' in options ? options.tenantId : 'tenant-1',
     organizationId: 'organizationId' in options ? options.organizationId : 'org-1',
+    allowedOrganizationIds: options.allowedOrganizationIds,
     userId: 'user-1',
     container: container as any,
     userFeatures: options.userFeatures ?? ['customers.deals.manage'],
@@ -402,6 +405,25 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
       ctx as any,
     )
     expect(before).toBeNull()
+  })
+
+  it('keeps the approval preview and update in the allowed organizations without a selection', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: DEAL_ID,
+      tenantId: 'tenant-1',
+      organizationId: 'org-2',
+      status: 'open',
+      updatedAt: new Date(),
+    })
+    const ctx = makeMutationCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    const input = { dealId: DEAL_ID, toStage: 'won' }
+
+    await expect(tool.loadBeforeRecord!(input, ctx as never)).resolves.toBeNull()
+    await expect(tool.handler(input, ctx as never)).rejects.toThrow(/not accessible/)
+    for (const [, , where] of findOneWithDecryptionMock.mock.calls) {
+      expect(where).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
+    }
+    expect(runMock).not.toHaveBeenCalled()
   })
 
   it('throws when tenantId is missing', async () => {

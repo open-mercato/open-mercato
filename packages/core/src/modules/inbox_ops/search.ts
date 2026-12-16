@@ -5,6 +5,11 @@ import type {
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  INBOX_PROPOSAL_ENTITY_ID,
+  buildInboxProposalCitationLabel,
+  buildInboxProposalHref,
+} from './lib/recordLinks'
 
 type SearchContext = SearchBuildContext & {
   tenantId: string
@@ -19,7 +24,7 @@ function assertTenantContext(ctx: SearchBuildContext): asserts ctx is SearchCont
 export const searchConfig: SearchModuleConfig = {
   entities: [
     {
-      entityId: 'inbox_ops:inbox_proposal',
+      entityId: INBOX_PROPOSAL_ENTITY_ID,
       aclFeatures: ['inbox_ops.proposals.view'],
       enabled: true,
       priority: 6,
@@ -49,7 +54,7 @@ export const searchConfig: SearchModuleConfig = {
             detected_language: record.detected_language,
           },
           presenter: {
-            title: String(record.summary || t('inbox_ops.search.fallback.title', 'Inbox Proposal')).slice(0, 80),
+            title: buildInboxProposalCitationLabel(record) ?? t('inbox_ops.search.fallback.title', 'Inbox Proposal'),
             subtitle,
             icon: 'inbox',
           },
@@ -71,16 +76,12 @@ export const searchConfig: SearchModuleConfig = {
           ? t('inbox_ops.search.subtitle.templateWithCategory', 'Confidence: {{confidence}} · Status: {{status}} · Category: {{category}}', { confidence, status, category })
           : t('inbox_ops.search.subtitle.template', 'Confidence: {{confidence}} · Status: {{status}}', { confidence, status })
         return {
-          title: String(ctx.record.summary || t('inbox_ops.search.fallback.title', 'Inbox Proposal')).slice(0, 80),
+          title: buildInboxProposalCitationLabel(ctx.record) ?? t('inbox_ops.search.fallback.title', 'Inbox Proposal'),
           subtitle,
           icon: 'inbox',
         }
       },
-      resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
-        const id = ctx.record.id
-        if (!id) return null
-        return `/backend/inbox-ops/proposals/${encodeURIComponent(String(id))}`
-      },
+      resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => buildInboxProposalHref(ctx.record.id),
     },
   ],
 }

@@ -125,6 +125,7 @@ function makeContext(
       resolve: (name: string) => {
         if (name === 'em') return em
         if (Object.prototype.hasOwnProperty.call(dependencies, name)) return dependencies[name]
+        if (name === 'tenantEncryptionService') return undefined
         throw new Error(`Unexpected dependency: ${name}`)
       },
     } as CommandRuntimeContext['container'],

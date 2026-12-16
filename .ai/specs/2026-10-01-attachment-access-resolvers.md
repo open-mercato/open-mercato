@@ -152,6 +152,7 @@ No URL, method, input or successful response field is removed.
 | `GET /api/attachments/file/:id` | `read` for download, `render` for inline; before bytes. |
 | `GET /api/attachments/image/:id/...` | `render`, before cache/storage. |
 | `attachmentService.readScoped` | `read`, retaining expected owner/assignment, partition and scope checks. |
+| `attachmentService.readScopedForOwner` | Trusted, principal-free, request-facing ([owner-scoped reads](2026-10-06-attachments-owner-scoped-reads.md)). No resolver runs; a row whose partition `accessResolverRequirements` or owner/assignment matches a resolver declaration is refused with 404 before bytes, retaining its owner, partition and scope checks. |
 | `attachmentService.describeScoped` / `describeManyScoped` | `read`, through the same checks as `readScoped`, per item for the batch (used by `send-as-user` to validate outbound attachments whose bytes are read at delivery). |
 | `attachmentTargetAccessService.canAccessLinkedTarget` | `read`, preserving expected link membership; policy denial returns false. |
 | `GET /api/attachments/library` | `metadata` before enrichment, with authorized pagination/count/facets. |
@@ -164,7 +165,7 @@ No URL, method, input or successful response field is removed.
 
 Document policy 401/403/404 and timeout 504 in affected OpenAPI contracts. Reuse localized auth/not-found messages and add access-timeout translations in all locales. Preserve mutation guards, modified payloads, callbacks, indexer events, quotas and transaction order; authorize after guard modifications and before mutation.
 
-Explicit trusted principal-free boundaries remain: attachment CLI deletion, OCR/text extraction workers, and `createScoped`/`releaseScoped` called by authorized owner commands. Do not invent user principals for background jobs or require new arguments on their public inputs. Request-facing host writes and authenticated `readScoped` cannot use that trusted bypass. There is no attachment-owned AI/MCP endpoint; consumers of authenticated read/link services inherit the restriction. No new generic search indexing is enabled.
+Explicit trusted principal-free boundaries remain: attachment CLI deletion, OCR/text extraction workers, and `createScoped`/`releaseScoped` called by authorized owner commands. `readScopedForOwner` is the one request-facing principal-free read: it serves files a module published from its own records, and it refuses rather than serves any row that a durable requirement or resolver declaration protects, since resolver subjects are authenticated and this contract adds no anonymous owner policies. Do not invent user principals for background jobs or require new arguments on their public inputs. Request-facing host writes and authenticated `readScoped` cannot use that trusted bypass. There is no attachment-owned AI/MCP endpoint; consumers of authenticated read/link services inherit the restriction. No new generic search indexing is enabled.
 
 ## 📝 UI/UX
 
@@ -187,6 +188,20 @@ Upgrade: run the additive migration, regenerate/build registrations, then synchr
 `UPGRADE_NOTES.md` must explain the historical migration identifier, lost access for unshared colleagues, preserved authorized shares/managers, disabled-provider denial, and restoration by fixing the provider/registration. There is no attachments.manage switch to erase protection. Removing a policy requires a deliberate trusted data migration that accounts for the owner's authorization.
 
 Older binaries ignore the new column and reopen disclosure. Retaining it while rolling forward is safe; dropping policy data is not a supported security rollback. If emergency binary rollback is unavoidable, first block affected host endpoints at the deployment boundary. Coding never applies migrations to a developer database; validation uses an owned disposable database.
+
+### Private parent authorization extension (#11942)
+
+The generic attachment surfaces apply a parent authorization gate in addition to the existing owner resolver and scope checks. This changes STABLE authorization behavior for REST file, image, list, library and mutation paths and the attachment service paths used by search and AI. Private files with unregistered owners may be denied or omitted. Customers and Sales resolve permissions from the concrete scoped customer or sales note, including soft-deletion checks. The Sync Excel owner resolves uploads within the attachment's tenant and organization. The earlier attachment-only access path itself exposed private files and allowed unauthorized mutations, so keeping it as a bridge would preserve the issue. This extension requires its own named core-team acknowledgment, which is pending. [Client and operator migration](../../UPGRADE_NOTES.md#private-attachment-parent-authorization-11942).
+
+The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload and attachment file/delete flow in `TC-ATT-017`. The latter verifies grant, revocation, exact bytes and rejection when the upload record belongs to a different organization.
+
+### Customers adoption
+
+The attachment resolver loads the contact or deal in the attachment’s tenant and organization. It applies the existing detail permission for the stored record kind. Missing, deleted, out-of-scope, and unauthorized owners use the same not-found decision. The access registry requires the owner resolver for primary links and assignments.
+
+Existing attachment URLs and response schemas are stable. Clients that previously relied on the attachment grant alone must also hold the owning contact or deal read grant. Operators must synchronize the durable attachment requirements with Customers enabled before disabling the provider. A bridge that accepts bytes with only the attachment grant would retain the access gap. The behavior change requires named core-team acknowledgment before merge.
+
+Verification covers the three record kinds, missing or invalid owners, module registration, and the scoped database lookup. Existing attachment runner tests cover required-resolver enforcement before storage access.
 
 ## 📝 Risks & Impact Review
 
@@ -261,6 +276,7 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 
 ## Changelog
 
+- 2026-10-13: Classified `attachmentService.readScopedForOwner` (owner-scoped reads) as a trusted, request-facing boundary that refuses resolver-protected rows.
 - 2026-10-01: Skeleton followed by repository research and autonomous resolution. Specified complete host enforcement, real Documents adoption, durable named-provider requirements, historical backfill, metadata confidentiality and pending human compatibility acknowledgment for #6726.
 
 - 2026-10-01: Readiness audit clarified legacy single-object assignment normalization, transactional locking for owner-changing mutations, and stricter metadata/export authorization for multiple Documents targets.
@@ -268,3 +284,5 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 - 2026-10-01: Independent design review required preserving malformed declared owners during matching, host-isolated resolver cache namespaces, and disclosure of predeployment cache-purge limitations; incorporated before publication.
 
 - 2026-10-29: Record @haxiorz’s explicit Emergency Security Exception waiver and migration acknowledgment; preserve independent review, QA and CI gates.
+
+- 2026-12-08: Documented private parent authorization, scoped polymorphic owner lookup and migration for #11942.

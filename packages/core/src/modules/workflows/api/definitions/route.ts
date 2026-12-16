@@ -6,7 +6,6 @@
  * - POST /api/workflows/definitions - Create workflow definition
  */
 
-import { randomUUID } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { raw } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -31,20 +30,13 @@ import {
   workflowDefinitionMutationResponseSchema,
   workflowErrorSchema,
 } from '../openapi'
-import { invalidateTriggerCache } from '../../lib/event-trigger-service'
-import { normalizeDefinitionValidationIssues } from '../../lib/definition-error-body'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  mappingTargetIssuesForApi,
-  UNSAFE_MAPPING_TARGET_MESSAGE,
-  UNSAFE_MAPPING_TARGET_MESSAGE_KEY,
-} from '../../lib/mapping-target-validation'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseDefinitionMutation } from '../../lib/definition-mutation-validation'
 import { getAllCodeWorkflows } from '../../lib/code-registry'
-import {
-  authorizeWorkflowGrantChange,
-  normalizeGrantedFeatures,
-  syncWorkflowDefinitionPrincipal,
-} from '../../lib/definition-grant'
+import { CREATE_WORKFLOW_DEFINITION_COMMAND } from '../../commands/definitions'
 import { collectAgentInvokeGrantWarnings } from '../../lib/agent-invoke-grant-warnings'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -56,10 +48,12 @@ export const metadata = {
   requireFeatures: ['workflows.definitions.view'],
 }
 
-// Post-versioning the unique constraint is (workflow_id, version, tenant_id);
-// the legacy name is still matched so the check survives a partially-migrated DB.
+// Post-versioning and org isolation, the unique constraint is
+// (workflow_id, version, tenant_id, organization_id); legacy names are still
+// matched so the check survives a partially-migrated DB.
 const WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT = 'workflow_definitions_workflow_id_tenant_id_unique'
 const WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT = 'workflow_definitions_workflow_id_version_tenant_id_unique'
+const WORKFLOW_VERSION_TENANT_ORG_UNIQUE_CONSTRAINT = 'workflow_definitions_workflow_version_tenant_org_unique'
 
 function isWorkflowIdUniqueConstraintError(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
@@ -72,15 +66,30 @@ function isWorkflowIdUniqueConstraintError(error: unknown): boolean {
   const message = typeof value.message === 'string' ? value.message : ''
   const detail = typeof value.detail === 'string' ? value.detail : ''
 
-  if (constraint === WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT || constraint === WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT) {
+  if (
+    constraint === WORKFLOW_VERSION_TENANT_ORG_UNIQUE_CONSTRAINT
+    || constraint === WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT
+    || constraint === WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT
+  ) {
     return true
   }
 
-  if (code === '23505' && (detail.includes('(workflow_id, tenant_id)') || detail.includes('(workflow_id, version, tenant_id)'))) {
+  if (
+    code === '23505'
+    && (
+      detail.includes('(workflow_id, version, tenant_id, organization_id)')
+      || detail.includes('(workflow_id, tenant_id)')
+      || detail.includes('(workflow_id, version, tenant_id)')
+    )
+  ) {
     return true
   }
 
-  return message.includes(WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT) || message.includes(WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT)
+  return (
+    message.includes(WORKFLOW_VERSION_TENANT_ORG_UNIQUE_CONSTRAINT)
+    || message.includes(WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT)
+    || message.includes(WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT)
+  )
 }
 
 /**
@@ -233,7 +242,6 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const container = await createRequestContainer()
-    const em = container.resolve('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -262,104 +270,32 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = await request.json()
-
-    // Validate input
-    const validation = createWorkflowDefinitionInputCheckedSchema.safeParse(body)
-    if (!validation.success) {
-      return NextResponse.json(
-        {
-          error: 'Validation failed',
-          details: normalizeDefinitionValidationIssues(validation.error),
-        },
-        { status: 400 }
-      )
+    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, await request.json())
+    if (!tenantId || !organizationId) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
-
-    const input: CreateWorkflowDefinitionApiInput = validation.data
-    const { translate } = await resolveTranslations()
-    const mappingMessage = translate(UNSAFE_MAPPING_TARGET_MESSAGE_KEY, UNSAFE_MAPPING_TARGET_MESSAGE)
-    const mappingIssues = mappingTargetIssuesForApi(input.definition, ['definition'], mappingMessage)
-    if (mappingIssues.length > 0) {
-      return NextResponse.json(
-        { error: 'Validation failed', details: mappingIssues },
-        { status: 400 }
-      )
-    }
-
-    // New definitions default to strict interpolation (spec §3.6). The default
-    // lives on the create path only — a schema-level default would flip
-    // existing lenient definitions on their next full-body update.
-    const definitionData = input.definition.interpolation
-      ? input.definition
-      : { ...input.definition, interpolation: 'strict' as const }
-
-    // Create always mints version 1. A workflowId that already exists (any
-    // version) is a conflict — new versions are produced via the publish flow,
-    // not by re-creating. orderBy keeps the existence check deterministic now
-    // that multiple versions can coexist.
-    const existing = await em.findOne(WorkflowDefinition, {
-      workflowId: input.workflowId,
-      tenantId,
-    }, { orderBy: { version: 'DESC' } })
-
-    if (existing) {
-      return NextResponse.json(
-        {
-          error: `Workflow definition with ID "${input.workflowId}" already exists`,
-        },
-        { status: 409 }
-      )
-    }
-
-    const grantedFeatures = normalizeGrantedFeatures(input.grantedFeatures)
-    const grantFailure = await authorizeWorkflowGrantChange(rbacService, {
-      userId: auth.sub,
-      scope: { tenantId, organizationId },
-      requested: grantedFeatures,
-      current: [],
+    const guarded = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: { userId: auth.sub, tenantId, organizationId, organizationScope: scope },
+      input: { resourceKind: 'workflows.definition', operation: 'create', mutationPayload: input },
     })
-    if (grantFailure) {
-      return NextResponse.json(grantFailure.body, { status: grantFailure.status })
+    if (!guarded.ok) return guarded.response
+
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
     }
-
-    // Create workflow definition.
-    //
-    // The PK is minted up front (MikroORM does not generate UUIDs client-side)
-    // so the execution principal — whose identity key is the definition id — can
-    // be provisioned BEFORE the row claiming the grant is persisted. A failed
-    // provisioning then leaves no definition pointing at a principal that does
-    // not exist.
-    //
-    // `createdBy` is recorded here for the first time. It was never set on this
-    // path, which silently disabled the definition-author fallback CALL_API and
-    // INVOKE_AGENT rely on for event-triggered runs.
-    const definition = em.create(WorkflowDefinition, {
-      id: randomUUID(),
-      workflowId: input.workflowId,
-      workflowName: input.workflowName,
-      description: input.description,
-      version: input.version,
-      definition: definitionData,
-      metadata: input.metadata,
-      enabled: input.enabled ?? true,
-      grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
-      tenantId,
-      organizationId,
-      createdBy: auth.sub,
-      updatedBy: auth.sub,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-
-    await syncWorkflowDefinitionPrincipal(container, definition)
-
-    await em.persist(definition).flush()
-
-    // Newly-created embedded triggers must be visible to the wildcard event
-    // subscriber immediately; invalidate the in-memory trigger cache so the
-    // next event reload picks up this definition.
-    if (tenantId) invalidateTriggerCache(tenantId, organizationId ?? undefined)
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result: definition } = await commandBus.execute<CreateWorkflowDefinitionApiInput, WorkflowDefinition>(
+      CREATE_WORKFLOW_DEFINITION_COMMAND,
+      { input: { ...input, ...guarded.modifiedPayload }, ctx },
+    )
+    await guarded.runAfterSuccess()
 
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: definition.definition,
@@ -376,6 +312,8 @@ export async function POST(request: NextRequest) {
     )
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     if (isWorkflowIdUniqueConstraintError(error)) {
       return NextResponse.json(
         { error: 'Workflow definition with this ID already exists' },
@@ -384,6 +322,7 @@ export async function POST(request: NextRequest) {
     }
 
     logger.error('Error creating workflow definition', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'workflows', code: 'definition_create_failed' })
     return NextResponse.json(
       { error: 'Failed to create workflow definition' },
       { status: 500 }

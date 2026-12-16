@@ -22,6 +22,7 @@ import {
   type AiAgentRunDispatchCaller,
   type AiAgentRunDispatcher,
 } from '../../../lib/agent-run-dispatcher'
+import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
 
 const logger = createLogger('ai_assistant')
 
@@ -219,8 +220,9 @@ async function dispatchRunObject(params: {
   acl: { features: string[]; isSuperAdmin: boolean }
   knownLocally: boolean
   correlationId: string
+  signal: AbortSignal
 }): Promise<NextResponse> {
-  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId } = params
+  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId, signal } = params
   if (knownLocally) {
     const decision = checkAgentPolicy({
       agentId,
@@ -250,6 +252,7 @@ async function dispatchRunObject(params: {
       correlationId,
       ...(body.callSettings ? { callSettings: body.callSettings } : {}),
       timeoutMs: DISPATCH_TIMEOUT_MS,
+      signal,
     })
     return NextResponse.json({
       runId: null,
@@ -311,6 +314,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         acl,
         knownLocally,
         correlationId,
+        signal: req.signal,
       })
     }
 
@@ -343,6 +347,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
         userId: auth.sub,
+        ...(await resolveToolPrincipalIds(container, auth)),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },

@@ -30,8 +30,18 @@ export type AvailabilityQuery = {
   /** Selects the policy chain. */
   storeId?: string | null
   channelId?: string | null
-  /** `null`/omitted → every in-scope location. */
+  /**
+   * wms LOCATION ids (`wms_warehouse_locations.id`), as shipped (D-R5-31).
+   * `null`, omitted or empty → every in-scope location.
+   */
   locationIds?: string[] | null
+  /**
+   * Additive (D-R5-31): wms WAREHOUSE ids (`wms_warehouses.id`). `null`,
+   * omitted or empty → every warehouse of the organization. Combined with
+   * `locationIds` by AND. The `wms` read provider applies it; a provider
+   * written before this field ignores it and answers for every warehouse.
+   */
+  warehouseIds?: string[] | null
   /**
    * Additive, optional. When true, a provider MUST skip any internal read
    * cache and compute a live result — the §6 "cart re-validation" row.

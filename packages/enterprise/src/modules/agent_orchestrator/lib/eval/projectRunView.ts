@@ -1,7 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { AgentGuardrailCheck } from '../../data/entities'
 import type { AgentRun, AgentSpan, AgentToolCall } from '../../data/entities'
-import { readCheckOutcome, readCheckRuleId } from '../guardrails/integrity/summary'
 import type { Json, ScorerGuardrailCheckView, ScorerRunView, ScorerToolCallView } from './types'
 
 /**
@@ -20,7 +19,7 @@ export type ProjectRunViewInput = {
   /** From the run's AgentProposal, when one exists. */
   disposition?: string | null
   /** The run's AgentGuardrailCheck rows, for the `guardrail_check` scorer. */
-  guardrailChecks?: ReadonlyArray<Pick<AgentGuardrailCheck, 'kind' | 'phase' | 'result' | 'evidence'>>
+  guardrailChecks?: ReadonlyArray<Pick<AgentGuardrailCheck, 'kind' | 'phase' | 'result' | 'ruleId' | 'outcome'>>
 }
 
 export function projectRunView(input: ProjectRunViewInput): ScorerRunView {
@@ -59,8 +58,8 @@ export function projectRunView(input: ProjectRunViewInput): ScorerRunView {
         kind: check.kind,
         phase: check.phase,
         result: check.result,
-        ruleId: readCheckRuleId(check.evidence),
-        outcome: readCheckOutcome(check.evidence),
+        ruleId: check.ruleId ?? null,
+        outcome: check.outcome ?? null,
       }),
     ),
   }
@@ -73,10 +72,10 @@ export function loadRunGuardrailChecks(
   em: EntityManager,
   runId: string,
   scope: RunViewScope,
-): Promise<Array<Pick<AgentGuardrailCheck, 'kind' | 'phase' | 'result' | 'evidence'>>> {
+): Promise<Array<Pick<AgentGuardrailCheck, 'kind' | 'phase' | 'result' | 'ruleId' | 'outcome'>>> {
   return em.find(
     AgentGuardrailCheck,
     { agentRunId: runId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { orderBy: { createdAt: 'asc' }, fields: ['kind', 'phase', 'result', 'evidence'] },
+    { orderBy: { createdAt: 'asc' }, fields: ['kind', 'phase', 'result', 'ruleId', 'outcome'] },
   )
 }
