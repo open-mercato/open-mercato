@@ -851,6 +851,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   )
 }
 
+const ROLE_OPTIONS_PAGE_SIZE = 100
+const ROLE_OPTIONS_MAX_PAGES = 20
+
 function RoleMappingsTab({
   configId,
   appRoleMappings,
@@ -880,21 +883,31 @@ function RoleMappingsTab({
 
   React.useEffect(() => {
     const loadRoles = async () => {
-      const call = await apiCall<{ items?: Array<{ id?: string | null; name?: string | null }> }>(
-        '/api/auth/roles?page=1&pageSize=50',
-        undefined,
-        { fallback: { items: [] } },
-      )
-      if (call.ok && Array.isArray(call.result?.items)) {
-        const options = call.result.items
-          .map((item) => {
-            const name = typeof item?.name === 'string' ? item.name.trim() : ''
-            if (!name || name === 'superadmin') return null
-            return { value: name, label: name }
-          })
-          .filter((opt): opt is { value: string; label: string } => !!opt)
-        setRoleOptions(options)
+      const items: Array<{ id?: string | null; name?: string | null }> = []
+      let totalPages = 1
+      for (let page = 1; page <= Math.min(totalPages, ROLE_OPTIONS_MAX_PAGES); page += 1) {
+        const call = await apiCall<{ items?: Array<{ id?: string | null; name?: string | null }>; totalPages?: number }>(
+          `/api/auth/roles?page=${page}&pageSize=${ROLE_OPTIONS_PAGE_SIZE}`,
+          undefined,
+          { fallback: { items: [] } },
+        )
+        if (!call.ok || !Array.isArray(call.result?.items)) {
+          if (page === 1) return
+          break
+        }
+        items.push(...call.result.items)
+        if (typeof call.result.totalPages === 'number' && call.result.totalPages > 0) totalPages = call.result.totalPages
       }
+      const seen = new Set<string>()
+      const options = items
+        .map((item) => {
+          const name = typeof item?.name === 'string' ? item.name.trim() : ''
+          if (!name || name === 'superadmin' || seen.has(name)) return null
+          seen.add(name)
+          return { value: name, label: name }
+        })
+        .filter((opt): opt is { value: string; label: string } => !!opt)
+      setRoleOptions(options)
     }
     loadRoles()
   }, [])
