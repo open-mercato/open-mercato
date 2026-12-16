@@ -894,12 +894,18 @@ export type AgentRunSessionStatus = 'pending' | 'completed'
  * row, keyed by the per-run session token, is the shared store both processes
  * reach: the runner `open`s it before sending; `submit_outcome` resolves the
  * active agent from it and writes the validated `outcome`; the runner polls for
- * the completed outcome and `dispose`s the row when the run ends.
+ * the completed outcome and `dispose`s the row when the run ends. A row whose
+ * `expires_at` has passed is treated as gone (a crashed runner never reached its
+ * `dispose`) and is swept on the next `open` in the same scope.
  */
 @Entity({ tableName: 'agent_run_sessions' })
 @Index({ name: 'agent_run_sessions_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Index({
+  name: 'agent_run_sessions_expires_at_idx',
+  expression: 'create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null',
+})
 export class AgentRunSession {
-  [OptionalProps]?: 'runId' | 'outcome' | 'status' | 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'runId' | 'outcome' | 'status' | 'expiresAt' | 'createdAt' | 'updatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -926,6 +932,10 @@ export class AgentRunSession {
 
   @Property({ name: 'status', type: 'varchar', length: 20, default: 'pending' })
   status: AgentRunSessionStatus = 'pending'
+
+  /** When the correlation stops being valid; lookups ignore the row after this instant. */
+  @Property({ name: 'expires_at', type: Date, nullable: true })
+  expiresAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

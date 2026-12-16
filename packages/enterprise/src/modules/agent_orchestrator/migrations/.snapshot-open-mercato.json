@@ -6079,6 +6079,23 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
         }
       },
       "indexes": [
@@ -6112,6 +6129,15 @@
           "keyName": "agent_run_sessions_tenant_org_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "columnNames": [],
+          "keyName": "agent_run_sessions_expires_at_idx",
+          "expression": "create index \"agent_run_sessions_expires_at_idx\" on \"agent_run_sessions\" (\"expires_at\") where \"expires_at\" is not null"
         }
       ],
       "checks": [],

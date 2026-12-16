@@ -62,9 +62,16 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
       where "disposition_by" is not null;
     `)
     this.addSql(`alter table "agent_proposals" drop column if exists "disposition_by";`)
+
+    // ── agent_run_sessions: a TTL so a crashed runner's correlation row expires and is swept ──
+    this.addSql(`alter table "agent_run_sessions" add column "expires_at" timestamptz null;`)
+    this.addSql(`update "agent_run_sessions" set "expires_at" = "created_at" + interval '120 minutes' where "expires_at" is null;`)
+    this.addSql(`create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null;`)
   }
 
   override down(): void {
+    this.addSql(`drop index if exists "agent_run_sessions_expires_at_idx";`)
+    this.addSql(`alter table "agent_run_sessions" drop column if exists "expires_at";`)
     this.addSql(`alter table "agent_proposals" add column if not exists "disposition_by" varchar(100) null;`)
     this.addSql(`update "agent_proposals" set "disposition_by" = coalesce("disposition_by_user_id"::text, 'rule:' || "disposition_rule");`)
     this.addSql(`alter table "agent_proposals" drop column if exists "disposition_by_user_id", drop column if exists "disposition_rule";`)
