@@ -58,11 +58,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://<your-collector>:4318
 OTEL_EXPORTER_OTLP_HEADERS=<auth-header>=<key>
 OTEL_SERVICE_NAME=open-mercato
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
-<<<<<<< HEAD
-=======
 # OTEL_METRIC_EXPORT_INTERVAL=60000  # ms (default 60000, min 1000; OTLP runtime sampler aligns to this interval)
 # OTEL_METRIC_EXPORT_TIMEOUT=30000   # ms (default 30000, min 1000, clamped <= OTEL_METRIC_EXPORT_INTERVAL)
->>>>>>> 930b962f29 (fix(telemetry): align runtime-metrics sampling with OTLP export interval (#12092) (#12107))
 ```
 
 `otlp`, `signoz`, and `newrelic` select the same OTLP provider and differ
@@ -298,8 +295,6 @@ no interval or event-loop monitor. The sampler also invokes shared metric
 collectors, which lets the primary PostgreSQL pool report state without making
 `@open-mercato/shared` depend on this package.
 
-<<<<<<< HEAD
-=======
 Under an OTLP backend, `PeriodicExportingMetricReader` defaults to OpenTelemetry's
 60,000 ms export interval (`OTEL_METRIC_EXPORT_INTERVAL`) and 30,000 ms timeout
 (`OTEL_METRIC_EXPORT_TIMEOUT`) so existing deployments do not incur higher OTLP
@@ -313,7 +308,6 @@ saturation spikes or 1-minute Prometheus `rate()` windows matter), set
 invalid or non-positive values fall back to their defaults), and the timeout is
 clamped to at most the export interval so startup never fails.
 
->>>>>>> 930b962f29 (fix(telemetry): align runtime-metrics sampling with OTLP export interval (#12092) (#12107))
 | Metric | Kind | Unit | Labels |
 | --- | --- | --- | --- |
 | `om.db.pool.connections` | gauge | `{connection}` | `pool=primary`, `state=idle\|used` |
