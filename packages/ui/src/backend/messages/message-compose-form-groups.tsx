@@ -326,6 +326,25 @@ function ReplyModeFields({ compose }: ComposeProps) {
   )
 }
 
+<<<<<<< HEAD
+=======
+function MessageAttachments({ compose }: ComposeProps) {
+  if (!compose.showAttachmentSection) return null
+
+  return (
+    <AttachmentsSection
+      entityId={compose.attachmentEntityId}
+      recordId={compose.attachmentRecordId}
+      title={compose.t('messages.attachedFiles', 'Attachments')}
+      className="space-y-2"
+      compact
+      hideWhenUnavailable
+      onChanged={() => { void compose.loadAttachmentIds().catch(() => null) }}
+    />
+  )
+}
+
+>>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
 function ForwardModeFields({ compose }: ComposeProps) {
   return (
     <>
