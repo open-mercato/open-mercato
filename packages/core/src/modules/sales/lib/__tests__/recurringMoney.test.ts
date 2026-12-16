@@ -7,10 +7,9 @@ import {
 } from '../recurringMoney'
 import type { SalesCreditMemo, SalesInvoice } from '../../data/entities'
 
-const invoice = (id: string, issued: string, gross: string, credited = '0') => ({
+const invoice = (id: string, periodIndex: number, gross: string, credited = '0') => ({
   id,
-  invoiceNumber: id,
-  issueDate: new Date(`${issued}T00:00:00Z`),
+  periodIndex,
   grandTotalGross: toDecimal(gross),
   creditedGross: toDecimal(credited),
 })
@@ -24,7 +23,33 @@ function summarize(result: ReturnType<typeof applyPaymentsToRecurringInvoices>) 
 }
 
 describe('applyPaymentsToRecurringInvoices', () => {
-  const invoices = [invoice('INV-2', '2027-02-01', '100'), invoice('INV-1', '2027-01-01', '100')]
+  const invoices = [invoice('INV-2', 1, '100'), invoice('INV-1', 0, '100')]
+
+  it('leaves out allocations to another invoice of the order and returns explicit excess to the pool', () => {
+    const result = applyPaymentsToRecurringInvoices({
+      invoices,
+      allocations: [
+        { invoiceId: 'SETUP-FEE', amount: toDecimal(40) },
+        { invoiceId: 'INV-2', amount: toDecimal(130) },
+      ],
+      paidTotal: toDecimal(170),
+      refundedTotal: toDecimal(0),
+    })
+    expect(summarize(result).invoices).toEqual([
+      { id: 'INV-1', paid: '30', outstanding: '70' },
+      { id: 'INV-2', paid: '100', outstanding: '0' },
+    ])
+  })
+
+  it('orders invoices by period even when numbers do not sort', () => {
+    const result = applyPaymentsToRecurringInvoices({
+      invoices: [invoice('INV-10', 1, '100'), invoice('INV-9', 0, '100')],
+      allocations: [],
+      paidTotal: toDecimal(100),
+      refundedTotal: toDecimal(0),
+    })
+    expect(summarize(result).invoices[0]).toEqual({ id: 'INV-9', paid: '100', outstanding: '0' })
+  })
 
   it('pays the oldest invoice first', () => {
     const result = applyPaymentsToRecurringInvoices({ invoices, allocations: [], paidTotal: toDecimal(100), refundedTotal: toDecimal(0) })
@@ -59,7 +84,7 @@ describe('applyPaymentsToRecurringInvoices', () => {
 
   it('reduces what is owed by credit memos and what was paid by refunds', () => {
     const result = applyPaymentsToRecurringInvoices({
-      invoices: [invoice('INV-1', '2027-01-01', '100', '30'), invoice('INV-2', '2027-02-01', '100')],
+      invoices: [invoice('INV-1', 0, '100', '30'), invoice('INV-2', 1, '100')],
       allocations: [],
       paidTotal: toDecimal(100),
       refundedTotal: toDecimal(10),
@@ -72,7 +97,7 @@ describe('applyPaymentsToRecurringInvoices', () => {
 
   it('floors a fully credited invoice at zero', () => {
     const result = applyPaymentsToRecurringInvoices({
-      invoices: [invoice('INV-1', '2027-01-01', '100', '150')],
+      invoices: [invoice('INV-1', 0, '100', '150')],
       allocations: [],
       paidTotal: toDecimal(0),
       refundedTotal: toDecimal(0),

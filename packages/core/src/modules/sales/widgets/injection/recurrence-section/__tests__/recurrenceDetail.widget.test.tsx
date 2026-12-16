@@ -74,6 +74,7 @@ function buildDetail(overrides: Partial<RecurrenceDetail> = {}, recurrence: Part
     ],
     outstanding: { amount: '240.00', currencyCode: 'USD' },
     canCancel: true,
+    defaultCancelSettlement: 'prorate',
     schedulerAvailable: true,
     scheduleActive: true,
     ...overrides,
@@ -228,9 +229,9 @@ describe('recurring billing section — billing details and cancellation', () =>
     expect(screen.getByTestId('sales-recurrence-cancel-settlement-prorate')).toHaveAttribute('data-state', 'checked')
   })
 
-  it('falls back to keep when the settings cannot be read and re-previews on a settlement change', async () => {
+  it('falls back to keep without an organization default and re-previews on a settlement change', async () => {
     route({
-      settings: () => ({ ok: false, status: 403, result: { error: 'Forbidden' } }),
+      detail: () => ({ ok: true, status: 200, result: buildDetail({ defaultCancelSettlement: undefined }) }),
       preview: () => ({
         ok: true,
         status: 200,

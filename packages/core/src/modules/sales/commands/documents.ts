@@ -169,8 +169,8 @@ import {
   recurringError,
 } from "../lib/recurringOrderGuard";
 import {
+  APPLIED_TO_INVOICE_OUTSTANDING_KEY,
   applyCreditMemoToInvoiceOutstanding,
-  isRecurringLedgerCreditMemo,
   isRecurringLedgerInvoice,
   releaseCreditMemoFromInvoiceOutstanding,
 } from "../lib/recurringMoney";
@@ -11641,13 +11641,8 @@ async function applyCreditMemoToInvoice(
   if (await isRecurringLedgerInvoice(em, invoiceId, scope)) {
     return { invoiceId, order: await recomputeRecurringOrderForInvoice(em, invoiceId, scope) };
   }
-  const invoice = await findOneWithDecryption(
-    em,
-    SalesInvoice,
-    { id: invoiceId, ...scope, deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-    scope,
-  );
+  if (!(await lockSalesDocumentRow(em, "sales_invoices", invoiceId, scope))) return { invoiceId: null, order: null };
+  const invoice = await findOneWithDecryption(em, SalesInvoice, { id: invoiceId, ...scope, deletedAt: null }, { refresh: true }, scope);
   if (!invoice) return { invoiceId: null, order: null };
   applyCreditMemoToInvoiceOutstanding(creditMemo, invoice);
   return { invoiceId, order: null };
@@ -11664,13 +11659,8 @@ async function releaseCreditMemoFromInvoice(
     await recomputeRecurringOrderForInvoice(em, memo.invoiceId, scope);
     return memo.invoiceId;
   }
-  const invoice = await findOneWithDecryption(
-    em,
-    SalesInvoice,
-    { id: memo.invoiceId, ...scope, deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-    scope,
-  );
+  if (!(await lockSalesDocumentRow(em, "sales_invoices", memo.invoiceId, scope))) return null;
+  const invoice = await findOneWithDecryption(em, SalesInvoice, { id: memo.invoiceId, ...scope, deletedAt: null }, { refresh: true }, scope);
   if (!invoice) return null;
   return releaseCreditMemoFromInvoiceOutstanding(memo.metadata, invoice) ? invoice.id : null;
 }
@@ -12391,7 +12381,7 @@ const createCreditMemoCommand: CommandHandler<
       taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
       grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
       grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
-      metadata: parsed.metadata ?? null,
+      metadata: withServerOwnedCreditMemoMetadata(parsed.metadata, null),
       customFieldSetId: parsed.customFieldSetId ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -12580,7 +12570,19 @@ function applyCreditMemoHeaderUpdate(
   if (input.taxTotalAmount !== undefined) creditMemo.taxTotalAmount = exactAmountString(input.taxTotalAmountExact, input.taxTotalAmount);
   if (input.grandTotalNetAmount !== undefined) creditMemo.grandTotalNetAmount = exactAmountString(input.grandTotalNetAmountExact, input.grandTotalNetAmount);
   if (input.grandTotalGrossAmount !== undefined) creditMemo.grandTotalGrossAmount = exactAmountString(input.grandTotalGrossAmountExact, input.grandTotalGrossAmount);
-  if (input.metadata !== undefined) creditMemo.metadata = input.metadata;
+  if (input.metadata !== undefined) {
+    creditMemo.metadata = withServerOwnedCreditMemoMetadata(input.metadata, creditMemo.metadata);
+  }
+}
+
+function withServerOwnedCreditMemoMetadata(
+  input: Record<string, unknown> | null | undefined,
+  current: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  const { [APPLIED_TO_INVOICE_OUTSTANDING_KEY]: _ignored, ...rest } = input ?? {};
+  const recorded = current?.[APPLIED_TO_INVOICE_OUTSTANDING_KEY];
+  if (recorded === undefined) return input ? rest : null;
+  return { ...rest, [APPLIED_TO_INVOICE_OUTSTANDING_KEY]: recorded };
 }
 
 function sameExactDecimal(
@@ -12690,6 +12692,14 @@ const updateCreditMemoCommand: CommandHandler<
             lines: before.lines,
           };
           lockedCreditMemoSnapshots.set(result, { before, after });
+          const affectedInvoiceIds = new Set(
+            [before.creditMemo.invoiceId, creditMemo.invoice?.id].filter((id): id is string => typeof id === "string" && id.length > 0),
+          );
+          for (const invoiceId of affectedInvoiceIds) {
+            if (await isRecurringLedgerInvoice(em, invoiceId, scope)) {
+              await recomputeRecurringOrderForInvoice(em, invoiceId, scope);
+            }
+          }
         },
       ],
       { transaction: true },

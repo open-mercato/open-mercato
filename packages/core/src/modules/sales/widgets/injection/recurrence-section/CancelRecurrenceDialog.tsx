@@ -75,8 +75,9 @@ function CancelRecurrenceForm({ orderId, detail, runDocumentMutation, onCancelle
   const locale = useLocale()
   const [idempotencyKey] = React.useState(createIdempotencyKey)
   const [effectiveOn, setEffectiveOn] = React.useState(() => localToday())
-  const [settlement, setSettlement] = React.useState<SalesRecurringCancelSettlement | null>(null)
-  const settlementTouchedRef = React.useRef(false)
+  const [settlement, setSettlement] = React.useState<SalesRecurringCancelSettlement>(
+    () => (isRecurringSettlement(detail.defaultCancelSettlement) ? detail.defaultCancelSettlement : 'keep'),
+  )
   const [preview, setPreview] = React.useState<CancelPreview | null>(null)
   const [previewLoading, setPreviewLoading] = React.useState(false)
   const [previewError, setPreviewError] = React.useState<string | null>(null)
@@ -88,21 +89,6 @@ function CancelRecurrenceForm({ orderId, detail, runDocumentMutation, onCancelle
   const effectiveOnValid = isIsoDate(effectiveOn)
 
   React.useEffect(() => {
-    let active = true
-    apiCall<{ cancelSettlement?: unknown }>('/api/sales/settings/recurring')
-      .then((call) => {
-        if (!active || settlementTouchedRef.current) return
-        const value = call.ok ? call.result?.cancelSettlement : null
-        setSettlement(isRecurringSettlement(value) ? value : 'keep')
-      })
-      .catch(() => {
-        if (active && !settlementTouchedRef.current) setSettlement('keep')
-      })
-    return () => { active = false }
-  }, [])
-
-  React.useEffect(() => {
-    if (!settlement) return
     if (!effectiveOnValid) {
       setPreview(null)
       setPreviewLoading(false)
@@ -142,10 +128,10 @@ function CancelRecurrenceForm({ orderId, detail, runDocumentMutation, onCancelle
     }
   }, [effectiveOn, effectiveOnValid, orderId, scheduleVersion, settlement, t])
 
-  const canSubmit = Boolean(settlement) && effectiveOnValid && !submitting
+  const canSubmit = effectiveOnValid && !submitting
 
   const submit = React.useCallback(async () => {
-    if (!settlement || !effectiveOnValid || submitting) return
+    if (!effectiveOnValid || submitting) return
     setSubmitting(true)
     setSubmitError(null)
     const payload = { effectiveOn, settlement, idempotencyKey, scheduleVersion }
@@ -275,10 +261,9 @@ function CancelRecurrenceForm({ orderId, detail, runDocumentMutation, onCancelle
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">{t('sales.recurring.cancel.settlement', 'Settlement of the final period')}</legend>
           <RadioGroup
-            value={settlement ?? undefined}
+            value={settlement}
             onValueChange={(value) => {
               if (!isRecurringSettlement(value)) return
-              settlementTouchedRef.current = true
               setSettlement(value)
             }}
             data-testid="sales-recurrence-cancel-settlement"

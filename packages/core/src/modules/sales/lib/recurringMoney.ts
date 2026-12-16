@@ -29,14 +29,14 @@ function refId(ref: unknown): string | null {
   return null
 }
 
-/** Ids of the order's invoices issued by its recurrence (ledger rows with an invoice). */
+/** Ids of the order's invoices issued by its recurrence (ledger rows with an invoice), in period order. */
 export async function loadRecurringInvoiceIds(em: EntityManager, order: Pick<SalesOrder, 'id'> & Scope): Promise<string[]> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
   const periods = await findWithDecryption(
     em,
     SalesRecurringPeriod,
     { order: order.id, ...scope, invoice: { $ne: null } },
-    { fields: ['id', 'invoice'] },
+    { fields: ['id', 'invoice', 'periodIndex'], orderBy: { periodIndex: 'asc' } },
     scope,
   )
   return periods.map((period) => refId(period.invoice)).filter((id): id is string => id !== null)
@@ -71,8 +71,7 @@ export type RecurringAllocationInput = {
 
 export type RecurringInvoiceMoneyInput = {
   id: string
-  invoiceNumber: string
-  issueDate: Date | null
+  periodIndex: number
   grandTotalGross: DecimalValue
   creditedGross: DecimalValue
 }
@@ -84,10 +83,12 @@ export type RecurringInvoiceMoney = {
 }
 
 /**
- * Applies the order's payments to its recurring invoices (R8, R12). Allocations that name an
- * invoice count toward it; everything else the customer paid, less refunds, is applied to the
- * invoices oldest first (issue date, then invoice number). What is left after every invoice is
- * paid stays on the order as credit the customer is owed. Pure — no persistence.
+ * Applies the order's payments to its recurring invoices (R8, R12). Allocations that name a
+ * recurring invoice count toward it (any excess over what it owes goes back to the pool);
+ * allocations that name another invoice of the order belong to that invoice and are left out.
+ * Everything else the customer paid, less refunds, is applied to the recurring invoices in period
+ * order. What is left after every invoice is paid stays on the order as credit the customer is
+ * owed. Pure — no persistence.
  */
 export function applyPaymentsToRecurringInvoices(input: {
   invoices: RecurringInvoiceMoneyInput[]
@@ -96,27 +97,26 @@ export function applyPaymentsToRecurringInvoices(input: {
   refundedTotal: DecimalValue
 }): { invoices: RecurringInvoiceMoney[]; outstanding: DecimalValue; remainingCredit: DecimalValue } {
   const zero = toDecimal(0)
-  const ids = new Set(input.invoices.map((invoice) => invoice.id))
+  const ordered = [...input.invoices].sort((left, right) => left.periodIndex - right.periodIndex)
+  const dueById = new Map(ordered.map((invoice) => [invoice.id, maxDecimal(invoice.grandTotalGross.minus(invoice.creditedGross), zero)]))
   const explicitByInvoice = new Map<string, DecimalValue>()
-  let explicitTotal = zero
+  let invoiceNamedTotal = zero
   for (const allocation of input.allocations) {
-    if (!allocation.invoiceId || !ids.has(allocation.invoiceId)) continue
+    if (!allocation.invoiceId) continue
+    invoiceNamedTotal = invoiceNamedTotal.plus(allocation.amount)
+    if (!dueById.has(allocation.invoiceId)) continue
     explicitByInvoice.set(allocation.invoiceId, (explicitByInvoice.get(allocation.invoiceId) ?? zero).plus(allocation.amount))
-    explicitTotal = explicitTotal.plus(allocation.amount)
   }
-  let pool = maxDecimal(input.paidTotal.minus(explicitTotal).minus(input.refundedTotal), zero)
-  const ordered = [...input.invoices].sort((left, right) => {
-    const leftTime = left.issueDate ? left.issueDate.getTime() : 0
-    const rightTime = right.issueDate ? right.issueDate.getTime() : 0
-    if (leftTime !== rightTime) return leftTime - rightTime
-    return left.invoiceNumber.localeCompare(right.invoiceNumber)
-  })
+  let excess = zero
+  for (const [invoiceId, explicit] of explicitByInvoice) {
+    excess = excess.plus(maxDecimal(explicit.minus(dueById.get(invoiceId) ?? zero), zero))
+  }
+  let pool = maxDecimal(input.paidTotal.minus(invoiceNamedTotal).plus(excess).minus(input.refundedTotal), zero)
   let outstanding = zero
   const invoices = ordered.map((invoice) => {
-    const due = maxDecimal(invoice.grandTotalGross.minus(invoice.creditedGross), zero)
-    const explicit = explicitByInvoice.get(invoice.id) ?? zero
-    const open = maxDecimal(due.minus(explicit), zero)
-    const applied = minDecimal(pool, open)
+    const due = dueById.get(invoice.id) ?? zero
+    const explicit = minDecimal(explicitByInvoice.get(invoice.id) ?? zero, due)
+    const applied = minDecimal(pool, maxDecimal(due.minus(explicit), zero))
     pool = pool.minus(applied)
     const paid = explicit.plus(applied)
     const invoiceOutstanding = maxDecimal(due.minus(paid), zero)
@@ -156,11 +156,11 @@ export async function deriveRecurringOrderMoney(
     if (!invoiceId) continue
     creditedByInvoice.set(invoiceId, (creditedByInvoice.get(invoiceId) ?? toDecimal(0)).plus(decimalOf(memo.grandTotalGrossAmount)))
   }
+  const periodOrder = new Map(invoiceIds.map((id, index) => [id, index]))
   const result = applyPaymentsToRecurringInvoices({
     invoices: invoices.map((invoice) => ({
       id: invoice.id,
-      invoiceNumber: invoice.invoiceNumber,
-      issueDate: invoice.issueDate ?? null,
+      periodIndex: periodOrder.get(invoice.id) ?? Number.MAX_SAFE_INTEGER,
       grandTotalGross: decimalOf(invoice.grandTotalGrossAmount),
       creditedGross: creditedByInvoice.get(invoice.id) ?? toDecimal(0),
     })),
@@ -195,10 +195,13 @@ export async function resolveRecurringAmountDue(
     em,
     SalesInvoice,
     { id: { $in: invoiceIds }, ...scope, deletedAt: null },
-    { fields: ['id', 'invoiceNumber', 'issueDate', 'outstandingAmount'], orderBy: { issueDate: 'asc', invoiceNumber: 'asc' } },
+    { fields: ['id', 'outstandingAmount'] },
     scope,
   )
-  const unpaid = invoices.find((invoice) => decimalOf(invoice.outstandingAmount).gt(0))
+  const byId = new Map(invoices.map((invoice) => [invoice.id, invoice]))
+  const unpaid = invoiceIds
+    .map((id) => byId.get(id))
+    .find((invoice) => invoice !== undefined && decimalOf(invoice.outstandingAmount).gt(0))
   return unpaid ? decimalToString(decimalOf(unpaid.outstandingAmount)) : '0'
 }
 

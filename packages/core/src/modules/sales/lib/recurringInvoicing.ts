@@ -442,6 +442,6 @@ export async function runRecurringInvoicing(params: {
       reportTelemetryError(err, { module: 'sales', code: 'sales.recurring_invoicing_failed', attributes: { orderId: entry.orderId } })
     }
   }
-  result.limitReached = budget <= 0 || due.length > limit
+  result.limitReached = budget <= 0
   return result
 }

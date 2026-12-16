@@ -74,7 +74,8 @@ test.describe('TC-SALES-056: recurring invoice protection', () => {
         data: { currencyCode: 'USD', grandTotalGrossAmount: 50, outstandingAmount: 50 },
       })
       expect(created.status()).toBe(201)
-      invoiceId = (await readJson(created)).id as string
+      const createdBody = await readJson(created)
+      invoiceId = (createdBody.invoiceId ?? createdBody.id) as string
       const deleted = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${invoiceId}`, { token })
       expect(deleted.status()).toBe(200)
       invoiceId = null

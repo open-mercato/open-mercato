@@ -4,7 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { decimalToString, parseDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { SalesCreditMemo, SalesInvoice } from '../../../../data/entities'
-import { loadCancellationState } from '../../../../lib/recurringCancellation'
+import { loadCancellationState, resolveDefaultCancelSettlement } from '../../../../lib/recurringCancellation'
 import { snapshotOrderRecurrence, toRecurrenceResponse } from '../../../../lib/recurrenceStore'
 import { resolveRecurringSchedulerStatus } from '../../../../lib/recurringSchedule'
 import {
@@ -25,7 +25,7 @@ export async function GET(req: Request, handlerContext: RecurringRouteHandlerCon
     const state = await loadCancellationState(em, scope, order.id)
     const invoiceIds = state.ledger.map((period) => period.invoiceId).filter((id): id is string => id !== null)
     const creditMemoIds = state.ledger.map((period) => period.creditMemoId).filter((id): id is string => id !== null)
-    const [invoices, creditMemos, schedulerStatus, canCancel] = await Promise.all([
+    const [invoices, creditMemos, schedulerStatus, canCancel, defaultCancelSettlement] = await Promise.all([
       invoiceIds.length
         ? findWithDecryption(em, SalesInvoice, { id: { $in: invoiceIds }, ...scope }, { fields: ['id', 'invoiceNumber', 'outstandingAmount', 'deletedAt'] }, scope)
         : Promise.resolve([]),
@@ -34,6 +34,7 @@ export async function GET(req: Request, handlerContext: RecurringRouteHandlerCon
         : Promise.resolve([]),
       resolveRecurringSchedulerStatus(container),
       rbac.userHasAllFeatures(auth.sub, CANCEL_FEATURES, scope),
+      resolveDefaultCancelSettlement(em, scope),
     ])
     const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]))
     const creditMemoNumbers = new Map(creditMemos.map((memo) => [memo.id, memo.creditMemoNumber]))
@@ -62,6 +63,7 @@ export async function GET(req: Request, handlerContext: RecurringRouteHandlerCon
       })),
       outstanding: { amount: decimalToString(outstanding), currencyCode: order.currencyCode },
       canCancel,
+      defaultCancelSettlement,
       ...schedulerStatus,
     })
   } catch (error) {
@@ -100,6 +102,7 @@ export const recurringOrderDetailSchema = z.object({
   })),
   outstanding: moneySchema,
   canCancel: z.boolean(),
+  defaultCancelSettlement: z.enum(['prorate', 'credit_full', 'keep']),
   schedulerAvailable: z.boolean(),
   scheduleActive: z.boolean(),
 })

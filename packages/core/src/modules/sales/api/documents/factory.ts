@@ -148,7 +148,7 @@ const listSchema = z
     recurring: z
       .string()
       .optional()
-      .describe('Boolean token; `true` lists only documents with a live recurring schedule. Other values are ignored.'),
+      .describe('Boolean token; `true` lists only documents with a live recurring schedule, `false` only documents without one. Other values are ignored.'),
     sortField: z.string().optional().describe(
       'Use documentDate to sort by placedAt, then validUntil for quotes, then createdAt.',
     ),
@@ -227,9 +227,10 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
     filters['tag_assignments.tag_id'] = { $in: tagIds }
     filters['tag_assignments.document_kind'] = { $eq: kind }
   }
-  if (parseBooleanToken(query.recurring) === true) {
-    filters['recurrence.id'] = { $exists: true }
-    if (kind === 'order') filters['recurrence.deleted_at'] = { $exists: false }
+  const recurring = parseBooleanToken(query.recurring)
+  if (recurring === true || recurring === false) {
+    filters['recurrence.id'] = { $exists: recurring }
+    if (kind === 'order') filters['recurrence.deleted_at'] = { $eq: null }
   }
   return filters
 }

@@ -19,7 +19,7 @@ type Resolver = { resolve: <T = unknown>(name: string) => T }
 export type RecurringDocumentKind = 'invoice' | 'credit_memo'
 
 export type RecurringDocumentLineInput = {
-  orderLineId: string | null
+  orderLineId?: string
   lineNumber: number
   kind: SalesLineSnapshot['kind']
   serviceId: string | null
@@ -39,7 +39,7 @@ export type RecurringDocumentLineInput = {
   taxAmount: string
   totalNetAmount: string
   totalGrossAmount: string
-  metadata: Record<string, unknown> | null
+  metadata?: Record<string, unknown>
 }
 
 export type RecurringDocumentInput = {
@@ -137,7 +137,7 @@ function amount(exact: string | null | undefined, legacy: number | null | undefi
 function mapLine(result: SalesLineCalculationResult, kind: RecurringDocumentKind, index: number): RecurringDocumentLineInput {
   const line = result.line
   const base: RecurringDocumentLineInput = {
-    orderLineId: line.id ?? null,
+    ...(line.id ? { orderLineId: line.id } : {}),
     lineNumber: line.lineNumber ?? index + 1,
     kind: line.kind ?? 'product',
     serviceId: line.serviceId ?? null,
@@ -157,7 +157,7 @@ function mapLine(result: SalesLineCalculationResult, kind: RecurringDocumentKind
     taxAmount: amount(result.taxAmountExact, result.taxAmount),
     totalNetAmount: amount(result.netAmountExact, result.netAmount),
     totalGrossAmount: amount(result.grossAmountExact, result.grossAmount),
-    metadata: line.metadata ? cloneJson(line.metadata) : null,
+    ...(line.metadata ? { metadata: cloneJson(line.metadata) } : {}),
   }
   if (kind === 'invoice') {
     base.discountAmount = amount(result.discountAmountExact, result.discountAmount)

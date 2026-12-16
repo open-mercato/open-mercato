@@ -75,13 +75,15 @@ test.describe('TC-SALES-060: recurring order money', () => {
         data: { currencyCode: 'USD', grandTotalGrossAmount: 100, outstandingAmount: 80 },
       })
       expect(invoice.status()).toBe(201)
-      invoiceId = (await readJson(invoice)).id as string
+      const invoiceBody = await readJson(invoice)
+      invoiceId = (invoiceBody.invoiceId ?? invoiceBody.id) as string
       const credit = await apiRequest(request, 'POST', '/api/sales/credit-memos', {
         token,
         data: { invoiceId, currencyCode: 'USD', grandTotalGrossAmount: 100 },
       })
       expect(credit.status()).toBe(201)
-      creditMemoId = (await readJson(credit)).id as string
+      const creditBody = await readJson(credit)
+      creditMemoId = (creditBody.creditMemoId ?? creditBody.id) as string
       const readOutstanding = () => withClient(async (client) => {
         const result = await client.query('select outstanding_amount::text as value from sales_invoices where id = $1', [invoiceId])
         return decimal(result.rows[0].value)

@@ -11,7 +11,7 @@ Migration `Migration20261216120000_sales_recurring_invoicing` is additive: index
 - Queue `sales-recurring-invoicing`, worker `sales:recurring-invoicing` (concurrency 1). One system-scope schedule (`3f6c2a71-9d4e-5b8a-a1c3-7e5d9f0b2c48`, hourly, `sourceModule: 'sales'`) is registered from `seedDefaults` and on every `mercato queue worker --all` start through the new `sales/runtime.ts`. `sales` declares `optionalRequires: ['scheduler']`; without the scheduler, run `mercato sales run-recurring-invoicing [--org <id>] [--tenant <id>] [--order <id>] [--limit <n>]`. `sales/database.ts` runs the sweep in the maintenance database context and each tenant in its own context.
 - Events (persistent): `sales.recurring_order.invoice_issued`, `sales.recurring_order.cancelled`, `sales.recurring_order.completed`. Delivery is at least once; subscribers must be idempotent.
 - Command `sales.orders.recurrence.cancel` (not undoable) and routes `GET /api/sales/orders/{id}/recurrence`, `POST /api/sales/orders/{id}/recurrence/cancel`, `POST /api/sales/orders/{id}/recurrence/cancel/preview`, `GET`/`PUT /api/sales/settings/recurring`, command `sales.settings.recurring.save`. Cancel and preview require `sales.orders.manage` and `sales.credit_memos.manage`.
-- Orders and quotes list: `?recurring=true` lists only documents with a live schedule.
+- Orders and quotes list: `?recurring=true` lists only documents with a live schedule, `?recurring=false` only documents without one.
 - `sales.invoices.create` and `sales.credit_memos.create` join a caller's transaction in the command bus's ambient mode (`transactionalEm` + `transactionLifetime`). Without a caller transaction they behave as before.
 
 **Behaviour changes:**
