@@ -22,8 +22,8 @@ test('TC-CACC-12736: non-superadmin selected organization scopes role options an
   const suffix = randomUUID()
   const organizations: string[] = []
   const customerRoles: Array<{ id: string; organizationId: string }> = []
-  let staffRoleId: string | null = null
-  let staffUserId: string | null = null
+  const staffRoles: string[] = []
+  const staffUsers: string[] = []
   let createdCustomerUser: { id: string; organizationId: string } | null = null
 
   const select = (organizationId: string) => ({
@@ -41,28 +41,38 @@ test('TC-CACC-12736: non-superadmin selected organization scopes role options an
       tenantId,
     })
     organizations.push(otherOrgId)
-
-    staffRoleId = await createRoleFixture(request, superadminToken, {
-      name: `cacc-12736-${suffix}`,
+    const outsideOrgId = await createOrganizationFixture(request, superadminToken, {
+      name: `QA CACC 12736 Outside ${suffix}`,
       tenantId,
     })
-    await setRoleAclFeatures(request, superadminToken, {
-      roleId: staffRoleId,
-      features: ['customer_accounts.view', 'customer_accounts.manage'],
-      organizations: [homeOrgId, otherOrgId],
-    })
+    organizations.push(outsideOrgId)
 
-    const staffEmail = `cacc-12736-staff-${suffix}@example.com`
-    const staffPassword = `Fixture-${randomBytes(20).toString('hex')}-Aa1!`
-    staffUserId = await createUserFixture(request, superadminToken, {
-      email: staffEmail,
-      password: staffPassword,
-      organizationId: homeOrgId,
-      roles: [staffRoleId],
-    })
-    const actorToken = await withCredentialIsolatedRequest((isolated) =>
-      getAuthToken(isolated, staffEmail, staffPassword),
-    )
+    const createActor = async (label: string, features: string[]) => {
+      const roleId = await createRoleFixture(request, superadminToken, {
+        name: `cacc-12736-${label}-${suffix}`,
+        tenantId,
+      })
+      staffRoles.push(roleId)
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features,
+        organizations: [homeOrgId, otherOrgId],
+      })
+
+      const email = `cacc-12736-${label}-${suffix}@example.com`
+      const password = `Fixture-${randomBytes(20).toString('hex')}-Aa1!`
+      const userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: homeOrgId,
+        roles: [roleId],
+      })
+      staffUsers.push(userId)
+      return withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    }
+
+    const actorToken = await createActor('staff', ['customer_accounts.view', 'customer_accounts.manage'])
+    const viewerToken = await createActor('viewer', ['customer_accounts.view'])
     expect(getTokenContext(actorToken)).toEqual({ tenantId, organizationId: homeOrgId })
 
     const createCustomerRole = async (organizationId: string, label: string) => {
@@ -118,6 +128,41 @@ test('TC-CACC-12736: non-superadmin selected organization scopes role options an
     }
 
     expect(createdCustomerUser.organizationId).toBe(otherOrgId)
+
+    const outsideEmail = `cacc-12736-outside-${suffix}@example.com`
+    const rejectedCreateResponse = await apiRequest(request, 'POST', '/api/customer_accounts/admin/users', {
+      token: actorToken,
+      headers: select(outsideOrgId),
+      data: {
+        email: outsideEmail,
+        displayName: `CACC 12736 Outside ${suffix}`,
+        password: `Portal-${randomBytes(16).toString('hex')}-Aa1!`,
+      },
+    })
+    expect(rejectedCreateResponse.status(), 'POST /api/customer_accounts/admin/users with an out-of-scope selected org should return 422').toBe(422)
+    const rejectedCreateBody = await readJsonSafe<{ ok?: boolean; code?: string }>(rejectedCreateResponse)
+    expect(rejectedCreateBody).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+
+    const deniedCreateResponse = await apiRequest(request, 'POST', '/api/customer_accounts/admin/users', {
+      token: viewerToken,
+      headers: select(otherOrgId),
+      data: {
+        email: `cacc-12736-denied-${suffix}@example.com`,
+        displayName: `CACC 12736 Denied ${suffix}`,
+        password: `Portal-${randomBytes(16).toString('hex')}-Aa1!`,
+      },
+    })
+    expect(deniedCreateResponse.status(), 'POST /api/customer_accounts/admin/users without customer_accounts.manage should return 403').toBe(403)
+
+    const verifyNoFallbackResponse = await apiRequest(
+      request,
+      'GET',
+      `/api/customer_accounts/admin/users?pageSize=100&search=${encodeURIComponent(outsideEmail)}`,
+      { token: superadminToken, headers: select('__all__') },
+    )
+    expect(verifyNoFallbackResponse.status()).toBe(200)
+    const verifyNoFallbackBody = await readJsonSafe<{ items?: Array<{ email?: string }> }>(verifyNoFallbackResponse)
+    expect((verifyNoFallbackBody?.items ?? []).some((item) => item.email === outsideEmail)).toBe(false)
   } finally {
     if (createdCustomerUser) {
       await apiRequest(request, 'DELETE', `/api/customer_accounts/admin/users/${createdCustomerUser.id}`, {
@@ -131,8 +176,8 @@ test('TC-CACC-12736: non-superadmin selected organization scopes role options an
         headers: select(organizationId),
       }).catch(() => undefined)
     }
-    if (staffUserId) await deleteUserIfExists(request, superadminToken, staffUserId)
-    if (staffRoleId) await deleteRoleIfExists(request, superadminToken, staffRoleId)
+    for (const id of staffUsers.reverse()) await deleteUserIfExists(request, superadminToken, id)
+    for (const id of staffRoles.reverse()) await deleteRoleIfExists(request, superadminToken, id)
     for (const organizationId of organizations.reverse()) {
       await deleteOrganizationIfExists(request, superadminToken, organizationId)
     }

@@ -109,6 +109,25 @@ describe('resolveAdminTargetOrganization', () => {
     if (!forbidden.ok) {
       expect(forbidden.response.status).toBe(403)
     }
+
+    mockResolveAuthorizedOrganizationIdForRequest.mockRejectedValue(
+      new CrudHttpError(403, { ok: true, error: 'Forbidden' }),
+    )
+
+    const guarded = await resolveAdminTargetOrganization({
+      container,
+      auth: baseAuth,
+      request,
+    })
+
+    expect(guarded.ok).toBe(false)
+    if (!guarded.ok) {
+      expect(guarded.response.status).toBe(403)
+      await expect(guarded.response.json()).resolves.toMatchObject({
+        ok: false,
+        error: 'Forbidden',
+      })
+    }
   })
 
   it('keeps the explicit requestedOrganizationId path intact', async () => {

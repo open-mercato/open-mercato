@@ -60,9 +60,16 @@ export async function resolveAdminTargetOrganization({
       organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request })
     } catch (error) {
       if (isCrudHttpError(error)) {
-        const body = typeof error.body === 'object' && error.body !== null
-          ? { ok: false, ...error.body }
-          : { ok: false, error: error.message || 'Forbidden' }
+        let body: Record<string, unknown>
+        if (typeof error.body === 'object' && error.body !== null && !Array.isArray(error.body)) {
+          body = { ...error.body, ok: false }
+        } else {
+          const { translate } = await resolveTranslations()
+          body = {
+            ok: false,
+            error: error.message || translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions'),
+          }
+        }
         return {
           ok: false,
           response: NextResponse.json(body, { status: error.status, headers: error.headers }),

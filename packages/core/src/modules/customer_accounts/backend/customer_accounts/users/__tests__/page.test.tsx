@@ -1,10 +1,13 @@
 /** @jest-environment node */
 import type { ReactElement } from 'react'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const mockHeaders = jest.fn()
 const mockCookies = jest.fn()
-const mockGetAuthFromCookies = jest.fn()
+const mockGetStaffAuthForServerRender = jest.fn()
 const mockCreateRequestContainer = jest.fn()
+const mockGetRequestScopeContainer = jest.fn()
+const mockReportError = jest.fn()
 const mockResolveAuthorizedOrganizationIdForRequest = jest.fn()
 
 jest.mock('next/headers', () => ({
@@ -12,12 +15,20 @@ jest.mock('next/headers', () => ({
   cookies: () => mockCookies(),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: () => mockGetAuthFromCookies(),
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: () => mockGetStaffAuthForServerRender(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: () => mockCreateRequestContainer(),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
+  getRequestScopeContainer: () => mockGetRequestScopeContainer(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -55,6 +66,7 @@ describe('CustomerAccountsPage activeOrganizationId resolution', () => {
     jest.clearAllMocks()
     mockHeaders.mockResolvedValue(new Headers({ host: 'app.example.com' }))
     mockCookies.mockResolvedValue({ get: jest.fn() })
+    mockGetRequestScopeContainer.mockReturnValue(null)
     mockCreateRequestContainer.mockResolvedValue({ resolve: jest.fn() })
   })
 
@@ -62,13 +74,14 @@ describe('CustomerAccountsPage activeOrganizationId resolution', () => {
     const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org' }
     const cookieStore = { get: jest.fn() }
     const container = { resolve: jest.fn() }
-    mockGetAuthFromCookies.mockResolvedValue(auth)
+    mockGetStaffAuthForServerRender.mockResolvedValue(auth)
     mockCookies.mockResolvedValue(cookieStore)
-    mockCreateRequestContainer.mockResolvedValue(container)
+    mockGetRequestScopeContainer.mockReturnValue(container)
     mockResolveAuthorizedOrganizationIdForRequest.mockResolvedValue('selected-org')
 
     const result = await CustomerAccountsPage()
 
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
     expect(mockResolveAuthorizedOrganizationIdForRequest).toHaveBeenCalledWith({
       container,
       auth,
@@ -79,12 +92,31 @@ describe('CustomerAccountsPage activeOrganizationId resolution', () => {
     })
   })
 
-  it('falls back to null when resolveAuthorizedOrganizationIdForRequest rejects', async () => {
-    mockGetAuthFromCookies.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org' })
-    mockResolveAuthorizedOrganizationIdForRequest.mockRejectedValue(new Error('selection rejected'))
+  it('falls back to null quietly on expected CrudHttpError rejection', async () => {
+    mockGetStaffAuthForServerRender.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org' })
+    mockResolveAuthorizedOrganizationIdForRequest.mockRejectedValue(
+      new CrudHttpError(422, { error: 'Selection invalid', code: 'organization_selection_invalid' }),
+    )
 
     const result = await CustomerAccountsPage()
 
+    expect(mockReportError).not.toHaveBeenCalled()
+    expect(extractClientProps(result)).toMatchObject({
+      activeOrganizationId: null,
+    })
+  })
+
+  it('reports unexpected errors to telemetry and falls back to null', async () => {
+    const unexpected = new Error('database unavailable')
+    mockGetStaffAuthForServerRender.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org' })
+    mockResolveAuthorizedOrganizationIdForRequest.mockRejectedValue(unexpected)
+
+    const result = await CustomerAccountsPage()
+
+    expect(mockReportError).toHaveBeenCalledWith(unexpected, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.users_page_org_scope_failed',
+    })
     expect(extractClientProps(result)).toMatchObject({
       activeOrganizationId: null,
     })
