@@ -1,5 +1,6 @@
 import { S3Client, HeadBucketCommand } from '@aws-sdk/client-s3'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { scrubStorageSecrets } from '@open-mercato/shared/lib/storage/storage-driver'
 import { tenantS3CredentialsSchema } from '../data/validators'
 import { assertSafeS3Endpoint, createSafeS3RequestHandler } from './endpoint-safety'
 
@@ -66,13 +67,16 @@ export const s3HealthCheck = {
         checkedAt,
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Unknown error'
+      const rawMessage = err instanceof Error ? err.message : 'Unknown error'
+      const message = scrubStorageSecrets(rawMessage)
       return {
         status: 'unhealthy',
         message: `S3 connection failed: ${message}`,
         details: { bucket: cfg.bucket, region: cfg.region, error: message },
         checkedAt,
       }
+    } finally {
+      client.destroy?.()
     }
   },
 }

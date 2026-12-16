@@ -92,7 +92,15 @@ export async function assertAttachmentOwnersAccess(input: {
     const resolvePartition = indexAttachmentPartitions(partitions)
     for (const request of requests) {
       const partition = resolvePartition(request.attachment.partitionCode, scope) ?? null
-      await assertOwnerAccessWithPartition({ ...input, ...request }, partition)
+      await assertOwnerAccessWithPartition(
+        {
+          em: input.em,
+          context: input.context,
+          auth: input.auth,
+          ...request,
+        },
+        partition,
+      )
     }
   }
 }

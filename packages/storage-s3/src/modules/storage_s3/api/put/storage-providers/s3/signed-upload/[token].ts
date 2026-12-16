@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ENCRYPTION_UNAVAILABLE_CODE } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   detectAttachmentMimeType,
@@ -126,7 +127,18 @@ export async function PUT(req: Request, ctx: RouteContext) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
 
-  const driver = new S3StorageDriver(config)
+  let driver: S3StorageDriver
+  try {
+    driver = new S3StorageDriver(config)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'storage_s3',
+      code: 'storage_s3.signed_upload_driver_init_failed',
+      attributes: { tenantId: reservation.tenantId },
+    })
+    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
+  }
   let objectStored = false
   try {
     await driver.putObject(reservation.storagePath, buffer, contentType)

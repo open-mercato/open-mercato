@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitTranslationsEvent } from '../events'
 import { requireTranslationEventScope } from '../lib/event-scope'
 import { purgeOrphanedTranslations, type TranslationCleanupScope } from '../lib/orphaned-translations'
@@ -33,7 +33,7 @@ export default async function handle(
     await purgeOrphanedTranslations(ctx.resolve<EntityManager>('em'), scope)
   } catch (error) {
     logger.warn('Failed to clean up translations', { err: error, entityType, recordId })
-    getTelemetryRuntime()?.reportError(error, {
+    reportTelemetryError(error, {
       module: 'translations',
       code: 'translations.cleanup_failed',
       attributes: { entityType },
@@ -45,7 +45,7 @@ export default async function handle(
       })
     } catch (enqueueError) {
       logger.error('Failed to enqueue translation cleanup retry', { err: enqueueError, entityType, recordId })
-      getTelemetryRuntime()?.reportError(enqueueError, {
+      reportTelemetryError(enqueueError, {
         module: 'translations',
         code: 'translations.cleanup_retry_enqueue_failed',
         attributes: { entityType },

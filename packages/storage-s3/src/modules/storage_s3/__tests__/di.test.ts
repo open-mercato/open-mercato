@@ -15,6 +15,7 @@ import { asValue, createContainer } from 'awilix'
 import { getProcessDiRegistrar, runProcessActivations } from '@open-mercato/shared/lib/di/process-registrar'
 import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { registerExternalCredentialEnhancer } from '@open-mercato/core/modules/attachments/lib/drivers'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
@@ -136,6 +137,33 @@ describe('storage_s3 process credential enhancer', () => {
       else process.env.OM_ATTACHMENT_STORAGE_POLICY = previousPolicy
     }
   })
+  it.each(['undecryptable', 'no-dek', 'sealed-while-disabled'] as const)(
+    'rethrows CredentialsEncryptionUnavailableError (%s) under legacy policy instead of falling back to ambient host IAM',
+    async (reason) => {
+      const previousPolicy = process.env.OM_ATTACHMENT_STORAGE_POLICY
+      process.env.OM_ATTACHMENT_STORAGE_POLICY = 'legacy'
+      try {
+        const root = createContainer()
+        await getProcessDiRegistrar(register)!(root)
+        runProcessActivations(root)
+        const enhancer = mockRegisterExternalCredentialEnhancer.mock.calls.at(-1)![1] as CredentialEnhancer
+        const scopeContainer = root.createScope().register({
+          integrationCredentialsService: asValue({
+            resolve: jest.fn(async () => {
+              throw new CredentialsEncryptionUnavailableError('tenant-1', reason)
+            }),
+          }),
+        })
+        const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+        await expect(
+          runWithRequestScopeContainer(scopeContainer, () => enhancer({ bucket: 'partition-bucket' }, scope)),
+        ).rejects.toBeInstanceOf(CredentialsEncryptionUnavailableError)
+      } finally {
+        if (previousPolicy === undefined) delete process.env.OM_ATTACHMENT_STORAGE_POLICY
+        else process.env.OM_ATTACHMENT_STORAGE_POLICY = previousPolicy
+      }
+    },
+  )
 })
 
 describe('storage_s3 tenant service credentials', () => {

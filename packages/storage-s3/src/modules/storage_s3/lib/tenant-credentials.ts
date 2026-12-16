@@ -7,8 +7,16 @@ export function buildTenantS3DriverConfig(
 ): S3DriverConfig | null {
   const parsed = tenantS3CredentialsSchema.safeParse(credentials)
   if (!parsed.success) return null
+  const data = parsed.data
   return {
-    ...parsed.data,
+    bucket: data.bucket,
+    region: data.region,
+    accessKeyId: data.accessKeyId,
+    secretAccessKey: data.secretAccessKey,
+    ...(data.authMode !== undefined ? { authMode: data.authMode } : {}),
+    ...(data.sessionToken !== undefined ? { sessionToken: data.sessionToken } : {}),
+    ...(data.endpoint !== undefined ? { endpoint: data.endpoint } : {}),
+    ...(data.forcePathStyle !== undefined ? { forcePathStyle: data.forcePathStyle } : {}),
     ...scope,
     credentialSource: 'tenant_integration',
   }

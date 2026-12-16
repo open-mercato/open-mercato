@@ -55,6 +55,25 @@ async function expectIndexedTitle(token: string, productId: string, expected: st
     .toBe(expected)
 }
 
+async function expectOutboxDrained(token: string, productId: string, context: string): Promise<void> {
+  const { tenantId, organizationId } = getTokenContext(token)
+  await expect
+    .poll(
+      () => withClient(async (client) => {
+        const result = await client.query<{ count: string }>(
+          `select count(*)::text as count
+             from entity_translation_reindex_outbox
+            where entity_type = $1 and entity_id = $2
+              and tenant_id = $3 and organization_id = $4`,
+          [ENTITY_TYPE, productId, tenantId, organizationId],
+        )
+        return Number(result.rows[0]?.count ?? 0)
+      }),
+      { message: `translation reindex outbox drained ${context}`, timeout: INDEX_TIMEOUT_MS },
+    )
+    .toBe(0)
+}
+
 /**
  * TC-TRANS-026: undoing a translation save or delete reindexes the translated record (#9101).
  *
@@ -77,9 +96,11 @@ test.describe('TC-TRANS-026: translation undo reindexes the record', () => {
 
       const createOperation = await saveTranslations(request, adminToken, productId, { en: { title: created } })
       await expectIndexedTitle(adminToken, productId, created, 'after the create')
+      await expectOutboxDrained(adminToken, productId, 'after the create')
 
       await undoOk(request, adminToken, createOperation.undoToken, 'translation create')
       await expectIndexedTitle(adminToken, productId, null, 'after undoing the create')
+      await expectOutboxDrained(adminToken, productId, 'after undoing the create')
     } finally {
       await deleteTranslationIfExists(request, adminToken, ENTITY_TYPE, productId)
       await deleteCatalogProductIfExists(request, adminToken, productId)
@@ -101,6 +122,7 @@ test.describe('TC-TRANS-026: translation undo reindexes the record', () => {
 
       await undoOk(request, adminToken, updateOperation.undoToken, 'translation update')
       await expectIndexedTitle(adminToken, productId, original, 'after undoing the update')
+      await expectOutboxDrained(adminToken, productId, 'after undoing the update')
     } finally {
       await deleteTranslationIfExists(request, adminToken, ENTITY_TYPE, productId)
       await deleteCatalogProductIfExists(request, adminToken, productId)
@@ -122,6 +144,7 @@ test.describe('TC-TRANS-026: translation undo reindexes the record', () => {
 
       await undoOk(request, adminToken, deleteOperation.undoToken, 'translation delete')
       await expectIndexedTitle(adminToken, productId, original, 'after undoing the delete')
+      await expectOutboxDrained(adminToken, productId, 'after undoing the delete')
     } finally {
       await deleteTranslationIfExists(request, adminToken, ENTITY_TYPE, productId)
       await deleteCatalogProductIfExists(request, adminToken, productId)

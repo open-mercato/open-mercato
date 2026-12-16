@@ -5,6 +5,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { hasUploadProvenance } from '@open-mercato/core/modules/attachments/lib/uploadProvenance'
 import { Message, MessageRecipient } from '../data/entities'
@@ -127,11 +128,22 @@ export async function assertMessageAttachmentSources(
     )
     const recipientsByMessage = new Map(recipients.map((recipient) => [recipient.messageId, recipient]))
     const scope = { tenantId, organizationId, userId: auth.sub }
+    const checkedThreadAccess = new Map<string, boolean>()
     for (const message of messages) {
-      const readAccess = await resolveMessageReadAccess(access, scope, message, {
-        recipient: recipientsByMessage.get(message.id) ?? null,
-      })
-      if (!readAccess.canRead) return denyMessageAttachmentAccess()
+      const recipient = recipientsByMessage.get(message.id) ?? null
+      if (message.senderUserId === auth.sub || recipient) continue
+      const threadKey = JSON.stringify([
+        message.threadId ?? message.id,
+        message.visibility ?? null,
+        message.sourceEntityType ?? null,
+      ])
+      let canRead = checkedThreadAccess.get(threadKey)
+      if (canRead === undefined) {
+        const readAccess = await resolveMessageReadAccess(access, scope, message, { recipient })
+        canRead = readAccess.canRead
+        checkedThreadAccess.set(threadKey, canRead)
+      }
+      if (!canRead) return denyMessageAttachmentAccess()
     }
   }
 
@@ -141,7 +153,12 @@ export async function assertMessageAttachmentSources(
     let rbac: RbacFeatureService | null = null
     try {
       rbac = access.container.resolve<RbacFeatureService>('rbacService')
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'messages',
+        code: 'messages.attachment_rbac_unavailable',
+        attributes: { tenantId, organizationId: organizationId ?? undefined },
+      })
       rbac = null
     }
     if (

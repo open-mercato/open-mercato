@@ -45,6 +45,9 @@ async function resolveReindexScope(
   if (ctx.eventScope?.tenantId != null && ctx.eventScope.tenantId !== sourceScope.scope.tenantId) {
     throw new Error('[internal] Translation subscriber requires matching trusted tenant and organization scope')
   }
+  if (ctx.eventScope?.organizationId !== undefined && ctx.eventScope.organizationId !== sourceScope.scope.organizationId) {
+    throw new Error('[internal] Translation subscriber requires matching trusted tenant and organization scope')
+  }
   if (
     (payload.tenantId ?? null) !== sourceScope.scope.tenantId
     || (payload.organizationId ?? null) !== sourceScope.scope.organizationId

@@ -3,7 +3,7 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { User } from '../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../data/entities'
@@ -103,7 +103,18 @@ function resolveOptionalAttachmentAccess(
       },
       service,
     }
-  } catch {
+  } catch (error) {
+    const isUnregistered = error instanceof Error && error.name === 'AwilixResolutionError'
+    if (!isUnregistered) {
+      reportTelemetryError(error, {
+        module: 'messages',
+        code: 'messages.attachment_service_resolution_failed',
+        attributes: {
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? undefined,
+        },
+      })
+    }
     return undefined
   }
 }
@@ -202,6 +213,7 @@ export async function claimExternalDelivery(
       id: payload.messageId,
       tenantId: payload.tenantId,
       organizationId: payload.organizationId ?? null,
+      isDraft: false,
       externalEmailSentAt: null,
     },
     {
@@ -243,8 +255,12 @@ export default async function handle(
   const em = (ctx.resolve('em') as EntityManager).fork()
 
   const message = await resolveMessageScope(em, payload)
-  if (!message || message.isDraft) {
+  if (!message) {
     logger.error('Message not found', { messageId: payload.messageId })
+    return
+  }
+  if (message.isDraft) {
+    logger.info('Skipping email delivery for draft message', { messageId: payload.messageId })
     return
   }
 
@@ -299,7 +315,7 @@ export default async function handle(
         organizationId: message.organizationId ?? null,
       })
       logger.error('External email send failed', { err: error })
-      getTelemetryRuntime()?.reportError(error, { module: 'messages', code: 'messages.external_email_failed' })
+      reportTelemetryError(error, { module: 'messages', code: 'messages.external_email_failed' })
     }
     return
   }
@@ -383,6 +399,6 @@ export default async function handle(
       organizationId: message.organizationId ?? null,
     })
     logger.error('Recipient email send failed', { err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'messages', code: 'messages.recipient_email_failed' })
+    reportTelemetryError(error, { module: 'messages', code: 'messages.recipient_email_failed' })
   }
 }

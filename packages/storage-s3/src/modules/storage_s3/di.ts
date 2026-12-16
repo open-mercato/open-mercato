@@ -14,6 +14,9 @@ import {
   type StorageCredentialEnhancer,
 } from '@open-mercato/shared/lib/storage/storage-host'
 import { StorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isCredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { S3_STORAGE_PROVIDER_DESCRIPTOR } from '../../driver'
 import { validateS3StorageConfiguration } from './lib/storage-validation'
 import { S3StorageDriver } from './lib/s3-driver'
@@ -60,7 +63,18 @@ function registerCredentialEnhancer(
     try {
       creds = await resolveCredentials(scope)
     } catch (err) {
-      if (getAttachmentStoragePolicy() === 'strict') throw err
+      reportTelemetryError(err, {
+        module: 'storage_s3',
+        code: 'storage_s3.credential_enhancer_failed',
+        attributes: { tenantId: scope.tenantId },
+      })
+      if (
+        getAttachmentStoragePolicy() === 'strict'
+        || isCredentialsEncryptionUnavailableError(err)
+        || isEncryptionUnavailableError(err)
+      ) {
+        throw err
+      }
       logger.warn('Credential enhancer failed, using scoped partition config', { err })
       return scopedConfig
     }

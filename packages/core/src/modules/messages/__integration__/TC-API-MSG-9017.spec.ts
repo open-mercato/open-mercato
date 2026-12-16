@@ -129,7 +129,7 @@ test.describe('TC-API-MSG-9017: message attachment source authorization', () => 
   })
 
   test('compose-only callers cannot take, unlink or replace foreign sources through any linking entry point', async ({ request }) => {
-    const foreignOwner = await upload(request, rootToken, 'sync_excel:upload', randomUUID())
+    const foreignOwner = await upload(request, rootToken, 'sales:sales_channel', randomUUID())
     const foreignStaging = await upload(request, adminToken)
     const draftId = await compose(request, actorToken)
     const parentId = await compose(request, adminToken, { isDraft: false, recipients: [{ userId, type: 'to' }] })

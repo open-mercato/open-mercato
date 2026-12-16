@@ -2,6 +2,7 @@ import {
   copyAttachmentsForForward,
   linkAttachmentsToMessage,
   linkLibraryAttachmentsToMessage,
+  moveComposerAttachmentsToMessage,
 } from '../attachments'
 import { Message, MessageRecipient } from '../../data/entities'
 import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
@@ -116,6 +117,60 @@ describe('messages attachment source authorization (#9017)', () => {
     const { em, access, attachment } = fixture('attachments:library', 'victim')
     await expect(linkLibrary(em, 'draft', 'source', 'org', 'tenant', access)).rejects.toMatchObject({ status: 403 })
     expect(attachment.recordId).toBe('source')
+  })
+
+  it('rejects another principal staging through moveComposerAttachmentsToMessage even with attachments.manage', async () => {
+    const { em, attachment } = fixture('attachments:library', 'victim')
+    const reassignScopedAttachments = jest.fn(async () => true)
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'attachmentService') return { reassignScopedAttachments }
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        return null
+      },
+    }
+
+    await expect(
+      moveComposerAttachmentsToMessage(em as never, container as never, {
+        messageId: 'draft',
+        recordId: 'source',
+        attachmentIds: ['file'],
+        auth,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(reassignScopedAttachments).not.toHaveBeenCalled()
+    expect(attachment.entityId).toBe('attachments:library')
+    expect(attachment.recordId).toBe('source')
+  })
+
+  it('allows moveComposerAttachmentsToMessage for the acting principal own staging upload', async () => {
+    const { em } = fixture('attachments:library', 'actor')
+    const reassignScopedAttachments = jest.fn(async () => true)
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'attachmentService') return { reassignScopedAttachments }
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        return null
+      },
+    }
+
+    await expect(
+      moveComposerAttachmentsToMessage(em as never, container as never, {
+        messageId: 'draft',
+        recordId: 'source',
+        attachmentIds: ['file'],
+        auth,
+      }),
+    ).resolves.toBe(true)
+    expect(reassignScopedAttachments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth,
+        attachmentIds: ['file'],
+        expectedOwner: { entityId: 'attachments:library', recordId: 'source' },
+        destination: { entityId: 'messages:message', recordId: 'draft' },
+      }),
+      em,
+    )
   })
 
   it('requires re-upload of legacy unowned staging', async () => {

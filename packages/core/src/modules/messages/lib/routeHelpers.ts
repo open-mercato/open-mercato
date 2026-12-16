@@ -3,6 +3,7 @@ import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Message, MessageRecipient } from '../data/entities'
 import { messageRouteIdSchema } from '../data/validators'
 import {
@@ -248,7 +249,15 @@ export async function canUseMessageEmailFeature(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     })
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.email_feature_check_failed',
+      attributes: {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? undefined,
+      },
+    })
     return false
   }
 }

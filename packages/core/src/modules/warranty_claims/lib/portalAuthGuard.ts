@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   getCustomerAuthFromRequest,
@@ -53,7 +53,7 @@ export async function resolveAuthorizedLinkedCustomerAuth(
     )
   } catch (error) {
     if (error instanceof Response) return error
-    getTelemetryRuntime()?.reportError(error, {
+    reportTelemetryError(error, {
       module: 'warranty_claims',
       code: 'warranty_claims.portal_authorization_failed',
     })

@@ -6,6 +6,12 @@ const findOneWithDecryptionMock = jest.fn()
 const getMessageEmailAttachmentsMock = jest.fn()
 const sendMessageEmailToRecipientMock = jest.fn(async () => {})
 const sendMessageEmailToExternalMock = jest.fn(async () => {})
+const reportTelemetryErrorMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportTelemetryErrorMock }),
+  reportTelemetryError: (...args: unknown[]) => reportTelemetryErrorMock(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -155,6 +161,10 @@ describe('messages send-email worker handler', () => {
       expect.any(Object),
       expect.objectContaining({ externalEmailSentAt: null, externalEmailError: expect.any(String) }),
     )
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'messages', code: 'messages.external_email_failed' },
+    )
   })
 
   it('rejects recipient delivery when the sender has lost messages.email or no longer exists', async () => {
@@ -184,6 +194,10 @@ describe('messages send-email worker handler', () => {
       MessageRecipient,
       expect.any(Object),
       expect.objectContaining({ emailSentAt: null, emailError: expect.any(String) }),
+    )
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'messages', code: 'messages.recipient_email_failed' },
     )
   })
 

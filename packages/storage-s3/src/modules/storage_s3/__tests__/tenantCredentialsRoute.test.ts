@@ -77,11 +77,18 @@ it.each([
   { ...credentials, tenantId: 'other-tenant' },
   { ...credentials, organizationId: 'other-org' },
   { ...credentials, credentialSource: 'operator' },
+  { ...credentials, sessionToken: '   ' },
   { ...credentials, unexpected: 'injected' },
 ])('rejects unsafe credentials before persistence: %j', async (values) => {
   const response = await putCredentials(values)
   expect(response.status).toBe(422)
   expect(save).not.toHaveBeenCalled()
+})
+
+it('normalizes blank optional endpoint and sessionToken fields so clearing them does not fail save or runtime validation', async () => {
+  const response = await putCredentials({ ...credentials, endpoint: '   ', sessionToken: '' })
+  expect(response.status).toBe(200)
+  expect(save).toHaveBeenCalledWith('storage_s3', credentials, { tenantId: 'tenant-1', organizationId: 'org-1' })
 })
 
 it('persists explicit tenant credentials within the authenticated scope', async () => {
@@ -108,7 +115,7 @@ it('rejects a masked secret that has no stored value', async () => {
   expect(save).not.toHaveBeenCalled()
 })
 
-it('requires re-entry of a preserved secret after changing endpoint', async () => {
+it('requires re-entry of a preserved secret after changing endpoint with fieldErrors', async () => {
   resolveCredentials.mockResolvedValue({ ...credentials, endpoint: 'https://old.example.com' })
   const response = await putCredentials({
     ...credentials,
@@ -116,6 +123,14 @@ it('requires re-entry of a preserved secret after changing endpoint', async () =
     secretAccessKey: MASKED_SECRET_VALUE,
   })
   expect(response.status).toBe(422)
+  await expect(response.json()).resolves.toMatchObject({
+    error: 'integrations.credentials.errors.destinationChanged',
+    details: {
+      fieldErrors: {
+        secretAccessKey: 'integrations.credentials.errors.destinationChanged',
+      },
+    },
+  })
   expect(save).not.toHaveBeenCalled()
 })
 

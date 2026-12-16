@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { deleteAttachmentIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCustomerCompanyFixture,
@@ -104,6 +105,7 @@ for (const role of ['viewer', 'buyer'] as const) {
     let roleId: string | null = null
     let userId: string | null = null
     let claimId: string | null = null
+    const attachmentIds: string[] = []
     const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL })
     try {
       roleId = (await createCustomerRoleFixture(request, token, {
@@ -213,6 +215,8 @@ for (const role of ['viewer', 'buyer'] as const) {
           },
         })
         expect(upload.status()).toBe(200)
+        const uploadedId = (await readJsonSafe<{ item?: { id: string } }>(upload))?.item?.id
+        if (uploadedId) attachmentIds.push(uploadedId)
         await page.reload({ waitUntil: 'domcontentloaded' })
         await expect(page.getByRole('link', { name: 'evidence.png', exact: true })).toBeVisible()
         await expect(page.getByRole('button', { name: 'Replace evidence.png', exact: true })).toBeVisible()
@@ -226,6 +230,9 @@ for (const role of ['viewer', 'buyer'] as const) {
       }
     } finally {
       await context.close()
+      for (const attachmentId of attachmentIds) {
+        await deleteAttachmentIfExists(request, token, attachmentId)
+      }
       await cancelThenDeleteClaimIfPossible(request, token, claimId)
       if (userId) await deleteCustomerUserFixture(request, token, userId)
       if (roleId) await deleteCustomerRoleFixture(request, token, roleId)
@@ -268,6 +275,7 @@ test('TC-WC-9110: concurrent lifecycle transition and evidence mutations enforce
   let roleId: string | null = null
   let userId: string | null = null
   let claimId: string | null = null
+  const attachmentIds: string[] = []
   try {
     roleId = (await createCustomerRoleFixture(request, token, {
       features: ['portal.account.manage', 'portal.warranty_claims.view', 'portal.warranty_claims.manage'],
@@ -293,6 +301,7 @@ test('TC-WC-9110: concurrent lifecycle transition and evidence mutations enforce
     const uploaded = await readJsonSafe<{ item?: { id: string } }>(upload)
     const attachmentId = uploaded?.item?.id
     expect(attachmentId).toBeTruthy()
+    if (attachmentId) attachmentIds.push(attachmentId)
 
     const [transitionRes, deleteRes] = await Promise.all([
       transitionClaim(request, token, { id: claimId, toStatus: 'in_review' }, submitted.updatedAt),
@@ -332,6 +341,7 @@ test('TC-WC-9110: concurrent lifecycle transition and evidence mutations enforce
       expect(postReviewUpload.status()).toBe(200)
       const followupId = (await readJsonSafe<{ item?: { id: string } }>(postReviewUpload))?.item?.id
       expect(followupId).toBeTruthy()
+      if (followupId) attachmentIds.push(followupId)
       const deleteBlocked = await request.delete(`${portalBase}/attachments?attachmentId=${followupId}`, { headers })
       expect(deleteBlocked.status()).toBe(400)
       const replaceBlocked = await request.put(`${portalBase}/attachments`, {
@@ -345,6 +355,9 @@ test('TC-WC-9110: concurrent lifecycle transition and evidence mutations enforce
       expect(replaceBlocked.status()).toBe(400)
     }
   } finally {
+    for (const attachmentId of attachmentIds) {
+      await deleteAttachmentIfExists(request, token, attachmentId)
+    }
     await cancelThenDeleteClaimIfPossible(request, token, claimId)
     if (userId) await deleteCustomerUserFixture(request, token, userId)
     if (roleId) await deleteCustomerRoleFixture(request, token, roleId)

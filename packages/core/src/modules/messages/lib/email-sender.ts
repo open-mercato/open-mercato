@@ -161,6 +161,7 @@ export async function sendMessageEmailToRecipient(params: {
   attachmentAccess?: MessageEmailAttachmentAccess
 }): Promise<void> {
   const { em, message, recipientUserId, recipientEmail, sender, objects, attachments, attachmentAccess } = params
+  const emailAttachments = await mapAttachmentsForEmail(message, attachments, attachmentAccess)
   const token = await createMessageAccessToken(em, message.id, recipientUserId)
   const appUrl = resolveAppUrl()
   const viewUrl = appUrl ? `${appUrl}/messages/view/${token}` : null
@@ -169,7 +170,6 @@ export async function sendMessageEmailToRecipient(params: {
   }
   const copy = await buildEmailCopy(message.sentAt ?? new Date())
   const bodyHtml = await buildEmailBodyHtml(message)
-  const emailAttachments = await mapAttachmentsForEmail(message, attachments, attachmentAccess)
   logDebug('Sending recipient email', {
     messageId: message.id,
     recipientUserId,

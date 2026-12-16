@@ -4,7 +4,10 @@ import handle from '../search-reindex-deleted'
 const emitEventMock = jest.fn(async () => undefined)
 
 describe('customer_accounts search reindex deleted subscriber', () => {
-  const ctx = { resolve: jest.fn(() => ({ emitEvent: emitEventMock })) }
+  const ctx = {
+    resolve: jest.fn(() => ({ emitEvent: emitEventMock })),
+    eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+  }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -61,7 +64,10 @@ describe('customer_accounts search reindex deleted subscriber', () => {
       email: 'test@example.com',
       tenantId: 'tenant-1',
       organizationId: null,
-    }, ctx)
+    }, {
+      ...ctx,
+      eventScope: { tenantId: 'tenant-1', organizationId: null },
+    })
 
     expect(emitEventMock).toHaveBeenCalledWith(
       'query_index.delete_one',
@@ -75,7 +81,10 @@ describe('customer_accounts search reindex deleted subscriber', () => {
   })
 
   it('handles eventBus resolution failure gracefully', async () => {
-    const failureCtx = { resolve: jest.fn(() => { throw new Error('Resolution failed') }) }
+    const failureCtx = {
+      resolve: jest.fn(() => { throw new Error('Resolution failed') }),
+      eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+    }
 
     await expect(handle({
       id: 'user-123',
@@ -87,6 +96,7 @@ describe('customer_accounts search reindex deleted subscriber', () => {
   })
 
   it.each([
+    ['missing eventScope', { eventScope: undefined }],
     ['mismatched tenant', { eventScope: { tenantId: 'tenant-2', organizationId: 'org-1' } }],
     ['mismatched organization', { eventScope: { tenantId: 'tenant-1', organizationId: 'org-2' } }],
     ['allowAllTenants', { eventScope: { tenantId: null, organizationId: null, allowAllTenants: true } }],

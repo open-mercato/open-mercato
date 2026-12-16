@@ -337,6 +337,7 @@ describe('warranty portal attachment evidence lifecycle atomicity', () => {
     expect(enqueuePurgedSectionSearchDelete).toHaveBeenCalledWith(
       { tenantId: TENANT_ID, organizationId: ORG_ID },
       ['sec-1'],
+      expect.objectContaining({ resolve: expect.any(Function) }),
     )
     expect(mockDriver.delete).toHaveBeenCalledWith('privateAttachments', 'private/old-evidence.bin')
     expect(clearAttachmentThumbnailCache).toHaveBeenCalledWith('privateAttachments', OLD_ATTACHMENT_ID)

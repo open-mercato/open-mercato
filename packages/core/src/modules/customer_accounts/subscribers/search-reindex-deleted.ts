@@ -21,15 +21,14 @@ export default async function handle(payload: Payload, ctx: HandlerContext) {
   const tenantId = typeof payload?.tenantId === 'string' ? payload.tenantId : null
   if (!userId || !tenantId) return
   const organizationId = payload.organizationId ?? null
-  if (hasDatabaseInferredTenant(ctx)) return
-  if (ctx.eventScope) {
-    if (
-      ctx.eventScope.allowAllTenants
-      || ctx.eventScope.tenantId !== tenantId
-      || ctx.eventScope.organizationId !== organizationId
-    ) {
-      return
-    }
+  if (
+    !ctx.eventScope
+    || hasDatabaseInferredTenant(ctx)
+    || ctx.eventScope.allowAllTenants
+    || ctx.eventScope.tenantId !== tenantId
+    || ctx.eventScope.organizationId !== organizationId
+  ) {
+    return
   }
   let bus: EventBus | null = null
   try {

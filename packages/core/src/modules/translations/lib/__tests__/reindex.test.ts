@@ -144,6 +144,22 @@ describe.each([reindexOnUpdate, reindexOnDelete])('translation reindex subscribe
     }, { ...scope, rethrowHandlerErrors: true })
   })
 
+  it('rejects a legacy RLS-inferred job when eventScope.organizationId disagrees with DB owner scope', async () => {
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const { em } = createMockEm({
+      tenant_id: scope.tenantId,
+      organization_id: scope.organizationId,
+    })
+    const resolve = jest.fn((name: string) => (name === 'em' ? em : { emitEvent }))
+
+    await expect(handle(payload, {
+      resolve,
+      eventScope: { tenantId: scope.tenantId, organizationId: randomUUID() },
+      ...databaseTenantInferred,
+    } as never)).rejects.toThrow('matching trusted tenant and organization scope')
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
   it('returns cleanly without emitting when a legacy unscoped job owner is missing or global', async () => {
     const emitEvent = jest.fn().mockResolvedValue(undefined)
     const missing = createMockEm(undefined)

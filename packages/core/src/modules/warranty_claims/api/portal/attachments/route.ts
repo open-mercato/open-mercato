@@ -17,6 +17,7 @@ import { checkRateLimit, rateLimitErrorSchema, RATE_LIMIT_ERROR_FALLBACK, RATE_L
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { resolveAttachmentsUploadRateLimitConfig } from '@open-mercato/core/modules/attachments/lib/ocrLimits'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
@@ -292,12 +293,22 @@ async function cleanupRemovedPortalAttachment(
 ): Promise<void> {
   await clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((error) => {
     logger.error('Failed to clean portal attachment thumbnails', { err: error, attachmentId: attachment.id })
+    reportTelemetryError(error, {
+      module: 'warranty_claims',
+      code: 'warranty_claims.portal_attachment_thumbnail_cleanup_failed',
+      attributes: { attachmentId: attachment.id },
+    })
   })
   if (attachment.storagePath && options.releaseStorage && options.driver) {
     try {
       await options.driver.delete(attachment.partitionCode, attachment.storagePath)
     } catch (error) {
       logger.error('Failed to remove portal attachment storage', { err: error, attachmentId: attachment.id })
+      reportTelemetryError(error, {
+        module: 'warranty_claims',
+        code: 'warranty_claims.portal_attachment_storage_delete_failed',
+        attributes: { attachmentId: attachment.id },
+      })
     }
   }
 
@@ -615,6 +626,7 @@ async function handleUpload(req: Request, replacement: boolean): Promise<Respons
             organizationId: replacementTarget.attachment.organizationId ?? null,
           },
           replacedAttachmentIndexedSectionIds,
+          context.container,
         )
       }
       await cleanupRemovedPortalAttachment(context, replacementTarget.attachment, {

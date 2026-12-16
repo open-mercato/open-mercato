@@ -168,14 +168,45 @@ export async function moveComposerAttachmentsToMessage(
     auth: NonNullable<AuthContext>
   },
 ): Promise<boolean> {
+  if (input.attachmentIds.length === 0) return false
   const service = container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true })
-  if (!service?.reassignScopedAttachments) return false
-  return service.reassignScopedAttachments({
-    auth: input.auth,
-    attachmentIds: input.attachmentIds,
-    expectedOwner: { entityId: LIBRARY_ATTACHMENT_ENTITY_ID, recordId: input.recordId },
-    destination: { entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: input.messageId },
-  }, em)
+  const reassignScopedAttachments = service?.reassignScopedAttachments
+  if (!reassignScopedAttachments) return false
+  const tenantId = input.auth.tenantId
+  const organizationId = input.auth.orgId ?? null
+  if (!tenantId) return denyMessageAttachmentAccess()
+  const uniqueIds = [...new Set(input.attachmentIds)]
+  const [{ Attachment }, { ATTACHMENT_ROW_WRITE_LOCK }] = await Promise.all([
+    import('@open-mercato/core/modules/attachments/data/entities'),
+    import('@open-mercato/core/modules/attachments/lib/access-rows'),
+  ])
+
+  return runInTransaction(em as unknown as EntityManager, async (tx) => {
+    const attachments = await findWithDecryption(
+      tx as unknown as SqlEntityManager,
+      Attachment,
+      {
+        id: { $in: uniqueIds },
+        entityId: LIBRARY_ATTACHMENT_ENTITY_ID,
+        recordId: input.recordId,
+        tenantId,
+        ...buildOrganizationScopeFilter(organizationId),
+      },
+      ATTACHMENT_ROW_WRITE_LOCK,
+      { tenantId, organizationId },
+    )
+    if (attachments.length !== uniqueIds.length) return denyMessageAttachmentAccess()
+    await assertMessageAttachmentSources(tx, attachments, organizationId, tenantId, {
+      auth: input.auth,
+      container,
+    })
+    return reassignScopedAttachments.call(service, {
+      auth: input.auth,
+      attachmentIds: uniqueIds,
+      expectedOwner: { entityId: LIBRARY_ATTACHMENT_ENTITY_ID, recordId: input.recordId },
+      destination: { entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: input.messageId },
+    }, tx as unknown as SqlEntityManager)
+  })
 }
 
 type MessageAttachmentRowsDatabase = {

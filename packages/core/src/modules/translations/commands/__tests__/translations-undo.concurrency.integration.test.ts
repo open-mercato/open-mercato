@@ -246,6 +246,7 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
         organization_id uuid null,
         tenant_id uuid null,
         event_id text not null,
+        dispatch_token uuid not null default gen_random_uuid(),
         attempts int not null default 0,
         last_error text null,
         next_attempt_at timestamptz not null default now(),
@@ -440,5 +441,61 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
 
     expect(await undone).toEqual(CONFLICT)
     expect(await current()).toEqual(newer)
+  })
+
+  it('drains outbox rows cleanly on real PostgreSQL with lossless dispatch_token CAS, backoff, and reconcile recovery', async () => {
+    const { emitTranslationsEvent } = require('../../events') as { emitTranslationsEvent: jest.Mock }
+    const {
+      dispatchTranslationReindexIntent,
+      reconcileTranslationReindexOutbox,
+    } = require('../../lib/reindex-outbox') as typeof import('../../lib/reindex-outbox')
+    const countOutbox = async () => {
+      const result = await sql<{ count: string }>`select count(*)::text as count from entity_translation_reindex_outbox`.execute(db())
+      return Number(result.rows[0]?.count ?? 0)
+    }
+
+    await runSave({ en: { name: 'Shoe' } })
+    expect(await countOutbox()).toBe(0)
+
+    const log = await runSave({ en: { name: 'Sneaker' } })
+    expect(await countOutbox()).toBe(0)
+
+    await undo(save, log)
+    expect(await countOutbox()).toBe(0)
+
+    // Simulate transient queue failure: backoff & error must persist on real Postgres (microsecond-safe CAS).
+    emitTranslationsEvent.mockRejectedValueOnce(new Error('broker down'))
+    await runSave({ en: { name: 'Boot' } })
+    expect(await countOutbox()).toBe(1)
+    const persisted = await sql<{ id: string; dispatch_token: string; attempts: number; last_error: string | null; next_attempt_at: Date; updated_at: Date }>`
+      select id, dispatch_token, attempts, last_error, next_attempt_at, updated_at from entity_translation_reindex_outbox
+    `.execute(db())
+    expect(persisted.rows).toHaveLength(1)
+    expect(persisted.rows[0].attempts).toBe(1)
+    expect(persisted.rows[0].last_error).toBe('broker down')
+
+    // Stale CAS delete must NOT erase a newer write's row.
+    const staleRow = persisted.rows[0]
+    emitTranslationsEvent.mockRejectedValueOnce(new Error('still down'))
+    await runSave({ en: { name: 'Sandal' } })
+    await dispatchTranslationReindexIntent(db() as never, {
+      id: staleRow.id,
+      entityType: KEY.entityType,
+      entityId: KEY.entityId,
+      organizationId: KEY.organizationId,
+      tenantId: KEY.tenantId,
+      eventId: 'translations.translation.updated',
+      dispatchToken: staleRow.dispatch_token,
+      attempts: staleRow.attempts,
+      updatedAt: staleRow.updated_at,
+    })
+    expect(await countOutbox()).toBe(1)
+
+    // Reconcile once due drains the remaining row to 0.
+    const em = { getKysely: () => db() } as never
+    const afterDue = new Date(Date.now() + 60_000)
+    const reconciled = await reconcileTranslationReindexOutbox(em, { tenantId: KEY.tenantId, now: afterDue })
+    expect(reconciled).toEqual({ processed: 1, succeeded: 1, failed: 0 })
+    expect(await countOutbox()).toBe(0)
   })
 })

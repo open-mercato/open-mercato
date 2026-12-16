@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events'
-import { sql, type Transaction } from 'kysely'
+import { sql, type Kysely, type Transaction } from 'kysely'
 import {
   hasDatabaseInferredTenant,
   matchingOrganizationEventScope,
@@ -24,6 +24,19 @@ import {
 } from '../lib/subscriber-scope'
 
 export const metadata = { event: 'query_index.upsert_one', persistent: false }
+
+type EntityIndexesDocTable = {
+  entity_type: string
+  entity_id: string
+  organization_id: string | null
+  tenant_id: string | null
+  doc: Record<string, unknown> | null
+  deleted_at: Date | null
+}
+
+type EntityIndexesDocDatabase = {
+  entity_indexes: EntityIndexesDocTable
+}
 
 async function lockLiveTranslationOwner(
   trx: Transaction<Record<string, Record<string, unknown>>>,
@@ -239,21 +252,21 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
     const resolvedDoc = result.doc
     try {
       const tokenDb = typeof (em as { getKysely?: unknown })?.getKysely === 'function'
-        ? (em as any).getKysely()
+        ? em.getKysely<EntityIndexesDocDatabase>()
         : null
-      if (tokenDb && (tokenDb as { isTransaction?: boolean }).isTransaction !== true && typeof tokenDb.transaction === 'function') {
-        await tokenDb.transaction().execute(async (trx: any) => {
+      if (tokenDb && (tokenDb as Kysely<EntityIndexesDocDatabase> & { isTransaction?: boolean }).isTransaction !== true && typeof tokenDb.transaction === 'function') {
+        await tokenDb.transaction().execute(async (trx) => {
           await acquireQueryIndexRefreshLock(trx, eventScope)
           let freshDocQuery = trx
-            .selectFrom('entity_indexes' as any)
-            .select(['doc' as any, 'deleted_at' as any])
-            .where('entity_type' as any, '=', entityType)
-            .where('entity_id' as any, '=', String(recordId))
-            .where(sql`tenant_id is not distinct from ${tenantId ?? null}`)
+            .selectFrom('entity_indexes')
+            .select(['doc', 'deleted_at'])
+            .where('entity_type', '=', entityType)
+            .where('entity_id', '=', String(recordId))
+            .where(sql<boolean>`tenant_id is not distinct from ${tenantId ?? null}`)
           freshDocQuery = organizationId == null
-            ? freshDocQuery.where('organization_id' as any, 'is', null as any)
-            : freshDocQuery.where('organization_id' as any, '=', organizationId)
-          const freshRow = await freshDocQuery.executeTakeFirst() as { doc: Record<string, any> | null; deleted_at: Date | null } | undefined
+            ? freshDocQuery.where('organization_id', 'is', null)
+            : freshDocQuery.where('organization_id', '=', organizationId)
+          const freshRow = await freshDocQuery.executeTakeFirst()
           const freshDoc = freshRow && freshRow.deleted_at == null ? freshRow.doc : null
           await reindexSearchTokensForRecord(em, {
             ...eventScope,

@@ -26,6 +26,7 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 type Translations = Record<string, Record<string, string | null>>
@@ -46,6 +47,7 @@ type OutboxRow = {
   organization_id: string | null
   tenant_id: string | null
   event_id: 'translations.translation.updated' | 'translations.translation.deleted'
+  dispatch_token: string
   attempts: number
   last_error: string | null
   next_attempt_at: Date
@@ -157,6 +159,9 @@ class FakeDb {
         const leftMs = actual instanceof Date ? actual.getTime() : Date.parse(String(actual))
         const rightMs = where.value instanceof Date ? where.value.getTime() : Date.parse(String(where.value))
         return leftMs <= rightMs
+      }
+      if (where.operator === '<') {
+        return Number(actual) < Number(where.value)
       }
       return true
     })
@@ -794,7 +799,7 @@ describe('translations undo emits reindex events and persists outbox recovery', 
     expect(db.outboxRows).toHaveLength(0)
   })
 
-  it('preserves a newer mutation outbox row via CAS updated_at guard when an older dispatch completes', async () => {
+  it('preserves a newer mutation outbox row via CAS dispatch_token guard when an older dispatch completes', async () => {
     const { save, emit, dispatchOutbox } = loadHandlers()
     const db = new FakeDb()
     const ctx = makeCtx(db)
@@ -808,6 +813,7 @@ describe('translations undo emits reindex events and persists outbox recovery', 
       organizationId: KEY.organizationId,
       tenantId: KEY.tenantId,
       eventId: 'translations.translation.updated' as const,
+      dispatchToken: db.outboxRows[0].dispatch_token,
       attempts: db.outboxRows[0].attempts,
       updatedAt: db.outboxRows[0].updated_at,
     }
@@ -816,14 +822,59 @@ describe('translations undo emits reindex events and persists outbox recovery', 
     emit.mockRejectedValueOnce(new Error('still unavailable'))
     await runSave(save, ctx, { en: { name: 'Second' } })
     expect(db.outboxRows).toHaveLength(1)
-    const newerUpdatedAt = db.outboxRows[0].updated_at
-    expect(newerUpdatedAt.getTime()).toBeGreaterThan((staleIntent.updatedAt as Date).getTime())
+    const newerDispatchToken = db.outboxRows[0].dispatch_token
+    expect(newerDispatchToken).not.toBe(staleIntent.dispatchToken)
 
     // Now the older dispatch succeeds, but its CAS delete must NOT remove the newer outbox row.
     emit.mockResolvedValueOnce(undefined)
     await expect(dispatchOutbox(db as never, staleIntent)).resolves.toBe(true)
     expect(db.outboxRows).toHaveLength(1)
-    expect(db.outboxRows[0].updated_at.getTime()).toBe(newerUpdatedAt.getTime())
+    expect(db.outboxRows[0].dispatch_token).toBe(newerDispatchToken)
+  })
+
+  it('refuses unscoped reconcileTranslationReindexOutbox unless allowAllTenants is explicitly set', async () => {
+    const { reconcileOutbox } = loadHandlers()
+    const db = new FakeDb()
+    const em = { getKysely: () => db } as unknown as EntityManager
+    await expect(reconcileOutbox(em, {})).rejects.toThrow('requires tenantId or explicit allowAllTenants')
+    await expect(reconcileOutbox(em, { allowAllTenants: true })).resolves.toEqual({
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+    })
+  })
+
+  it('dead-letters rows that reach the maximum retry attempts cap so they do not starve fresh rows', async () => {
+    const { save, emit, reconcileOutbox } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    emit.mockRejectedValueOnce(new Error('permanent failure'))
+    await runSave(save, ctx, { en: { name: 'Poisoned' } })
+    expect(db.outboxRows).toHaveLength(1)
+    db.outboxRows[0].attempts = 19
+    db.outboxRows[0].next_attempt_at = new Date(Date.now() - 10_000)
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    mockReportError.mockClear()
+    emit.mockRejectedValueOnce(new Error('still failing'))
+    expect(await reconcileOutbox(em, { tenantId: KEY.tenantId })).toEqual({
+      processed: 1,
+      succeeded: 0,
+      failed: 1,
+    })
+    expect(db.outboxRows[0].attempts).toBe(20)
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      module: 'translations',
+      code: 'translations.reindex_outbox_dead_lettered',
+    }))
+
+    // Subsequent sweeps skip the dead-lettered row.
+    const farFuture = new Date(Date.now() + 3_600_000)
+    expect(await reconcileOutbox(em, { tenantId: KEY.tenantId, now: farFuture })).toEqual({
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+    })
   })
 
   it.each(['create', 'update'] as const)('has no side effects or outbox row on a rolled-back %s undo', async (kind) => {

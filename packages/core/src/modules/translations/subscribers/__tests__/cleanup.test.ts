@@ -23,6 +23,7 @@ const reportError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError }),
+  reportTelemetryError: (...args: unknown[]) => reportError(...args),
 }))
 
 type RecordedQuery = { sql: string; parameters: readonly unknown[] }

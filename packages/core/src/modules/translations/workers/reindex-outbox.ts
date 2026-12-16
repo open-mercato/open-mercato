@@ -28,16 +28,19 @@ export default async function handle(
   ctx: HandlerContext,
 ): Promise<void> {
   const raw = (job?.payload ?? {}) as ReindexOutboxTickPayload
-  const tenantId = raw.scope?.tenantId !== undefined ? raw.scope.tenantId : raw.tenantId
+  const rawTenantId = raw.scope?.tenantId !== undefined ? raw.scope.tenantId : raw.tenantId
+  const tenantId = typeof rawTenantId === 'string' ? rawTenantId.trim() : rawTenantId
+  if (typeof tenantId !== 'string' || tenantId.length === 0) {
+    logger.warn('Skipping translation reindex outbox tick without an explicit tenantId')
+    return
+  }
   const baseEm = ctx.resolve<EntityManager>('em')
   const em = typeof baseEm?.fork === 'function' ? baseEm.fork() : baseEm
 
-  const result = await reconcileTranslationReindexOutbox(em, {
-    ...(tenantId !== undefined ? { tenantId } : {}),
-  })
+  const result = await reconcileTranslationReindexOutbox(em, { tenantId })
   if (result.processed > 0) {
     logger.info('Reconciled translation reindex outbox', {
-      tenantId: tenantId ?? null,
+      tenantId,
       processed: result.processed,
       succeeded: result.succeeded,
       failed: result.failed,

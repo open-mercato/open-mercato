@@ -52,6 +52,9 @@ export class EntityTranslationReindexOutbox {
   @Property({ name: 'event_id', type: 'text' })
   eventId!: 'translations.translation.updated' | 'translations.translation.deleted'
 
+  @Property({ name: 'dispatch_token', type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  dispatchToken!: string
+
   @Property({ name: 'attempts', type: 'integer', default: 0 })
   attempts: number = 0
 
