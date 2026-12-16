@@ -2,7 +2,7 @@
 /* Minimal localhost-only static server for reviewing the prototype: node serve.mjs [port] */
 import { createServer } from 'node:http'
 import { createReadStream, statSync } from 'node:fs'
-import { dirname, extname, join, normalize } from 'node:path'
+import { dirname, extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -21,7 +21,7 @@ createServer((req, res) => {
   }
   const path = normalize(pathname).replace(/^(\.\.[/\\])+/, '')
   const file = join(ROOT, path === '/' ? 'index.html' : path)
-  if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return }
+  if (file !== ROOT && !file.startsWith(ROOT + sep)) { res.writeHead(403); res.end(); return }
   let stats
   try { stats = statSync(file) } catch { res.writeHead(404); res.end('not found'); return }
   if (stats.isDirectory()) { res.writeHead(302, { Location: '/index.html' }); res.end(); return }

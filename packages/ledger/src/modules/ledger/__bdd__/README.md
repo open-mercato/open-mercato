@@ -34,7 +34,7 @@ directory using the exact `typescript`/`tsx` versions this repo's root
   negation for exclusions (tested directly). That is why
   `.ai/qa/tests/cucumber.config.cjs`'s `paths`/`require` entries are a
   single literal, non-wildcard-prefixed path
-  (`packages/core/src/modules/ledger/__bdd__/...`) instead of a
+  (`packages/ledger/src/modules/ledger/__bdd__/...`) instead of a
   repo-root glob — it structurally avoids matching stale nested
   worktree copies (the same hazard `playwright.config.ts` documents
   handling for `.ai/tmp/`/`.ai/cezar/worktrees/`) without needing

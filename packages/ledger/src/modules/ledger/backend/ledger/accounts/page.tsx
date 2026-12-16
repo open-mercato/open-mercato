@@ -149,6 +149,9 @@ export default function LedgerAccountsPage() {
   React.useEffect(() => {
     let cancelled = false
     setNoAccountTypes(null)
+    if (!canManage) return () => {
+      cancelled = true
+    }
     async function loadAccountTypesTotal() {
       try {
         const call = await apiCall<TotalOnlyPayload>('/api/ledger/account-types?pageSize=1')
@@ -161,7 +164,7 @@ export default function LedgerAccountsPage() {
     return () => {
       cancelled = true
     }
-  }, [reloadToken, scopeVersion])
+  }, [canManage, reloadToken, scopeVersion])
 
   const handleDelete = React.useCallback(
     async (row: LedgerAccountRow) => {

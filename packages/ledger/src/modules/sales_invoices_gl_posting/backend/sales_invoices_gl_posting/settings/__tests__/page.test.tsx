@@ -8,7 +8,14 @@ type CapturedProps = {
   optimisticLockUpdatedAt?: string | null
   initialValues: Record<string, unknown>
   groups: Array<{
-    fields: Array<{ id: string; type: string; required?: boolean; loadOptions?: (query?: string) => Promise<unknown> }>
+    fields: Array<{
+      id: string
+      type: string
+      required?: boolean
+      allowCustomValues?: boolean
+      loadOptions?: (query?: string) => Promise<unknown>
+      resolveLabel?: (value: string) => string | Promise<string>
+    }>
   }>
   onSubmit: (values: Record<string, unknown>) => Promise<void>
 }
@@ -93,9 +100,9 @@ it('loads the settings into the form with the version and saves the four fields 
   })
   const fields = props.groups.flatMap((group) => group.fields)
   expect(fields.map((field) => [field.id, field.type, field.required === true])).toEqual([
-    ['receivableAccountId', 'select', true],
-    ['vatOutputAccountId', 'select', true],
-    ['roundingAccountId', 'select', false],
+    ['receivableAccountId', 'combobox', true],
+    ['vatOutputAccountId', 'combobox', true],
+    ['roundingAccountId', 'combobox', false],
     ['postingEnabled', 'checkbox', false],
   ])
 
@@ -157,5 +164,10 @@ it('loads every account picker from the settings account options of the selected
   mockApiCall.mockClear()
   await pickers[0].loadOptions!()
   expect(mockApiCall).toHaveBeenCalledWith('/api/sales_invoices_gl_posting/settings/accounts', undefined, { fallback: { items: [] } })
+  mockApiCall.mockClear()
+  await expect(pickers[0].resolveLabel!(RECEIVABLE)).resolves.toBe('200 — Rozrachunki z odbiorcami')
+  expect(mockApiCall).toHaveBeenCalledWith(`/api/sales_invoices_gl_posting/settings/accounts?id=${RECEIVABLE}`, undefined, {
+    fallback: { items: [] },
+  })
   expect(mockApiCall.mock.calls.some(([url]) => String(url).startsWith('/api/ledger/'))).toBe(false)
 })

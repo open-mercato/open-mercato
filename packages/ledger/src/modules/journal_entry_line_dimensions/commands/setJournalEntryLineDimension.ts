@@ -10,7 +10,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { JournalEntryLineDimension } from '../data/entities'
-import { FiscalPeriod, JournalEntry, JournalEntryLine } from '../../ledger/data/entities'
+import { FiscalPeriod, JournalEntry, JournalEntryLine } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { setJournalEntryLineDimensionSchema, type SetJournalEntryLineDimensionInput } from '../data/validators'
 
 type Scope = {

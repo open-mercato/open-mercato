@@ -127,6 +127,33 @@ describe('GET /api/sales_invoices_gl_posting/settings', () => {
     expect((await GET(get())).status).toBe(403)
     expect(mockRead).not.toHaveBeenCalled()
   })
+
+  it('answers 422 ORGANIZATION_REQUIRED when a multi-org caller selects All organizations (selectedId null, home orgId set)', async () => {
+    mockAuth.mockResolvedValue({ sub: 'user-1', tenantId: TENANT, orgId: ORG })
+    mockScope.mockResolvedValue({ selectedId: null, filterIds: [ORG, OTHER_ORG], allowedIds: [ORG, OTHER_ORG], tenantId: TENANT })
+    const { GET } = await import('../route')
+    const response = await GET(get())
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'ORGANIZATION_REQUIRED' })
+    expect(mockRead).not.toHaveBeenCalled()
+  })
+
+  it('answers 403 when organizationScope marks selectionRejected', async () => {
+    mockScope.mockResolvedValue({ selectedId: null, filterIds: [ORG], allowedIds: [ORG], tenantId: TENANT, selectionRejected: true })
+    const { GET } = await import('../route')
+    expect((await GET(get())).status).toBe(403)
+    expect(mockRead).not.toHaveBeenCalled()
+  })
+
+  it('uses organizationScope.tenantId when a superadmin switches tenants', async () => {
+    const SWITCHED_TENANT = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    mockAuth.mockResolvedValue({ sub: 'superadmin-1', tenantId: TENANT, orgId: ORG, isSuperAdmin: true })
+    mockScope.mockResolvedValue({ selectedId: OTHER_ORG, filterIds: null, allowedIds: null, tenantId: SWITCHED_TENANT })
+    const { GET } = await import('../route')
+    const response = await GET(get())
+    expect(response.status).toBe(200)
+    expect(mockRead).toHaveBeenCalledWith(em, { tenantId: SWITCHED_TENANT, organizationId: OTHER_ORG })
+  })
 })
 
 describe('settings storage without the configs module', () => {

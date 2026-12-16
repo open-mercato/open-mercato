@@ -23,9 +23,11 @@ export async function listSettingsAccountOptions(
   em: EntityManager,
   scope: SettingsScope,
   search?: string | null,
+  id?: string | null,
 ): Promise<SettingsAccountOption[]> {
   const trimmed = search?.trim()
   const pattern = trimmed ? `%${escapeLikePattern(trimmed)}%` : null
+  const trimmedId = id?.trim() || null
   const accounts = await findWithDecryption(
     em,
     LedgerAccount,
@@ -33,6 +35,7 @@ export async function listSettingsAccountOptions(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       deletedAt: null,
+      ...(trimmedId ? { id: trimmedId } : {}),
       ...(pattern ? { $or: [{ number: { $ilike: pattern } }, { description: { $ilike: pattern } }] } : {}),
     },
     { orderBy: { number: 'ASC' }, limit: SETTINGS_ACCOUNT_OPTIONS_LIMIT },

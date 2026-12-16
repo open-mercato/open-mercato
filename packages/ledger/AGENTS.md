@@ -22,7 +22,7 @@
 
 - `ledger` — General Ledger core engine: chart of accounts, default PL chart import, fiscal periods, journal entries, account balances, trial balance report, account-create `Idempotency-Key` protocol, and base-currency posting fence.
 - `sales_invoices_gl_posting` — Per-organization AR sales invoice GL posting settings (`ModuleConfig` storage with advisory lock & optimistic locking, account options API, settings page).
-- `journal_entry_line_dimensions` — Multi-dimensional analytical tags (`CostCenter`, `BankAccount`, `FixedAsset`, `Currency`) on journal entry lines.
+- `journal_entry_line_dimensions` — Multi-dimensional analytical tags on journal entry lines (Phase 1 enables `CostCenter`).
 
 ## Validation Commands
 

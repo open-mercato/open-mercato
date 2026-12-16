@@ -11,6 +11,7 @@ export const metadata = {
 
 const accountOptionsQuerySchema = z.object({
   search: z.string().max(200).optional(),
+  id: z.uuid().optional(),
 })
 
 const accountOptionsResponseSchema = z.object({
@@ -27,9 +28,12 @@ async function GET(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
     const url = new URL(req.url)
-    const { search } = accountOptionsQuerySchema.parse({ search: url.searchParams.get('search') ?? undefined })
+    const { search, id } = accountOptionsQuerySchema.parse({
+      search: url.searchParams.get('search') ?? undefined,
+      id: url.searchParams.get('id') ?? undefined,
+    })
     const em = context.container.resolve('em') as EntityManager
-    const items = await listSettingsAccountOptions(em, context.scope, search)
+    const items = await listSettingsAccountOptions(em, context.scope, search, id)
     return NextResponse.json({ items })
   } catch (err) {
     return settingsErrorResponse(err, 'sales_invoices_gl_posting.settings.accounts.GET')

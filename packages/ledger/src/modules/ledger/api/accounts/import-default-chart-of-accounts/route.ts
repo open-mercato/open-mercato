@@ -97,7 +97,7 @@ export async function POST(req: Request) {
         { status: 422 },
       )
     }
-    const tenantId = auth.tenantId
+    const tenantId = organizationScope.tenantId ?? auth.tenantId
 
     const guardResult = await runRouteMutationGuards({
       container,

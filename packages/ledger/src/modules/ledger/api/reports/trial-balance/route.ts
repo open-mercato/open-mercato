@@ -112,6 +112,7 @@ export async function GET(req: Request) {
     logger.error('ledger.reports.trial_balance failed', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'ledger',
+      code: 'ledger.trial_balance_failed',
       attributes: { route: 'reports.trial-balance', errorName: err instanceof Error ? err.name : undefined },
     })
     return reportErrorResponse(500, 'internal_error', translate('ledger.errors.internal', 'Internal server error'))

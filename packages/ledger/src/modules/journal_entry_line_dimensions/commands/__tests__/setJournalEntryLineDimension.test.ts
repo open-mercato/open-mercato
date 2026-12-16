@@ -22,7 +22,7 @@ import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { JournalEntryLineDimension } from '../../data/entities'
-import { FiscalPeriod, JournalEntry, JournalEntryLine } from '../../../ledger/data/entities'
+import { FiscalPeriod, JournalEntry, JournalEntryLine } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { setJournalEntryLineDimensionSchema } from '../../data/validators'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'

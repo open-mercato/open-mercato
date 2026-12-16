@@ -15,6 +15,14 @@ const ACCOUNT_OPTIONS_PATH = '/api/sales_invoices_gl_posting/settings/accounts'
 
 type AccountOptionItem = { id?: unknown; number?: unknown; description?: unknown }
 
+function formatAccountOption(item: AccountOptionItem): CrudFieldOption | null {
+  const id = typeof item.id === 'string' ? item.id : null
+  const number = typeof item.number === 'string' ? item.number : null
+  if (!id || !number) return null
+  const description = typeof item.description === 'string' && item.description.length > 0 ? item.description : null
+  return { value: id, label: description ? `${number} — ${description}` : number }
+}
+
 async function loadSettingsAccountOptions(query?: string): Promise<CrudFieldOption[]> {
   const searchParams = new URLSearchParams()
   const trimmed = query?.trim()
@@ -27,12 +35,22 @@ async function loadSettingsAccountOptions(query?: string): Promise<CrudFieldOpti
   )
   const items = Array.isArray(response.result?.items) ? response.result.items : []
   return items.flatMap((item) => {
-    const id = typeof item.id === 'string' ? item.id : null
-    const number = typeof item.number === 'string' ? item.number : null
-    if (!id || !number) return []
-    const description = typeof item.description === 'string' && item.description.length > 0 ? item.description : null
-    return [{ value: id, label: description ? `${number} — ${description}` : number }]
+    const option = formatAccountOption(item)
+    return option ? [option] : []
   })
+}
+
+async function resolveSettingsAccountLabel(id: string): Promise<string> {
+  const trimmed = id.trim()
+  if (!trimmed) return id
+  const response = await apiCall<{ items?: AccountOptionItem[] }>(
+    `${ACCOUNT_OPTIONS_PATH}?id=${encodeURIComponent(trimmed)}`,
+    undefined,
+    { fallback: { items: [] } },
+  )
+  const items = Array.isArray(response.result?.items) ? response.result.items : []
+  const match = items.map(formatAccountOption).find((option): option is CrudFieldOption => option !== null && option.value === trimmed)
+  return match?.label ?? id
 }
 
 type SettingsData = {
@@ -89,27 +107,33 @@ export default function SalesInvoiceGlPostingSettingsPage() {
         fields: [
           {
             id: 'receivableAccountId',
-            type: 'select',
+            type: 'combobox',
             label: t('sales_invoices_gl_posting.settings.form.field.receivableAccount', 'Receivable account'),
             required: true,
+            allowCustomValues: false,
             loadOptions: (query?: string) => loadSettingsAccountOptions(query),
+            resolveLabel: resolveSettingsAccountLabel,
           },
           {
             id: 'vatOutputAccountId',
-            type: 'select',
+            type: 'combobox',
             label: t('sales_invoices_gl_posting.settings.form.field.vatOutputAccount', 'Output VAT account'),
             required: true,
+            allowCustomValues: false,
             loadOptions: (query?: string) => loadSettingsAccountOptions(query),
+            resolveLabel: resolveSettingsAccountLabel,
           },
           {
             id: 'roundingAccountId',
-            type: 'select',
+            type: 'combobox',
             label: t('sales_invoices_gl_posting.settings.form.field.roundingAccount', 'Rounding account'),
             helpText: t(
               'sales_invoices_gl_posting.settings.form.field.roundingAccountHelp',
               'Needed only for foreign-currency invoices that leave a rounding difference.',
             ),
+            allowCustomValues: false,
             loadOptions: (query?: string) => loadSettingsAccountOptions(query),
+            resolveLabel: resolveSettingsAccountLabel,
           },
         ],
       },

@@ -209,12 +209,14 @@ export async function reserveOrLoad(
       )
       return { kind: 'reserved', receiptId: rows[0].id, attemptId }
     }
-    const decision = decideExistingReceipt(existing, digest, new Date())
+    const dbNowRows = await tem.execute<Array<{ db_now: Date | string }>>(`select now() as db_now`)
+    const dbNow = dbNowRows[0]?.db_now ? new Date(dbNowRows[0].db_now) : new Date()
+    const decision = decideExistingReceipt(existing, digest, dbNow)
     if (decision !== 'reclaim') return { kind: 'existing', receipt: existing, decision }
     await tem.execute(
       `update ledger_idempotency_receipts set attempt_id = ?, attempt_started_at = now()
-        where id = ? and attempt_id = ? and status = 'pending'`,
-      [attemptId, existing.id, existing.attempt_id],
+        where id = ? and attempt_id = ? and status = 'pending' and tenant_id = ? and organization_id = ?`,
+      [attemptId, existing.id, existing.attempt_id, identity.tenantId, identity.organizationId],
     )
     return { kind: 'reserved', receiptId: existing.id, attemptId }
   })
@@ -229,8 +231,8 @@ export async function recordReceiptOutcome(em: EntityManager, binding: Idempoten
     await tem.execute(
       `update ledger_idempotency_receipts
           set status = 'completed', response_status = ?, response_body = ?::jsonb, outcome_ref = ?, completed_at = now()
-        where id = ? and attempt_id = ? and status = 'pending'`,
-      [status, JSON.stringify(body ?? null), code, binding.receiptId, binding.attemptId],
+        where id = ? and attempt_id = ? and status = 'pending' and tenant_id = ? and organization_id = ?`,
+      [status, JSON.stringify(body ?? null), code, binding.receiptId, binding.attemptId, binding.tenantId, binding.organizationId],
     )
   })
 }

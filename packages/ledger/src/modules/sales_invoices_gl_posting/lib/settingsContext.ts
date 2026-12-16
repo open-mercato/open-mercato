@@ -26,8 +26,9 @@ export type SettingsContext = {
 
 /**
  * Resolves the caller and the organization the settings routes act on: the
- * organization selected in the scope switcher (falling back to the caller's
- * home organization), which must lie inside the caller's organization filter.
+ * organization selected in the scope switcher (never silently falling back to
+ * `auth.orgId` on "All organizations"), under the active tenant scope, which
+ * must lie inside the caller's organization filter.
  */
 export async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
   const { translate } = await resolveTranslations()
@@ -37,7 +38,11 @@ export async function resolveSettingsContext(req: Request): Promise<SettingsCont
     throw new CrudHttpError(401, { error: translate('sales_invoices_gl_posting.errors.unauthorized', 'Unauthorized') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+  if (organizationScope?.selectionRejected) {
+    throw new CrudHttpError(403, { error: translate('sales_invoices_gl_posting.errors.forbidden', 'Forbidden') })
+  }
+  const tenantId = organizationScope?.tenantId ?? auth.tenantId
+  const organizationId = organizationScope?.selectedId ?? null
   if (!organizationId) {
     throw new CrudHttpError(422, {
       error: translate(
@@ -57,7 +62,7 @@ export async function resolveSettingsContext(req: Request): Promise<SettingsCont
     'system'
   return {
     container,
-    scope: { tenantId: auth.tenantId, organizationId },
+    scope: { tenantId, organizationId },
     organizationScope: organizationScope ?? null,
     actorId,
     translate,

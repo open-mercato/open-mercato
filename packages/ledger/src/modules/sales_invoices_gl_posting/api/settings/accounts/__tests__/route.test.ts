@@ -61,14 +61,21 @@ describe('GET /api/sales_invoices_gl_posting/settings/accounts', () => {
     const response = await GET(get('?search=20'))
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ items: [ITEM] })
-    expect(mockList).toHaveBeenCalledWith(em, { tenantId: TENANT, organizationId: PARENT_ORG }, '20')
+    expect(mockList).toHaveBeenCalledWith(em, { tenantId: TENANT, organizationId: PARENT_ORG }, '20', undefined)
   })
 
   it('follows the organization selected in the scope switcher', async () => {
     mockScope.mockResolvedValue({ selectedId: CHILD_ORG, filterIds: [PARENT_ORG, CHILD_ORG], allowedIds: [PARENT_ORG, CHILD_ORG], tenantId: TENANT })
     const { GET } = await import('../route')
     await GET(get())
-    expect(mockList).toHaveBeenCalledWith(em, { tenantId: TENANT, organizationId: CHILD_ORG }, undefined)
+    expect(mockList).toHaveBeenCalledWith(em, { tenantId: TENANT, organizationId: CHILD_ORG }, undefined, undefined)
+  })
+
+  it('forwards an explicit id filter for resolving a saved account beyond the first page', async () => {
+    const { GET } = await import('../route')
+    const response = await GET(get(`?id=${ITEM.id}`))
+    expect(response.status).toBe(200)
+    expect(mockList).toHaveBeenCalledWith(em, { tenantId: TENANT, organizationId: PARENT_ORG }, undefined, ITEM.id)
   })
 
   it('answers 403 for an organization outside the caller filter and 422 without an organization', async () => {

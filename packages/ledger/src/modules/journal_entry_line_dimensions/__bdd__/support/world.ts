@@ -12,7 +12,7 @@ import { asValue, createContainer, InjectionMode } from 'awilix'
 import { Before } from '@cucumber/cucumber'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { JournalEntryLineDimension } from '../../data/entities'
-import { FiscalPeriod, JournalEntry, JournalEntryLine } from '../../../ledger/data/entities'
+import { FiscalPeriod, JournalEntry, JournalEntryLine } from '@open-mercato/ledger/modules/ledger/data/entities'
 
 export const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 export const ORGANIZATIONS: Record<string, string> = {

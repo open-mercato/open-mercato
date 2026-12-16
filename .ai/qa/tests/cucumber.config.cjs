@@ -1,7 +1,7 @@
 // Shared Cucumber.js config for the `ledger` module's BDD scenarios.
 // Mirrors this file's sibling `playwright.config.ts`: only the *config*
 // lives here, executable `.feature`/step-definition files stay module-local
-// under `packages/core/src/modules/ledger/__bdd__/`.
+// under `packages/ledger/src/modules/ledger/__bdd__/`.
 //
 // The `paths` entry below is a literal, non-wildcard-prefixed path rather
 // than a repo-root glob like `**/*.feature`. This is deliberate, not an

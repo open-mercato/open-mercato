@@ -82,7 +82,7 @@ export async function withIdempotencyKey(
     })
 
   if (rawKey === null) {
-    if (organizationId) {
+    if (organizationId && (!Array.isArray(scope.filterIds) || scope.filterIds.includes(organizationId))) {
       const { state } = await readStateAndDay({ tenantId, organizationId })
       if (state.idempotencyKeyRequired) {
         return errorJson(428, 'idempotency_key_required', translate(

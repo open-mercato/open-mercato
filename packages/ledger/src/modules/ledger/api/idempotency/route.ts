@@ -57,6 +57,7 @@ export async function GET(req: Request) {
     logger.error('ledger.idempotency failed', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'ledger',
+      code: 'ledger.idempotency_params_failed',
       attributes: { route: 'idempotency', errorName: err instanceof Error ? err.name : undefined },
     })
     return reportErrorResponse(500, 'internal_error', translate('ledger.errors.internal', 'Internal server error'))

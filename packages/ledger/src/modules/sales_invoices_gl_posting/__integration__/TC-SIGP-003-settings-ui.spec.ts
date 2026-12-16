@@ -166,15 +166,19 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
       await page.goto(SETTINGS_PAGE_PATH, { waitUntil: 'domcontentloaded' });
       await expect(page.getByRole('heading', { name: /sales invoice posting settings/i })).toBeVisible({ timeout: 15_000 });
 
-      const receivableSelect = page.getByLabel(/receivable account/i);
-      const vatSelect = page.getByLabel(/output vat account/i);
+      const receivableInput = page.getByLabel(/receivable account/i);
+      const vatInput = page.getByLabel(/output vat account/i);
       const postingCheckbox = page.getByLabel(/post sales invoices of this organization to the ledger/i);
 
-      await expect(receivableSelect).toBeVisible({ timeout: 10_000 });
-      await expect(receivableSelect.locator(`option[value="${receivableAccountId}"]`)).toHaveCount(1, { timeout: 10_000 });
+      await expect(receivableInput).toBeVisible({ timeout: 10_000 });
+      await receivableInput.click();
+      await receivableInput.fill(receivableNum);
+      await page.getByRole('option', { name: new RegExp(receivableNum) }).first().click({ timeout: 10_000 });
 
-      await receivableSelect.selectOption(receivableAccountId);
-      await vatSelect.selectOption(vatAccountId);
+      await vatInput.click();
+      await vatInput.fill(vatNum);
+      await page.getByRole('option', { name: new RegExp(vatNum) }).first().click({ timeout: 10_000 });
+
       await postingCheckbox.check();
 
       await page.getByRole('button', { name: /save settings/i }).first().click();
@@ -183,8 +187,8 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
       // Reload and confirm persisted values.
       await page.reload({ waitUntil: 'domcontentloaded' });
       await expect(page.getByRole('heading', { name: /sales invoice posting settings/i })).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByLabel(/receivable account/i)).toHaveValue(receivableAccountId, { timeout: 10_000 });
-      await expect(page.getByLabel(/output vat account/i)).toHaveValue(vatAccountId, { timeout: 10_000 });
+      await expect(page.getByLabel(/receivable account/i)).toHaveValue(new RegExp(receivableNum), { timeout: 10_000 });
+      await expect(page.getByLabel(/output vat account/i)).toHaveValue(new RegExp(vatNum), { timeout: 10_000 });
       await expect(page.getByLabel(/post sales invoices of this organization to the ledger/i)).toBeChecked();
 
       // 2. Concurrent API update advances updatedAt; browser save with stale version must hit 409.
