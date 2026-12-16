@@ -16,7 +16,7 @@
 | 1 | 1.1 | salesDocumentLookupService: status entry ids, documents by external reference, payment by operation key, DI key and unit tests | inline | done | bfeb01532a |
 | 1 | 1.2 | Real-Postgres proof of the lookup against the real command bus | inline | done | ab283d3833 |
 | 1 | 1.3 | Upgrade note fragment and spec changelog entry | inline | done | b023e744b1 |
-| 2 | 2.1-review-fix | Review fixes: a missing amount column throws instead of reading as zero; a soft-deleted line proven absent on real PG | inline | todo | — |
+| 2 | 2.1-review-fix | Review fixes: a missing amount column throws instead of reading as zero; a soft-deleted line proven absent on real PG | inline | done | 1d0c725969 |
 
 ## Goal
 
