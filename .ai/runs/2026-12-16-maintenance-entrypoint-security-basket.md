@@ -103,5 +103,5 @@ PR: #12854
 
 ### Phase 3: Stabilize reported CI
 
-- [ ] 3.1 Correct calendar scope assertions without requiring a transient view reset.
+- [x] 3.1 Correct calendar scope assertions without requiring a transient view reset. — 44a78379a562884ebdcf99b38ec44907c8f87429 (reviewed source5737eb0062; port patch/author/date match, scoped types and one-test native collection pass; live CI remains pending)
 - [ ] 3.2 Validate and publish current-head CI evidence without waiving infrastructure failures.
