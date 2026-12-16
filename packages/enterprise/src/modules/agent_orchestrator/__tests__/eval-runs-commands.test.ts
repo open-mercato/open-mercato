@@ -20,6 +20,8 @@ jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
+import { emitAgentOrchestratorEvent } from '../events'
+
 const SCOPE = { tenantId: '9f8b1c2d-0000-4000-8000-000000000001', organizationId: '9f8b1c2d-0000-4000-8000-000000000002' }
 const CASE_A = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
 const CASE_B = '3f2504e0-4f89-41d3-9a0c-0305e82c3302'
@@ -34,6 +36,7 @@ function matchValue(actual: unknown, expected: unknown): boolean {
   if (expected && typeof expected === 'object') {
     const op = expected as Record<string, unknown>
     if ('$in' in op) return ((op.$in as unknown[]) ?? []).includes(actual)
+    if ('$nin' in op) return !((op.$nin as unknown[]) ?? []).includes(actual)
     if ('$ne' in op) return actual !== op.$ne
     if ('$lt' in op) return (actual as number) < (op.$lt as number)
     if ('$lte' in op) return (actual as number) <= (op.$lte as number)
@@ -56,6 +59,7 @@ function createFakeEm(seed: {
   results?: Array<Record<string, unknown>>
   assertions?: Array<Record<string, unknown>>
   agentRuns?: Array<Record<string, unknown>>
+  beforeNativeUpdate?: (entity: unknown, rows: (entity: unknown) => Array<Record<string, unknown>>) => void
 }) {
   const stores = new Map<unknown, Array<Record<string, unknown>>>([
     [AgentEvalCase, (seed.cases ?? []).map((row) => ({ ...row }))],
@@ -99,6 +103,12 @@ function createFakeEm(seed: {
     },
     async findOne(entity: unknown, where: Record<string, unknown>) {
       return storeFor(entity).find((row) => matches(row, where)) ?? null
+    },
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
+      seed.beforeNativeUpdate?.(entity, storeFor)
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
     },
     async find(
       entity: unknown,
@@ -281,6 +291,84 @@ describe('evalRuns.cancel', () => {
     const { em } = createFakeEm({ suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'cancelled' }] })
     const result = await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
     expect(result.status).toBe('cancelled')
+  })
+})
+
+describe('evalRuns — cancel wins over a concurrent complete', () => {
+  const emitted = () =>
+    (emitAgentOrchestratorEvent as jest.Mock).mock.calls.filter(
+      ([eventId]) => eventId === 'agent_orchestrator.eval_suite_run.completed',
+    )
+
+  beforeEach(() => {
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+  })
+
+  it('leaves a run cancelled mid-completion cancelled and emits no completed event', async () => {
+    let cancelledConcurrently = false
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 }],
+      beforeNativeUpdate(entity, rows) {
+        if (entity !== AgentEvalSuiteRun || cancelledConcurrently) return
+        cancelledConcurrently = true
+        const run = rows(AgentEvalSuiteRun).find((row) => row.id === CASE_A)
+        if (run) run.status = 'cancelled'
+      },
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('cancelled')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('cancelled')
+    expect(storeFor(AgentEvalSuiteRun)[0].outcome).toBeUndefined()
+    expect(emitted()).toHaveLength(0)
+  })
+
+  it('stays cancelled when complete runs after cancel', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'pending' }],
+    })
+
+    await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('cancelled')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('cancelled')
+    expect(emitted()).toHaveLength(0)
+  })
+
+  it('does not rewrite a run completed mid-cancel to cancelled', async () => {
+    let completedConcurrently = false
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running' }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed' }],
+      beforeNativeUpdate(entity, rows) {
+        if (entity !== AgentEvalSuiteRun || completedConcurrently) return
+        completedConcurrently = true
+        const run = rows(AgentEvalSuiteRun).find((row) => row.id === CASE_A)
+        if (run) run.status = 'completed'
+      },
+    })
+
+    const result = await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('completed')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('completed')
+  })
+
+  it('emits the completed event exactly once when complete runs twice', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 }],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    const second = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(second.status).toBe('completed')
+    expect(emitted()).toHaveLength(1)
   })
 })
 

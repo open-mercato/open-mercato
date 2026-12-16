@@ -424,6 +424,8 @@ export async function executeCaseRun(
   unresolvedVersions?: Set<string>,
   options: EvalReplayOptions = {},
 ): Promise<ReplayCaseOutcome> {
+  const claimed = await claimCaseRun(container, caseRunId, scope)
+  if (!claimed.ok) return claimed.outcome
   const result = await runCase(container, caseRunId, scope, userId, unresolvedVersions, options)
 
   // Emitted on EVERY terminal path — including the error ones — so a failing case
@@ -441,6 +443,39 @@ export async function executeCaseRun(
     await emitCaseProgress('completed', finished, agentDefinitionId, scope)
   }
   return result
+}
+
+type CaseRunClaim = { ok: true } | { ok: false; outcome: ReplayCaseOutcome }
+
+/**
+ * Atomically moves a case run `pending → running` before any inference spend. A
+ * redelivered job, a second worker replica or a cancel that skipped the case makes
+ * the conditional UPDATE match nothing, and this caller leaves the case alone: it
+ * neither runs nor re-scores it, and emits no progress for it.
+ */
+async function claimCaseRun(
+  container: AwilixContainer,
+  caseRunId: string,
+  scope: EvalScope,
+): Promise<CaseRunClaim> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const claimed = await em.nativeUpdate(
+    AgentEvalCaseRun,
+    { id: caseRunId, ...scope, status: 'pending' },
+    { status: 'running', updatedAt: new Date() },
+  )
+  if (claimed > 0) return { ok: true }
+  const current = await em.findOne(AgentEvalCaseRun, { id: caseRunId, ...scope })
+  if (!current) throw new Error('[internal] eval case run not found')
+  return {
+    ok: false,
+    outcome: {
+      caseRunId: current.id,
+      status: current.status,
+      passed: current.passed ?? null,
+      score: current.score ?? null,
+    },
+  }
 }
 
 async function runCase(
@@ -908,9 +943,13 @@ export async function replaySuiteRun(
   // 'queued' for its whole life and `started_at` — which both GET routes
   // serialize — is null on every run ever written.
   if (suiteRun.status === 'queued') {
-    suiteRun.status = 'running'
-    suiteRun.startedAt = new Date()
-    await em.flush()
+    const now = new Date()
+    await em.nativeUpdate(
+      AgentEvalSuiteRun,
+      { id: suiteRunId, ...scope, status: 'queued' },
+      { status: 'running', startedAt: now, updatedAt: now },
+    )
+    await em.refresh(suiteRun)
   }
 
   const pending = await em.find(AgentEvalCaseRun, { suiteRunId, ...scope, status: 'pending' }, { orderBy: { createdAt: 'ASC' } })
