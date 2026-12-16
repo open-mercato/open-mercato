@@ -26,6 +26,17 @@ describe('runClientBulkOperation', () => {
     expect(outcome).toMatchObject({ stopped: false, failures: [] })
   })
 
+  it('keeps overlapping runs independently stoppable when they share a progress job ID', async () => {
+    const progress = { jobId: 'shared', jobType: 'bulk', name: 'Updating' }
+    const first = runClientBulkOperation([{ id: 'a' }, { id: 'b' }], async (row) => {
+      if (row.id !== 'a') return
+      await runClientBulkOperation([{ id: 'c' }], async () => {}, { progress })
+      stopRunningClientBulkOperations()
+    }, { progress })
+
+    await expect(first).resolves.toMatchObject({ stopped: true, succeeded: [{ id: 'a' }] })
+  })
+
   it('stops before the next row when asked and reports the run as cancelled', async () => {
     const processed: string[] = []
     const outcome = await runClientBulkOperation(

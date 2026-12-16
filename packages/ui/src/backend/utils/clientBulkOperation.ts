@@ -44,7 +44,7 @@ export type RunningClientBulkOperation = {
 
 type RunningEntry = RunningClientBulkOperation & { stopRequested: boolean }
 
-const runningOperations = new Map<string, RunningEntry>()
+const runningOperations = new Set<RunningEntry>()
 
 export function createClientProgressJobId(jobType: string): string {
   const cryptoRef =
@@ -140,7 +140,7 @@ export async function runClientBulkOperation<T extends { id: string }>(
     })
   }
 
-  if (rows.length > 0) runningOperations.set(operationId, entry)
+  if (rows.length > 0) runningOperations.add(entry)
   try {
     if (rows.length > 0 && progressJobId) emit('running')
     for (const row of rows) {
@@ -165,7 +165,7 @@ export async function runClientBulkOperation<T extends { id: string }>(
       emit('running')
     }
   } finally {
-    runningOperations.delete(operationId)
+    runningOperations.delete(entry)
   }
   emit(resolveFinalStatus(stopped, failures.length, rows.length))
   return { succeeded, failures, stopped }
