@@ -48,11 +48,11 @@ Consolidate 13 validated `open-mercato-maintenance[bot]` bugfix PRs (covering 13
 
 ### Phase 1: Communications, Channels, Messages & Inbox Ops
 
-- [ ] 1.1 Port #10879 (tillio: acknowledge completed concurrent operator detaches)
-- [ ] 1.2 Port #10564 (inbox_ops: preserve action transition integrity)
-- [ ] 1.3 Port #10571 (messages / cli: keep preview loaders out of browser bundles)
-- [ ] 1.4 Port #12366 (communication_channels: preserve shared mail on disconnect)
-- [ ] 1.5 Port #12505 (channel-discord: deduplicate concurrent auto-replies)
+- [x] 1.1 Port #10879 (tillio: acknowledge completed concurrent operator detaches) — d713d40843
+- [x] 1.2 Port #10564 (inbox_ops: preserve action transition integrity) — 4677776321
+- [x] 1.3 Port #10571 (messages / cli: keep preview loaders out of browser bundles) — d1a42ded2b
+- [x] 1.4 Port #12366 (communication_channels: preserve shared mail on disconnect) — 4a7e6c66b6
+- [x] 1.5 Port #12505 (channel-discord: deduplicate concurrent auto-replies) — 91097f6bb8
 
 ### Phase 2: AI Assistant & Workflows
 
