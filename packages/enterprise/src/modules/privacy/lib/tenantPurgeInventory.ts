@@ -202,7 +202,7 @@ type RawSnapshotFile = {
 function collectCandidateRootsFromBase(baseDir: string, into: Set<string>): void {
   const packagesDir = path.join(baseDir, 'packages')
   if (fs.existsSync(packagesDir)) {
-    for (const pkg of fs.readdirSync(packagesDir).sort()) {
+    for (const pkg of fs.readdirSync(packagesDir).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
       const candidate = path.join(packagesDir, pkg, 'src', 'modules')
       if (fs.existsSync(candidate)) into.add(candidate)
     }
@@ -212,7 +212,7 @@ function collectCandidateRootsFromBase(baseDir: string, into: Set<string>): void
 
   const appsDir = path.join(baseDir, 'apps')
   if (fs.existsSync(appsDir)) {
-    for (const app of fs.readdirSync(appsDir).sort()) {
+    for (const app of fs.readdirSync(appsDir).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
       const candidate = path.join(appsDir, app, 'src', 'modules')
       if (fs.existsSync(candidate)) into.add(candidate)
     }
@@ -223,7 +223,7 @@ function collectCandidateRootsFromBase(baseDir: string, into: Set<string>): void
 
   const officialDir = path.join(baseDir, 'external', 'official-modules')
   if (fs.existsSync(officialDir)) {
-    for (const pkg of fs.readdirSync(officialDir).sort()) {
+    for (const pkg of fs.readdirSync(officialDir).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
       const candidate = path.join(officialDir, pkg, 'src', 'modules')
       if (fs.existsSync(candidate)) into.add(candidate)
     }
@@ -231,7 +231,7 @@ function collectCandidateRootsFromBase(baseDir: string, into: Set<string>): void
 
   const nodeModulesScope = path.join(baseDir, 'node_modules', '@open-mercato')
   if (fs.existsSync(nodeModulesScope)) {
-    for (const pkg of fs.readdirSync(nodeModulesScope).sort()) {
+    for (const pkg of fs.readdirSync(nodeModulesScope).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
       const srcCandidate = path.join(nodeModulesScope, pkg, 'src', 'modules')
       const distCandidate = path.join(nodeModulesScope, pkg, 'dist', 'modules')
       if (fs.existsSync(srcCandidate)) into.add(srcCandidate)

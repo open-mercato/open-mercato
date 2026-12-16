@@ -945,7 +945,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
         tenantId: 'tenant-1',
         orgId: 'org-1',
       })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockActionLogs.list.mockResolvedValue({
         items: [{
@@ -1011,7 +1011,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
         organizationId: null,
         scope: { selectedId: null, filterIds: null, allowedIds: null },
       })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
 
@@ -1043,7 +1043,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
         tenantId: 'tenant-1',
         orgId: 'org-1',
       })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
       const logFailure = new Error('action_logs write failed')
@@ -1071,7 +1071,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
         tenantId: 'tenant-1',
         orgId: 'org-1',
       })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
 

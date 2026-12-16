@@ -30,7 +30,7 @@ const updateRetentionSettingsCommand: CommandHandler<
     tenantId: input.tenantId,
     organizationId: null,
     context: {
-      updatedKeys: Object.keys(input.days).sort(),
+      updatedKeys: Object.keys(input.days).sort((left, right) => left < right ? -1 : left > right ? 1 : 0),
       days: input.days,
       updatedAt: result.updatedAt,
     },

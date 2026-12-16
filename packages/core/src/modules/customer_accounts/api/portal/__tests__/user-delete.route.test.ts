@@ -12,7 +12,7 @@ const mockEmit = jest.fn(async () => undefined)
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return { findOne: mockEmFindOne }
-    if (token === 'customerRbacService') return { invalidateUserCache: mockInvalidateUserCache }
+    if (token === 'customerRbacService') return { loadAcl: async () => ({ isPortalAdmin: true }), invalidateUserCache: mockInvalidateUserCache }
     if (token === 'customerUserService') return { softDelete: mockSoftDelete }
     if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
     return null

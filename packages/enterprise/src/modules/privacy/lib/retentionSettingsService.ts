@@ -503,7 +503,7 @@ export function createPrivacyRetentionSettingsService(
           {
             tenantId: input.tenantId,
             organizationId: null,
-            updatedKeys: Array.from(normalizedDays.keys()).sort(),
+            updatedKeys: Array.from(normalizedDays.keys()).sort((left, right) => left < right ? -1 : left > right ? 1 : 0),
             updatedAt: updatedSnapshot.updatedAt,
           },
           { persistent: false },

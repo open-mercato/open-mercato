@@ -208,6 +208,20 @@ export const dataExit: DataExitModuleDeclaration = {
           'deleted_at',
         ],
       },
+      'sales:sales_payment_operation_key': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'order_id',
+          'payment_id',
+          'original_payment_id',
+          'amount_amount',
+          'amount_currency_code',
+          'amount_currency_decimal_places',
+          'created_at',
+          'updated_at',
+        ],
+      },
       'sales:sales_payment_method': {
         allowFields: [
           'id',
