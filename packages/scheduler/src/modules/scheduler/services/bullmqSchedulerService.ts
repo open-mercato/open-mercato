@@ -1,9 +1,4 @@
-<<<<<<< HEAD
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-=======
-import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
-import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { withSchedulerMaintenance } from '../lib/databaseContext.js'
 import type { EntityManager } from '@mikro-orm/core'
@@ -89,18 +84,7 @@ export class BullMQSchedulerService {
    */
   private async getQueue(): Promise<BullQueue> {
     if (!this.queue) {
-<<<<<<< HEAD
       this.queue = await openCompatBullmqQueue('scheduler-execution')
-=======
-      try {
-        const { Queue } = await import('bullmq')
-        this.queue = new Queue('scheduler-execution', bullMQOptions({
-          connection: resolveQueueRedisConnection(),
-        }))
-      } catch {
-        throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
-      }
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
     }
     return this.queue
   }

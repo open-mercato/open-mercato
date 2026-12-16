@@ -37,13 +37,8 @@ export function readRateLimitConfig(env: Record<string, string | undefined> = pr
   return {
     enabled,
     strategy,
-<<<<<<< HEAD
     keyPrefix: resolveRateLimitKeyPrefix(env.RATE_LIMIT_KEY_PREFIX ?? 'rl'),
     redisUrl: env.REDIS_URL,
-=======
-    keyPrefix: resolveRateLimitKeyPrefix(process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl'),
-    redisUrl: process.env.REDIS_URL,
->>>>>>> 4c5daac609 (feat(redis): optional global Redis key prefix (REDIS_KEY_PREFIX) (#11933))
     trustProxyDepth,
     ...(providerId !== undefined ? { providerId } : {}),
     ...(namespace !== undefined ? { namespace } : {}),

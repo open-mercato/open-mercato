@@ -69,10 +69,7 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
-<<<<<<< HEAD
         "deployment/shared-redis",
-=======
->>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
         "deployment/read-replicas",
         "deployment/readiness-scanner",
         "deployment/enterprise-backup-recovery",
