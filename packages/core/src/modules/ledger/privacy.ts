@@ -24,6 +24,12 @@ export const privacy: PrivacyModuleDeclaration = {
     ledger_accounts: {
       reason: 'Chart-of-accounts master definitions; accounting configuration with no personal data.',
     },
+    ledger_idempotency_receipts: {
+      reason: 'Short-lived HTTP Idempotency-Key deduplication receipts for ledger account creation (request hash and outcome IDs only); no personal data.',
+    },
+    ledger_scope_states: {
+      reason: 'Per-organization ledger reporting activation, idempotency epoch, and base-currency attestation state; accounting configuration with no personal data.',
+    },
   },
 }
 
