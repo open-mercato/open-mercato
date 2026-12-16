@@ -61,6 +61,9 @@ export const privacy: PrivacyModuleDeclaration = {
     sales_payment_methods: {
       reason: 'Payment method configuration; no personal data.',
     },
+    sales_payment_operation_keys: {
+      reason: 'Opaque payment operation keys, ids and amounts with tenant/organization-scoped order and payment references; no buyer, contact, address, or descriptive free-text payload. Retained with the financial history.',
+    },
     sales_settings: {
       reason: 'Module settings configuration; no personal data.',
     },

@@ -80,7 +80,8 @@ export type AgentWindowMetricsView = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency?: Record<string, number>
   disposedProposals: number
   currency: string | null
   source: 'rollup' | 'live'
@@ -89,6 +90,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
+  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
+  source?: 'runtime' | 'eval' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -133,6 +136,23 @@ export type RunView = {
   workflowInstanceId: string | null
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
   rerunOfRunId?: string | null
+} & RunFactsView
+
+/** Run-level facts promoted onto `agent_runs` columns (invoker, principal, entry point, capture, integrity). */
+export type RunFactsView = {
+  invokerKind?: string | null
+  invokerUserId?: string | null
+  invokerApiKeyId?: string | null
+  invokerOwnerUserId?: string | null
+  principalId?: string | null
+  principalUserId?: string | null
+  onBehalfOfUserId?: string | null
+  entryPoint?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  definitionHash?: string | null
+  captureLevel?: string | null
+  integrityOutcome?: string | null
 }
 
 export type SpanView = {
@@ -209,11 +229,15 @@ export type GuardrailCheckView = {
   capability: string
   guardrailSetVersion: string | null
   evidence: unknown
-  /** Integrity rule id (API `ruleId`, else evidence `ruleId`); null for non-integrity checks. */
+  /** Integrity rule id (the check's `rule_id` column); null for non-integrity checks. */
   ruleId: string | null
+  /** The `abstain_or_review` outcome the check recorded (`needs_review` | `not_applicable` | `none`); null otherwise. */
+  outcome: string | null
   holdsAutoApproval: boolean
   dropped: number
   repaired: number
+  /** Recorded in shadow mode: evaluated but never enforced. */
+  shadow: boolean
   /** Whether the pre-repair raw output was stored for this check's change; null when it changed nothing. */
   rawOutputStatus: RawOutputStatus | null
 }
@@ -252,7 +276,7 @@ export type RunDetailView = {
   otel: RunOtelLinkView | null
 }
 
-export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
+export type AgentRuntime = 'native' | 'opencode' | 'external'
 
 export type AgentDefinitionSource = 'code' | 'file'
 
@@ -341,19 +365,32 @@ export type AgentDetailView = AgentView & {
   integritySetVersion: string | null
 }
 
+export type IntegrityRuleQuoteSourceKind = 'input' | 'fromItem' | 'fromToolResult' | 'fromCitableSources'
+
 export type IntegrityRuleView = {
   id: string
   label: string | null
   description: string | null
   kind: string
-  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted tools. */
+  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted/source tools. */
   checker: string | null
   resolver: string | null
   tools: string[]
+  /** Quote source kind for `evidence_quote` rules (`input`/`fromItem`/`fromToolResult`/`fromCitableSources`); null otherwise. */
+  sourceKind?: IntegrityRuleQuoteSourceKind | null
   /** What a violation does (`drop`/`repair`/`flag`/`block`); null for `abstain_or_review`. */
   onViolation: string | null
   /** `abstain_or_review` needs-review route (`flag`/`review`); null otherwise. */
   reviewRoute: string | null
+}
+
+function asQuoteSourceKind(value: unknown): IntegrityRuleQuoteSourceKind | null {
+  return value === 'input' ||
+    value === 'fromItem' ||
+    value === 'fromToolResult' ||
+    value === 'fromCitableSources'
+    ? value
+    : null
 }
 
 function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
@@ -365,6 +402,7 @@ function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
       const id = asString(rule.id)
       const kind = asString(rule.kind)
       if (!id || !kind) return null
+      const sourceKind = asQuoteSourceKind(rule.sourceKind)
       return {
         id,
         label: asString(rule.label),
@@ -373,6 +411,7 @@ function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
         checker: asString(rule.checker),
         resolver: asString(rule.resolver),
         tools: Array.isArray(rule.tools) ? rule.tools.filter((tool): tool is string => typeof tool === 'string') : [],
+        ...(sourceKind !== null ? { sourceKind } : {}),
         onViolation: asString(rule.onViolation),
         reviewRoute: asString(rule.reviewRoute),
       }
@@ -491,7 +530,15 @@ export function mapAgentWindowMetrics(item: Record<string, unknown>): AgentWindo
     evalPassRate: asNumber(item.evalPassRate),
     avgLatencyMs: asNumber(item.avgLatencyMs),
     avgCostMinor: asNumber(item.avgCostMinor),
-    costMinorTotal: asNumber(item.costMinorTotal) ?? 0,
+    costMinorTotal: asNumber(item.costMinorTotal),
+    costMinorByCurrency:
+      item.costMinorByCurrency && typeof item.costMinorByCurrency === 'object' && !Array.isArray(item.costMinorByCurrency)
+        ? Object.fromEntries(
+            Object.entries(item.costMinorByCurrency as Record<string, unknown>).filter(
+              ([, v]) => typeof v === 'number' && Number.isFinite(v),
+            ),
+          ) as Record<string, number>
+        : undefined,
     disposedProposals: asNumber(item.disposedProposals) ?? 0,
     currency: asString(item.currency),
     source,
@@ -564,6 +611,10 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
+function asRunSource(value: unknown): 'runtime' | 'eval' | null {
+  return value === 'runtime' || value === 'eval' ? value : null
+}
+
 function mapUsageReasoningTokens(raw: unknown): number | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const value = asNumber((raw as Record<string, unknown>).reasoning)
@@ -577,6 +628,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
   return {
     id,
     agentId,
+    source: asRunSource(item.source),
     status: asString(item.status),
     resultKind: asString(item.result_kind) ?? asString(item.resultKind),
     errorMessage: asString(item.error_message) ?? asString(item.errorMessage),
@@ -609,6 +661,19 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
+    invokerKind: asString(item.invoker_kind) ?? asString(item.invokerKind),
+    invokerUserId: asString(item.invoker_user_id) ?? asString(item.invokerUserId),
+    invokerApiKeyId: asString(item.invoker_api_key_id) ?? asString(item.invokerApiKeyId),
+    invokerOwnerUserId: asString(item.invoker_owner_user_id) ?? asString(item.invokerOwnerUserId),
+    principalId: asString(item.principal_id) ?? asString(item.principalId),
+    principalUserId: asString(item.principal_user_id) ?? asString(item.principalUserId),
+    onBehalfOfUserId: asString(item.on_behalf_of_user_id) ?? asString(item.onBehalfOfUserId),
+    entryPoint: asString(item.entry_point) ?? asString(item.entryPoint),
+    channel: asString(item.channel),
+    correlationId: asString(item.correlation_id) ?? asString(item.correlationId),
+    definitionHash: asString(item.definition_hash) ?? asString(item.definitionHash),
+    captureLevel: asString(item.capture_level) ?? asString(item.captureLevel),
+    integrityOutcome: asString(item.integrity_outcome) ?? asString(item.integrityOutcome),
   }
 }
 
@@ -711,6 +776,8 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
   const result = rawResult === 'block' || rawResult === 'warn' ? rawResult : 'pass'
   const evidence = item.evidence ?? null
   const flags = readGuardEvidence(evidence)
+  const count = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   return {
     id,
     phase: asString(item.phase) ?? 'output',
@@ -719,10 +786,12 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
     capability: asString(item.capability) ?? '',
     guardrailSetVersion: asString(item.guardrail_set_version) ?? asString(item.guardrailSetVersion),
     evidence,
-    ruleId: asString(item.ruleId) || flags.ruleId,
-    holdsAutoApproval: flags.holdsAutoApproval,
-    dropped: flags.dropped,
-    repaired: flags.repaired,
+    ruleId: asString(item.ruleId) || asString(item.rule_id) || null,
+    outcome: asString(item.outcome),
+    holdsAutoApproval: (item.holdsAutoApproval ?? item.holds_auto_approval) === true,
+    dropped: count(item.droppedCount ?? item.dropped_count),
+    repaired: count(item.repairedCount ?? item.repaired_count),
+    shadow: item.shadow === true,
     rawOutputStatus: flags.rawOutputStatus,
   }
 }
@@ -798,13 +867,7 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
   if (!id) return null
   const resultKind = item.resultKind === 'proposal' ? 'proposal' : 'research'
   const runtime: AgentRuntime =
-    item.runtime === 'opencode'
-      ? 'opencode'
-      : item.runtime === 'external'
-        ? 'external'
-        : item.runtime === 'native'
-          ? 'native'
-          : 'in-process'
+    item.runtime === 'opencode' ? 'opencode' : item.runtime === 'external' ? 'external' : 'native'
   return {
     id,
     label: asString(item.label) ?? id,
