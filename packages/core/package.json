@@ -261,7 +261,7 @@
     "pdfjs-dist": "^6.2.108",
     "resend": "^6.24.0",
     "sanitize-html": "2.18.1",
-    "semver": "^7.8.6",
+    "semver": "^7.8.5",
     "sharp": "^0.35.3",
     "svix": "^1.99.1",
     "ts-pattern": "^5.0.0",
