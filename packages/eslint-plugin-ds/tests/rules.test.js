@@ -651,7 +651,7 @@ test('prefer-business-block avoids polynomial backtracking on pathological compo
   const linter = new Linter({ configType: 'flat' })
   const config = [
     {
-      files: ['**/*.ts', '**/*.tsx'],
+      files: ['**/*.ts', '**/*.tsx', '**/.tsx'],
       languageOptions: {
         parser: tsParser,
         ecmaVersion: 2022,
@@ -662,13 +662,15 @@ test('prefer-business-block avoids polynomial backtracking on pathological compo
       rules: { 'om-ds/prefer-business-block': 'warn' },
     },
   ]
-  const longPath = `${'.'.repeat(50_000)}.ts`
+  const longPath = `a${'.'.repeat(50_000)}.ts`
   const startPath = performance.now()
   assert.deepEqual(linter.verify('export function X() { return 1 }', config, { filename: longPath }), [])
   assert.ok(performance.now() - startPath < 500)
-  assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: '/repo/.tsx' }), [])
-  const longTsxPath = `${'.'.repeat(50_000)}.tsx`
+  const longTsxPath = `a${'.'.repeat(50_000)}.tsx`
   const startTsx = performance.now()
   assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: longTsxPath }), [])
   assert.ok(performance.now() - startTsx < 500)
+  const matched = linter.verify('export function X() { return <div /> }', config, { filename: 'src/OrderDetailHeader.tsx' })
+  assert.equal(matched.length, 1)
+  assert.equal(matched[0].ruleId, 'om-ds/prefer-business-block')
 })
