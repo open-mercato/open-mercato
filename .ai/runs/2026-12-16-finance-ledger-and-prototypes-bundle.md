@@ -59,10 +59,10 @@ Consolidate six open finance/ledger pull requests (`#6439`, `#11389`, `#12003`, 
 
 ### Phase 1: Merge the 6 source PRs onto `origin/main` with contributor attribution
 
-- [ ] 1.1 Inspect exact file overlaps and commit histories across the 6 fetched PRs
-- [ ] 1.2 Integrate #6439 and #12003 with contributor attribution
-- [ ] 1.3 Integrate #11389 and #6708 with contributor attribution
-- [ ] 1.4 Integrate #7483 and #11586 with contributor attribution
+- [x] 1.1 Inspect exact file overlaps and commit histories across the 6 fetched PRs — f66aa74b7a
+- [x] 1.2 Integrate #6439 and #12003 with contributor attribution — b672a9c8b7, b4b68753d3
+- [x] 1.3 Integrate #11389 and #6708 with contributor attribution — 5e8d498d84, e8511445b6
+- [x] 1.4 Integrate #7483 and #11586 with contributor attribution — a82311648a, 8504269abb
 
 ### Phase 2: Resolve inherited review findings, cross-PR interactions, and missing integration tests
 
