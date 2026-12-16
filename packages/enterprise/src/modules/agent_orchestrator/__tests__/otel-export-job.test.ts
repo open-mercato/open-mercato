@@ -87,6 +87,13 @@ function buildRun(overrides: Partial<RunExportRun> = {}): RunExportRun {
     latencyMs: 5000,
     resultKind: 'proposal',
     agentType: 'decision_maker',
+    invokerKind: null,
+    invokerUserId: null,
+    entryPoint: null,
+    channel: null,
+    correlationId: null,
+    definitionHash: null,
+    captureLevel: null,
     createdAt: T0,
     completedAt: new Date(T0.getTime() + 5000),
     ...overrides,
@@ -823,7 +830,7 @@ function llmContent(spanIds: string[], text: string): RunExportContent {
 }
 
 function capturedBundle(level: string | null, spans: RunExportSpan[] = [llmSpan(LLM_SPAN_ID, 1)]): RunExportBundle {
-  return buildBundle({ manifest: level ? { 'om.capture': { level } } : null, spans })
+  return buildBundle({ run: buildRun({ captureLevel: level }), spans })
 }
 
 const CONTENT_ENV = { ...ENABLED_ENV, OM_AGENT_OTEL_EXPORT_CONTENT: 'allow' }
@@ -980,7 +987,7 @@ describe('processOtelExportJob destination', () => {
     const harness = makeJobDeps({
       env: options.env ?? TENANT_ENV,
       settings: options.settings ?? { enabled: true, content: 'full', destination: 'integration' },
-      bundle: buildBundle({ manifest: { 'om.capture': { level: 'full' } } as RunExportBundle['manifest'] }),
+      bundle: buildBundle({ run: buildRun({ captureLevel: 'full' }) }),
     })
     const credentials =
       options.credentials === undefined

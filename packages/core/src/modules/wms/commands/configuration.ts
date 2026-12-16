@@ -28,6 +28,7 @@
 //     and update undo payloads capture `demotedPrimariesBefore` so undo restores
 //     the previous primary flag on affected siblings.
 // =============================================================================
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
@@ -644,14 +645,13 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
 }
 
 /** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` (commands/shared.ts) or the reservation service's `requireScopedWarehouse` can commit new stock between this check and the archive write. */
-async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeContext, warehouse: Warehouse): Promise<void> {
+async function assertWarehouseHasNoStock(em: EntityManager, warehouse: Warehouse): Promise<void> {
   const stockedBalance = await findOneWithDecryption(
     em,
     InventoryBalance,
     {
       warehouse: warehouse.id,
       tenantId: warehouse.tenantId,
-      organizationId: warehouse.organizationId,
       deletedAt: null,
       $or: [
         { quantityOnHand: { $ne: '0' } },
@@ -659,8 +659,8 @@ async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeC
         { quantityAllocated: { $ne: '0' } },
       ],
     },
-    undefined,
-    resolveScope(ctx, { tenantId: warehouse.tenantId, organizationId: warehouse.organizationId }),
+    { fields: ['id'] },
+    { tenantId: warehouse.tenantId },
   )
   if (!stockedBalance) return
   const { translate } = await resolveTranslations()
@@ -998,7 +998,7 @@ const createWarehouseCommand: CommandHandler<
       warehouseId: warehouse.id,
       tenantId: warehouse.tenantId,
       organizationId: warehouse.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(warehouse)).catch(() => undefined)
     return {
       warehouseId: warehouse.id,
       updatedAt: isoOrNull(warehouse.updatedAt),
@@ -1045,7 +1045,7 @@ const createWarehouseCommand: CommandHandler<
             if (!record) return
             ensureTenantScope(ctx, record.tenantId)
             ensureOrganizationScope(ctx, record.organizationId)
-            if (!record.deletedAt) await assertWarehouseHasNoStock(em, ctx, record)
+            if (!record.deletedAt) await assertWarehouseHasNoStock(em, record)
             record.deletedAt = new Date()
           },
           async () => {
@@ -1146,7 +1146,7 @@ const updateWarehouseCommand: CommandHandler<
       warehouseId: warehouse.id,
       tenantId: warehouse.tenantId,
       organizationId: warehouse.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(warehouse)).catch(() => undefined)
     return {
       warehouseId: warehouse.id,
       ...(demotedPrimariesBefore.length > 0 ? { demotedPrimariesBefore } : {}),
@@ -1275,7 +1275,7 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
       [
         async () => {
           warehouse = await loadWarehouse(em, ctx, warehouseId, { lock: true })
-          await assertWarehouseHasNoStock(em, ctx, warehouse)
+          await assertWarehouseHasNoStock(em, warehouse)
         },
         () => {
           warehouse.deletedAt = new Date()
@@ -1401,7 +1401,7 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
       warehouseId: typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id,
       tenantId: zone.tenantId,
       organizationId: zone.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(zone)).catch(() => undefined)
     return { zoneId: zone.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1469,7 +1469,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
       warehouseId: typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id,
       tenantId: zone.tenantId,
       organizationId: zone.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(zone)).catch(() => undefined)
     return { zoneId: zone.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1643,7 +1643,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
       warehouseId: getLocationWarehouseId(location),
       tenantId: location.tenantId,
       organizationId: location.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(location)).catch(() => undefined)
     return { locationId: location.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1788,7 +1788,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       warehouseId: getLocationWarehouseId(updatedLocation),
       tenantId: updatedLocation.tenantId,
       organizationId: updatedLocation.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(updatedLocation)).catch(() => undefined)
     return { locationId: updatedLocation.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1901,7 +1901,7 @@ function emitInventoryProfileEvent(
     catalogVariantId: profile.catalogVariantId ?? null,
     tenantId: profile.tenantId,
     organizationId: profile.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(profile)).catch(() => undefined)
 }
 
 const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfileCreateInput, { profileId: string }> = {

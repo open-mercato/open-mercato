@@ -33,6 +33,7 @@ const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin:
   async () => ({ features: [], isSuperAdmin: false }),
 )
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
@@ -196,6 +197,58 @@ describe('native run stamping', () => {
     const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
     expect(createInput.runtime).toBe('native')
     expect(createInput.stampExternalRunIdFromId).toBe(true)
+  })
+
+  it('stamps invoker, principal, entry point and definition columns at creation even with trace capture off', async () => {
+    process.env.OM_AGENT_TRACE_CAPTURE = 'off'
+    registerNativeAgent('native.invocation_agent')
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    const service = makeService()
+    await service.run('native.invocation_agent', {}, {
+      ...runCtx,
+      invoker: {
+        kind: 'api_key',
+        apiKeyId: '11111111-1111-4111-8111-111111111111',
+        ownerUserId: '22222222-2222-4222-8222-222222222222',
+      },
+      runAs: {
+        agentPrincipalId: '33333333-3333-4333-8333-333333333333',
+        agentUserId: '44444444-4444-4444-8444-444444444444',
+        onBehalfOfUserId: '22222222-2222-4222-8222-222222222222',
+      },
+      entryPoint: 'ai_assistant',
+      channel: 'chat',
+      correlationId: 'corr-1',
+    })
+
+    expect(captureNativeRunTraceMock).not.toHaveBeenCalled()
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.definitionHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(createInput.captureLevel).toBeNull()
+    expect(createInput.invocation).toEqual({
+      invokerKind: 'api_key',
+      invokerUserId: null,
+      invokerApiKeyId: '11111111-1111-4111-8111-111111111111',
+      invokerOwnerUserId: '22222222-2222-4222-8222-222222222222',
+      principalId: '33333333-3333-4333-8333-333333333333',
+      principalUserId: '44444444-4444-4444-8444-444444444444',
+      onBehalfOfUserId: '22222222-2222-4222-8222-222222222222',
+      entryPoint: 'ai_assistant',
+      channel: 'chat',
+      correlationId: 'corr-1',
+    })
+  })
+
+  it('stamps the resolved capture level when trace capture is on', async () => {
+    registerNativeAgent('native.capture_level_agent')
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    await makeService().run('native.capture_level_agent', {}, runCtx)
+
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.captureLevel).toEqual(expect.stringMatching(/^(off|metadata|full)$/))
+    expect(createInput.invocation).toMatchObject({ invokerKind: 'user', entryPoint: null, channel: null })
   })
 
   it('invokes ctx.onRunPersisted with the created run id, and a throwing hook never fails the run', async () => {
@@ -476,7 +529,6 @@ describe('post-run trace capture', () => {
       runtime: 'native',
       agentId: 'native.manifest_agent',
       agentSource: 'code',
-      ctx: { userId: 'user-1' },
       promptOverride: { id: 'override-7', version: 2 },
       systemPromptSha256: computeManifestSha256('system prompt body'),
       modelResolved: 'test-model',
@@ -489,9 +541,10 @@ describe('post-run trace capture', () => {
     expect((manifestSpans[0].attributes as Record<string, unknown>)['om.knowledge']).toEqual({
       'rules.rule_set': '2026-10-20.3',
     })
+    expect(traceInput.manifest).not.toHaveProperty('ctx')
   })
 
-  it('records the invoker, entry point and correlation id from the run context in the manifest', async () => {
+  it('stamps the invoker, entry point and correlation id from the run context on the run, not the manifest', async () => {
     registerNativeAgent('native.manifest_identity_agent')
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
 
@@ -502,13 +555,19 @@ describe('post-run trace capture', () => {
       correlationId: 'corr-1',
     })
 
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.invocation).toMatchObject({
+      invokerKind: 'workflow',
+      entryPoint: 'workflow',
+      correlationId: 'corr-1',
+    })
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
     const payload = buildNativeTracePayload(traceInput)
     const manifest = (payload.spans ?? []).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
     const attributes = manifest?.attributes as Record<string, unknown>
-    expect(attributes['om.invoker']).toEqual({ kind: 'workflow', userId: 'user-1', apiKeyId: null, ownerUserId: null })
-    expect(attributes['om.entry_point']).toBe('workflow')
-    expect(attributes['om.correlation_id']).toBe('corr-1')
+    expect(attributes).not.toHaveProperty(['om.invoker'])
+    expect(attributes).not.toHaveProperty(['om.entry_point'])
+    expect(attributes).not.toHaveProperty(['om.correlation_id'])
   })
 
   type ModelCallObserverArg = {
@@ -603,8 +662,8 @@ describe('post-run trace capture', () => {
     expect(traceInput.captureLevel).toBe('metadata')
     const payload = buildNativeTracePayload(traceInput)
     const manifest = (payload.spans ?? []).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
+    expect((createRunMock.mock.calls[0][2] as Record<string, unknown>).captureLevel).toBe('metadata')
     expect((manifest?.attributes as Record<string, unknown>)['om.capture']).toEqual({
-      level: 'metadata',
       source: 'deployment',
       retentionDays: 30,
       redactPii: false,
@@ -1062,6 +1121,8 @@ describe('output pipeline wiring', () => {
     expect(result).toEqual({ kind: 'proposal', proposal: finalProposal })
     const completeInput = completeRunMock.mock.calls[0][2] as Record<string, unknown>
     expect(completeInput.output).toEqual({ kind: 'proposal', proposal: finalProposal })
+    expect(completeInput.integrityOutcome).toBe('repaired')
+    expect(completeInput).toHaveProperty('rawOutputKey')
     const proposalInput = createProposalMock.mock.calls[0][2] as Record<string, unknown>
     expect(proposalInput.payload).toEqual(finalProposal)
     const persisted = persistVerdictMock.mock.calls[0][2] as { verdict: { result: string; checks: Array<{ kind: string }> } }
@@ -1127,6 +1188,7 @@ describe('output pipeline wiring', () => {
     await expect(failure).rejects.toBeInstanceOf(AgentGuardrailBlockedError)
     await expect(failure).rejects.toMatchObject({ kind: 'evidence_quote', phase: 'output' })
     expect(failRunMock).toHaveBeenCalledTimes(1)
+    expect((failRunMock.mock.calls[0][2] as Record<string, unknown>).integrityOutcome).toBe('flagged')
     expect(completeRunMock).not.toHaveBeenCalled()
     expect(createProposalMock).not.toHaveBeenCalled()
     const persisted = persistVerdictMock.mock.calls[0][2] as { verdict: { result: string } }
@@ -1319,7 +1381,7 @@ describe('output pipeline wiring', () => {
     return traceInput.manifest
   }
 
-  it('stores the raw output before completing the run and points the changed check and manifest at it', async () => {
+  it('stores the raw output before completing the run and points the changed check and run at it', async () => {
     registerIntegrityAgent('native.integrity_raw_store_agent', 'drop')
     mockModelWithToolCall()
     putArtifactMock.mockResolvedValue('agent-trace-artifacts/raw-1.json')
@@ -1338,7 +1400,26 @@ describe('output pipeline wiring', () => {
       key: 'agent-trace-artifacts/raw-1.json',
       status: 'stored',
     })
-    expect(capturedManifest().integrityRawOutputKey).toBe('agent-trace-artifacts/raw-1.json')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey).toBe(
+      'agent-trace-artifacts/raw-1.json',
+    )
+    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+  })
+
+  it('keeps the raw output key and integrity outcome on the run when completing fails after a repair', async () => {
+    registerIntegrityAgent('native.integrity_raw_store_complete_fails', 'drop')
+    mockModelWithToolCall()
+    putArtifactMock.mockResolvedValue('agent-trace-artifacts/raw-2.json')
+    completeRunMock.mockRejectedValueOnce(new Error('complete failed'))
+
+    await expect(
+      makeService().run('native.integrity_raw_store_complete_fails', { content: CONTENT }, runCtx),
+    ).rejects.toThrow('complete failed')
+
+    expect(failRunMock).toHaveBeenCalledTimes(1)
+    const failInput = failRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(failInput.rawOutputKey).toBe('agent-trace-artifacts/raw-2.json')
+    expect(failInput.integrityOutcome).toBe('repaired')
   })
 
   it('stores nothing when the integrity rules leave the output unchanged', async () => {
@@ -1353,7 +1434,7 @@ describe('output pipeline wiring', () => {
 
     expect(putArtifactMock).not.toHaveBeenCalled()
     expect(persistedQuoteCheck()?.evidence).not.toHaveProperty('rawOutput')
-    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey ?? null).toBeNull()
   })
 
   it('records storage_unavailable and still completes the run when the store returns no key', async () => {
@@ -1365,7 +1446,7 @@ describe('output pipeline wiring', () => {
     expect(result.kind).toBe('proposal')
     expect(completeRunMock).toHaveBeenCalledTimes(1)
     expect(persistedQuoteCheck()?.evidence?.rawOutput).toEqual({ status: 'storage_unavailable' })
-    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey ?? null).toBeNull()
   })
 
   it('records storage_unavailable and still completes the run when the store throws', async () => {

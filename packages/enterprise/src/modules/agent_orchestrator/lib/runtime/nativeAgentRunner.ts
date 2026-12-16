@@ -50,7 +50,7 @@ import {
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import { integrityOutcomeFromChecks, readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
 import { getCurrentRunToolCallSink, withRunContext, type RunToolCallSink } from './runContext'
@@ -78,6 +78,7 @@ import {
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   buildRunAuditCorrelation,
   withRunAuditCorrelation,
   createRun,
@@ -86,6 +87,7 @@ import {
   cancelRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
   type RunUsageStamp,
 } from './persistence'
 import { deriveRunConfidence } from './runConfidence'
@@ -177,6 +179,10 @@ export class NativeAgentRunner {
 
     const definitionHash = resolveAgentDefinitionHash(entry)
     const auditAgent = { agentId, agentVersion: resolveRunAgentVersion({ definitionHash }) }
+    const traceEnabled = isNativeTraceCaptureEnabled()
+    const runCapture: RunManifestCapture | null = traceEnabled
+      ? await resolveRunCapture(this.container, { tenantId: ctx.tenantId, agentId, runSource: ctx.source })
+      : null
     const runId = await createRun(this.commandBus, baseCommandCtx, {
       source: ctx.source,
       tenantId: ctx.tenantId,
@@ -195,6 +201,8 @@ export class NativeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 
@@ -232,10 +240,6 @@ export class NativeAgentRunner {
     // capabilities that declare a ContextModule get a bundle; the rest are a safe
     // no-op so existing toolless agents are unaffected. Best-effort: an assembly
     // failure must not abort the run (the bundle is evidence, not a gate in P1).
-    const traceEnabled = isNativeTraceCaptureEnabled()
-    const runCapture: RunManifestCapture | null = traceEnabled
-      ? await resolveRunCapture(this.container, { tenantId: ctx.tenantId, agentId, runSource: ctx.source })
-      : null
     let untrustedSpans: UntrustedSpan[] = []
     let citableSources: CitableSource[] = []
     let retrievalFailed = false
@@ -360,7 +364,6 @@ export class NativeAgentRunner {
     const effectiveTools = resolveAgentEffectiveTools(entry)
     const collectToolCalls = integrityRules !== null || effectiveTools.length > 0
     const integrityToolCalls: IntegrityToolCall[] = []
-    let integrityRawOutputKey: string | null = null
     const parentToolCallSink = getCurrentRunToolCallSink()
     const collectSubRunToolCalls =
       integrityRules?.some(
@@ -537,12 +540,10 @@ export class NativeAgentRunner {
       try {
         return buildAgentRunManifestInput({
           entry,
-          ctx,
           runtime: 'native',
           promptResolved,
           observation: runObservation.snapshot(),
           traceparent,
-          integrityRawOutputKey,
           capture: runCapture,
           toolAcl: toolAclRecord,
         })
@@ -981,10 +982,15 @@ export class NativeAgentRunner {
 
     if (integrityRules && integritySet && !integritySetSynced) await ensureRunIntegritySetSynced(this.container, ctx, entry)
 
-    const failRunAfterUnexpectedError = async (err: unknown): Promise<void> => {
+    const failRunAfterUnexpectedError = async (err: unknown, integrityStamp: RunIntegrityStamp = {}): Promise<void> => {
       const message = err instanceof Error ? err.message : String(err)
       try {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
+        await failRun(this.commandBus, commandCtx, {
+          runId,
+          errorMessage: message,
+          ...(await buildUsageStamp()),
+          ...integrityStamp,
+        })
       } catch (failRunError) {
         reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
       }
@@ -1029,7 +1035,6 @@ export class NativeAgentRunner {
     const rawOutputPointer = integrityOutcome?.changed
       ? await storeRunRawOutput(this.container, ctx, runId, integrityOutcome.rawOutput)
       : null
-    integrityRawOutputKey = rawOutputPointer?.key ?? null
     const verdict = integrityOutcome
       ? rawOutputPointer
         ? attachRawOutputPointer(integrityOutcome.verdict, integrityOutcome.changedCheckIndexes, rawOutputPointer)
@@ -1045,6 +1050,10 @@ export class NativeAgentRunner {
         })
     const guardEm = (this.container.resolve('em') as EntityManager).fork()
     const guardScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId, agentRunId: runId }
+    const integrityStamp: RunIntegrityStamp = {
+      integrityOutcome: integrityOutcomeFromChecks(verdict.checks),
+      rawOutputKey: rawOutputPointer?.key ?? null,
+    }
 
     const parsed = entry.schema.safeParse(integrityOutcome ? integrityOutcome.finalOutput : rawObject)
     if (!parsed.success || verdict.result === 'block') {
@@ -1062,7 +1071,12 @@ export class NativeAgentRunner {
         : structuredFailure
           ? `${describeStructuredOutputFailure(structuredFailure)}: ${parsed.error.message}`
           : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...(await buildUsageStamp()) })
+      await failRun(this.commandBus, commandCtx, {
+        runId,
+        errorMessage: detail,
+        ...(await buildUsageStamp()),
+        ...integrityStamp,
+      })
       await captureTrace()
       const blocked = verdict.blockedReason
       if (blocked) {
@@ -1097,9 +1111,10 @@ export class NativeAgentRunner {
         resultKind: entry.resultKind,
         confidence: deriveRunConfidence(result),
         ...(await buildUsageStamp()),
+        ...integrityStamp,
       })
     } catch (err) {
-      await failRunAfterUnexpectedError(err)
+      await failRunAfterUnexpectedError(err, integrityStamp)
       throw err
     }
 
