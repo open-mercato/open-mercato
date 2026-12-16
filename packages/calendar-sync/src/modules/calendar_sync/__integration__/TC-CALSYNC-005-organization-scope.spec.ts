@@ -27,20 +27,20 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
     }
     const [home, other] = organizations
     roleId = await createRoleFixture(request, admin, { tenantId, name: `calendar-${stamp}` })
-    for (const allowed of [[], [home], [home, other]]) {
-      const email = `calendar-${stamp}-${allowed.length}@example.test`
+    for (const [index, allowed] of [[], [home], null].entries()) {
+      const email = `calendar-${stamp}-${index}@example.test`
       const userId = await createUserFixture(request, admin, { email, password, organizationId: home, roles: [roleId] })
       users.push(userId)
       await setUserAclInDb({ userId, tenantId, features: ['calendar_sync.*'], organizations: allowed })
       const token = await getAuthToken(request, email, password)
       const settings = '/api/calendar_sync/settings'
       const homeSettings = await apiRequest(request, 'GET', settings, { token })
-      if (!allowed.length) {
+      if (allowed?.length === 0) {
         expect([400, 403, 422]).toContain(homeSettings.status())
         continue
       }
       expect(homeSettings.status()).toBe(200)
-      if (allowed.length === 1) {
+      if (allowed?.length === 1) {
         const rejected = await apiRequest(request, 'GET', settings, { token, headers: { Cookie: `om_selected_org=${other}` } })
         expect([400, 403, 422]).toContain(rejected.status())
       }
@@ -72,7 +72,7 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
       expect(list.status()).toBe(200)
       const body = await readJsonSafe<{ items: { id: string }[] }>(list)
       expect(body?.items.map(({ id }) => id).sort()).toEqual(
-        (allowed.length === 1 ? [connectionId] : [connectionId, foreignId]).sort(),
+        (allowed === null ? [connectionId, foreignId] : [connectionId]).sort(),
       )
       const scoped = await apiRequest(request, 'GET', `${path}?scope=organization`, { token, headers })
       expect(scoped.status()).toBe(200)

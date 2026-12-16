@@ -1,7 +1,6 @@
 /**
  * @jest-environment jsdom
  */
-import * as React from 'react'
 import { renderHook, waitFor } from '@testing-library/react'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale'
 import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
@@ -263,7 +262,9 @@ test('preserves date-only external event days across DST in the viewer zone', as
   }
 
   const { result } = renderHook(() => useCalendarItems(displayRange, { externalSources }), {
-    wrapper: ({ children }) => React.createElement(DateLocaleSettingsProvider, { value: viewerSettings, children }),
+    wrapper: ({ children }) => (
+      <DateLocaleSettingsProvider value={viewerSettings}>{children}</DateLocaleSettingsProvider>
+    ),
   })
 
   await waitFor(() => expect(result.current.items).toHaveLength(2))
