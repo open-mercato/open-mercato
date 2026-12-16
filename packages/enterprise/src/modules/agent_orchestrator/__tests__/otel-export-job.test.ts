@@ -314,7 +314,8 @@ describe('enqueueOtelExportForDisposedProposal', () => {
   const event = {
     proposalId: PROPOSAL_ID,
     disposition: 'approved',
-    dispositionBy: 'user-1',
+    dispositionByUserId: 'user-1',
+    dispositionRule: null,
     tenantId: TENANT_ID,
     organizationId: ORG_ID,
   }
@@ -349,7 +350,7 @@ describe('enqueueOtelExportForDisposedProposal', () => {
     const enqueue = jest.fn(async () => 'job-id')
     const insideWindow = () => COMPLETED_AT.getTime() + 1_499
     const atWindowEnd = () => COMPLETED_AT.getTime() + 1_500
-    const autoApproval = { ...event, dispositionBy: 'rule:threshold' }
+    const autoApproval = { ...event, dispositionByUserId: null, dispositionRule: 'threshold' }
     expect(
       await enqueueOtelExportForDisposedProposal(autoApproval, container, {
         enqueue,
