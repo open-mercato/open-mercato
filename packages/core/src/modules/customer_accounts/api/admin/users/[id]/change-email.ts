@@ -1,3 +1,4 @@
+import { resolveOptionalActionLogService } from '@open-mercato/shared/lib/commands/optional-action-log-service'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -36,33 +37,6 @@ export const metadata = {}
 const logger = createLogger('customer_accounts').child({ component: 'admin-change-email' })
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const USER_RESOURCE_KIND = 'customer_accounts.user'
-
-type OptionalActionLogService = {
-  log: (input: {
-    tenantId?: string | null
-    organizationId?: string | null
-    actorUserId?: string | null
-    commandId: string
-    actionLabel?: string | null
-    resourceKind?: string | null
-    resourceId?: string | null
-    context?: Record<string, unknown> | null
-  }) => Promise<unknown>
-}
-
-function resolveOptionalActionLogService(
-  container: Awaited<ReturnType<typeof createRequestContainer>>,
-): OptionalActionLogService | null {
-  try {
-    if (typeof container.hasRegistration === 'function' && !container.hasRegistration('actionLogService')) {
-      return null
-    }
-    const candidate = container.resolve('actionLogService') as OptionalActionLogService | null | undefined
-    return candidate && typeof candidate.log === 'function' ? candidate : null
-  } catch {
-    return null
-  }
-}
 
 async function resolveVerifyUrl(
   req: Request,

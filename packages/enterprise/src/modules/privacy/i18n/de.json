@@ -145,6 +145,7 @@
   "privacy.nextActions.retry_run": "Lauf wiederholen",
   "privacy.nextActions.review_action": "Aktion prüfen",
   "privacy.nextActions.verify": "Person verifizieren",
+  "privacy.optionalRequires.attachments": "Zwischengespeicherte Anhangsvorschaubilder bei der Mandantenlöschung entfernen",
   "privacy.optionalRequires.configs": "Mandantenbezogene Datenschutz- und Aufbewahrungseinstellungen",
   "privacy.optionalRequires.customer_accounts": "Anfragen im angemeldeten Kundenportal",
   "privacy.optionalRequires.data_exit": "Data-Exit-Vorschauen und verknüpfte Läufe",

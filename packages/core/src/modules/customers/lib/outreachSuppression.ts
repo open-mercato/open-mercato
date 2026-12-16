@@ -8,7 +8,7 @@ import {
   type OutboundPolicyDefinition,
   type OutboundPolicyEvaluateInput,
   type OutboundPolicyRecipientDecision,
-} from '../../messages/lib/outboundPolicy'
+} from '@open-mercato/shared/lib/communication/outbound-policy-contract'
 import { CustomerEntity, CustomerPersonProfile } from '../data/entities'
 import { normalizedPlaintextFilter } from './findBlindIndexMatches'
 import { normalizeAddresses } from './findPeopleByAddresses'

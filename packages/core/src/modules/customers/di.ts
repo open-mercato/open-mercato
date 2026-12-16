@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
@@ -95,13 +96,13 @@ registerOptimisticLockReaders({
 })
 
 registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
-registerOutboundPolicy(crmOutreachOutboundPolicy)
+if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
-  registerOutboundPolicy(crmOutreachOutboundPolicy)
+  if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
   container.register({
     'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),

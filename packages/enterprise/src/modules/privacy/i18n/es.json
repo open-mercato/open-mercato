@@ -145,6 +145,7 @@
   "privacy.nextActions.retry_run": "Reintentar ejecución",
   "privacy.nextActions.review_action": "Revisar acción",
   "privacy.nextActions.verify": "Verificar titular",
+  "privacy.optionalRequires.attachments": "Limpiar la caché de miniaturas al purgar el inquilino",
   "privacy.optionalRequires.configs": "Ajustes de privacidad y retención de datos por inquilino",
   "privacy.optionalRequires.customer_accounts": "Solicitudes desde el portal de clientes autenticado",
   "privacy.optionalRequires.data_exit": "Vistas previas y ejecuciones vinculadas de Data Exit",

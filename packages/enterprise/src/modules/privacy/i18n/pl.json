@@ -145,6 +145,7 @@
   "privacy.nextActions.retry_run": "Ponów uruchomienie",
   "privacy.nextActions.review_action": "Przejrzyj działanie",
   "privacy.nextActions.verify": "Zweryfikuj podmiot",
+  "privacy.optionalRequires.attachments": "Wyczyść pamięć podręczną miniatur podczas usuwania tenanta",
   "privacy.optionalRequires.configs": "Ustawienia prywatności i retencji danych na poziomie najemcy",
   "privacy.optionalRequires.customer_accounts": "Wnioski z zalogowanego portalu klienta",
   "privacy.optionalRequires.data_exit": "Podglądy Data Exit i powiązane uruchomienia",

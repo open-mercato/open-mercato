@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
@@ -553,6 +554,7 @@ async function recordTenantPurgeAuditLog(
 }
 
 async function defaultClearThumbnailCache(partitionCode: string, attachmentId: string): Promise<void> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('attachments')) return
   try {
     const mod = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache')
     if (typeof mod.clearAttachmentThumbnailCache === 'function') {
