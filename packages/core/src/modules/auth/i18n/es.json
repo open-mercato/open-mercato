@@ -336,6 +336,8 @@
   "auth.acl.features.planner.manage_availability": "Administrar disponibilidad",
   "auth.acl.features.planner.view": "Ver horarios",
   "auth.acl.features.portal.privacy_requests.submit": "Enviar solicitudes de eliminación de datos personales en el portal de clientes",
+  "auth.acl.features.portal.warranty_claims.manage": "Gestionar reclamaciones de garantía en el portal",
+  "auth.acl.features.portal.warranty_claims.view": "Ver reclamaciones de garantía en el portal",
   "auth.acl.features.privacy.requests.evidence.view": "Ver las pruebas restringidas de recepción de solicitudes de privacidad",
   "auth.acl.features.privacy.requests.execute": "Confirmar y poner en cola acciones de Data Exit desde solicitudes de privacidad",
   "auth.acl.features.privacy.requests.intake": "Registrar solicitudes de privacidad",

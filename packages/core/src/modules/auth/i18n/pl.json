@@ -336,6 +336,8 @@
   "auth.acl.features.planner.manage_availability": "Zarządzaj dostępnością",
   "auth.acl.features.planner.view": "Wyświetl harmonogramy",
   "auth.acl.features.portal.privacy_requests.submit": "Składanie wniosków o usunięcie danych osobowych w portalu klienta",
+  "auth.acl.features.portal.warranty_claims.manage": "Zarządzanie zgłoszeniami gwarancyjnymi w portalu",
+  "auth.acl.features.portal.warranty_claims.view": "Wyświetlanie zgłoszeń gwarancyjnych w portalu",
   "auth.acl.features.privacy.requests.evidence.view": "Wyświetlanie dowodów przyjęcia wniosków o ograniczonym dostępie",
   "auth.acl.features.privacy.requests.execute": "Potwierdzanie i kolejkowanie operacji Data Exit z wniosków dotyczących prywatności",
   "auth.acl.features.privacy.requests.intake": "Rejestrowanie wniosków dotyczących prywatności",
