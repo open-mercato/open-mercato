@@ -14,7 +14,7 @@ export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
-  const entityType = String(body?.entityType || '')
+  let entityType = String(body?.entityType || '')
   if (!entityType) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
 
   const container = await createRequestContainer()
@@ -43,6 +43,12 @@ export async function POST(req: Request) {
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+
+  if (guardResult.modifiedPayload) {
+    const guarded = queryIndexPurgeRequestSchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
+    entityType = guarded.data.entityType
   }
 
   await recordIndexerLog(
