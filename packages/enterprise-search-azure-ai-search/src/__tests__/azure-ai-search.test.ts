@@ -1,4 +1,5 @@
-import { FullTextSearchStrategy, SearchService } from '@open-mercato/search'
+import { SearchService } from '@open-mercato/search/service'
+import { FullTextSearchStrategy } from '@open-mercato/search/strategies/fulltext.strategy'
 import type { FullTextSearchDocument } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { resolveFulltextProvider } from '@open-mercato/search/fulltext/provider'
 import { createAzureAiSearchProvider } from '../index'
