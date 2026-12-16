@@ -46,6 +46,7 @@ Consolidate the three remaining dependency/package-bump open PRs that still appl
 - Yarn `npmMinimalAgeGate` (5 days) must remain satisfied for all resolved packages.
 
 ## Progress
+PR: #12770
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -62,5 +63,5 @@ Consolidate the three remaining dependency/package-bump open PRs that still appl
 
 ### Phase 3: PR lifecycle, review & QA
 
-- [ ] 3.1 Refresh PR body, normalize labels, close #11824/#12497/#12713, and run om-auto-review-pr --autofix
-- [ ] 3.2 Run om-auto-qa-pr verification and finalize PR
+- [x] 3.1 Refresh PR body, normalize labels, close #11824/#12497/#12713, and run om-auto-review-pr --autofix — completed (autofix 6da17c7063)
+- [x] 3.2 Run om-auto-qa-pr verification and finalize PR — PASS (4/4)
