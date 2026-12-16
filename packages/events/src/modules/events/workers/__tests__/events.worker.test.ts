@@ -1,9 +1,15 @@
 import type { JobContext } from '@open-mercato/queue'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createEventBus } from '../../../../bus'
 import type { EventBus, SubscriberDescriptor } from '../../../../types'
 import handle, { metadata, EVENTS_QUEUE_NAME } from '../events.worker'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -68,6 +74,7 @@ describe('Events Worker', () => {
   const ORIG_SINGLE_DELIVERY = process.env.OM_EVENTS_SINGLE_DELIVERY
 
   beforeEach(() => {
+    jest.mocked(reportTelemetryError).mockClear()
     workerLoggerError.mockClear()
     workerLoggerWarn.mockClear()
     workerLoggerDebug.mockClear()
@@ -493,12 +500,22 @@ describe('Events Worker', () => {
       ])
       const busWithFailingEnqueue: EventBus = {
         ...bus,
-        enqueueQueuedRetry: jest.fn(async () => { throw new Error('queue down') }),
+        enqueueQueuedRetry: jest.fn(async () => { throw new Error('queue down with private connection details') }),
       }
 
       await expect(
         handle(createMockJob('test.event', { data: 'test' }), createMockContext(busWithFailingEnqueue)),
       ).rejects.toThrow('[internal] 1/2 subscriber(s) failed for event "test.event": a:failing-subscriber')
+      const retryError = expect.objectContaining({ message: '[internal] Failed to enqueue isolated event retry' })
+      expect(reportTelemetryError).toHaveBeenCalledWith(retryError, {
+        module: 'events',
+        code: 'events.retry_enqueue_failed',
+      })
+      expect(workerLoggerError).toHaveBeenCalledWith('Failed to enqueue isolated retry for subscriber', {
+        event: 'test.event',
+        subscriberId: 'a:failing-subscriber',
+        err: retryError,
+      })
     })
 
     it('should dispatch subscribers in parallel, not sequentially', async () => {

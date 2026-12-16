@@ -201,7 +201,9 @@ export default async function handle(
     for (const failure of failures) {
       try {
         await bus.enqueueQueuedRetry(event, payload, dispatchOptions, [failure.subscriberId])
-      } catch (enqueueError) {
+      } catch {
+        const enqueueError = new Error('[internal] Failed to enqueue isolated event retry')
+        reportTelemetryError(enqueueError, { module: 'events', code: 'events.retry_enqueue_failed' })
         logger.error('Failed to enqueue isolated retry for subscriber', {
           event,
           subscriberId: failure.subscriberId,
