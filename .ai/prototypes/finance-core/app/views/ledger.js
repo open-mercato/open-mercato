@@ -1014,7 +1014,7 @@ function postEntry(ctx) {
     number = nextNumber(d, posted.period)
     const currency = d.currencies.find((item) => item.code === posted.currency)
     const rate = currency ? currency.rate : 1
-    Object.assign(posted, { status: 'posted', number, postedInApp: true })
+    Object.assign(posted, { status: 'posted', number, postedInApp: true, postingRate: rate })
     posted.lines.forEach((line) => {
       const account = accountByNumber(d, line.account)
       if (!account) return
@@ -1301,7 +1301,7 @@ function inAppLines(d, account, predicate) {
   const totals = { debit: 0, credit: 0 }
   d.journalEntries.filter((entry) => entry.status === 'posted' && entry.postedInApp && predicate(periodIndex(entry.period))).forEach((entry) => {
     const currency = d.currencies.find((item) => item.code === entry.currency)
-    const rate = currency ? currency.rate : 1
+    const rate = typeof entry.postingRate === 'number' ? entry.postingRate : (currency ? currency.rate : 1)
     entry.lines.filter((line) => line.account === account.number).forEach((line) => {
       totals.debit += line.debit * rate
       totals.credit += line.credit * rate

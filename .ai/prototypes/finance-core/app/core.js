@@ -294,9 +294,15 @@ document.addEventListener('input', (event) => {
 
 /* ── Dialogs ────────────────────────────────────────────────────── */
 let activeDialog = null
+let previousDialogFocus = null
+
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 export function openDialog(options) {
   closePopover()
+  if (!activeDialog) {
+    previousDialogFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }
   const root = document.getElementById('dialog-root')
   activeDialog = options
   const width = options.width ? `fin-modal w-${options.width}` : 'fin-modal'
@@ -323,7 +329,7 @@ export function openDialog(options) {
   })
   options.actions = wrapped
   if (options.mount) options.mount(root, { ...ctx, close: closeDialog })
-  const focusTarget = root.querySelector('[autofocus], input, select, textarea, button[data-primary]')
+  const focusTarget = root.querySelector('[autofocus], input, select, textarea, button[data-primary], .fin-modal-close')
   if (focusTarget) focusTarget.focus()
   document.body.classList.add('has-dialog')
 }
@@ -335,6 +341,9 @@ export function closeDialog() {
   root.innerHTML = ''
   activeDialog = null
   document.body.classList.remove('has-dialog')
+  const restoreTarget = previousDialogFocus
+  previousDialogFocus = null
+  if (restoreTarget && restoreTarget.isConnected) restoreTarget.focus()
 }
 
 export function dialogOpen() {
@@ -395,8 +404,30 @@ export function toast(message, tone = 'neutral') {
   toastTimer = setTimeout(() => { root.hidden = true; root.innerHTML = '' }, 3200)
 }
 
-/* ── Keyboard: Escape closes, Cmd/Ctrl+Enter submits dialog primary ─ */
+/* ── Keyboard: Escape closes, Tab traps focus in dialog, Cmd/Ctrl+Enter submits ─ */
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' && activeDialog) {
+    const dialogEl = document.querySelector('#dialog-root [role="dialog"]')
+    if (dialogEl) {
+      const focusables = [...dialogEl.querySelectorAll(FOCUSABLE_SELECTOR)].filter((el) => el.offsetParent !== null)
+      if (!focusables.length) {
+        event.preventDefault()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      if (event.shiftKey) {
+        if (document.activeElement === first || !dialogEl.contains(document.activeElement)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (document.activeElement === last || !dialogEl.contains(document.activeElement)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    return
+  }
   if (event.key === 'Escape') {
     if (activePopover) { closePopover(); return }
     if (activeDialog) { closeDialog(); return }

@@ -10,8 +10,16 @@ const PORT = Number(process.argv[2] || 8899)
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' }
 
 createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost')
-  const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
+  let pathname
+  try {
+    const url = new URL(req.url || '/', 'http://localhost')
+    pathname = decodeURIComponent(url.pathname)
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('bad request')
+    return
+  }
+  const path = normalize(pathname).replace(/^(\.\.[/\\])+/, '')
   const file = join(ROOT, path === '/' ? 'index.html' : path)
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return }
   let stats

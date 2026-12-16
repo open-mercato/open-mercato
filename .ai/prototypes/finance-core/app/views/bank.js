@@ -155,14 +155,26 @@ function nextEntryRef(d, period) {
   return { id: `JE-${maxId + 1}`, number: `${prefix}${String(maxSeq + 1).padStart(3, '0')}` }
 }
 
+function applyLinesToAccountBalances(d, lines, rate = 1) {
+  lines.forEach((line) => {
+    const account = d.accounts.find((acc) => acc.number === line.account)
+    if (!account) return
+    const delta = ((Number(line.debit) || 0) - (Number(line.credit) || 0)) * rate
+    account.balance = Math.round((account.balance + (account.side === 'Winien' ? delta : -delta)) * 100) / 100
+  })
+}
+
 function markMatched(d, op, doc) {
   op.status = 'matched'
   op.matchedEntry = doc.id
   const invoice = d.purchaseInvoices.find((inv) => inv.id === doc.id)
   if (invoice) {
-    invoice.paidOn = op.date
     invoice.bankOperation = op.id
-    if (invoice.status === 'approved') invoice.status = 'paid'
+    if (invoice.status === 'approved') {
+      invoice.status = 'paid'
+      invoice.paidOn = op.date
+      invoice.paidByBankOperation = op.id
+    }
   }
 }
 
@@ -270,38 +282,29 @@ defineView({
 /* ── Dialog: import statement (s04-import) ── */
 function openImportDialog(ctx, statement) {
   const d = store.get()
-  const pending = d.bankImportBatches.find((batch) => !batch.imported)
+  const pendingBatches = d.bankImportBatches.filter((batch) => !batch.imported)
+  const pending = pendingBatches[0] || null
   const accountId = statement?.accountId || d.bankAccounts[0].id
   openDialog({
-    title: 'Importuj wyciąg',
+    title: 'Załaduj przykładowy wyciąg',
     subtitle: bankAccount(d, accountId).name,
     body: `<div class="v-bank vb-dialog vb-strong">
-      <div class="fin-field"><label for="vb-import-file">Plik *</label><input id="vb-import-file" class="fin-input native" data-model="file" value="${escapeHtml(pending ? pending.file : '')}" placeholder="Nazwa pliku wyciągu"></div>
-      <div class="fin-field"><label for="vb-import-format">Format *</label><select id="vb-import-format" class="fin-select native" data-model="format"><option>CSV</option><option>MT940</option><option>XML</option></select></div>
+      ${pending ? `<div class="fin-field"><label for="vb-import-file">Przykładowy plik wyciągu *</label><select id="vb-import-file" class="fin-select native" data-model="file">${pendingBatches.map((item) => `<option value="${escapeHtml(item.file)}">${escapeHtml(item.file)} (${item.operations.length} ${opsWord(item.operations.length)})</option>`).join('')}</select><small class="muted">Prototyp ładuje przygotowany zestaw przykładowych operacji (bez parsowania pliku lokalnego).</small></div>`
+        : `<div class="fin-empty">Wszystkie przykładowe wyciągi zostały już załadowane.</div>`}
       <div class="fin-field"><label for="vb-import-account">Rachunek *</label><select id="vb-import-account" class="fin-select native" data-model="account">${d.bankAccounts.map((acc) => `<option value="${escapeHtml(acc.id)}"${acc.id === accountId ? ' selected' : ''}>${escapeHtml(acc.name)}</option>`).join('')}</select></div>
     </div>`,
-    footer: dialogFooter({ primary: 'Importuj', primaryAction: 'import:confirm' }),
-    mount(root, dialogCtx) {
-      const file = root.querySelector('#vb-import-file')
-      const format = root.querySelector('#vb-import-format')
-      file.addEventListener('input', () => {
-        const extension = (file.value.split('.').pop() || '').toLowerCase()
-        const detected = { csv: 'CSV', sta: 'MT940', mt940: 'MT940', xml: 'XML' }[extension]
-        if (detected) {
-          format.value = detected
-          dialogCtx.dialogState.form.format = detected
-        }
-      })
-    },
+    footer: pending
+      ? dialogFooter({ primary: 'Załaduj przykładowy wyciąg', primaryAction: 'import:confirm' })
+      : `<button class="btn btn-outline" type="button" data-action="dialog:close">Zamknij</button>`,
     actions: {
       'import:confirm'(dialogCtx) {
         const form = dialogCtx.dialogState.form
         const file = String(form.file || '').trim()
-        if (!file) return toast('Podaj nazwę pliku wyciągu.', 'error')
+        if (!file) return toast('Wybierz przykładowy plik wyciągu.', 'error')
         const data = store.get()
-        if (data.bankStatements.some((st) => (st.imports || []).includes(file))) return toast('Ten plik został już zaimportowany.', 'error')
-        const batch = data.bankImportBatches.find((item) => !item.imported)
-        if (!batch) return toast('Plik nie zawiera nowych operacji.', 'error')
+        if (data.bankStatements.some((st) => (st.imports || []).includes(file))) return toast('Ten przykładowy plik został już załadowany.', 'error')
+        const batch = data.bankImportBatches.find((item) => !item.imported && item.file === file)
+        if (!batch) return toast('Wybrany zestaw nie zawiera nowych operacji.', 'error')
         let targetId = null
         store.update((dd) => {
           const source = dd.bankImportBatches.find((item) => item.file === batch.file)
@@ -323,10 +326,15 @@ function openImportDialog(ctx, statement) {
           target.ledgerBalance += total
           if (dd.today > target.to) target.to = dd.today
           target.imports = [...(target.imports || []), file]
+          const period = dd.periods.find((p) => p.id === periodOf(target.to))
+          if (period?.closing) {
+            period.closing.checks.bank = false
+            period.closing.submitted = false
+          }
           targetId = target.id
         })
-        audit(`Zaimportowano wyciąg ${file}`, 'Wyciąg bankowy', 'Zapisano', { route: `/bank/${encodeURIComponent(targetId)}` })
-        toast(`Zaimportowano ${batch.operations.length} ${opsWord(batch.operations.length)} z pliku ${form.format}.`, 'success')
+        audit(`Załadowano przykładowy wyciąg ${file}`, 'Wyciąg bankowy', 'Zapisano', { route: `/bank/${encodeURIComponent(targetId)}` })
+        toast(`Załadowano ${batch.operations.length} ${opsWord(batch.operations.length)} z przykładowego pliku ${file}.`, 'success')
         dialogCtx.close()
         navigate(`/bank/${encodeURIComponent(targetId)}`)
       },
@@ -744,8 +752,11 @@ defineView({
         const target = dd.bankStatements.find((item) => item.id === st.id).operations.find((item) => item.id === op.id)
         const invoice = dd.purchaseInvoices.find((inv) => inv.id === target.matchedEntry)
         if (invoice && invoice.bankOperation === target.id) {
-          if (invoice.status === 'paid') invoice.status = 'approved'
-          delete invoice.paidOn
+          if (invoice.paidByBankOperation === target.id) {
+            if (invoice.status === 'paid') invoice.status = 'approved'
+            delete invoice.paidOn
+            delete invoice.paidByBankOperation
+          }
           delete invoice.bankOperation
         }
         target.status = target.proposedInvoice ? 'proposed' : 'missing'
@@ -785,13 +796,12 @@ defineView({
               const counterLine = { account: form.account, description: accountName(dd, form.account), center: 'Bez centrum', debit: form.outflow ? form.amount : 0, credit: form.outflow ? 0 : form.amount }
               const bankLine = { account: statement.accountId, description: form.bank.name, center: 'Bez centrum', debit: form.outflow ? 0 : form.amount, credit: form.outflow ? form.amount : 0 }
               created = {
-                id: ref.id, number: ref.number, status: 'posted', type: 'Bankowy', eventDate: target.date, postingDate: form.date, period,
+                id: ref.id, number: ref.number, status: 'posted', postedInApp: true, postingRate: 1, type: 'Bankowy', eventDate: target.date, postingDate: form.date, period,
                 description: `${target.title}, wyciąg ${statement.id}`, reference: `Ref. ${target.ref}`, currency: 'PLN', attachments: [], origin: 'bank',
                 lines: form.outflow ? [counterLine, bankLine] : [bankLine, counterLine],
               }
               dd.journalEntries.push(created)
-              const counterAccount = dd.accounts.find((acc) => acc.number === form.account)
-              if (counterAccount) counterAccount.balance += form.amount
+              applyLinesToAccountBalances(dd, created.lines, 1)
               statement.ledgerBalance += target.amount
               target.status = 'matched'
               target.matchedEntry = created.id
@@ -976,14 +986,16 @@ function openRecurringDialog(ctx) {
           dd.recurringTemplates.forEach((tpl) => {
             const ref = nextEntryRef(dd, period.id)
             numbers.push(ref.number)
-            dd.journalEntries.push({
-              id: ref.id, number: ref.number, status: 'posted', type: 'Cykliczny', eventDate: postingDate, postingDate, period: period.id,
+            const recurringEntry = {
+              id: ref.id, number: ref.number, status: 'posted', postedInApp: true, postingRate: 1, type: 'Cykliczny', eventDate: postingDate, postingDate, period: period.id,
               description: `${tpl.name}, ${fmt.periodLower(period.id)}`, reference: tpl.id, currency: 'PLN', attachments: [], origin: 'recurring',
               lines: [
                 { account: tpl.account, description: tpl.name, center: tpl.center, debit: tpl.amount, credit: 0 },
                 { account: '202-01', description: 'Dostawcy', center: 'Bez centrum', debit: 0, credit: tpl.amount },
               ],
-            })
+            }
+            dd.journalEntries.push(recurringEntry)
+            applyLinesToAccountBalances(dd, recurringEntry.lines, 1)
           })
           const target = dd.periods.find((p) => p.id === period.id)
           target.closing.checks.recurring = true
@@ -1048,15 +1060,28 @@ function openApproveDialog(ctx) {
     footer: dialogFooter({ primary: 'Zamknij okres', primaryAction: 'approve:confirm' }),
     actions: {
       'approve:confirm'(dialogCtx) {
+        let closedOk = false
         store.update((dd) => {
           const target = dd.periods.find((p) => p.id === period.id)
-          syncChecks(target, periodChecks(dd, target))
+          const liveChecks = periodChecks(dd, target)
+          syncChecks(target, liveChecks)
+          if (!liveChecks.autoDone) {
+            target.closing.submitted = false
+            return
+          }
           target.closing.approved = true
           target.closing.checks.approval = true
           target.status = 'closed'
           target.closedBy = dd.user.name
           target.closedOn = dd.today
+          closedOk = true
         })
+        if (!closedOk) {
+          toast('Zamknięcie zablokowane — jedna z kontroli nie jest już zakończona. Przekazanie cofnięto.', 'error')
+          dialogCtx.close()
+          ctx.refresh()
+          return
+        }
         audit(`Zamknięto okres ${fmt.periodLower(period.id)}`, 'Okres księgowy', 'Zatwierdzono', { route: `/zamkniecie/${period.id}` })
         toast(`Okres ${fmt.periodLower(period.id)} zamknięty.`, 'success')
         dialogCtx.close()

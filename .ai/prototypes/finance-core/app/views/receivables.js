@@ -57,18 +57,31 @@ function nextSequence(d, prefix, list) {
   return value
 }
 
+function applyLinesToAccountBalances(d, lines, rate = 1) {
+  lines.forEach((line) => {
+    const account = d.accounts.find((acc) => acc.number === line.account)
+    if (!account) return
+    const delta = ((Number(line.debit) || 0) - (Number(line.credit) || 0)) * rate
+    account.balance = round2(account.balance + (account.side === 'Winien' ? delta : -delta))
+  })
+}
+
 function createJournalEntry(d, { date, type, description, reference, lines }) {
   const period = date.slice(0, 7)
   const [year, month] = period.split('-')
   const prefix = `PK/${month}/${year}/`
-  const last = d.journalEntries.filter((entry) => entry.number.startsWith(prefix)).reduce((max, entry) => Math.max(max, Number(entry.number.slice(prefix.length)) || 0), 0)
+  const last = d.journalEntries
+    .filter((entry) => typeof entry.number === 'string' && entry.number.startsWith(prefix))
+    .reduce((max, entry) => Math.max(max, Number(entry.number.slice(prefix.length)) || 0), 0)
   const entry = {
     id: `JE-${nextSequence(d, 'JE', d.journalEntries)}`,
     number: `${prefix}${String(last + 1).padStart(3, '0')}`,
-    status: 'posted', type, eventDate: date, postingDate: date, period,
+    status: 'posted', postedInApp: true, postingRate: 1,
+    type, eventDate: date, postingDate: date, period,
     description, reference, currency: 'PLN', attachments: [], lines,
   }
   d.journalEntries.push(entry)
+  applyLinesToAccountBalances(d, lines, 1)
   return entry
 }
 
@@ -745,6 +758,15 @@ defineView({
       store.update((d) => {
         const pay = findPayment(d, ctx.params.id)
         const m = paymentModel(d, pay)
+        const value = round2(pay.amount * pay.rate)
+        const entry = createJournalEntry(d, {
+          date: pay.date, type: 'Wpłata klienta', description: `Wpłata od ${pay.customer}, ${pay.id}`,
+          reference: m.rows.filter((row) => row.alloc > EPS).map((row) => row.inv.number).join(', '),
+          lines: [
+            { account: BANK_ACCOUNT, description: 'Rachunek operacyjny', center: 'Bez centrum', debit: value, credit: 0 },
+            { account: CUSTOMER_ACCOUNT, description: pay.customer, center: 'Bez centrum', debit: 0, credit: value },
+          ],
+        })
         pay.openBefore = {}
         pay.allocations = {}
         const created = []
@@ -764,15 +786,6 @@ defineView({
           created.push(fx.id)
         })
         if (m.overpayment && pay.overpaymentMode === 'account') d.customerCredit[pay.customer] = round2((d.customerCredit[pay.customer] || 0) + m.overpayment)
-        const value = round2(pay.amount * pay.rate)
-        const entry = createJournalEntry(d, {
-          date: pay.date, type: 'Wpłata klienta', description: `Wpłata od ${pay.customer}, ${pay.id}`,
-          reference: m.rows.filter((row) => row.alloc > EPS).map((row) => row.inv.number).join(', '),
-          lines: [
-            { account: BANK_ACCOUNT, description: 'Rachunek operacyjny', center: 'Bez centrum', debit: value, credit: 0 },
-            { account: CUSTOMER_ACCOUNT, description: pay.customer, center: 'Bez centrum', debit: 0, credit: value },
-          ],
-        })
         pay.status = 'posted'
         pay.journalEntryId = entry.id
         pay.overpayment = m.overpayment

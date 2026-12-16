@@ -79,13 +79,19 @@ store.subscribe(() => ensureSeed())
 const slug = (id) => String(id).replace(/\//g, '-')
 const shortName = (name) => String(name).replace(/\s+sp\. z o\.o\.$/i, '')
 const sum = (list, pick) => list.reduce((total, item) => total + pick(item), 0)
+const round2 = (value) => Math.round(value * 100) / 100
 const invoiceGross = (invoice) => sum(invoice.lines, (line) => line.gross)
+const invoiceOutstanding = (invoice) => Math.max(0, round2(invoiceGross(invoice) - (Number(invoice.paidAmount) || 0)))
 const dayMonth = (iso) => fmt.date(iso).replace(/ \d{4}$/, '')
 const findInvoice = (d, id) => d.purchaseInvoices.find((invoice) => invoice.id === id)
 const allBatches = (d) => [d.paymentBatch, ...(d.paymentBatches || [])]
 const findBatch = (d, id) => allBatches(d).find((batch) => batch.id === id || slug(batch.id) === id)
-const batchFor = (d, invoiceId) => allBatches(d).find((batch) => batch.transfers.some((transfer) => transfer.invoiceId === invoiceId))
+const batchFor = (d, invoiceId) => allBatches(d).find((batch) => batch.status !== 'approved' && batch.transfers.some((transfer) => transfer.invoiceId === invoiceId))
 const batchTotal = (batch) => sum(batch.transfers, (transfer) => transfer.amount)
+const availableFundsFor = (d, batch) => {
+  const account = d.accounts.find((item) => item.number === batch.sourceAccount)
+  return account ? account.balance : batch.availableFunds
+}
 
 function plural(count, one, few, many) {
   const mod10 = count % 10
@@ -233,19 +239,30 @@ function returnInvoice(d, invoice) {
 
 function executeBatch(d, batch) {
   const total = batchTotal(batch)
+  const available = availableFundsFor(d, batch)
+  if (total > available) return { ok: false, error: 'Kwota paczki przekracza dostępne środki na wybranym rachunku.' }
   batch.status = 'approved'
   batch.executedOn = d.today
+  let paidCount = 0
   batch.transfers.forEach((transfer) => {
     const invoice = findInvoice(d, transfer.invoiceId)
-    if (invoice) { invoice.status = 'paid'; invoice.paidOn = d.today }
+    if (!invoice) return
+    const nextPaid = round2((Number(invoice.paidAmount) || 0) + (Number(transfer.amount) || 0))
+    invoice.paidAmount = Math.min(invoiceGross(invoice), nextPaid)
+    if (invoiceOutstanding(invoice) < 0.005) {
+      invoice.status = 'paid'
+      invoice.paidOn = d.today
+      paidCount += 1
+    }
   })
   d.bankBalances.total -= total
   d.bankBalances.due7 = Math.max(0, d.bankBalances.due7 - total)
   const bank = d.accounts.find((account) => account.number === batch.sourceAccount)
-  if (bank) bank.balance -= total
+  if (bank) bank.balance = round2(bank.balance - total)
   const suppliers = d.accounts.find((account) => account.number === '202-01')
-  if (suppliers) suppliers.balance = Math.max(0, suppliers.balance - total)
+  if (suppliers) suppliers.balance = round2(Math.max(0, suppliers.balance - total))
   d.accountOperations.unshift({ id: nextId('op'), title: 'Paczka płatności', ref: batch.id, amount: -total, date: d.today, route: `/platnosci/${slug(batch.id)}` })
+  return { ok: true, paidCount }
 }
 
 /* The approval queue screen of another family derives its rows from invoice.status, so statuses are the contract. */
@@ -728,9 +745,10 @@ defineView({
   },
 })
 
-function addTransfer(d, invoice) {
-  if (d.paymentBatch.transfers.some((transfer) => transfer.invoiceId === invoice.id)) return
-  d.paymentBatch.transfers.push({ invoiceId: invoice.id, recipient: shortName(invoice.supplier), account: recipientAccount(invoice), due: invoice.dueDate, amount: invoiceGross(invoice) })
+function addTransfer(d, invoice, targetBatch = d.paymentBatch) {
+  if (!invoice || !targetBatch) return
+  if (targetBatch.transfers.some((transfer) => transfer.invoiceId === invoice.id)) return
+  targetBatch.transfers.push({ invoiceId: invoice.id, recipient: shortName(invoice.supplier), account: recipientAccount(invoice), due: invoice.dueDate, amount: invoiceOutstanding(invoice) })
 }
 
 /* ══ Invoice check (three-way match) ════════════════════════════════ */
@@ -1202,12 +1220,12 @@ function batchHeadActions(batch) {
 
 function openAddInvoices(ctx, batch) {
   const d = ctx.data
-  const candidates = d.purchaseInvoices.filter((invoice) => invoice.status === 'approved' && !batchFor(d, invoice.id))
+  const candidates = d.purchaseInvoices.filter((invoice) => invoice.status === 'approved' && invoiceOutstanding(invoice) >= 0.005 && !batchFor(d, invoice.id))
   openDialog({
     title: 'Dodaj faktury do paczki',
     subtitle: batch.id,
     body: dialogBody(candidates.length
-      ? `<div class="s07-options" role="group" aria-label="Zatwierdzone faktury">${candidates.map((invoice) => `<label class="fin-option"><input type="checkbox" class="fin-check native" value="${esc(invoice.id)}" checked><div><b>${esc(shortName(invoice.supplier))} / ${esc(invoice.number)}</b><small class="num">${fmt.money(invoiceGross(invoice))}, termin ${fmt.dateShortYear(invoice.dueDate)}</small></div></label>`).join('')}</div>`
+      ? `<div class="s07-options" role="group" aria-label="Zatwierdzone faktury">${candidates.map((invoice) => `<label class="fin-option"><input type="checkbox" class="fin-check native" value="${esc(invoice.id)}" checked><div><b>${esc(shortName(invoice.supplier))} / ${esc(invoice.number)}</b><small class="num">${fmt.money(invoiceOutstanding(invoice))}, termin ${fmt.dateShortYear(invoice.dueDate)}</small></div></label>`).join('')}</div>`
       : `<div class="fin-empty">Brak zatwierdzonych faktur poza paczką</div>`),
     footer: candidates.length
       ? dialogFooter({ primary: 'Dodaj do paczki', primaryAction: 'transfers:add' })
@@ -1216,7 +1234,11 @@ function openAddInvoices(ctx, batch) {
       'transfers:add'(dialogCtx) {
         const picked = [...dialogCtx.dialog.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value)
         if (!picked.length) { toast('Zaznacz co najmniej jedną fakturę.', 'error'); return }
-        store.update((draft) => picked.forEach((id) => addTransfer(draft, findInvoice(draft, id))))
+        store.update((draft) => {
+          const targetBatch = findBatch(draft, batch.id)
+          if (!targetBatch) return
+          picked.forEach((id) => addTransfer(draft, findInvoice(draft, id), targetBatch))
+        })
         audit(`Dodano ${picked.length} ${plural(picked.length, 'fakturę', 'faktury', 'faktur')} do paczki ${batch.id}`, 'Paczka płatności', 'Zapisano', { route: `/platnosci/${slug(batch.id)}` })
         toast('Faktury dodane do paczki.', 'success')
         dialogCtx.close()
@@ -1237,9 +1259,23 @@ function openApproveBatch(ctx, batch) {
     footer: dialogFooter({ primary: 'Zatwierdź i zrealizuj', primaryAction: 'batch:execute' }),
     actions: {
       'batch:execute'(dialogCtx) {
-        store.update((draft) => executeBatch(draft, findBatch(draft, batch.id)))
+        let outcome = { ok: false, error: 'Nie znaleziono paczki płatności.' }
+        store.update((draft) => {
+          const target = findBatch(draft, batch.id)
+          if (!target) return
+          outcome = executeBatch(draft, target)
+        })
+        if (!outcome.ok) {
+          toast(outcome.error, 'error')
+          dialogCtx.close()
+          ctx.refresh()
+          return
+        }
         audit(`Zatwierdzono paczkę ${batch.id}`, 'Paczka płatności', 'Zatwierdzono', { route: `/platnosci/${slug(batch.id)}` })
-        toast(`Paczka zrealizowana, ${batch.transfers.length} ${plural(batch.transfers.length, 'faktura zapłacona', 'faktury zapłacone', 'faktur zapłaconych')}.`, 'success')
+        const summary = outcome.paidCount === batch.transfers.length
+          ? `${outcome.paidCount} ${plural(outcome.paidCount, 'faktura zapłacona', 'faktury zapłacone', 'faktur zapłaconych')}`
+          : `${batch.transfers.length} ${plural(batch.transfers.length, 'przelew zrealizowany', 'przelewy zrealizowane', 'przelewów zrealizowanych')}, ${outcome.paidCount} rozliczone w całości`
+        toast(`Paczka zrealizowana, ${summary}.`, 'success')
         dialogCtx.close()
         ctx.refresh()
       },
@@ -1316,8 +1352,8 @@ defineView({
 
         <div class="fin-grid-3">
           <div class="fin-kpi"><div class="h"><span>${batch.status === 'approved' ? 'Zapłacono' : 'Do zapłaty'}</span>${icon('file-text')}</div><div class="v num">${fmt.money(total)}</div></div>
-          <div class="fin-kpi"><div class="h"><span>Dostępne środki</span>${icon('landmark')}</div><div class="v num">${fmt.money(batch.availableFunds)}</div></div>
-          <div class="fin-kpi"><div class="h"><span>Saldo po realizacji</span>${icon('wallet-cards')}</div><div class="v num">${fmt.money(batch.availableFunds - total)}</div></div>
+          <div class="fin-kpi"><div class="h"><span>Dostępne środki</span>${icon('landmark')}</div><div class="v num">${fmt.money(availableFundsFor(d, batch))}</div></div>
+          <div class="fin-kpi"><div class="h"><span>Saldo po realizacji</span>${icon('wallet-cards')}</div><div class="v num">${fmt.money(availableFundsFor(d, batch) - total)}</div></div>
         </div>
       </div>`
   },
@@ -1337,14 +1373,15 @@ defineView({
       if (!element.value) { refreshKeep(ctx); return }
       store.update((d) => { findBatch(d, ctx.params.id)[field] = element.value })
       toast('Zapisano ustawienia paczki.', 'success')
+      if (field === 'sourceAccount') refreshKeep(ctx)
     },
     'transfer:amount'(ctx, event, element) {
       const invoiceId = element.getAttribute('data-invoice')
       const amount = fmt.parseNumber(element.value)
       const invoice = findInvoice(ctx.data, invoiceId)
-      const max = invoice ? invoiceGross(invoice) : Infinity
+      const max = invoice ? invoiceOutstanding(invoice) : Infinity
       if (amount <= 0 || amount > max) {
-        toast(amount <= 0 ? 'Kwota przelewu musi być większa od zera.' : `Kwota nie może przekroczyć wartości faktury ${fmt.money(max)}.`, 'error')
+        toast(amount <= 0 ? 'Kwota przelewu musi być większa od zera.' : `Kwota nie może przekroczyć pozostałej kwoty faktury ${fmt.money(max)}.`, 'error')
         refreshKeep(ctx)
         return
       }
@@ -1384,7 +1421,7 @@ defineView({
         return
       }
       const total = batchTotal(batch)
-      if (total > batch.availableFunds) { toast('Kwota paczki przekracza dostępne środki.', 'error'); return }
+      if (total > availableFundsFor(ctx.data, batch)) { toast('Kwota paczki przekracza dostępne środki na wybranym rachunku.', 'error'); return }
       store.update((d) => { findBatch(d, batch.id).status = 'approval' })
       audit(`Przekazano paczkę ${batch.id} do akceptacji`, 'Paczka płatności', 'Przekazano', { route: `/platnosci/${slug(batch.id)}` })
       toast(`Paczka przekazana, decyduje ${batch.approver}.`, 'success')
