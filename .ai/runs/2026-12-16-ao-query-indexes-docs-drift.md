@@ -35,6 +35,8 @@ Non-goals: snapshotService (PR B), settings routes (PR C), write races (PR A), r
 
 ## Progress
 
+PR: #12801
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Schema + cost stats
