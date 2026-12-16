@@ -5,14 +5,8 @@ import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } fr
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
-<<<<<<< HEAD
-import { throwAttachmentAccessError } from '../lib/access-errors'
-import { createAttachmentAccessContext } from '../lib/access-runner'
-=======
-import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
 import { attachmentAccessErrorBody, throwAttachmentAccessError } from '../lib/access-errors'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../lib/access-runner'
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
 import { authorizeAttachmentParentEntityRequest } from '../lib/parent-entity-access'
 import { withAttachmentAccessErrors } from '../lib/access-errors'
@@ -510,6 +504,11 @@ async function uploadAttachment(req: Request) {
   if (requestedPublicOverride) {
     return NextResponse.json({ error: t('attachments.errors.publicPartitionBlocked', 'Public storage partitions cannot be selected explicitly for this upload.') }, { status: 403 })
   }
+  let assignments = assignmentsFromForm.slice()
+  if (entityId !== LIBRARY_ENTITY_ID) {
+    assignments = upsertAssignment(assignments, { type: entityId, id: recordId })
+  }
+  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
   const attachmentId = randomUUID()
   assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
   // Creating an attachment adds owner links. Apply the same manage policy as reassignment
@@ -639,16 +638,6 @@ async function uploadAttachment(req: Request) {
     }
   }
 
-<<<<<<< HEAD
-  let assignments = assignmentsFromForm.slice()
-  if (entityId !== LIBRARY_ENTITY_ID) {
-    assignments = upsertAssignment(assignments, { type: entityId, id: recordId })
-  }
-  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
-  const attachmentId = randomUUID()
-  assertAttachmentScopeInvariant({ tenantId: auth.tenantId, organizationId: orgId })
-=======
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
   const att = em.create(Attachment, {
     id: attachmentId,
     entityId,
@@ -876,13 +865,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Payload validation error', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-<<<<<<< HEAD
-        { status: 403, description: 'Attachment violates field constraints', schema: errorSchema },
-=======
         { status: 403, description: 'Owner policy, partition, or field constraints deny the upload', schema: errorSchema },
         { status: 404, description: 'Attachment owner is unavailable', schema: errorSchema },
         { status: 504, description: 'Owner authorization timed out', schema: errorSchema },
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
       ],
     },
     DELETE: {

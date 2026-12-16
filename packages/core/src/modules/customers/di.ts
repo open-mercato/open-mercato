@@ -1,9 +1,4 @@
-<<<<<<< HEAD
-=======
 import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
-import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
-import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -78,14 +73,7 @@ const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   container.register({
-<<<<<<< HEAD
-=======
     'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
-    customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
-    'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
-    customerReferenceReader: asValue(customerReferenceReader),
-    customerInteractionReader: asValue(customerInteractionReader),
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),

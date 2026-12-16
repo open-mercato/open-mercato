@@ -1,10 +1,4 @@
-<<<<<<< HEAD
-=======
-import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import { primeAttachmentParentFeatures } from './parent-entity-access'
-import { createReadStream, promises as fs } from 'node:fs'
-import { Readable } from 'node:stream'
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from './access-runner'
 import { ATTACHMENT_ROW_WRITE_LOCK, moveAttachmentOwnerAssignments } from './access-rows'
@@ -529,11 +523,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-<<<<<<< HEAD
-      const accessInput = { context, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
-=======
       const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments

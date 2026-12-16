@@ -87,11 +87,7 @@ export async function redactActionLogEntries(
 ): Promise<ActionLog[]> {
   const result = entries.slice()
   for (const [prefix, providerKey] of protectedResourceProviders) {
-<<<<<<< HEAD
-    const matching = entries.flatMap((entry, index) => entry.resourceKind?.startsWith(prefix) ? [index] : [])
-=======
-    const matching = result.flatMap((entry, index) => matchesResourcePrefix(entry.resourceKind, prefix) ? [index] : [])
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
+    const matching = entries.flatMap((entry, index) => matchesResourcePrefix(entry.resourceKind, prefix) ? [index] : [])
     if (matching.length === 0) continue
     const provider = tryResolve<ActionLogRedactionProvider>(container, providerKey)
     if (!provider) {

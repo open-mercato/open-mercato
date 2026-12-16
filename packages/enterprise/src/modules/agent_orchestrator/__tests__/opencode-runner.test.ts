@@ -119,11 +119,7 @@ function makeHarness() {
 
   const rbacService = {
     loadAcl: async () => ({ isSuperAdmin: false, features: ['agent_orchestrator.agents.run'] }),
-<<<<<<< HEAD
-=======
     getEffectiveFeatures: async () => ['agent_orchestrator.agents.run', 'attachments.view'],
-    userHasAllFeatures: async () => true,
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
   }
   const em = { fork: () => ({}) }
   // Shared cross-process correlation store — the runner opens a row, the fake
@@ -209,100 +205,6 @@ const validOutcome = {
 describe('OpenCodeAgentRunner (integration, fake client)', () => {
   const runCtx = { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' }
 
-<<<<<<< HEAD
-=======
-  it.each([
-    ['missing partition', null, 'partition_missing'],
-    ['unknown driver', { storageDriver: 'unknown', configJson: {} }, 'unknown_driver'],
-    ['malformed config', { storageDriver: 'local', configJson: 'secret-sentinel' }, 'invalid_config'],
-  ] as const)('preserves typed %s rejection through real staging and records a redacted run failure', async (_case, partition, reason) => {
-    const priorPolicy = process.env.OM_ATTACHMENT_STORAGE_POLICY
-    const priorFiles = process.env.OM_OPENCODE_FILES_ENABLED
-    process.env.OM_ATTACHMENT_STORAGE_POLICY = 'strict'
-    process.env.OM_OPENCODE_FILES_ENABLED = 'true'
-    const entry: AgentRegistryEntry = { ...registerExampleFileAgent(), files: { enabled: true } }
-    const { calls, commandBus, container, registrations } = makeHarness()
-    const attachmentId = '123e4567-e89b-42d3-a456-426614174001'
-    const em = {
-      fork: () => em,
-      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
-        if (entity !== Attachment) return partition && { ...partition, code: 'privateAttachments', isPublic: false }
-        if (where.tenantId !== runCtx.tenantId || where.organizationId !== runCtx.organizationId) return null
-        return { id: attachmentId, tenantId: runCtx.tenantId, organizationId: runCtx.organizationId,
-          entityId: 'attachments:library', recordId: 'record-1',
-          partitionCode: 'privateAttachments', storagePath: 'secret-sentinel', fileName: 'file.txt' }
-      }),
-    }
-    const release = jest.fn(async () => undefined)
-    registrations.em = em
-    registrations.storageDriverFactory = new StorageDriverFactory(em as unknown as EntityManager)
-    registrations.attachmentService = new DefaultAttachmentService(em as unknown as EntityManager, registrations.storageDriverFactory as StorageDriverFactory)
-    registrations.agentWorkspaceManager = { acquire: async () => ({ inDir: '/unused/in', outDir: '/unused/out', release }) }
-    const client = makeFakeClient({ outcome: validOutcome, sessionTokenRef: { value: '' }, agentSentRef: { value: undefined }, container })
-    const sendMessage = jest.spyOn(client, 'sendMessage')
-    const runner = new OpenCodeAgentRunner({ container: container as never, commandBus: commandBus as never, openCodeClient: client })
-    try {
-      const error = await runner.run(entry, { __files: { attachments: [{ attachmentId }] } }, runCtx).catch((caught: unknown) => caught)
-      expect(isAttachmentStorageConfigurationError(error)).toBe(true)
-      expect(error).toBeInstanceOf(AttachmentStorageConfigurationError)
-      expect(error).toMatchObject({ reason })
-      expect(calls).toContainEqual({ id: 'agent_orchestrator.runs.fail', input: expect.objectContaining({
-        errorMessage: `ATTACHMENT_STORAGE_CONFIGURATION_INVALID: ${reason}`,
-      }) })
-      expect(sendMessage).not.toHaveBeenCalled()
-      expect(release).toHaveBeenCalledTimes(1)
-      expect(deleteSessionApiKeyMock).toHaveBeenCalled()
-      expect(JSON.stringify(calls)).not.toContain('secret-sentinel')
-    } finally {
-      if (priorPolicy === undefined) delete process.env.OM_ATTACHMENT_STORAGE_POLICY
-      else process.env.OM_ATTACHMENT_STORAGE_POLICY = priorPolicy
-      if (priorFiles === undefined) delete process.env.OM_OPENCODE_FILES_ENABLED
-      else process.env.OM_OPENCODE_FILES_ENABLED = priorFiles
-      createSessionApiKeyMock.mockClear()
-      deleteSessionApiKeyMock.mockClear()
-    }
-  })
-
-  it.each([false, true])('passes the execution principal to staging and fails before prompting on denial (workflow=%s)', async (workflow) => {
-    const { calls, commandBus, container } = makeHarness()
-    const workspace = { inDir: '/sandbox/in', outDir: '/sandbox/out', release: jest.fn(async () => undefined) }
-    container.register({
-      em: { fork: () => ({}) },
-      agentWorkspaceManager: { acquire: async () => workspace },
-    })
-    const client = makeFakeClient({ outcome: validOutcome, sessionTokenRef: { value: '' }, agentSentRef: { value: undefined }, container })
-    const sendMessage = jest.spyOn(client, 'sendMessage')
-    const stage = jest.spyOn(attachmentStager, 'stageAttachments').mockRejectedValue(new Error('[internal] attachment access denied'))
-    const previousFilesEnabled = process.env.OM_OPENCODE_FILES_ENABLED
-    process.env.OM_OPENCODE_FILES_ENABLED = 'true'
-    try {
-      const runner = new OpenCodeAgentRunner({ container: container as never, commandBus: commandBus as never, openCodeClient: client })
-      const ctx = workflow ? {
-        ...runCtx, userId: 'workflow-execution-principal', workflowInstanceId: 'workflow-1', stepId: 'step-1',
-        runAs: { agentUserId: 'audit-agent', onBehalfOfUserId: 'invoking-human' },
-      } : runCtx
-      await expect(runner.run({ ...registerExampleFileAgent(), files: { enabled: true } }, {
-        __files: { attachments: [{ attachmentId: '11111111-1111-4111-8111-111111111111', ocrText: true }] },
-      }, ctx)).rejects.toThrow('attachment staging failed')
-      expect(stage).toHaveBeenCalledWith(expect.objectContaining({
-        userId: ctx.userId, tenantId: ctx.tenantId, organizationId: ctx.organizationId,
-      }))
-      expect(sendMessage).not.toHaveBeenCalled()
-      expect(calls.find((call) => call.id === 'agent_orchestrator.runs.fail')?.input.errorMessage)
-        .toBe('attachment staging failed: attachment input unavailable')
-      expect(JSON.stringify(calls)).not.toContain('attachment access denied')
-      expect(calls.some((call) => call.id === 'agent_orchestrator.runs.complete')).toBe(false)
-      expect(workspace.release).toHaveBeenCalledTimes(1)
-    } finally {
-      stage.mockRestore()
-      createSessionApiKeyMock.mockClear()
-      deleteSessionApiKeyMock.mockClear()
-      if (previousFilesEnabled === undefined) delete process.env.OM_OPENCODE_FILES_ENABLED
-      else process.env.OM_OPENCODE_FILES_ENABLED = previousFilesEnabled
-    }
-  })
-
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
   it('runs the example file agent end-to-end: mints a caller-scoped token, sends the agent field, captures the outcome, persists run + proposal', async () => {
     const entry = registerExampleFileAgent()
     const { calls, commandBus, container } = makeHarness()

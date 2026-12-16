@@ -93,14 +93,7 @@ const validate = jest.fn(({ config }: { config: Readonly<Record<string, unknown>
 function mockResolve<T>(key: string): T {
   const values: Record<string, unknown> = {
     em: mockEm, dataEngine: null, attachmentQuotaService: quota,
-<<<<<<< HEAD
-    rbacService: { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['attachments.view'] },
-=======
-    rbacService: {
-      loadAcl: async () => ({ isSuperAdmin: false, organizations: ['org-test'] }),
-      getEffectiveFeatures: async () => ['attachments.view', 'attachments.manage'],
-    },
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
+    rbacService: { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['attachments.view', 'attachments.manage'] },
     storageDriverFactory: new StorageDriverFactory(mockEm as unknown as EntityManager),
   }
   return values[key] as T

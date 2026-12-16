@@ -106,49 +106,22 @@ async function listAttachments(req: Request) {
   qb.orderBy({ [orderColumn]: sortDir === 'asc' ? 'asc' : 'desc', 'a.id': 'asc' })
   qb.limit(pageSize).offset(offset)
 
-<<<<<<< HEAD
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !auth.orgId), { orderBy: { title: 'asc' } })
-  const protectedScan = requiresAttachmentAccessScan(partitions)
-  const accessContext = createAttachmentAccessContext(container)
-  const deadline = Date.now() + 15_000
-  let records: Attachment[]
-  let total: number
-  let authorizedTags: string[] | null = null
-  if (protectedScan) {
-    const scanned = await scanAuthorizedAttachments({
-      auth, context: accessContext, partitions, offset, limit: pageSize, deadline,
-      loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
-    })
-    records = scanned.records
-    total = scanned.total
-    const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
-    const facets = await scanAuthorizedAttachments({
-      auth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
-      loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
-    })
-    authorizedTags = facets.tags
-  } else {
-    ;[records, total] = await Promise.all([qb.getResultList(), countQb.getCount('a.id', true)])
-  }
-=======
-  const scope = { tenantId: auth.tenantId, organizationId }
-  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !organizationId), { orderBy: { title: 'asc' } })
   const accessContext = createAttachmentAccessContext(container)
   const deadline = Date.now() + 15_000
   const scanned = await scanAuthorizedAttachments({
-    auth: scopedAuth, context: accessContext, partitions, offset, limit: pageSize, deadline,
+    auth, context: accessContext, partitions, offset, limit: pageSize, deadline,
     loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
   })
   const records = scanned.records
   const total = scanned.total
   const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
   const facets = await scanAuthorizedAttachments({
-    auth: scopedAuth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
+    auth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
     loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
   })
   const authorizedTags: string[] | null = facets.tags
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
   const partitionFor = indexAttachmentPartitions(partitions)
   const items = records.map((record) => {
     const metadata = readAttachmentMetadata(record.storageMetadata)
@@ -191,25 +164,7 @@ async function listAttachments(req: Request) {
     : items
 
   const totalPages = Math.max(1, Math.ceil(Number(total) / pageSize))
-<<<<<<< HEAD
-  let availableTags = authorizedTags ?? []
-  if (!protectedScan) {
-  const db = em.getKysely<any>() as any
-  let tagQuery = db
-    .selectFrom('attachments')
-    .select(sql<string>`distinct jsonb_array_elements_text(coalesce(storage_metadata->'tags', '[]'::jsonb))`.as('tag'))
-    .where('tenant_id', '=', auth.tenantId)
-  if (auth.orgId) {
-    tagQuery = tagQuery.where('organization_id', '=', auth.orgId)
-  }
-  const tagRows = await tagQuery.orderBy('tag', 'asc').execute() as Array<{ tag?: string | null }>
-  availableTags = tagRows
-    .map((row) => (typeof row.tag === 'string' ? row.tag.trim() : ''))
-    .filter((tag) => tag.length > 0)
-  }
-=======
   const availableTags = authorizedTags ?? []
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
 
   return NextResponse.json({
     items: enrichedItems,

@@ -188,23 +188,12 @@ Upgrade: run the additive migration, regenerate/build registrations, then synchr
 
 Older binaries ignore the new column and reopen disclosure. Retaining it while rolling forward is safe; dropping policy data is not a supported security rollback. If emergency binary rollback is unavoidable, first block affected host endpoints at the deployment boundary. Coding never applies migrations to a developer database; validation uses an owned disposable database.
 
-<<<<<<< HEAD
-=======
 ### Private parent authorization extension (#11942)
 
 The generic attachment surfaces apply a parent authorization gate in addition to the existing owner resolver and scope checks. This changes STABLE authorization behavior for REST file, image, list, library and mutation paths and the attachment service paths used by search and AI. Private files with unregistered owners may be denied or omitted. Customers and Sales resolve permissions from the concrete scoped customer or sales note, including soft-deletion checks. The Sync Excel owner resolves uploads within the attachment's tenant and organization. The earlier attachment-only access path itself exposed private files and allowed unauthorized mutations, so keeping it as a bridge would preserve the issue. This extension requires its own named core-team acknowledgment, which is pending. [Client and operator migration](../../UPGRADE_NOTES.md#private-attachment-parent-authorization-11942).
 
 The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload and attachment file/delete flow in `TC-ATT-017`. The latter verifies grant, revocation, exact bytes and rejection when the upload record belongs to a different organization.
 
-### Customers adoption
-
-The attachment resolver loads the contact or deal in the attachment’s tenant and organization. It applies the existing detail permission for the stored record kind. Missing, deleted, out-of-scope, and unauthorized owners use the same not-found decision. The access registry requires the owner resolver for primary links and assignments.
-
-Existing attachment URLs and response schemas are stable. Clients that previously relied on the attachment grant alone must also hold the owning contact or deal read grant. Operators must synchronize the durable attachment requirements with Customers enabled before disabling the provider. A bridge that accepts bytes with only the attachment grant would retain the access gap. The behavior change requires named core-team acknowledgment before merge.
-
-Verification covers the three record kinds, missing or invalid owners, module registration, and the scoped database lookup. Existing attachment runner tests cover required-resolver enforcement before storage access.
-
->>>>>>> 0de4fb2e2d (fix(security): patch open dependency advisories and enforce attachment parent-entity authorization (#11942))
 ## 📝 Risks & Impact Review
 
 | Failure | Severity / mitigation / residual risk |
