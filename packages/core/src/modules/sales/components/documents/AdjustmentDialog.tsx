@@ -33,6 +33,7 @@ import { autoFillOppositeAmount, toExactAmount, type CurrencyPrecision } from '.
 import { useCurrencyDecimalPlaces } from './currencyDecimalPlaces'
 import { compareDecimals, decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -227,6 +228,8 @@ export function AdjustmentDialog({
   const [taxRates, setTaxRates] = React.useState<TaxRateOption[]>([])
   const taxRatesRef = React.useRef<TaxRateOption[]>([])
   const taxRatesLoadedRef = React.useRef(false)
+  const [taxRatesLoadFailed, setTaxRatesLoadFailed] = React.useState(false)
+  const [taxRatesRetrying, setTaxRatesRetrying] = React.useState(false)
   const lastAmountChangedRef = React.useRef<'net' | 'gross' | null>(null)
   const [initialValues, setInitialValues] = React.useState<AdjustmentFormState>(() => ({
     id: undefined,
@@ -305,15 +308,25 @@ export function AdjustmentDialog({
       taxRatesRef.current = parsed
       taxRatesLoadedRef.current = true
       setTaxRates(parsed)
+      setTaxRatesLoadFailed(false)
       return parsed
     } catch (err) {
       logger.error('sales.tax-rates.fetch', { err })
-      taxRatesRef.current = []
-      setTaxRates([])
-      taxRatesLoadedRef.current = true
-      return []
+      getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.tax_rates_fetch_failed' })
+      taxRatesLoadedRef.current = false
+      setTaxRatesLoadFailed(true)
+      return taxRatesRef.current
     }
   }, [])
+
+  const retryLoadTaxRates = React.useCallback(async () => {
+    setTaxRatesRetrying(true)
+    try {
+      await loadTaxRates()
+    } finally {
+      setTaxRatesRetrying(false)
+    }
+  }, [loadTaxRates])
 
   const loadTaxRateById = React.useCallback(async (taxRateId: string): Promise<TaxRateOption | null> => {
     const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
@@ -635,6 +648,7 @@ export function AdjustmentDialog({
             }
           }
           return (
+            <div className="flex flex-col gap-1">
             <div className="flex items-center gap-2">
               <Select
                 value={rateId || undefined}
@@ -677,6 +691,21 @@ export function AdjustmentDialog({
                 </span>
               </Button>
             </div>
+            {taxRatesLoadFailed ? (
+              <div role="alert" className="flex items-center gap-2 text-sm text-status-error-text">
+                <span>{t('sales.documents.adjustments.taxRate.loadError', 'Could not load tax classes.')}</span>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  disabled={taxRatesRetrying}
+                  onClick={() => { void retryLoadTaxRates() }}
+                >
+                  {t('sales.documents.adjustments.taxRate.retry', 'Try again')}
+                </Button>
+              </div>
+            ) : null}
+            </div>
           )
         },
       },
@@ -703,7 +732,7 @@ export function AdjustmentDialog({
         ),
       },
     ]
-  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, locale, mode, parseUserAmount, t, taxRates.length, taxRateMap])
+  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, locale, mode, parseUserAmount, retryLoadTaxRates, t, taxRates.length, taxRateMap, taxRatesLoadFailed, taxRatesRetrying])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     return [
