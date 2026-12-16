@@ -217,6 +217,7 @@ const runRecurringInvoicingCommand: ModuleCli = {
     const args = parseArgs(rest)
     const organizationId = typeof (args.organizationId ?? args.org) === 'string' ? String(args.organizationId ?? args.org) : undefined
     const tenantId = typeof (args.tenantId ?? args.tenant) === 'string' ? String(args.tenantId ?? args.tenant) : undefined
+    const orderId = typeof (args.orderId ?? args.order) === 'string' ? String(args.orderId ?? args.order) : undefined
     const parsedLimit = Number.parseInt(String(args.limit ?? ''), 10)
     const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined
     const { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } = await import('@open-mercato/shared/lib/db/runtime')
@@ -230,9 +231,10 @@ const runRecurringInvoicingCommand: ModuleCli = {
           runTenant: (scope, callback) => runSalesMaintenanceTenant(scope, container, callback),
           organizationId,
           tenantId,
+          orderId,
           limit,
         })
-        console.log('🔁 Recurring invoicing finished', result)
+        console.log(JSON.stringify({ action: 'run-recurring-invoicing', ...result }))
       } finally {
         const disposable = container as unknown as { dispose?: () => Promise<void> }
         if (typeof disposable.dispose === 'function') {

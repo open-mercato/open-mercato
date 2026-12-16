@@ -328,7 +328,7 @@ async function emitOutcome(container: RecurringContainer, due: DueRecurrence, ou
 async function reemitPendingInvoiceEvents(
   container: RecurringContainer,
   runTenant: RecurringTenantRunner,
-  filter: { organizationId?: string; tenantId?: string },
+  filter: { organizationId?: string; tenantId?: string; orderId?: string },
   limit: number,
 ): Promise<number> {
   const em = (container.resolve('em') as EntityManager).fork()
@@ -340,6 +340,7 @@ async function reemitPendingInvoiceEvents(
       eventsEmittedAt: null,
       ...(filter.organizationId ? { organizationId: filter.organizationId } : {}),
       ...(filter.tenantId ? { tenantId: filter.tenantId } : {}),
+      ...(filter.orderId ? { order: filter.orderId } : {}),
     },
     { orderBy: { createdAt: 'asc' }, limit, fields: ['id', 'order', 'invoice', 'periodIndex', 'periodStart', 'periodEnd', 'tenantId', 'organizationId'] },
   )
@@ -375,13 +376,14 @@ export async function runRecurringInvoicing(params: {
   runTenant?: RecurringTenantRunner
   organizationId?: string
   tenantId?: string
+  orderId?: string
   limit?: number
   today?: string
 }): Promise<RecurringInvoicingResult> {
   const today = params.today ?? localToday()
   const limit = Math.max(1, params.limit ?? RECURRING_INVOICING_DEFAULT_LIMIT)
   const runTenant = params.runTenant ?? runInSameContainer(params.container)
-  const filter = { organizationId: params.organizationId, tenantId: params.tenantId }
+  const filter = { organizationId: params.organizationId, tenantId: params.tenantId, orderId: params.orderId }
   const result: RecurringInvoicingResult = { issued: 0, skipped: 0, completed: 0, cancelled: 0, reemitted: 0, failed: 0, limitReached: false }
   result.reemitted = await reemitPendingInvoiceEvents(params.container, runTenant, filter, limit)
 
@@ -395,6 +397,7 @@ export async function runRecurringInvoicing(params: {
       nextInvoiceOn: { $lte: today },
       ...(filter.organizationId ? { organizationId: filter.organizationId } : {}),
       ...(filter.tenantId ? { tenantId: filter.tenantId } : {}),
+      ...(filter.orderId ? { orderId: filter.orderId } : {}),
     },
     { orderBy: { nextInvoiceOn: 'asc', id: 'asc' }, limit: limit + 1, fields: ['id', 'orderId', 'tenantId', 'organizationId'] },
   )

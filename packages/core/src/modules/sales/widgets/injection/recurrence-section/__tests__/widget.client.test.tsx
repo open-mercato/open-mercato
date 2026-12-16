@@ -7,12 +7,14 @@ jest.mock('next/navigation', () => ({
 }))
 jest.mock('remark-gfm', () => ({ __esModule: true, default: {} }))
 
-const mockApiCallOrThrow = jest.fn(async () => ({ ok: true }))
+const mockApiCallOrThrow = jest.fn(async (..._args: unknown[]): Promise<unknown> => ({ ok: true }))
+const mockApiCall = jest.fn(async (..._args: unknown[]): Promise<unknown> => ({ ok: false, status: 404, result: null }))
 const mockRunDocumentMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
 const mockUseSalesDocumentMutation = jest.fn((_kind: string, _documentId?: string | null) => mockRunDocumentMutation)
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
+  apiCall: (...args: unknown[]) => mockApiCall(...args),
   apiCallOrThrow: (...args: unknown[]) => mockApiCallOrThrow(...args),
 }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
