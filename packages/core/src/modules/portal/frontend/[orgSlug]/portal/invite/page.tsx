@@ -91,6 +91,8 @@ export default function PortalInvitePage({ params }: Props) {
           setError(t('portal.password.error.policy', 'Check the password requirements and your details, then try again.'))
         } else if (result.status === 400) {
           setError(t('portal.invite.error.invalidToken', 'Invalid or expired invitation.'))
+        } else if (result.status === 503) {
+          setError(result.result?.error || t('portal.invite.error.generic', 'Invitation acceptance failed. Please try again.'))
         } else {
           setError(t('portal.invite.error.generic', 'Invitation acceptance failed. Please try again.'))
         }

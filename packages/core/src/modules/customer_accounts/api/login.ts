@@ -175,6 +175,7 @@ async function handlePortalLoginRequest(req: Request) {
         container: tenantContainer,
         fallbackEmail: email,
         onEventError: reportLoginEventError,
+        sessionUnavailableRetry: 'same-request',
       })
     } finally {
       await tenantContainer.dispose()
@@ -215,7 +216,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'The tenant encryption key is unavailable; generic error without a code', schema: errorSchema },
-    { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), or the second-factor check is unavailable', schema: errorSchema },
+    { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), second-factor check is unavailable, or session issuance is temporarily unavailable', schema: errorSchema },
   ],
 }
 

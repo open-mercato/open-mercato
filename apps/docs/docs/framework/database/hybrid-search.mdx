@@ -22,7 +22,7 @@ The three built-in strategy ids are declared in `packages/shared/src/modules/sea
 export type SearchStrategyId = 'tokens' | 'vector' | 'fulltext' | (string & Record<string, never>)
 ```
 
-`FullTextSearchStrategy` is backed by a pluggable **fulltext driver**; today the only implemented driver is Meilisearch (`createFulltextDriver()` returns it when `MEILISEARCH_HOST` is set). The DI wiring registers each strategy that is not skipped:
+`FullTextSearchStrategy` is backed by an app-owned pluggable **full-text provider** registered in `src/providers/fulltext.ts` (see [Infrastructure providers](../../architecture/infrastructure-providers#full-text-search-providers)). The stock MIT driver is extracted into `@open-mercato/fulltext-meilisearch` (`open-mercato/meilisearch`, legacy alias `meilisearch`) and activates automatically when `MEILISEARCH_HOST` is set and `FULLTEXT_DRIVER` is unset. Commercial Enterprise adapters (`@open-mercato/enterprise-search-{algolia,aws-opensearch,azure-ai-search,gcp-vertex-ai-search}`) and custom third-party providers plug into the same contract via `FULLTEXT_DRIVER`. The DI wiring registers each strategy that is not skipped:
 
 ```ts title="packages/search/src/di.ts (simplified)"
 export function registerSearchModule(container: SearchContainer, options?: SearchModuleOptions): void {
@@ -41,10 +41,10 @@ export function registerSearchModule(container: SearchContainer, options?: Searc
     strategies.push(new VectorSearchStrategy(embeddingService, drivers[0]))
   }
 
-  // Fulltext strategy — wraps a pluggable driver (Meilisearch today)
-  if (!options?.skipFulltext) {
-    const fulltextDriver = createFulltextDriver({ host: process.env.MEILISEARCH_HOST, /* ... */ })
-    if (fulltextDriver) strategies.push(new FullTextSearchStrategy(fulltextDriver))
+  // Fulltext strategy — wraps the active app-registered FullTextSearchDriver (stock: @open-mercato/fulltext-meilisearch)
+  if (!options?.skipFulltext && options?.fulltextProvider) {
+    const { driver, definition, probe } = options.fulltextProvider
+    strategies.push(new FullTextSearchStrategy(driver, { fieldPolicyResolver, encryptionMapResolver }, definition.capabilities, probe))
   }
 
   const searchService = new SearchService({
@@ -75,7 +75,7 @@ The strategy layer is the **read** interface. Writes land in three independent p
 | Store | Backend | Owned by | Written by | Read by |
 |-------|---------|----------|------------|---------|
 | **`search_tokens`** | Postgres table (compact keyed `int8` HMAC + `smallint` entity-type / `integer` field dicts) | **query_index** module | The tokenizer during projection (`replaceSearchTokensForRecord` / `replaceSearchTokensForBatch` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` (3-arm `UNION ALL` incl. declarative `tokenParentSource` & global catalogues) **and directly by list-API routes** via `@open-mercato/shared/lib/search/tokenLookup` |
-| **Fulltext** | Meilisearch | **@open-mercato/search** | The fulltext driver, driven by the `fulltext-indexing` queue/worker | `FullTextSearchStrategy` |
+| **Fulltext** | App-registered full-text provider (default: `@open-mercato/fulltext-meilisearch`) | **@open-mercato/search** | The active full-text provider driver, driven by the `fulltext-indexing` queue/worker | `FullTextSearchStrategy` |
 | **Vector** | pgvector / qdrant / chromadb | **@open-mercato/search** + query_index | `VectorSearchStrategy.index` via the `vector-indexing` queue; embeddings from an `EmbeddingService` | `VectorSearchStrategy` |
 
 **Key invariant: rebuilding one store does not rebuild the others.** They have separate population pipelines, described next.
@@ -229,11 +229,15 @@ await strategy.search('customer support issues', { tenantId: 'tenant-123' })
 
 ### FullTextSearchStrategy (id `fulltext`, priority 30)
 
-Wraps a pluggable `FullTextSearchDriver` for fast full-text fuzzy search with typo tolerance. The only implemented driver today is Meilisearch (chosen automatically when `MEILISEARCH_HOST` is set).
+Wraps a pluggable `FullTextSearchDriver` resolved from `src/providers/fulltext.ts` for fast full-text fuzzy search with typo tolerance. The stock MIT package is `@open-mercato/fulltext-meilisearch` (`open-mercato/meilisearch`, activated automatically when `MEILISEARCH_HOST` is set or explicitly via `FULLTEXT_DRIVER`). Host-side field policy (`fieldPolicy.excluded`, `fieldPolicy.hashOnly`, `SEARCH_EXCLUDE_ENCRYPTED_FIELDS`) and row-level authorization (`aclFeatures`, `filterResults`) execute in `@open-mercato/search` so adapters remain process-scoped singletons and sensitive fields never leave PostgreSQL.
 
 ```ts
-const driver = createFulltextDriver({
-  host: process.env.MEILISEARCH_HOST,
+// Register providers in src/providers/fulltext.ts (generated into .mercato/generated/fulltext-providers.generated.ts)
+// Direct legacy construction remains supported for standalone callers:
+import { createMeilisearchDriver } from '@open-mercato/search/fulltext'
+
+const driver = createMeilisearchDriver({
+  host: process.env.MEILISEARCH_HOST!,
   apiKey: process.env.MEILISEARCH_API_KEY,
 })
 const strategy = new FullTextSearchStrategy(driver)
@@ -325,11 +329,17 @@ The exported opt-in `VectorIndexService` applies the same callback and query-eng
 ## Environment Configuration
 
 ```bash
-# Fulltext — Meilisearch (enables FullTextSearchStrategy)
+# Fulltext — app-owned provider registered in src/providers/fulltext.ts
+# Stock MIT driver: @open-mercato/fulltext-meilisearch (ID: open-mercato/meilisearch, legacy alias: meilisearch)
+# FULLTEXT_DRIVER=open-mercato/meilisearch
 MEILISEARCH_HOST=http://localhost:7700
 MEILISEARCH_API_KEY=your_master_key_here
 MEILISEARCH_INDEX_PREFIX=om
 SEARCH_EXCLUDE_ENCRYPTED_FIELDS=false   # keep encrypted fields out of the fulltext index
+
+# Enterprise cloud full-text adapters additionally require:
+# OM_ENABLE_ENTERPRISE_MODULES=true
+# OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true
 
 # Vector (enables VectorSearchStrategy via embedding providers)
 OPENAI_API_KEY=sk-...
@@ -414,4 +424,4 @@ export function register(container: AppContainer) {
 }
 ```
 
-Adding a new **fulltext backend** (Typesense, Elasticsearch, …) is better done as a `FullTextSearchDriver` behind `FullTextSearchStrategy` — shipped in a dedicated provider package — so it reuses the existing indexing pipeline. See the search architecture spec (`.ai/specs/2026-07-24-search-architecture-clarification-and-evolution.md`) for the roadmap.
+Adding a new **fulltext backend** (Typesense, Elasticsearch, Algolia, OpenSearch, …) should be implemented as an independently installable npm provider package using `defineFulltextProvider` (`@open-mercato/shared/lib/search/fulltext-provider`) and registered in `src/providers/fulltext.ts` via `defineFulltextProviderRegistration` (`@open-mercato/search/fulltext/provider`) so it automatically integrates with bootstrap validation, Search Settings diagnostics, capability-gated reindexing, queue workers, and CLI status. See [Infrastructure providers — Full-text search providers](../../architecture/infrastructure-providers#full-text-search-providers).
