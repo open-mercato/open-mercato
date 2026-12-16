@@ -8,5 +8,6 @@ export const metadata: ModuleInfo = {
   author: 'Open Mercato Team',
   license: 'MIT',
   requires: ['ledger', 'sales', 'currencies'],
+  optionalRequires: ['configs'],
   ejectable: true,
 }
