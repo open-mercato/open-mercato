@@ -362,6 +362,23 @@ describe('ProcessDefinitionDetailPage section draft isolation', () => {
     expect(server.stored.milestones[0]).toMatchObject({ label: 'Packed' })
   })
 
+  it('refreshes untouched milestones after a trigger conflict and preserves concurrent additions on save', async () => {
+    const server = createServerHarness()
+    renderWithProviders(<ProcessDefinitionDetailPage params={{ id: server.stored.id }} />)
+
+    fireEvent.change(await screen.findByDisplayValue('0 7 * * *'), { target: { value: '0 10 * * *' } })
+    server.failNextWithConflict((definition) => {
+      definition.milestones.push({ key: 'packed', label: 'Packed', order: 1 })
+    })
+    fireEvent.click(screen.getByRole('button', { name: `${translations}.triggers.save` }))
+
+    await screen.findByDisplayValue('Packed')
+    fireEvent.change(screen.getByDisplayValue('Received'), { target: { value: 'Checked in' } })
+    fireEvent.click(screen.getByRole('button', { name: `${translations}.milestones.save` }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(`${translations}.milestones.saved`, 'success'))
+    expect(server.stored.milestones.map((milestone) => milestone.label)).toEqual(['Checked in', 'Packed'])
+  })
+
   it('on 409 conflict resets only the conflicting section draft and preserves unsaved edits in other sections', async () => {
     const server = createServerHarness()
     renderWithProviders(<ProcessDefinitionDetailPage params={{ id: server.stored.id }} />)

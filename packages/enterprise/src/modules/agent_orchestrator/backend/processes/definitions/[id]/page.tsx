@@ -165,8 +165,8 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const taskId = params?.id ?? ''
 
   const [task, setTask] = React.useState<ProcessDefinitionDetail | null>(null)
-  const [triggerDraft, setTriggerDraft] = React.useState<ProcessTrigger[]>([])
-  const [milestoneDraft, setMilestoneDraft] = React.useState<ProcessMilestone[]>([])
+  const [triggerDraft, setTriggerDraft] = React.useState<ProcessTrigger[] | null>(null)
+  const [milestoneDraft, setMilestoneDraft] = React.useState<ProcessMilestone[] | null>(null)
   const [runs, setRuns] = React.useState<ProcessExecutionRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -202,8 +202,8 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     }
     const detail = mapDetail(call.result.definition)
     setTask(detail)
-    if (options?.resetTriggers) setTriggerDraft(detail?.triggers ?? [])
-    if (options?.resetMilestones) setMilestoneDraft(detail?.milestones ?? [])
+    if (options?.resetTriggers) setTriggerDraft(null)
+    if (options?.resetMilestones) setMilestoneDraft(null)
     return true
   }, [taskId, t])
 
@@ -290,7 +290,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
    */
   const saveTriggers = React.useCallback(async () => {
     if (!canManage || triggerBusy || !task) return
-    if (invalidScheduleIndexes(triggerDraft).length > 0) {
+    if (invalidScheduleIndexes(triggerDraft ?? task.triggers).length > 0) {
       flash(t('agent_orchestrator.processDefinitions.form.errors.cronInvalid'), 'error')
       return
     }
@@ -308,7 +308,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 workflowId: task.workflowId ?? undefined,
                 singleAgent: task.singleAgent ?? undefined,
                 grantedFeatures: task.grantedFeatures,
-                triggers: triggerDraft,
+                triggers: triggerDraft ?? task.triggers,
               }),
           ),
         context: { retryLastMutation },
@@ -348,7 +348,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 workflowId: task.workflowId ?? undefined,
                 singleAgent: task.singleAgent ?? undefined,
                 grantedFeatures: task.grantedFeatures,
-                milestones: milestoneDraft,
+                milestones: milestoneDraft ?? task.milestones,
               }),
           ),
         context: { retryLastMutation },
@@ -681,12 +681,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
               }
               if (event.key === 'Escape') {
                 event.preventDefault()
-                setTriggerDraft(task.triggers)
+                setTriggerDraft(null)
               }
             }}
           >
             <TriggerEditor
-              value={canManage ? triggerDraft : task.triggers}
+              value={canManage && triggerDraft !== null ? triggerDraft : task.triggers}
               onChange={setTriggerDraft}
               disabled={triggerBusy}
               readOnly={!canManage}
@@ -725,12 +725,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
-                  setMilestoneDraft(task.milestones)
+                  setMilestoneDraft(null)
                 }
               }}
             >
               <MilestoneEditor
-                value={canManage ? milestoneDraft : task.milestones}
+                value={canManage && milestoneDraft !== null ? milestoneDraft : task.milestones}
                 onChange={setMilestoneDraft}
                 workflowId={task.workflowId}
                 disabled={milestoneBusy}
