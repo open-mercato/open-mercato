@@ -18,8 +18,8 @@
 | 1 | 1.1 | Spec §14 and §18: RL-18 sequencing amendment for CG6 and CG5a | inline | done | 3d5b10357f |
 | 1 | 1.2 | CustomerPurchaseApproval entity, validators, schema and encryption-map backfill migrations | inline | done | 1d436c106e |
 | 1 | 1.3 | Approval identity reads, portal audience helper and the five approval events | inline | done | eea8ae600e |
-| 1 | 1.4 | Approval service contract, request and reads with derived expiry and after-commit events | inline | done | (this commit) |
-| 1 | 1.5 | Decide and withdraw as single compare-and-set statements on the database clock | inline | todo | — |
+| 1 | 1.4 | Approval service contract, request and reads with derived expiry and after-commit events | inline | done | 3e04beb84e |
+| 1 | 1.5 | Decide and withdraw as single compare-and-set statements on the database clock | inline | done | (this commit) |
 | 2 | 2.1 | Scoped DI keys and the purchase-approval privacy class | inline | todo | — |
 | 2 | 2.2 | expire-approvals job, worker, schedule helper and seedDefaults | inline | todo | — |
 | 2 | 2.3 | Real-Postgres concurrency, encryption and Money suite | inline | todo | — |
