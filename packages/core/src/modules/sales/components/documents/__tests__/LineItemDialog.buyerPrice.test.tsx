@@ -344,6 +344,27 @@ describe('LineItemDialog customer price (issue #12375)', () => {
     expect(await offeredPrices()).toEqual([['list', undefined]])
   })
 
+  it('keeps the saved price of an existing line', async () => {
+    render(
+      <LineItemDialog
+        open kind="quote" documentId="quote-1" currencyCode="USD" customerId="acme" channelId="web"
+        organizationId="org-1" tenantId="tenant-1" onOpenChange={() => {}} onSaved={async () => {}}
+        initialLine={{
+          id: 'line-1', name: 'Desk', productId: 'prod-1', productVariantId: 'var-1', quantity: 1, quantityUnit: 'pc',
+          normalizedQuantity: 1, normalizedUnit: 'pc', currencyCode: 'USD', unitPriceNet: 82, unitPriceGross: 100.86,
+          taxRate: 23, totalNet: 82, totalGross: 100.86, priceMode: 'net', uomSnapshot: null, catalogSnapshot: null,
+          metadata: { priceId: 'contract', priceMode: 'net' },
+        }}
+      />,
+    )
+    await waitFor(() => expect(buyerQueries().at(-1)).toMatchObject({ customerId: 'acme', quantity: '1' }))
+    await settle()
+    expect(currentPrice()).toEqual(['contract', '82', 'net'])
+    await typeInto('quantity', '50')
+    expect(buyerQueries().at(-1)).toMatchObject({ quantity: '50' })
+    expect(currentPrice()).toEqual(['contract', '82', 'net'])
+  })
+
   it('does not ask for a price without a customer', async () => {
     await addProductLine(null)
     expect(buyerQueries()).toEqual([])
