@@ -59,9 +59,9 @@ Run the full `validation.commands` gate, run `om-auto-review-pr --autofix` and `
 
 ### Phase 1: Security & Permission Hardening
 
-- [ ] 1.1 Integrate #12760 (putaway queue org-switch refresh) and #9768 (hide config row actions without manage permissions)
-- [ ] 1.2 Integrate #11294 (independent explicit lot/serial reservations, preserving main #12308 and #12488)
-- [ ] 1.3 Integrate #9858 (lot and SKU views when catalog variant access is forbidden)
+- [x] 1.1 Integrate #12760 (putaway queue org-switch refresh) and #9768 (hide config row actions without manage permissions) — fe7b3a812c
+- [x] 1.2 Integrate #11294 (independent explicit lot/serial reservations, preserving main #12308 and #12488) — 70b4c2e9cc
+- [x] 1.3 Integrate #9858 (lot and SKU views when catalog variant access is forbidden) — 24b30337c6
 
 ### Phase 2: Location Hierarchy & Stock-Protection Invariants
 
