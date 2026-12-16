@@ -294,7 +294,24 @@ describe('@open-mercato/enterprise-kms-driver-gcp', () => {
       expect(res.success).toBe(true)
     }
 
+    for (const [input, expected] of [
+      ['cloudkms.googleapis.com ', 'cloudkms.googleapis.com'],
+      [' cloudkms.googleapis.com', 'cloudkms.googleapis.com'],
+      ['  europe-west3-cloudkms.googleapis.com:443  ', 'europe-west3-cloudkms.googleapis.com:443'],
+    ] as const) {
+      const res = gcpKmsDriverSettingsSchema.safeParse({
+        cryptoKeyName: CRYPTO_KEY,
+        deploymentNamespace: 'prod-eu',
+        apiEndpoint: input,
+      })
+      expect(res.success).toBe(true)
+      if (res.success) {
+        expect(res.data.apiEndpoint).toBe(expected)
+      }
+    }
+
     const rejected = [
+      '   ',
       'attacker.example.com',
       'cloudkms.googleapis.com.evil.com',
       'evil-cloudkms.googleapis.com:8443',
@@ -305,8 +322,6 @@ describe('@open-mercato/enterprise-kms-driver-gcp', () => {
       'cloudkms.googleapis.com/v1',
       'cloudkms.googleapis.com?x=1',
       'cloudkms.googleapis.com#frag',
-      'cloudkms.googleapis.com ',
-      ' cloudkms.googleapis.com',
       'cloudkms.googleapis.com extra',
       'localhost',
       'localhost:8080',

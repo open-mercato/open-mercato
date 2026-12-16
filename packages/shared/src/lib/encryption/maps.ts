@@ -219,6 +219,211 @@ export async function appendMissingFieldsToOrganizationMaps(
   }))
 }
 
+export type EncryptionMapScope = {
+  entityId: string
+  tenantId: string | null
+  organizationId: string | null
+}
+
+function normalizeEncryptionFieldRules(fields: readonly ModuleEncryptionFieldRule[]): ModuleEncryptionFieldRule[] {
+  const normalized: ModuleEncryptionFieldRule[] = []
+  const seen = new Set<string>()
+  for (const rule of fields) {
+    const field = typeof rule?.field === 'string' ? rule.field.trim() : ''
+    if (!field || seen.has(field)) continue
+    seen.add(field)
+    const hashField = typeof rule.hashField === 'string' && rule.hashField.trim().length > 0
+      ? rule.hashField.trim()
+      : null
+    normalized.push(hashField ? { field, hashField } : { field })
+  }
+  return normalized
+}
+
+async function atomicAppendFieldsToExistingScope(
+  em: EntityManager,
+  input: {
+    entityId: string
+    tenantId: string | null
+    organizationId: string | null
+    rules: ModuleEncryptionFieldRule[]
+  },
+): Promise<boolean> {
+  const rows = await em.execute<Array<{ id: string }>>(
+    `
+      update "encryption_maps"
+      set "fields_json" =
+            (case when jsonb_typeof("fields_json") = 'array' then "fields_json" else '[]'::jsonb end)
+            || coalesce(
+              (
+                select jsonb_agg(req.elem order by req.ord)
+                from jsonb_array_elements(?::jsonb) with ordinality as req(elem, ord)
+                where not exists (
+                  select 1
+                  from jsonb_array_elements(
+                    case
+                      when jsonb_typeof("fields_json") = 'array' then "fields_json"
+                      else '[]'::jsonb
+                    end
+                  ) as existing_rule
+                  where existing_rule->>'field' = req.elem->>'field'
+                )
+              ),
+              '[]'::jsonb
+            ),
+          "is_active" = true,
+          "updated_at" = now()
+      where "entity_id" = ?
+        and "tenant_id" is not distinct from ?
+        and "organization_id" is not distinct from ?
+        and "deleted_at" is null
+      returning "id"
+    `,
+    [JSON.stringify(input.rules), input.entityId, input.tenantId, input.organizationId],
+  )
+  return Array.isArray(rows) && rows.length > 0
+}
+
+async function atomicUpsertMissingFieldsForScope(
+  em: EntityManager,
+  input: {
+    entityId: string
+    tenantId: string | null
+    organizationId: string | null
+    rules: ModuleEncryptionFieldRule[]
+  },
+): Promise<void> {
+  await em.execute<Array<{ id: string }>>(
+    `
+      insert into "encryption_maps"
+        ("id", "entity_id", "tenant_id", "organization_id", "fields_json", "is_active", "created_at", "updated_at")
+      values
+        (gen_random_uuid(), ?, ?, ?, ?::jsonb, true, now(), now())
+      on conflict ("entity_id", "tenant_id", "organization_id") where "deleted_at" is null
+      do update set
+        "fields_json" =
+          (case when jsonb_typeof("encryption_maps"."fields_json") = 'array' then "encryption_maps"."fields_json" else '[]'::jsonb end)
+          || coalesce(
+            (
+              select jsonb_agg(req.elem order by req.ord)
+              from jsonb_array_elements(excluded."fields_json") with ordinality as req(elem, ord)
+              where not exists (
+                select 1
+                from jsonb_array_elements(
+                  case
+                    when jsonb_typeof("encryption_maps"."fields_json") = 'array' then "encryption_maps"."fields_json"
+                    else '[]'::jsonb
+                  end
+                ) as existing_rule
+                where existing_rule->>'field' = req.elem->>'field'
+              )
+            ),
+            '[]'::jsonb
+          ),
+        "is_active" = true,
+        "updated_at" = now()
+      returning "id"
+    `,
+    [input.entityId, input.tenantId, input.organizationId, JSON.stringify(input.rules)],
+  )
+}
+
+/**
+ * Ensures every field rule in `input.fields` is present on the effective encryption map for
+ * `(entityId, tenantId, organizationId)` without removing or overwriting custom rules or
+ * `hashField` settings.
+ *
+ * When an organization-level map already exists, missing rules are appended atomically to that
+ * row. When only a tenant-level map exists, missing rules are appended atomically to the tenant
+ * row so inherited custom rules are preserved rather than shadowed by a defaults-only organization
+ * row. When neither exists, a new map is inserted (preserving any active global rules) using a
+ * non-destructive conflict merge.
+ */
+export async function ensureEncryptionMapFields(
+  em: EntityManager,
+  input: {
+    entityId: string
+    tenantId: string | null
+    organizationId: string | null
+    fields: readonly ModuleEncryptionFieldRule[]
+  },
+): Promise<EncryptionMapScope[]> {
+  const rules = normalizeEncryptionFieldRules(input.fields)
+  if (rules.length === 0) return []
+
+  const run = async (trx: EntityManager): Promise<EncryptionMapScope[]> => {
+    if (input.organizationId != null) {
+      if (await atomicAppendFieldsToExistingScope(trx, {
+        entityId: input.entityId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        rules,
+      })) {
+        return [{ entityId: input.entityId, tenantId: input.tenantId, organizationId: input.organizationId }]
+      }
+
+      if (input.tenantId != null && await atomicAppendFieldsToExistingScope(trx, {
+        entityId: input.entityId,
+        tenantId: input.tenantId,
+        organizationId: null,
+        rules,
+      })) {
+        return [
+          { entityId: input.entityId, tenantId: input.tenantId, organizationId: null },
+          { entityId: input.entityId, tenantId: input.tenantId, organizationId: input.organizationId },
+        ]
+      }
+
+      const globalRows = await trx.execute<Array<{ fields_json?: ModuleEncryptionFieldRule[] | null }>>(
+        `
+          select "fields_json"
+          from "encryption_maps"
+          where "entity_id" = ?
+            and "tenant_id" is null
+            and "organization_id" is null
+            and "is_active" = true
+            and "deleted_at" is null
+          order by "created_at" asc, "id" asc
+          limit 1
+        `,
+        [input.entityId],
+      )
+      const globalFields = Array.isArray(globalRows?.[0]?.fields_json) ? globalRows[0].fields_json : []
+      const seedRules = normalizeEncryptionFieldRules([...globalFields, ...rules])
+      await atomicUpsertMissingFieldsForScope(trx, {
+        entityId: input.entityId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        rules: seedRules,
+      })
+      return [{ entityId: input.entityId, tenantId: input.tenantId, organizationId: input.organizationId }]
+    }
+
+    await atomicUpsertMissingFieldsForScope(trx, {
+      entityId: input.entityId,
+      tenantId: input.tenantId,
+      organizationId: null,
+      rules,
+    })
+    const scopes: EncryptionMapScope[] = [{ entityId: input.entityId, tenantId: input.tenantId, organizationId: null }]
+    if (input.tenantId != null) {
+      const orgScopes = await appendMissingFieldsToOrganizationMaps(trx, {
+        entityId: input.entityId,
+        tenantId: input.tenantId,
+        fields: rules,
+      })
+      scopes.push(...orgScopes)
+    }
+    return scopes
+  }
+
+  const scopes = typeof em.transactional === 'function'
+    ? await em.transactional(async (trx) => run(trx))
+    : await run(em)
+  forgetEncryptionPolicyMemo(em)
+  return scopes
+}
+
 // Idempotently upsert a specific set of encryption-map specs for one (tenant, org) scope. Exported so
 // upgrade actions and fail-closed module writers can materialize a newly-added encrypted entity for
 // pre-existing tenants without depending on the full CLI module registry or the entities module.

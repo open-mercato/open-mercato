@@ -1,6 +1,7 @@
 export {
   EncryptionMapVersionConflictError,
   appendMissingFieldsToOrganizationMaps,
+  ensureEncryptionMapFields,
   invalidateEncryptionMapScopes,
   mergeEncryptionMapFields,
   resolveCanonicalEncryptionMap,
@@ -9,6 +10,7 @@ export {
   upsertEncryptionMaps,
   type CanonicalEncryptionMap,
   type EncryptionMapLike,
+  type EncryptionMapScope,
   type OrganizationEncryptionMapScope,
   type UpsertCanonicalEncryptionMapInput,
   type UpsertedEncryptionMap,

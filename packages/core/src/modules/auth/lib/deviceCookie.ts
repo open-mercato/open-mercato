@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export const AUTH_DEVICE_COOKIE = 'om_device_id'
 export const AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365 // 365 days
@@ -56,6 +57,10 @@ export function createAuthDeviceToken(
     if (!MAC_PATTERN.test(mac)) return null
     return { deviceId, token: `${TOKEN_VERSION}.${deviceId}.${mac}` }
   } catch {
+    reportTelemetryError(new Error('[internal] Failed to mint auth device token'), {
+      module: 'auth',
+      code: 'auth.device_cookie.mint_failed',
+    })
     return null
   }
 }
@@ -87,6 +92,10 @@ export function resolveVerifiedDeviceId(req: Request): string | null {
         return deviceId
       }
     } catch {
+      reportTelemetryError(new Error('[internal] Failed to verify auth device token'), {
+        module: 'auth',
+        code: 'auth.device_cookie.verify_failed',
+      })
       return null
     }
   }

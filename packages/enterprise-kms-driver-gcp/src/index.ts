@@ -68,18 +68,19 @@ export function parseAllowedGcpApiEndpoint(
   value: string,
   options: { allowInsecureLocalEndpoint?: boolean } = {},
 ): string | null {
-  if (value.length === 0 || /[\s@/?#\\]/.test(value) || value.includes('://')) {
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || /[\s@/?#\\]/.test(trimmed) || trimmed.includes('://')) {
     return null
   }
   let rawHost: string
   let portStr: string | undefined
-  if (value.startsWith('[')) {
-    const ipv6Match = /^(\[::1\])(?::(\d+))?$/i.exec(value)
+  if (trimmed.startsWith('[')) {
+    const ipv6Match = /^(\[::1\])(?::(\d+))?$/i.exec(trimmed)
     if (!ipv6Match) return null
     rawHost = ipv6Match[1]
     portStr = ipv6Match[2]
   } else {
-    const hostPortMatch = /^([^:[\]]+)(?::(\d+))?$/.exec(value)
+    const hostPortMatch = /^([^:[\]]+)(?::(\d+))?$/.exec(trimmed)
     if (!hostPortMatch) return null
     rawHost = hostPortMatch[1]
     portStr = hostPortMatch[2]
@@ -124,7 +125,7 @@ const rawGcpSettingsSchema = z
     profileId: z.string().trim().regex(IDENTIFIER_PATTERN).optional(),
     settingsRevision: z.string().trim().min(1).max(64).optional(),
     allowedHistoricalCryptoKeys: z.array(z.string().trim().min(1)).max(64).optional(),
-    apiEndpoint: z.string().min(1).optional(),
+    apiEndpoint: z.string().trim().min(1).optional(),
     requestTimeoutMs: parseIntSetting(5_000, 500, 60_000),
     allowAutoRegisterScope: z.boolean().optional(),
     allowInsecureLocalEndpoint: z.boolean().optional(),

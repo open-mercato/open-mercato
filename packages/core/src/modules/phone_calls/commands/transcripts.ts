@@ -9,7 +9,7 @@ import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/c
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { invalidateEncryptionMapScopes, upsertEncryptionMapSpecs } from '@open-mercato/shared/lib/encryption/maps'
+import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '@open-mercato/shared/lib/encryption/maps'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -99,10 +99,32 @@ const PHONE_CALL_ENTITY_ID = 'phone_calls:phone_call'
 const REQUIRED_TRANSCRIPT_ENCRYPTED_FIELDS = ['segments', 'text', 'metadata'] as const
 
 function tryResolveEncryptionService(ctx: CommandRuntimeContext): TenantDataEncryptionService | null {
-  try {
-    return (ctx.container.resolve('tenantEncryptionService') as TenantDataEncryptionService | null) ?? null
-  } catch {
+  const container = ctx.container as unknown as {
+    hasRegistration?: (name: string) => boolean
+    resolve: (name: string) => unknown
+  }
+  if (typeof container.hasRegistration === 'function' && !container.hasRegistration('tenantEncryptionService')) {
     return null
+  }
+  try {
+    return (container.resolve('tenantEncryptionService') as TenantDataEncryptionService | null) ?? null
+  } catch (error) {
+    if (
+      typeof container.hasRegistration !== 'function'
+      && error instanceof Error
+      && error.name === 'AwilixResolutionError'
+      && error.message.includes("Could not resolve 'tenantEncryptionService'")
+    ) {
+      return null
+    }
+    reportError(
+      new Error('[internal] Failed to resolve tenantEncryptionService for transcript encryption guard'),
+      {
+        module: 'phone_calls',
+        code: 'phone_calls.transcript_encryption_service_resolve_failed',
+      },
+    )
+    throw new EncryptionUnavailableError({ cause: error })
   }
 }
 
@@ -153,14 +175,16 @@ async function ensureTranscriptEncryptionMap(
   const tenantEncrypted = await scopeHasActiveEncryptionMaps(em, encryptionService, scope)
   if (!tenantEncrypted) return
 
-  const transcriptMaps = defaultEncryptionMaps.filter((map) => map.entityId === TRANSCRIPT_ENTITY_ID)
+  const transcriptFields = defaultEncryptionMaps
+    .filter((map) => map.entityId === TRANSCRIPT_ENTITY_ID)
+    .flatMap((map) => map.fields)
   try {
-    const materializedScopes = await upsertEncryptionMapSpecs(
-      em,
-      scope.tenantId,
-      scope.organizationId,
-      transcriptMaps,
-    )
+    const materializedScopes = await ensureEncryptionMapFields(em, {
+      entityId: TRANSCRIPT_ENTITY_ID,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      fields: transcriptFields,
+    })
     await invalidateEncryptionMapScopes(encryptionService, materializedScopes)
   } catch (cause) {
     throw new EncryptionUnavailableError({ cause })

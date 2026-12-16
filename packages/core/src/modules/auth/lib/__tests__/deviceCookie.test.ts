@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import * as tokenHash from '@open-mercato/core/modules/auth/lib/tokenHash'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   AUTH_DEVICE_COOKIE,
   AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
@@ -64,5 +66,48 @@ describe('deviceCookie', () => {
       maxAge: AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
     })
     expect(AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS).toBe(60 * 60 * 24 * 365)
+  })
+
+  it('reports sanitized telemetry on operational minting and verification failures while preserving null fallback', () => {
+    const reportSpy = jest.spyOn(telemetryRuntime, 'reportTelemetryError').mockImplementation(() => {})
+    const valid = createAuthDeviceToken()!
+    expect(reportSpy).not.toHaveBeenCalled()
+
+    // Ordinary malformed / tampered cookies must not trigger operational failure telemetry
+    const badReq = new Request('http://localhost/api/auth/login', {
+      headers: { cookie: `${AUTH_DEVICE_COOKIE}=v1.${'0'.repeat(32)}.${'f'.repeat(64)}` },
+    })
+    expect(resolveVerifiedDeviceId(badReq)).toBeNull()
+    expect(reportSpy).not.toHaveBeenCalled()
+
+    const hashSpy = jest.spyOn(tokenHash, 'hashAuthToken').mockImplementation(() => {
+      throw new Error('HMAC secret unavailable: raw=do-not-leak')
+    })
+    try {
+      expect(createAuthDeviceToken()).toBeNull()
+      expect(reportSpy).toHaveBeenCalledTimes(1)
+      expect(reportSpy.mock.calls[0][0]).toBeInstanceOf(Error)
+      expect((reportSpy.mock.calls[0][0] as Error).message).not.toContain('do-not-leak')
+      expect(reportSpy.mock.calls[0][1]).toEqual({
+        module: 'auth',
+        code: 'auth.device_cookie.mint_failed',
+      })
+
+      reportSpy.mockClear()
+      const validReq = new Request('http://localhost/api/auth/login', {
+        headers: { cookie: `${AUTH_DEVICE_COOKIE}=${valid.token}` },
+      })
+      expect(resolveVerifiedDeviceId(validReq)).toBeNull()
+      expect(reportSpy).toHaveBeenCalledTimes(1)
+      expect(reportSpy.mock.calls[0][0]).toBeInstanceOf(Error)
+      expect((reportSpy.mock.calls[0][0] as Error).message).not.toContain('do-not-leak')
+      expect(reportSpy.mock.calls[0][1]).toEqual({
+        module: 'auth',
+        code: 'auth.device_cookie.verify_failed',
+      })
+    } finally {
+      hashSpy.mockRestore()
+      reportSpy.mockRestore()
+    }
   })
 })
