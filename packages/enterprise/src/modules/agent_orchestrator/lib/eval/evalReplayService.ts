@@ -719,16 +719,13 @@ async function runCase(
         }
       }
 
-      let scored = await scoreCaseRun(em, caseRun, source, topLevelRunId, scope)
+      const scored = await scoreCaseRun(em, caseRun, source, topLevelRunId, scope)
       const requiredUnused = mockResolver ? requiredUnusedMockIds(mockResolver.usage()) : []
       if (requiredUnused.length && scored.status !== 'error') {
-        caseRun.status = 'failed'
-        caseRun.passed = false
-        caseRun.errorMessage = `[internal] ${MOCK_REQUIRED_UNUSED}: ${requiredUnused.join(', ')}`
-        await em.flush()
-        scored = { ...scored, status: 'failed', passed: false }
+        scored.status = 'failed'
+        scored.passed = false
+        scored.errorMessage = `[internal] ${MOCK_REQUIRED_UNUSED}: ${requiredUnused.join(', ')}`
       }
-      const outcome = withTools(scored, unsupportedRuntime)
 
       // Judge assertions run on their own async path AFTER the deterministic tier,
       // because a verdict needs a model round-trip. The suite's stored policy decides
@@ -756,7 +753,7 @@ async function runCase(
         })
       }
 
-      return outcome
+      return withTools(await finishCaseRun(em, caseRun, scored), unsupportedRuntime)
     })
     return caseModelMode ? { ...result, modelMode: caseModelMode } : result
   } catch (error) {
@@ -767,16 +764,27 @@ async function runCase(
   }
 }
 
+type CaseRunResult = {
+  status: AgentEvalCaseRun['status']
+  agentRunId?: string | null
+  passed?: boolean | null
+  score?: number | null
+  latencyMs?: number | null
+  costMinor?: number | null
+  currency?: string | null
+  errorMessage?: string | null
+}
+
 async function scoreCaseRun(
   em: EntityManager,
   caseRun: AgentEvalCaseRun,
   source: ReplaySource,
   runId: string,
   scope: EvalScope,
-): Promise<ReplayCaseOutcome> {
+): Promise<CaseRunResult> {
   const run = await findOneWithDecryption(em, AgentRun, { id: runId, ...scope }, undefined, scope)
   if (!run) {
-    return finishCaseRun(em, caseRun, { status: 'error', agentRunId: runId, errorMessage: '[internal] run row missing' })
+    return { status: 'error', agentRunId: runId, errorMessage: '[internal] run row missing' }
   }
 
   const toolCalls = await findWithDecryption(em, AgentToolCall, { agentRunId: run.id, ...scope }, undefined, scope)
@@ -828,7 +836,7 @@ async function scoreCaseRun(
       ? gate.every((entry) => entry.passed === true) ? 'passed' : 'failed'
       : applied.every((entry) => entry.passed === true) ? 'passed' : 'failed'
 
-  return finishCaseRun(em, caseRun, {
+  return {
     status,
     agentRunId: run.id,
     passed: applied.length === 0 ? null : status === 'passed',
@@ -838,22 +846,13 @@ async function scoreCaseRun(
     latencyMs: run.latencyMs ?? null,
     costMinor: run.costMinor ?? null,
     currency: run.currency ?? null,
-  })
+  }
 }
 
 async function finishCaseRun(
   em: EntityManager,
   caseRun: AgentEvalCaseRun,
-  patch: {
-    status: AgentEvalCaseRun['status']
-    agentRunId?: string | null
-    passed?: boolean | null
-    score?: number | null
-    latencyMs?: number | null
-    costMinor?: number | null
-    currency?: string | null
-    errorMessage?: string | null
-  },
+  patch: CaseRunResult,
 ): Promise<ReplayCaseOutcome> {
   caseRun.status = patch.status
   caseRun.agentRunId = patch.agentRunId ?? caseRun.agentRunId ?? null
