@@ -227,7 +227,9 @@ export const customerReferenceReader = {
   loadExampleContacts,
 }
 
-export type CustomerReferenceReader = typeof customerReferenceReader
+export type CustomerReferenceReader = Omit<typeof customerReferenceReader, 'resolveBuyerCustomerIds'> & {
+  resolveBuyerCustomerIds?: typeof resolveBuyerCustomerIds
+}
 export type ExampleCustomer = Awaited<ReturnType<typeof loadExampleCustomers>>[number]
 export type ExampleCustomerAddress = Awaited<ReturnType<typeof loadExampleAddresses>>[number]
 export type ExampleCustomerContact = Awaited<ReturnType<typeof loadExampleContacts>>[number]

@@ -5,7 +5,7 @@ import { GET } from '../route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { DefaultCatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
 import { DefaultCatalogBuyerPricingService } from '@open-mercato/core/modules/catalog/services/catalogBuyerPricingService'
-import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
+import { customerReferenceReader, type CustomerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 
 const uuid = (digit: number) => `${String(digit).repeat(8)}-1111-4111-8111-111111111111`
 const tenantId = uuid(1)
@@ -113,6 +113,13 @@ it.each([
   ['customer in this organization', { customerId: otherOrganizationCustomer }],
 ])('returns no price without a matching %s', async (_case, query) => {
   expect(await request(query)).toEqual({ status: 200, body: { price: null } })
+})
+
+it('returns no suggestion for a registered legacy customer reader', async () => {
+  const legacyReader: CustomerReferenceReader = { ...customerReferenceReader }
+  delete legacyReader.resolveBuyerCustomerIds
+  mockServices.customerReferenceReader = legacyReader
+  expect(await request()).toEqual({ status: 200, body: { price: null } })
 })
 
 it('ignores a company that is no longer live', async () => {

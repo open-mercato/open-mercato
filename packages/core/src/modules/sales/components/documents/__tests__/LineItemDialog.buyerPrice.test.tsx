@@ -5,6 +5,7 @@
  */
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   CrudCustomField,
   CrudCustomFieldRenderProps,
@@ -13,6 +14,11 @@ import type {
 
 type FormValues = Record<string, unknown>
 type SubmitHandler = (values: FormValues) => Promise<void>
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
 
 const mockApiCall = jest.fn()
 const mockCreateCrud = jest.fn()
@@ -356,6 +362,23 @@ describe('LineItemDialog customer price (issue #12375)', () => {
     await addProductLine()
     expect(currentPrice()).toEqual([null, '', 'gross'])
     expect(await offeredPrices()).toEqual([['list', undefined]])
+  })
+
+  it('reports transport failures and keeps manual price selection available', async () => {
+    const error = new TypeError('Network unavailable')
+    answerBuyerPrice = async () => { throw error }
+    await addProductLine()
+    expect(reportTelemetryError).toHaveBeenCalledWith(error, {
+      module: 'sales', code: 'sales.buyer_price_request_failed',
+    })
+    expect(currentPrice()).toEqual([null, '', 'gross'])
+    expect(await offeredPrices()).toEqual([['list', undefined]])
+  })
+
+  it('does not report cancelled price requests', async () => {
+    answerBuyerPrice = async () => { throw new DOMException('Cancelled', 'AbortError') }
+    await addProductLine()
+    expect(reportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('keeps the saved price of an existing line', async () => {

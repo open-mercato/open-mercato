@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { reportTelemetryError } from "@open-mercato/shared/lib/telemetry/runtime";
 import { apiCall } from "@open-mercato/ui/backend/utils/apiCall";
 import type { BuyerPrice } from "../../lib/buyerPrice";
 
@@ -28,7 +29,12 @@ export function BuyerPricePreselect<Option>(props: BuyerPricePreselectProps<Opti
         `/api/sales/buyer-price?${query}`,
         { headers: latestProps.current.headers },
         { fallback: { price: null } },
-      ).catch(() => null);
+      ).catch((error: unknown) => {
+        if (!(typeof error === "object" && error !== null && "name" in error && error.name === "AbortError")) {
+          reportTelemetryError(error, { module: "sales", code: "sales.buyer_price_request_failed" });
+        }
+        return null;
+      });
       if (!isCurrent) return;
       const price = response?.ok ? (response.result?.price ?? null) : null;
       const option = await latestProps.current.loadOption(price);

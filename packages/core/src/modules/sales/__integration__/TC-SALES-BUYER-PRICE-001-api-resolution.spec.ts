@@ -27,6 +27,7 @@ import {
   getTokenContext,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures';
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures';
 
 export const integrationMeta = {
@@ -88,6 +89,74 @@ async function queryBuyerPrice(
     return apiRequestWithSelectedOrg(request, 'GET', path, { token, selectedOrgId });
   }
   return apiRequest(request, 'GET', path, { token });
+}
+
+async function verifySelectedOrganization(
+  request: APIRequestContext,
+  superadminToken: string,
+  home: { companyId: string; productId: string; contractPriceId: string; foreignCompanyId: string },
+) {
+  const suffix = randomUUID().slice(0, 8);
+  const actor = await createMultiOrgAdmin(request, {
+    label: 'buyer-price',
+    features: ['catalog.products.view', 'sales.quotes.manage'],
+  });
+  try {
+    const selectedOrgId = expectId(actor.otherOrgId, 'permitted non-home organization');
+    const selected = await playwrightRequest.newContext({
+      baseURL: process.env.BASE_URL?.trim() || undefined,
+      extraHTTPHeaders: actor.selectedOrgHeaders,
+    });
+    let selectedBuyer: string | null = null;
+    let selectedProduct: string | null = null;
+    let selectedKind: string | null = null;
+    const selectedPrices: string[] = [];
+    try {
+      selectedBuyer = await createCompanyFixture(selected, superadminToken, `QA Selected Buyer ${suffix}`);
+      selectedProduct = await createProductFixture(selected, superadminToken, {
+        title: `QA Selected Desk ${suffix}`, sku: `QA-SELECTED-${suffix}`,
+      });
+      selectedKind = await createPriceKind(selected, superadminToken, {
+        code: `qa_selected_${suffix}`, title: `QA Selected ${suffix}`, displayMode: 'excluding-tax',
+      });
+      const basePrice = {
+        productId: selectedProduct, priceKindId: selectedKind, currencyCode: 'USD', minQuantity: 1,
+        unitPriceNet: 100, unitPriceGross: 123, taxRate: 23,
+      };
+      selectedPrices.push(await createCatalogPrice(selected, superadminToken, basePrice));
+      const selectedContract = await createCatalogPrice(selected, superadminToken, {
+        ...basePrice, customerId: selectedBuyer, unitPriceNet: 80, unitPriceGross: 98.4,
+      });
+      selectedPrices.push(selectedContract);
+
+      const lookup = async (customerId: string, lookupProduct: string, orgId: string) => {
+        const response = await queryBuyerPrice(request, actor.token, {
+          kind: 'quote', customerId, productId: lookupProduct, currencyCode: 'USD', quantity: '1',
+        }, orgId);
+        expect(response.status()).toBe(200);
+        return readJsonSafe<BuyerPricePayload>(response);
+      };
+      expect(await lookup(selectedBuyer, selectedProduct, selectedOrgId)).toEqual({
+        price: { priceId: selectedContract, priceMode: 'net' },
+      });
+      expect(await lookup(home.companyId, home.productId, actor.homeOrgId)).toEqual({
+        price: { priceId: home.contractPriceId, priceMode: 'net' },
+      });
+      expect(await lookup(home.companyId, home.productId, selectedOrgId)).toEqual({ price: null });
+      expect(await lookup(home.companyId, selectedProduct, selectedOrgId)).toEqual({ price: null });
+      expect(await lookup(home.foreignCompanyId, selectedProduct, selectedOrgId)).toEqual({ price: null });
+    } finally {
+      for (const id of selectedPrices) {
+        await deleteEntityIfExists(selected, superadminToken, '/api/catalog/prices', id);
+      }
+      await deleteCatalogProductIfExists(selected, superadminToken, selectedProduct);
+      await deleteEntityIfExists(selected, superadminToken, '/api/catalog/price-kinds', selectedKind);
+      await deleteEntityIfExists(selected, superadminToken, '/api/customers/companies', selectedBuyer);
+      await selected.dispose();
+    }
+  } finally {
+    await actor.cleanup();
+  }
 }
 
 /**
@@ -330,6 +399,10 @@ test.describe('TC-SALES-BUYER-PRICE-001: Buyer price API resolution, RBAC, and o
       });
       expect(rForeign.status()).toBe(200);
       expect(await readJsonSafe<BuyerPricePayload>(rForeign)).toEqual({ price: null });
+
+      await verifySelectedOrganization(request, superadminToken, {
+        companyId, productId, contractPriceId, foreignCompanyId,
+      });
 
       // 9. Validation + unauthenticated checks
       const rUnauth = await queryBuyerPrice(request, null, {

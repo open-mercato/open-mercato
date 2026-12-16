@@ -44,7 +44,7 @@ export async function resolveBuyerPrice(
   if (!pricing) return null
 
   const customers = tryResolve<CustomerReferenceReader>(container, 'customerReferenceReader')
-  const customerIds = (await customers?.resolveBuyerCustomerIds(em, scope, query.customerId)) ?? []
+  const customerIds = (await customers?.resolveBuyerCustomerIds?.(em, scope, query.customerId)) ?? []
   if (!customerIds.length) return null
 
   const date = new Date()

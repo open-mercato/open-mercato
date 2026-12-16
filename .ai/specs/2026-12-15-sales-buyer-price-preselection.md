@@ -15,12 +15,12 @@ Related correction: after a quantity or unit change the dialog used to fall back
 The route needs `catalog.products.view` plus `sales.orders.manage` or `sales.quotes.manage`, matching `kind`. Reads are limited to the caller's tenant and organization.
 
 ## Migration & Backward Compatibility
-Additive: one read route, one method on `customerReferenceReader`, two optional dialog props and two translation keys. No database, ACL or line write contract change. The server still stores the submitted price.
+Additive: one read route, one optional method on `customerReferenceReader`, two optional dialog props and two translation keys. No database, ACL or line write contract change. Readers without `resolveBuyerCustomerIds` return no suggestion. The server still stores the submitted price.
 
 ## Coverage
 - `api/buyer-price/__tests__/route.test.ts`: contract, tiers at and below their first quantity, channel, currency, person to company, groups and price kind, organization scope errors, permissions, validation.
-- `components/documents/__tests__/LineItemDialog.buyerPrice.test.tsx`: preselection, badge, tier change, manual price kept, no match + tax-rate fallback, failed request, late answers, unit conversion, dialog reopen/customer clear reset, Polish decimal comma formatting.
-- `__integration__/TC-SALES-BUYER-PRICE-001-api-resolution.spec.ts`: live PostgreSQL API resolution across contract prices, quantity tiers, channel scoping, person-company inheritance, `/api/catalog/prices?ids=` lookup, superadmin active-org scope, narrow-role RBAC (`catalog.products.view` + `sales.orders.manage`/`sales.quotes.manage`), and cross-organization isolation.
+- `components/documents/__tests__/LineItemDialog.buyerPrice.test.tsx`: preselection, badge, tier change, manual price kept, no match + tax-rate fallback, transport failure reporting, cancellation, late answers, unit conversion, dialog reopen/customer clear reset, Polish decimal comma formatting.
+- `__integration__/TC-SALES-BUYER-PRICE-001-api-resolution.spec.ts`: live PostgreSQL API resolution across contract prices, quantity tiers, channel scoping, person-company inheritance, `/api/catalog/prices?ids=` lookup, superadmin active-org scope, non-superadmin selection of a permitted second organization, narrow-role RBAC (`catalog.products.view` + `sales.orders.manage`/`sales.quotes.manage`), and cross-organization isolation.
 - `__integration__/TC-SALES-BUYER-PRICE-002-line-dialog-ui.spec.ts`: live browser quote line dialog flow (preselection, customer badge, tier switching, saved-line preservation, manual override preservation, no-customer empty price, Polish locale decimal comma).
 - `__integration__/TC-SALES-BUYER-PRICE-003-customer-groups.spec.ts`: live `customer_groups` service integration (group membership + group `priceKindId` terms for company and linked person).
 - `__integration__/TC-SALES-BUYER-PRICE-004-order-draft-and-uom.spec.ts`: live order-create draft lines (`SalesDocumentForm` -> `SalesOrderDraftLines`) and UOM conversion (`box` = 12 `pc`) tier thresholds + unit switch on order detail.
