@@ -15,6 +15,9 @@ Before, such a suite stayed `running` until someone cancelled it.
 
 The check runs when `evalRuns.complete` is called and when the eval suite job is
 redelivered. A worker that finishes the case at the same moment keeps its result.
+With BullMQ, the redelivery of a dead worker's job usually comes before the
+limit, so that suite still stays `running` until it is cancelled. A delayed
+recheck is tracked in #12843.
 
 Cancelling a suite run now also marks its `running` case runs `skipped`, as it
 already did for `pending` ones, so a cancelled suite never shows a case as
