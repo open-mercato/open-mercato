@@ -90,6 +90,7 @@ const services: Record<string, unknown> = {
   queryEngine: { query },
   commandBus: { execute: closeReportCommand },
   cache,
+  tenantEncryptionService: { getEncryptedFieldNames: async () => [] },
   rbacService: { userHasAllFeatures, getGrantedFeatures: async () => grantedFeatures },
 }
 const container = { resolve: (name: string) => services[name] }

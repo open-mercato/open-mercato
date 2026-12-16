@@ -28,11 +28,13 @@ export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'e
 // `encryptionPolicyReads` is the highest count seen, because it varies by one between runs.
 // Without the CRUD response cache, repeated reads still query the database. CI measured
 // 21 list statements and 43 lookup statements in that mode on both the first run and retry.
+// Company lists expose encrypted fields, so they bypass the response cache (#10179) and cost
+// 21 statements whether or not the cache is enabled.
 const crudCacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true;
 const BUDGETS = {
   // The one schema probe is the per-request `search_tokens` table check in
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
-  list: { statements: crudCacheEnabled ? 20 : 21, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
+  list: { statements: 21, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
   lookup: { statements: crudCacheEnabled ? 36 : 43, encryptionPolicyReads: 26, containers: 3 },
   create: { statements: 56, encryptionPolicyReads: 28, containers: 3 },
   // Raised 60 -> 64 (72 with enterprise hooks): compact_v2 writes require 2 shadow-locked

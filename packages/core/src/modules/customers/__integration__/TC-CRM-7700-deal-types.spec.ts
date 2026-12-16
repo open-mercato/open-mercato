@@ -650,11 +650,17 @@ test.describe('TC-CRM-7700-DT-06 optimistic locking and undo', () => {
       expect(await api.aggregate(filter)).toEqual([laneTotal('__unassigned', 1, 20)])
     }
     await present()
-    const changed = await withClient((client) => client.query(
-      'update customer_deals set deal_type = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
-      ['cache probe', id, api.scope.tenantId, api.scope.organizationId],
-    ))
-    expect(changed.rowCount).toBe(1)
+    const setTypeInDatabase = async (dealType: string) => {
+      const changed = await withClient((client) => client.query(
+        'update customer_deals set deal_type = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
+        [dealType, id, api.scope.tenantId, api.scope.organizationId],
+      ))
+      expect(changed.rowCount).toBe(1)
+    }
+    await setTypeInDatabase('cache probe')
+    await api.expectIds(filter, [])
+    expect(await api.aggregate(filter)).toEqual([laneTotal('__unassigned', 1, 20)])
+    await setTypeInDatabase('renewal')
     await present()
     const logId = await undoOk(api.request, api.token, operation.undoToken, 'typed deal creation')
     await api.expectIds(filter, [])
