@@ -15,8 +15,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Evaluate delivery_method and resolve DELIVERY_DISCOUNT on a gross Money deliveryCost | inline | done | c9d741427b |
-| 2 | 2.1 | Make delivery_method and delivery_discount authorable in the write path and tree builder | inline | done | pending |
-| 3 | 3.1 | TC-PROM-094 delivery promotion tree-builder round trip | inline | todo | — |
+| 2 | 2.1 | Make delivery_method and delivery_discount authorable in the write path and tree builder | inline | done | e7e9add515 |
+| 3 | 3.1 | TC-PROM-094 delivery promotion tree-builder round trip | inline | done | pending |
 | 3 | 3.2 | TC-PROM-095 evaluate rejects delivery context | inline | todo | — |
 | 4 | 4.1 | Docs, SPEC-055 RL-23 amendment and changelog row, upgrade-notes fragment | inline | todo | — |
 
