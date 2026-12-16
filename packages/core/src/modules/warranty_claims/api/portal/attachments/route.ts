@@ -592,7 +592,7 @@ async function handleUpload(req: Request, replacement: boolean): Promise<Respons
           : undefined,
       })
     } catch (error) {
-      if (isCrudHttpError(error)) {
+      if (isCrudHttpError(error) && !isAttachmentStorageConfigurationError(error)) {
         return NextResponse.json(error.body, { status: error.status })
       }
       const { isScopedAttachmentUploadError } = await import('@open-mercato/core/modules/attachments/lib/scoped-upload-service')
@@ -676,7 +676,7 @@ async function DELETEImpl(req: Request) {
         beforeLock: () => assertEditableOwnedClaimLocked(context.em, context, owned.claim.id, translate),
       })
     } catch (error) {
-      if (isCrudHttpError(error)) {
+      if (isCrudHttpError(error) && !isAttachmentStorageConfigurationError(error)) {
         return NextResponse.json(error.body, { status: error.status })
       }
       throw error
