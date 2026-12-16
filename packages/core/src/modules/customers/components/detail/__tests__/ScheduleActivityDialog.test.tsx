@@ -373,7 +373,7 @@ describe('ScheduleActivityDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('applies explicitly selected visibility when the previous note visibility was null', async () => {
+  it('preserves a legacy note’s visibility when editing through the activity dialog', async () => {
     mockUseRealScheduleState = true
     renderWithProviders(
       <ScheduleActivityDialog
@@ -384,12 +384,11 @@ describe('ScheduleActivityDialog', () => {
         editData={{ id: 'note-id', interactionType: 'note', title: 'Existing note', visibility: null }}
       />,
     )
-    fireEvent.change(screen.getByDisplayValue('Team only'), { target: { value: 'public' } })
-    fireEvent.change(screen.getByDisplayValue('Public'), { target: { value: 'team' } })
+    expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
 
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
-    expect(payload.visibility).toBe('team')
+    expect(payload).not.toHaveProperty('visibility')
   })
 
   describe('custom activity edits (#8026)', () => {
