@@ -224,6 +224,7 @@ function translateFiltersForOrm(
 export type CrudHooks<TCreate, TUpdate, TList> = {
   beforeList?: (q: TList, ctx: CrudCtx) => Promise<void> | void
   afterList?: (res: any, ctx: CrudCtx & { query: TList }) => Promise<void> | void
+  aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
   beforeCreate?: (input: TCreate, ctx: CrudCtx) => Promise<TCreate | void> | TCreate | void
   afterCreate?: (entity: any, ctx: CrudCtx & { input: TCreate }) => Promise<void> | void
   beforeUpdate?: (input: TUpdate, ctx: CrudCtx) => Promise<TUpdate | void> | TUpdate | void
@@ -3342,7 +3343,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
-      if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
+      if (!rawAuth || !requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const createSelectionRejected = await rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
       if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
@@ -3356,6 +3357,15 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
+      const next = () => executeCreate(request, rawAuth, requestCtx, useCommand)
+      return opts.hooks?.aroundCreate ? await opts.hooks.aroundCreate(request, requestCtx, next) : next()
+    } catch (error) {
+      return await handleError(error, request, metricResourceKind)
+    }
+  }
+
+  async function executeCreate(request: Request, rawAuth: AuthContext, requestCtx: CrudCtx, useCommand: boolean) {
+    try {
       const body = await stripUnchangedFieldsForWrite(
         request,
         requestCtx,
@@ -4394,7 +4404,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     rememberCrudRouteSectionSource(route, {
       metadata, orm: ormCfg, actions, resourceKind,
-      hasWriteHooks: Boolean(opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
+      hasWriteHooks: Boolean(opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
         || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
       hasCustomIdentifiers: Boolean(opts.resolveIdentifiers),
       requestContext: withCtx,

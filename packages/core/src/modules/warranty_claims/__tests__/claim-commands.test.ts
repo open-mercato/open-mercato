@@ -1454,7 +1454,13 @@ describe('warranty claim commands', () => {
     expect(claim.totalClaimedAmount).toBe(lineCount === 1 ? '1' : '4')
     dataEngine.markOrmEntityChange.mockClear()
 
-    await expect(undo()).rejects.toMatchObject({ status: 409, body: { code: 'warranty_claims.errors.duplicateLineNo' } })
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: {
+        code: 'warranty_claims.errors.duplicateLineNo',
+        error: 'Another line on this claim already uses that line number. Remove the line that uses this number, then retry.',
+      },
+    })
 
     expect(deletedLine).toEqual(deletedBeforeUndo)
     expect(deletedLine.deletedAt).toBeInstanceOf(Date)
@@ -1615,7 +1621,13 @@ describe('warranty claim commands', () => {
     const claimBeforeUndo = { ...claim }
     dataEngine.markOrmEntityChange.mockClear()
 
-    await expect(undo()).rejects.toMatchObject({ status: 409, body: { code: 'warranty_claims.errors.duplicateLineNo' } })
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: {
+        code: 'warranty_claims.errors.duplicateLineNo',
+        error: 'This deleted claim contains duplicate line numbers. Ask an administrator to repair the saved line numbers, then retry undo.',
+      },
+    })
 
     expect(claim).toEqual(claimBeforeUndo)
     expect(first.deletedAt).toBeInstanceOf(Date)
