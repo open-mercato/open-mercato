@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { EntityManager, type FilterQuery, type RequiredEntityData } from '@mikro-orm/postgresql'
 import { User, UserRole, Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -21,10 +22,72 @@ export class AccountLinkingService {
     idpPayload: SsoIdentityPayload,
     tenantId: string,
   ): Promise<{ user: User; identity: SsoIdentity }> {
+<<<<<<< HEAD
     const existing = await this.findExistingLink(config.id, idpPayload.subject, tenantId, config.organizationId)
     if (existing) {
       await this.assignRolesFromSso(this.em, existing.user, config, tenantId, idpPayload.groups)
       return existing
+=======
+    const authorization = this.requireAuthorizationService()
+    const pendingEvents: PendingIdentityEvent[] = []
+    const result = await this.em.transactional(async (em) => {
+      const currentConfig = await findOneWithDecryption(
+        em,
+        SsoConfig,
+        { id: config.id, organizationId: config.organizationId, isActive: true, deletedAt: null },
+        { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
+        { tenantId: config.tenantId ?? null, organizationId: config.organizationId },
+      )
+      if (!currentConfig || !Number.isFinite(configVersion) || currentConfig.updatedAt.getTime() !== configVersion) {
+        throw new Error('[internal] SSO configuration changed during authentication')
+      }
+      const resolvedTenantId = await authorization.resolveTenant(em, currentConfig)
+      if (tenantId && tenantId !== resolvedTenantId) {
+        throw new Error('[internal] SSO tenant scope does not match its organization')
+      }
+      const existing = await this.findExistingLink(em, currentConfig, idpPayload.subject, resolvedTenantId)
+      if (existing) {
+        return this.synchronizeExistingUser(em, existing, currentConfig, resolvedTenantId, idpPayload.groups)
+      }
+
+      if (idpPayload.emailVerified !== true) {
+        throw new EmailNotVerifiedError('[internal] IdP did not verify the email claim — cannot link or provision account')
+      }
+
+      const emailDomain = idpPayload.email.split('@')[1]?.toLowerCase()
+      if (!emailDomain || !currentConfig.allowedDomains.some((domain) => domain.toLowerCase() === emailDomain)) {
+        throw new Error('[internal] Email domain is not in the allowed domains for this SSO configuration')
+      }
+
+      const emailLinked = currentConfig.autoLinkByEmail
+        ? await this.linkByEmail(em, currentConfig, idpPayload, resolvedTenantId, pendingEvents)
+        : null
+      if (emailLinked) {
+        return this.synchronizeExistingUser(em, emailLinked, currentConfig, resolvedTenantId, idpPayload.groups)
+      }
+
+      await authorization.assertConfiguration(em, currentConfig)
+      if (currentConfig.jitEnabled) {
+        const scimActive = await em.count(ScimToken, { ssoConfigId: currentConfig.id, isActive: true }) > 0
+        if (scimActive) {
+          throw new Error('[internal] JIT provisioning is disabled because SCIM directory sync is active')
+        }
+        return this.jitProvision(em, currentConfig, idpPayload, resolvedTenantId, pendingEvents)
+      }
+
+      throw new Error('[internal] No matching user found and JIT provisioning is disabled')
+    })
+    for (const identityEvent of pendingEvents) {
+      const { eventId, ...payload } = identityEvent
+      void emitSsoEvent(eventId, payload, organizationEventScope(identityEvent)).catch((eventError) => {
+        logger.error('SSO event emit failed', { err: eventError })
+        try {
+          getTelemetryRuntime()?.reportError(eventError, { module: 'sso', code: 'sso.event_emit_failed' })
+        } catch (telemetryError) {
+          logger.warn('SSO telemetry reporting failed', { err: telemetryError })
+        }
+      })
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     }
 
     if (idpPayload.emailVerified !== true) {

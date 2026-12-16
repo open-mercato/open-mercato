@@ -1,4 +1,9 @@
+<<<<<<< HEAD
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { MfaRecoveryCode, UserMfaMethod } from '../data/entities'
@@ -101,6 +106,30 @@ export class MfaAdminService {
       userId,
       isUsed: false,
     })
+<<<<<<< HEAD
+=======
+    await emitSecurityEvent('security.mfa.reset', resetEvent, organizationEventScope(resetEvent))
+  }
+
+  async resetPrincipalMfa(
+    principalInput: string | MfaPrincipal,
+    options: ResetPrincipalMfaOptions,
+  ): Promise<ResetPrincipalMfaResult> {
+    const principal = toMfaPrincipal(principalInput)
+    if (!options.actorId.trim()) {
+      throw new MfaAdminServiceError('Admin ID is required', 400)
+    }
+    if (!principal.id.trim()) {
+      throw new MfaAdminServiceError('User ID is required', 400)
+    }
+    if (!options.tenantId.trim()) {
+      throw new MfaAdminServiceError('Tenant ID is required', 400)
+    }
+    const normalizedReason = options.reason.trim()
+    if (!normalizedReason) {
+      throw new MfaAdminServiceError('Reset reason is required', 400)
+    }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
     const now = new Date()
     for (const method of activeMethods) {
@@ -120,10 +149,20 @@ export class MfaAdminService {
       tenantId: user.tenantId,
       organizationId: user.organizationId ?? null,
       reason: normalizedReason,
+<<<<<<< HEAD
       methodCount: activeMethods.length,
       recoveryCodesInvalidated: activeRecoveryCodes.length,
       resetAt: new Date().toISOString(),
     })
+=======
+      methodCount,
+      recoveryCodesInvalidated,
+      challengesInvalidated,
+      resetAt: now.toISOString(),
+    }, organizationEventScope(options))
+
+    return { methodCount, recoveryCodesInvalidated, challengesInvalidated }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   }
 
   async getUserMfaStatus(userId: string, actor?: ActorContext): Promise<UserMfaStatus> {
