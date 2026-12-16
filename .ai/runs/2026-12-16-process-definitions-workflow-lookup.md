@@ -36,14 +36,16 @@ Discovered during post-merge browser QA of PR #12842: `ProcessDefinitionsPage` c
 
 ## Progress
 
+PR: #12914
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix workflow lookup and unit tests
 
-- [ ] 1.1 Update workflow lookup request and response parsing in ProcessDefinitionsPage
-- [ ] 1.2 Update unit tests in process-definitions-permissions.test.tsx to cover real API shape, org switch, and deduplication
+- [x] 1.1 Update workflow lookup request and response parsing in ProcessDefinitionsPage — bf548906d63
+- [x] 1.2 Update unit tests in process-definitions-permissions.test.tsx to cover real API shape, org switch, and deduplication — bf548906d63
 
 ### Phase 2: Validation & Review
 
-- [ ] 2.1 Run local validation (Jest, typecheck, ESLint, client-boundaries)
+- [x] 2.1 Run local validation (Jest, typecheck, ESLint, client-boundaries) — bf548906d63
 - [ ] 2.2 Complete independent code review and finalize PR
