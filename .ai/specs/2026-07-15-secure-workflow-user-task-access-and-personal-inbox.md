@@ -539,14 +539,24 @@ The code-defined `workflows.checkout-demo` customer-information task directly as
 `{{workflow.initiatedBy}}`. Interpolation reads the instance's `metadata.initiatedBy`,
 which `POST /api/workflows/instances` overwrites with the authenticated actor. Neither
 editable context nor the execution worker's current user may supply this value.
-Absent metadata resolves to an empty string, leaving assignment fail-closed under
-the existing policy. No role fallback or administrative execution bypass is added.
+Absent or blank metadata and machine initiators (`trigger:<id>`, as written by the
+event-trigger service) resolve to an empty string. Authenticated human IDs are
+preserved. Empty assignment retains the existing authored `assignedToRoles` fallback;
+the checkout demo itself has no fallback role. No administrative execution bypass is added.
 
 Regression coverage exercises the real code definition through `executeStep`, task
 creation and the visibility policy: the initiator can act, while another administrator,
 another tenant and another organization cannot. Existing instances-route tests verify
 that client-supplied initiator metadata is overwritten. Browser QA should start a fresh
 checkout demo and submit Customer Information through to the payment wait.
+TC-WF-030 also starts the actual demo through the API using an isolated minimal-role
+user, reads its persisted customer-information task, rejects completion by another
+principal with the same features and organization, completes as the starter, and
+reloads the saved status, actor and form data. Client-supplied initiator metadata is
+deliberately spoofed in the start request. Real event-trigger tests cover legacy,
+embedded and code triggers through task creation and fallback-role claimability,
+including payload actor spoofing. Live API/browser execution remains pending a
+prepared application environment; mocked unit coverage is not live QA evidence.
 
 ### Migration & Backward Compatibility
 
@@ -560,6 +570,9 @@ code definition.
 ## Changelog
 
 ### 2026-12-16
+
+- Exclude event machine identities from initiator assignment, preserve human ownership
+  and authored role fallback, and extend TC-WF-030 with persisted API authorization coverage.
 
 - Repair checkout-demo ownership using the server-recorded workflow initiator;
   document the additive interpolation key and existing-task/customization repair.
