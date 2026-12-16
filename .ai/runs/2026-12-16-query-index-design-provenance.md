@@ -37,6 +37,12 @@ No runtime edits, parent regression commits, dependencies, app/database startup,
 
 Merged code does not establish deployment. Historical rows and tokens require distinct cleanup caveats; do not imply a privacy erase. Three documentation rounds do not establish runtime QA or independent native approval. Evidence reports live outside the branch in cockpit artifacts and PR comments. Only narrow documentary checks apply; configured runtime build/generate/i18n/typecheck/test gates do not apply to this Markdown-only delta.
 
+## Evidence and handoff
+
+Three substantive documentation review/autofix and QA rounds are published on draft #12869. Each round parsed both Markdown surfaces and checked the diff, code/doc/test grounding and its focus. Final verification also checks every local link fragment, table shape, source-author metadata and the exact two-file scope. The first strict heading check flagged the plan's required repeated Phase headings; the checker was corrected to require unique headings in the spec only, and the final check passes.
+
+No native self-approval, runtime QA or deployment claim is made. The PR stays draft and source #12516 stays open for independent parent validation. Ordinary draft-skipping triage and native approval gates remain for the parent; the three author-run specification reports do not replace them. Owned claim release and process cleanup are recorded after the final push in the external query-index-provenance-basket.md handoff.
+
 ## Progress
 
 PR: #12869
@@ -53,4 +59,4 @@ PR: #12869
 - [x] 2.1 Review/autofix and docs QA round 1: configuration, writes and cleanup boundaries. — 5a339cd1a1a3af3edf4330d3c06b6134e173cf19
 - [x] 2.2 Review/autofix and docs QA round 2: query routing, operational recovery and coverage. — fa0ba0673d0ade2607fc8a8f53f6e42e24fc02fe
 - [x] 2.3 Review/autofix and docs QA round 3: full final traceability, compatibility, provenance and rendered/parsed Markdown. — d0afd862d6 (full SHA and reports in external evidence)
-- [ ] 2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
+- [x] 2.4 Publish exact evidence, leave both PRs open and replacement draft, release own claims and clean processes.
