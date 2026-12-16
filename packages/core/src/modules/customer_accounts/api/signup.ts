@@ -27,6 +27,8 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
+import { organizationCustomerRoleSlug } from '../lib/customerRoleSlugs'
 
 const logger = createLogger('customer_accounts').child({ component: 'signup' })
 
@@ -154,13 +156,22 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true }, { status: 202 })
   }
 
-  const user = await customerUserService.createUser(email, password, displayName, { tenantId, organizationId })
+  const signupScope = { tenantId, organizationId }
+  const defaultRoleFilter = { ...signupScope, isDefault: true, deletedAt: null }
+  let defaultRole = await em.findOne(CustomerRole, defaultRoleFilter)
+  if (!defaultRole) {
+    const buyer = await em.findOne(CustomerRole, {
+      ...signupScope,
+      slug: { $in: ['buyer', organizationCustomerRoleSlug('buyer', organizationId)] },
+    })
+    if (!buyer) {
+      await provisionDefaultCustomerRoles(em, signupScope)
+      defaultRole = await em.findOne(CustomerRole, defaultRoleFilter)
+    }
+  }
 
-  const defaultRole = await em.findOne(CustomerRole, {
-    tenantId,
-    isDefault: true,
-    deletedAt: null,
-  })
+  const user = await customerUserService.createUser(email, password, displayName, signupScope)
+
   if (defaultRole) {
     const userRole = em.create(CustomerUserRole, {
       user,
