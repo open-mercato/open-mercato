@@ -108,7 +108,6 @@
     "packages/gus-regon": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/kms-driver-openbao": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/kms-driver-vault": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
-    "packages/marketing-automation": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/ocr-provider-openai": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/queue-provider-bullmq": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/queue-provider-kit": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
