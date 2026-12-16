@@ -431,6 +431,9 @@ export default function ProcessDefinitionsPage() {
     if (lastScopeVersionRef.current !== scopeVersion) {
       lastScopeVersionRef.current = scopeVersion
       setRows([])
+      setAgents([])
+      setWorkflows([])
+      setFeatureCatalog([])
       setEditing(null)
       setMode('list')
     }

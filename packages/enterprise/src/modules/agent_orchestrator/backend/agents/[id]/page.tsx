@@ -50,11 +50,14 @@ async function fetchItems(path: string): Promise<Array<Record<string, unknown>>>
 }
 
 export default function AgentDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedAgentDetail key={scopeVersion} agentId={params?.id ?? ''} />
+}
+
+function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const t = useT()
   const locale = useLocale()
   const searchParams = useSearchParams()
-  const scopeVersion = useOrganizationScopeVersion()
-  const agentId = params?.id ?? ''
 
   const initialTab = ((): WorkspaceTab => {
     const raw = searchParams?.get('tab')
@@ -133,7 +136,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     return () => {
       cancelled = true
     }
-  }, [agentId, reloadKey, scopeVersion])
+  }, [agentId, reloadKey])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.agents.detail',

@@ -3,10 +3,11 @@
  */
 
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import en from '../i18n/en.json'
+import AgentPlaygroundPage from '../backend/playground/page'
 import AgentCostsPage from '../backend/costs/page'
 import AgentFleetOverviewPage from '../backend/overview/page'
 import AgentTracesPage from '../backend/traces/page'
@@ -145,6 +146,18 @@ beforeEach(() => {
 })
 
 describe('Agent Orchestrator cockpit organization-scope reload', () => {
+  it('discards the previous organization’s Playground input before another run', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { items: [] } })
+    renderWithProviders(<AgentPlaygroundPage />, { dict })
+    const draft = '{"customer":"org-a"}'
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: draft } })
+    expect(screen.getByDisplayValue(draft)).toBeTruthy()
+
+    switchToNextOrg()
+
+    await waitFor(() => expect(screen.queryByDisplayValue(draft)).toBeNull())
+  })
+
   it('refetches /cost-stats and clears previous-org data on AgentCostsPage without reload', async () => {
     let activeOrg: 'org-a' | 'org-b' = 'org-a'
     apiCallMock.mockImplementation(async (url: string) => {

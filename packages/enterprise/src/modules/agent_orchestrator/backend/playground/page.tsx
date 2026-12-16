@@ -264,6 +264,8 @@ export default function AgentPlaygroundPage() {
     if (scopeChanged) {
       setAgents([])
       setAgentId('')
+      setInput('{\n  \n}')
+      setModelSettings(EMPTY_PLAYGROUND_CALL_SETTINGS)
       setRunning(false)
       setResult(null)
       setRunId(null)
