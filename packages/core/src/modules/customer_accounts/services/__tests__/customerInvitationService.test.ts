@@ -13,6 +13,11 @@ import {
   CustomerUserInvitation,
   CustomerUserRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership', () => ({
+  isOwnedCompanyEntity: jest.fn(),
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
   isCustomerTenantActive: jest.fn(async () => true),
@@ -145,6 +150,29 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     expect(transactionEm.flush).toHaveBeenCalledTimes(1)
     expect(result?.invitation).toBe(invitation)
     expect(invitation.acceptedAt).toBeInstanceOf(Date)
+  })
+
+  it('creates a linked user after checking the company in the invitation scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    const customerEntityId = '44444444-4444-4444-8444-444444444444'
+    invitation.customerEntityId = customerEntityId
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(true)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toMatchObject({
+      user: { customerEntityId },
+    })
+    expect(isOwnedCompanyEntity).toHaveBeenCalledWith(transactionEm, customerEntityId, scope)
+  })
+
+  it('leaves the invitation pending if its company is no longer available in scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    invitation.customerEntityId = '44444444-4444-4444-8444-444444444444'
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(false)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toBeNull()
+    expect(invitation.acceptedAt).toBeNull()
+    expect(transactionEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(transactionEm.persist).not.toHaveBeenCalled()
   })
 
   it('propagates transaction failure without marking the original invitation accepted', async () => {

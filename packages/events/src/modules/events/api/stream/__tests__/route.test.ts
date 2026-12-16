@@ -669,6 +669,37 @@ describe('SSE event stream — abort listener hygiene', () => {
     try { await reader.cancel() } catch {}
   })
 
+  it('delivers an organization-less event only to its recipient user', async () => {
+    const { req } = makeTrackedRequest()
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+    await reader.read()
+
+    expect(mockGlobalEventTap).toBeDefined()
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: null, recipientUserId: 'u2', marker: 'other-user-must-not-arrive' },
+    )
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: null, recipientUserId: '00000000-0000-0000-0000-000000000000', marker: 'unaddressed-must-not-arrive' },
+    )
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: null, recipientUserId: 'u1', marker: 'recipient-expected' },
+    )
+
+    const { value, done } = await reader.read()
+    expect(done).toBe(false)
+    const frame = new TextDecoder().decode(value)
+    expect(frame).toContain('"marker":"recipient-expected"')
+    expect(frame).not.toContain('must-not-arrive')
+
+    try { await reader.cancel() } catch {}
+  })
+
   it('delivers a cross-process event when trusted envelope scope matches despite forged payload scope', async () => {
     const { req } = makeTrackedRequest()
     const res = await GET(req)

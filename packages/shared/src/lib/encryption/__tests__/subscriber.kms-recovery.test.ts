@@ -43,6 +43,7 @@ function makeService(kms: { healthy: boolean }): TenantDataEncryptionService {
   return {
     isEnabled: () => kms.healthy,
     async encryptEntityPayload(_entityId: string, target: Record<string, unknown>) {
+      if (!kms.healthy) throw new Error('KMS unavailable')
       return { secret: `enc:${String(target.secret)}` }
     },
     async decryptEntityPayload() {
@@ -77,7 +78,7 @@ describe('TenantEncryptionSubscriber KMS recovery (issue #5948)', () => {
     const subscriber = new TenantEncryptionSubscriber(makeService(kms))
 
     const duringOutage: Record<string, unknown> = { tenantId: 't1', secret: 'plain' }
-    await create(subscriber, duringOutage)
+    await expect(create(subscriber, duringOutage)).rejects.toThrow('KMS unavailable')
     expect(duringOutage.secret).toBe('plain')
 
     // Vault comes back — the very same subscriber instance must start encrypting.
@@ -87,12 +88,12 @@ describe('TenantEncryptionSubscriber KMS recovery (issue #5948)', () => {
     expect(afterRecovery.secret).toBe('enc:plain')
   })
 
-  it('warns while writes are failing open to plaintext, throttled to one line per window', async () => {
+  it('warns while encrypted writes are refused, throttled to one line per window', async () => {
     const subscriber = new TenantEncryptionSubscriber(makeService({ healthy: false }))
 
-    await create(subscriber, { tenantId: 't1', secret: 'a' })
-    await create(subscriber, { tenantId: 't1', secret: 'b' })
-    await create(subscriber, { tenantId: 't1', secret: 'c' })
+    await expect(create(subscriber, { tenantId: 't1', secret: 'a' })).rejects.toThrow('KMS unavailable')
+    await expect(create(subscriber, { tenantId: 't1', secret: 'b' })).rejects.toThrow('KMS unavailable')
+    await expect(create(subscriber, { tenantId: 't1', secret: 'c' })).rejects.toThrow('KMS unavailable')
 
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toMatch(/KMS is unavailable/)

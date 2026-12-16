@@ -1,5 +1,7 @@
+import { asValue, createContainer } from 'awilix'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User, UserRole, RoleAcl, UserAcl, Role } from '@open-mercato/core/modules/auth/data/entities'
+import { resolveProgressListViewer } from '@open-mercato/core/modules/progress/api/jobPermissions'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { createMemoryStrategy } from '@open-mercato/cache'
@@ -56,6 +58,75 @@ describe('RbacService', () => {
   afterEach(() => {
     resetModuleContractOverridesForTests()
     jest.restoreAllMocks()
+  })
+
+  describe('filterUsersByOrganizationAccess', () => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'child-org' }
+
+    it('uses tenant-scoped live rows and preserves override, hierarchy and global super-admin access', async () => {
+      const liveIds = ['descendant', 'overridden', 'direct', 'super-role', 'restricted-super', 'empty', 'all']
+      const links = [
+        { user: { id: 'descendant' }, role: { id: 'parent' } },
+        { user: { id: 'overridden' }, role: { id: 'parent' } },
+        { user: { id: 'super-role' }, role: { id: 'global-super' } },
+        { user: { id: 'restricted-super' }, role: { id: 'foreign-super' } },
+        { user: { id: 'empty' }, role: { id: 'deny-all' } },
+        { user: { id: 'all' }, role: { id: 'all' } },
+      ]
+      const candidates = [...liveIds, 'foreign-user', 'deleted-user', 'direct']
+      organizationHierarchyService.resolveAncestorIds.mockResolvedValue(['parent-org'])
+      em.find
+        .mockResolvedValueOnce(liveIds.map((id) => ({ id })))
+        .mockResolvedValueOnce([
+          { user: { id: 'overridden' }, organizationsJson: ['foreign-org'] },
+          { user: { id: 'direct' }, organizationsJson: ['child-org'] },
+          { user: { id: 'super-role' }, organizationsJson: [] },
+        ])
+        .mockResolvedValueOnce(links)
+        .mockResolvedValueOnce([
+          { role: { id: 'parent' }, organizationsJson: ['parent-org'] },
+          { role: { id: 'global-super' }, organizationsJson: [], isSuperAdmin: true },
+          { role: { id: 'foreign-super' }, organizationsJson: ['foreign-org'], isSuperAdmin: true },
+          { role: { id: 'deny-all' }, organizationsJson: [] },
+          { role: { id: 'all' }, organizationsJson: ['__all__'] },
+        ])
+
+      await expect(service.filterUsersByOrganizationAccess(candidates, scope))
+        .resolves.toEqual(['descendant', 'direct', 'super-role', 'all'])
+      expect(em.find).toHaveBeenNthCalledWith(1, User, {
+        id: { $in: [...new Set(candidates)] }, tenantId: scope.tenantId, deletedAt: null,
+      }, { fields: ['id'] })
+      expect(em.find).toHaveBeenNthCalledWith(2, UserAcl, {
+        user: { $in: liveIds }, tenantId: scope.tenantId, deletedAt: null,
+      }, { orderBy: { createdAt: 'desc', id: 'desc' } })
+      expect(em.find).toHaveBeenNthCalledWith(3, UserRole, {
+        user: { $in: liveIds }, deletedAt: null, role: { tenantId: scope.tenantId, deletedAt: null },
+      }, { populate: ['role'] })
+      expect(em.find).toHaveBeenNthCalledWith(4, RoleAcl, {
+        role: { $in: ['parent', 'global-super', 'foreign-super', 'deny-all', 'all'], tenantId: scope.tenantId, deletedAt: null },
+        tenantId: scope.tenantId, deletedAt: null,
+      })
+      expect(em.find).toHaveBeenCalledTimes(4)
+      expect(em.findOne).not.toHaveBeenCalled()
+    })
+
+    it('uses four bulk reads per batch and evaluates a large audience without truncating it', async () => {
+      const candidates = Array.from({ length: 1_003 }, (_, index) => `user-${index}`)
+      em.find.mockImplementation(async (entity: unknown, where: {
+        id?: { $in: string[] }
+        user?: { $in: string[] }
+      }) => {
+        if (entity === User) return where.id?.$in.map((id) => ({ id }))
+        if (entity === UserRole) return where.user?.$in.map((id) => ({ user: { id }, role: { id: 'role' } }))
+        if (entity === RoleAcl) return [{ role: { id: 'role' }, organizationsJson: null }]
+        return []
+      })
+
+      await expect(service.filterUsersByOrganizationAccess(candidates, scope)).resolves.toEqual(candidates)
+      expect(em.find).toHaveBeenCalledTimes(12)
+      expect(em.findOne).not.toHaveBeenCalled()
+      expect(organizationHierarchyService.resolveAncestorIds).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('transaction-bound ACL resolution', () => {
@@ -1486,6 +1557,42 @@ describe('RbacService', () => {
       )
       expect(access.unrestricted).toBe(false)
       expect(access.filterOrganizationIds(organizations)).toEqual(['org-1'])
+    })
+
+    it('keeps tenant-level progress jobs owner-only with unrestricted view and scoped management', async () => {
+      const viewRole = { id: 'role-progress-view' }
+      const manageRole = { id: 'role-progress-manage' }
+      em.findOne.mockImplementation(async (entity: unknown) => entity === User ? baseUser : null)
+      em.find.mockImplementation(async (entity: unknown) => {
+        if (entity === UserRole) return [{ role: viewRole }, { role: manageRole }]
+        if (entity === RoleAcl) return [
+          { role: viewRole, featuresJson: ['progress.view'], organizationsJson: null },
+          { role: manageRole, featuresJson: ['progress.manage'], organizationsJson: ['org-1'] },
+        ]
+        if (entity === Organization) return organizations
+        return []
+      })
+      const container = createContainer().register({ em: asValue(em), rbacService: asValue(service) })
+      const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] }
+      const access = jest.spyOn(service, 'resolveFeatureOrganizationAccess')
+
+      await expect(service.resolveFeatureOrganizationAccess(auth.sub, ['progress.view'], {
+        tenantId: auth.tenantId,
+      })).resolves.toMatchObject({ unrestricted: true })
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, null)).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+
+      access.mockClear()
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, ['org-1', 'org-2'])).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+      expect(access).toHaveBeenCalledTimes(1)
+      expect(access).toHaveBeenCalledWith(auth.sub, ['progress.manage'], { tenantId: auth.tenantId })
     })
 
     it('preserves unrestricted access when every required feature is globally granted', async () => {

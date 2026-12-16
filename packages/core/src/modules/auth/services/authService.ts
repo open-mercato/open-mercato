@@ -174,8 +174,10 @@ export class AuthService {
       if (!currentUser || currentUser.email !== requestedEmail) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
-      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: new Date() })
+      const now = new Date()
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+      await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
+      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
       await txEm.persist(row).flush()
       return { user: currentUser, token: rawToken }
     })
@@ -217,6 +219,7 @@ export class AuthService {
         { usedAt: now },
       )
       if (affected === 0) return null
+      await txEm.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: now })
       user.passwordHash = passwordHash
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })

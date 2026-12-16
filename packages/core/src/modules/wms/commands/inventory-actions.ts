@@ -32,6 +32,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitWmsEvent } from '../events'
 import { E } from '#generated/entities.ids.generated'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -108,6 +110,7 @@ type ReservationMetadata = {
   allocatedAt?: string
   [key: string]: unknown
 }
+const logger = createLogger('wms').child({ component: 'inventory-actions' })
 
 type ReservationCommandResult = {
   reservationId: string
@@ -244,6 +247,7 @@ async function findExistingMovementByIdempotencyKey(
     InventoryMovement,
     {
       organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       idempotencyKey,
       deletedAt: null,
     },
@@ -368,6 +372,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+<<<<<<< HEAD
 async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext, reservationId: string, scope?: Scope, lock = false) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const reservation = await findOneWithDecryption(
@@ -393,7 +398,7 @@ async function loadProfileForVariant(
   const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, deletedAt: null },
+    { catalogVariantId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -401,6 +406,12 @@ async function loadProfileForVariant(
   ensureTenantScope(ctx, profile.tenantId)
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
+=======
+function assertLocationAcceptsStock(location: WarehouseLocation) {
+  if (!location.isActive) {
+    throw new CrudHttpError(422, { error: 'inactive_location' })
+  }
+>>>>>>> fadaef00a2 (fix(wms): harden organization/permission scoping, location integrity guards, and stock KPI accuracy (#12771))
 }
 
 async function loadEffectiveProfileForVariant(
@@ -452,6 +463,8 @@ async function resolveReceiveLotId(
     em,
     InventoryLot,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       catalogVariantId: input.catalogVariantId,
       lotNumber,
       deletedAt: null,
@@ -506,6 +519,8 @@ async function listCandidateBalances(
   scope: Scope,
 ) {
   const where: Record<string, unknown> = {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
     warehouse: input.warehouseId,
     catalogVariantId: input.catalogVariantId,
     deletedAt: null,
@@ -545,6 +560,8 @@ async function listBalancesForVariant(
     em,
     InventoryBalance,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       catalogVariantId,
       deletedAt: null,
     },
@@ -601,6 +618,7 @@ async function loadReceivedAtByBucket(
     em,
     InventoryMovement,
     {
+      tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId,
       deletedAt: null,
@@ -697,6 +715,7 @@ async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -738,6 +757,25 @@ async function findReservationBucketBalance(
     lotId: bucket.lotId ?? undefined,
     serialNumber: bucket.serialNumber ?? undefined,
   })
+}
+
+async function emitLowStockEventSafely(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<void> {
+  try {
+    await emitLowStockEventIfNeeded(em, ctx, scope, catalogVariantId)
+  } catch (err) {
+    logger.warn('low-stock check failed', {
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.low_stock_check_failed' })
+  }
 }
 
 type BalanceBucketInput = {
@@ -804,6 +842,7 @@ async function resolveReceivedAtForBalance(
     em,
     InventoryMovement,
     {
+      tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -1122,12 +1161,12 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         tenantId: result.tenantId,
         organizationId: result.organizationId,
       }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
+      void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
         { tenantId: result.tenantId, organizationId: result.organizationId },
         result.catalogVariantId,
-      ).catch(() => undefined)
+      )
     }
     return {
       reservationId: result.reservationId,
@@ -1227,12 +1266,12 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       tenantId: result.tenantId,
       organizationId: result.organizationId,
     }).catch(() => undefined)
-    void emitLowStockEventIfNeeded(
+    void emitLowStockEventSafely(
       resolveEm(ctx),
       ctx,
       { tenantId: result.tenantId, organizationId: result.organizationId },
       result.catalogVariantId,
-    ).catch(() => undefined)
+    )
     return { reservationId: result.reservationId }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -1417,6 +1456,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1470,12 +1510,12 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         tenantId: result.tenantId,
         organizationId: result.organizationId,
       }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
+      void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
         { tenantId: result.tenantId, organizationId: result.organizationId },
         result.catalogVariantId,
-      ).catch(() => undefined)
+      )
     }
     return { movementId: result.movementId }
   },
@@ -1592,6 +1632,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(location)
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1652,12 +1693,12 @@ export async function emitInventoryReceiveSideEffects(
     tenantId: result.tenantId,
     organizationId: result.organizationId,
   }).catch(() => undefined)
-  void emitLowStockEventIfNeeded(
+  void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
     { tenantId: result.tenantId, organizationId: result.organizationId },
     result.catalogVariantId,
-  ).catch(() => undefined)
+  )
 }
 
 const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementId: string }> = {
@@ -1793,6 +1834,7 @@ export async function applyInventoryMoveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(targetLocation)
   // Persist movement before mutating balances so unique-constraint replay cannot
   // leave skewed source/target on-hand and still report a fresh write.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1860,12 +1902,12 @@ export async function emitInventoryMoveSideEffects(
     tenantId: result.tenantId,
     organizationId: result.organizationId,
   }).catch(() => undefined)
-  void emitLowStockEventIfNeeded(
+  void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
     { tenantId: result.tenantId, organizationId: result.organizationId },
     result.catalogVariantId,
-  ).catch(() => undefined)
+  )
 }
 
 /** Find a putaway-complete movement by stable task reference (qty-independent). */
@@ -2008,6 +2050,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
@@ -2068,12 +2111,12 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           tenantId: result.tenantId,
           organizationId: result.organizationId,
         }).catch(() => undefined)
-        void emitLowStockEventIfNeeded(
+        void emitLowStockEventSafely(
           resolveEm(ctx),
           ctx,
           { tenantId: result.tenantId, organizationId: result.organizationId },
           result.catalogVariantId,
-        ).catch(() => undefined)
+        )
       }
     }
     return {

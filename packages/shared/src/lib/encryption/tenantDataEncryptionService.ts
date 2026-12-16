@@ -1,3 +1,4 @@
+import { EncryptionUnavailableError } from './encryptionUnavailableError'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
@@ -706,17 +707,16 @@ export class TenantDataEncryptionService {
    * a DEK gets one provisioned as a side effect. Preview/check callers — most
    * notably `mercato entities rotate-encryption-key --dry-run` — pass `false` so a
    * read-only invocation cannot write key material to KMS (issue #5950). With
-   * `false` and no existing DEK the payload is returned unchanged, exactly as it
-   * is when the KMS declines to issue a key.
+   * `false` and no existing DEK the preview payload is returned unchanged.
    */
   async encryptEntityPayload(
     entityId: string,
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { createMissingDek?: boolean; em?: EntityManager }
+    options?: { createMissingDek?: boolean; requireEncryption?: boolean; em?: EntityManager }
   ): Promise<Record<string, unknown>> {
-    if (!this.isEnabled()) {
+    if (options?.requireEncryption ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
       return payload
     }
@@ -729,9 +729,23 @@ export class TenantDataEncryptionService {
       return payload
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.resolveDekForEncrypt(keyId, { createIfMissing: options?.createMissingDek !== false })
+    const dek = this.isEnabled()
+      ? await this.resolveDekForEncrypt(keyId, { createIfMissing: options?.createMissingDek !== false })
+      : null
     if (!dek) {
-      debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+      if (!options?.requireEncryption) return payload
+      const hasMappedValue = fields.some(({ field }) => {
+        const key = findKey(payload, field)
+        if (key === null) return false
+        const value = payload[key]
+        const erasedObject = payload.deletedAt instanceof Date
+          && value !== null && typeof value === 'object'
+          && Object.getPrototypeOf(value) === Object.prototype && Object.keys(value).length === 0
+        return value != null && !erasedObject
+      })
+      if (hasMappedValue) {
+        throw new EncryptionUnavailableError()
+      }
       return payload
     }
     debug('🔒 encrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })

@@ -299,6 +299,41 @@ describe('payment gateway service — status writers evaluate the locked committ
   })
 
   describe('webhook sync', () => {
+    it.each(['expired', 'cancelled', 'failed'] as const)('records processed capture after %s once against the locked row', async (status) => {
+      const committed = makeRow(status)
+      const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
+      const update = {
+        unifiedStatus: 'captured' as const,
+        webhookEvent: { eventType: 'payment.captured', idempotencyKey: 'late_capture', processed: true },
+      }
+
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+
+      expect(committed.unifiedStatus).toBe('captured')
+      expect(committed.capturedAmount).toBe('100')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0]).toEqual([
+        'payment_gateways.payment.captured',
+        expect.objectContaining({ previousStatus: status, organizationId: scope.organizationId, tenantId: scope.tenantId }),
+      ])
+      expect(findCallsWith((options, targetEm) => options?.lockMode === LockMode.PESSIMISTIC_WRITE && targetEm === harness.forkEm)).toHaveLength(2)
+    })
+
+    it.each(['expired', 'cancelled', 'failed'] as const)('leaves %s unchanged for an unprocessed capture', async (status) => {
+      const committed = makeRow(status)
+      const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
+
+      await harness.service.syncTransactionStatus('txn_1', {
+        unifiedStatus: 'captured',
+        webhookEvent: { eventType: 'payment.captured', idempotencyKey: 'unprocessed_capture', processed: false },
+      }, scope)
+
+      expect(committed.unifiedStatus).toBe(status)
+      expect(committed.capturedAmount).toBe('0.0000')
+      expect(emit).not.toHaveBeenCalled()
+    })
+
     it('evaluates the transition against the locked row instead of the caller copy', async () => {
       const committed = makeRow('captured', '100.0000')
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })

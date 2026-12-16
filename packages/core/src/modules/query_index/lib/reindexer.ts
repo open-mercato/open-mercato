@@ -529,39 +529,6 @@ export async function reindexEntity(
 
   options?.onProgress?.({ processed, total, chunkSize: 0 })
 
-  // Partitions run concurrently, so a scope-wide purge here would delete rows a sibling
-  // partition has already written and never rebuild them (the run still reports success
-  // because progress counts attempted writes). Each partition therefore purges only the
-  // slice it is about to rebuild, and every partition purges — restricting the purge to
-  // the coverage-resetting partition would otherwise leave the other slices' stale rows
-  // behind on a forced rebuild.
-  if (force && (resetCoverage || usingPartitions)) {
-    try {
-      let purgeQuery = db
-        .deleteFrom('entity_indexes' as any)
-        .where('entity_type' as any, '=', entityType)
-      if (projectionTenantId !== undefined) {
-        purgeQuery = purgeQuery.where(sql<boolean>`tenant_id is not distinct from ${projectionTenantId ?? null}`)
-      }
-      if (projectionOrganizationId !== undefined) {
-        purgeQuery = purgeQuery.where(sql<boolean>`organization_id is not distinct from ${projectionOrganizationId ?? null}`)
-      }
-      if (usingPartitions && partitionIndex !== null) {
-        purgeQuery = purgeQuery.where(
-          sql<boolean>`mod(abs(hashtext(entity_id::text)), ${partitionCountRaw}) = ${partitionIndex}`,
-        )
-      }
-      await purgeQuery.execute()
-    } catch (error) {
-      logger.warn('Failed to purge index rows before force reindex', {
-        entityType,
-        tenantId: tenantId ?? null,
-        organizationId: organizationId ?? null,
-        partitionIndex: usingPartitions ? partitionIndex : null,
-        error: error instanceof Error ? error.message : error,
-      })
-    }
-  }
 
   // The vector purge is scope-wide and cannot be partitioned — the queued job deletes every
   // vector for the scope. Emitting it from one partition while siblings are already queueing

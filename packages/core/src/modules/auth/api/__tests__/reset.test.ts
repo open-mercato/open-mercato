@@ -1,10 +1,23 @@
-import { POST } from '@open-mercato/core/modules/auth/api/reset'
+import { POST as scheduleReset } from '@open-mercato/core/modules/auth/api/reset'
 import { createElement } from 'react'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { SendEmailOptions } from '@open-mercato/shared/lib/email/send'
 import { clearRegisteredEmailTransportForTests, registerEmailTransport } from '@open-mercato/shared/lib/email/transport'
 import { sendSystemEmail } from '@open-mercato/core/modules/communication_channels/lib/system-email'
 import { registerSystemEmailProviderConfigResolver } from '@open-mercato/core/modules/communication_channels/lib/system-email-provider-config'
+
+const mockAfter = jest.fn<void, [() => Promise<void>]>()
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => mockAfter(callback),
+}))
+
+async function POST(request: Request) {
+  mockAfter.mockClear()
+  const response = await scheduleReset(request)
+  for (const [callback] of mockAfter.mock.calls) await callback()
+  return response
+}
 
 const mockRequestPasswordReset = jest.fn()
 const mockSendEmail = jest.fn()
@@ -15,6 +28,7 @@ const mockResetPasswordEmail = jest.fn<unknown, [{ resetUrl: string }]>((props) 
 const mockEmitAuthEvent = jest.fn(async (_eventId: string, _payload: Record<string, unknown>, _options?: Record<string, unknown>) => undefined)
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((name: string) => {
     if (name === 'authService') {
       return {

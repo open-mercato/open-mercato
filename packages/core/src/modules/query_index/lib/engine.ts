@@ -1174,8 +1174,14 @@ export class HybridQueryEngine implements QueryEngine {
           case 'gte': return target.where(column, '>=', value as any)
           case 'lt': return target.where(column, '<', value as any)
           case 'lte': return target.where(column, '<=', value as any)
-          case 'in': return target.where(column, 'in', this.toArray(value))
-          case 'nin': return target.where(column, 'not in', this.toArray(value))
+          case 'in': {
+            const values = this.toArray(value)
+            return values.length === 0 ? target.where(sql<boolean>`false`) : target.where(column, 'in', values)
+          }
+          case 'nin': {
+            const values = this.toArray(value)
+            return values.length === 0 ? target.where(sql<boolean>`true`) : target.where(column, 'not in', values)
+          }
           case 'like': return target.where(column, 'like', value as any)
           case 'ilike': return target.where(column, 'ilike', value as any)
           case 'exists': return value ? target.where(column, 'is not', null) : target.where(column, 'is', null)
@@ -1982,6 +1988,7 @@ export class HybridQueryEngine implements QueryEngine {
       }
       case 'nin': {
         const values = this.toArray(value)
+        if (values.length === 0) return sql<boolean>`${textExpr} is not null`
         return sql<boolean>`${textExpr} not in (${sql.join(values.map((v) => sql`${v}`), sql`, `)})`
       }
       case 'like':
@@ -2159,6 +2166,7 @@ export class HybridQueryEngine implements QueryEngine {
       }
       case 'nin': {
         const vals = this.toArray(value)
+        if (vals.length === 0) return q.where(sql<boolean>`true`)
         return q.where(sql<boolean>`${textExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`)
       }
       case 'like':
@@ -2222,6 +2230,7 @@ export class HybridQueryEngine implements QueryEngine {
           : q.where(sql<boolean>`${textExpr} <> ${value}`)
       case 'in': {
         const vals = this.toArray(value)
+        if (vals.length === 0) return q.where(sql<boolean>`false`)
         return q.where(sql<boolean>`${textExpr} in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`)
       }
       case 'overlap':
@@ -2230,6 +2239,7 @@ export class HybridQueryEngine implements QueryEngine {
         return q.where(buildJsonbNoOverlapPredicate(`${alias}.doc`, key, value))
       case 'nin': {
         const vals = this.toArray(value)
+        if (vals.length === 0) return q.where(sql<boolean>`true`)
         return q.where(sql<boolean>`${textExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`)
       }
       case 'like':
@@ -2391,6 +2401,7 @@ export class HybridQueryEngine implements QueryEngine {
       case 'ilike': return sql<boolean>`${textExpr} ilike ${value}`
       case 'in': {
         const vals = this.toArray(value)
+        if (vals.length === 0) return sql<boolean>`false`
         return sql<boolean>`${textExpr} in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`
       }
       case 'overlap':
@@ -2399,6 +2410,7 @@ export class HybridQueryEngine implements QueryEngine {
         return buildJsonbNoOverlapPredicate(`${alias}.doc`, key, value)
       case 'nin': {
         const vals = this.toArray(value)
+        if (vals.length === 0) return sql<boolean>`true`
         return sql<boolean>`${textExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`
       }
       case 'exists':

@@ -16,6 +16,8 @@ import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { extensionPoints } from '../../../../../extension-points'
+import { DealTypeField } from '@open-mercato/core/modules/customers/components/detail/DealTypeField'
+import { normalizeDealTypeToken } from '@open-mercato/core/modules/customers/lib/dealTypeConstants'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -99,6 +101,7 @@ type QuickDealFormValues = {
   valueCurrency: string
   companyId: string
   status: (typeof STATUS_OPTIONS)[number]
+  dealType?: string | null
   probability: number | null
   expectedCloseAt: string
   description: string
@@ -158,6 +161,7 @@ export function QuickDealDialog({
         valueCurrency: z.string().min(1),
         companyId: z.string().optional(),
         status: z.enum(STATUS_OPTIONS),
+        dealType: z.string().trim().refine((value) => normalizeDealTypeToken(value).ok, 'customers.deals.form.dealType.invalid').nullish(),
         probability: z.number().min(0).max(100).nullable().optional(),
         expectedCloseAt: z.string().optional(),
         description: z.string().optional(),
@@ -173,6 +177,7 @@ export function QuickDealDialog({
       valueCurrency: defaultCurrencyCode,
       companyId: '',
       status: 'open',
+      dealType: '',
       probability: defaultProbability,
       expectedCloseAt: '',
       description: '',
@@ -274,6 +279,19 @@ export function QuickDealDialog({
           })),
         },
         {
+          id: 'dealType',
+          label: t('customers.deals.fields.dealType'),
+          type: 'custom',
+          component: ({ value, setValue, disabled }) => (
+            <DealTypeField
+              mode="create"
+              value={typeof value === 'string' ? value : null}
+              onChange={setValue}
+              disabled={disabled}
+            />
+          ),
+        },
+        {
           id: 'probability',
           label: translateWithFallback(t, 'customers.deals.kanban.quickDeal.probability', 'Probability'),
           type: 'number',
@@ -312,12 +330,8 @@ export function QuickDealDialog({
       },
       {
         id: 'more',
-        title: translateWithFallback(
-          t,
-          'customers.deals.kanban.quickDeal.more',
-          'More details (probability, close date, description)',
-        ),
-        fields: ['status', 'probability', 'expectedCloseAt', 'description'],
+        title: t('customers.deals.kanban.quickDeal.more'),
+        fields: ['status', 'dealType', 'probability', 'expectedCloseAt', 'description'],
       },
     ],
     [currentUserLabel, t],
@@ -342,6 +356,7 @@ export function QuickDealDialog({
       if (currentUserId) payload.ownerUserId = currentUserId
       if (values.companyId) payload.companyIds = [values.companyId]
       if (values.status) payload.status = values.status
+      if (values.dealType) payload.dealType = values.dealType
       if (typeof values.probability === 'number' && Number.isFinite(values.probability)) {
         payload.probability = values.probability
       }

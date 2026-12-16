@@ -2,8 +2,9 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
+import { emitOrganizationScopeChanged, getCurrentOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import WmsAsnsListPage from '../WmsAsnsListPage'
 import WmsLotsListPage from '../WmsLotsListPage'
@@ -29,10 +30,25 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: { isLoading?: boolean; data: unknown[]; emptyState?: React.ReactNode }) => {
+  DataTable: (props: {
+    isLoading?: boolean
+    data: Array<{ id: string }>
+    emptyState?: React.ReactNode
+    onSortingChange?: (sorting: Array<{ id: string; desc: boolean }>) => void
+    pagination?: { onPageChange: (page: number) => void }
+  }) => {
     dataTableLoadingStates.push(Boolean(props.isLoading))
     return (
       <div data-testid="data-table" data-loading={props.isLoading ? 'true' : 'false'}>
+        <button
+          type="button"
+          data-testid="trigger-sort"
+          onClick={() => props.onSortingChange?.([{ id: 'status', desc: true }])}
+        >
+          Sort
+        </button>
+        <button type="button" onClick={() => props.pagination?.onPageChange(2)}>Next page</button>
+        {props.data.map((row) => <span key={row.id}>{row.id}</span>)}
         {props.isLoading ? 'Loading table' : props.data.length === 0 ? props.emptyState : null}
       </div>
     )
@@ -128,4 +144,51 @@ describe('WMS list pages background refetch', () => {
     expect(dataTableLoadingStates).not.toContain(true)
     expect(screen.getByTestId('data-table')).toHaveAttribute('data-loading', 'false')
   })
+})
+
+it('keeps pagination in the current putaway scope and loads a fresh queue after switching organizations', async () => {
+  const firstOrganization = { tenantId: 'tenant', organizationId: 'org-a' }
+  const secondOrganization = { tenantId: 'tenant', organizationId: 'org-b' }
+  const firstPage = { ok: true, result: { items: [{ id: 'Task A' }], total: 51, totalPages: 2 } }
+  const nextPage = createDeferred()
+  const secondOrganizationPage = createDeferred()
+  const loads = jest.fn((url: string) => {
+    const page = new URLSearchParams(url.split('?')[1]).get('page')
+    if (getCurrentOrganizationScope().organizationId === secondOrganization.organizationId) {
+      return secondOrganizationPage.promise
+    }
+    return page === '2' ? nextPage.promise : Promise.resolve(firstPage)
+  })
+  apiCallMock.mockImplementation(loads)
+  emitOrganizationScopeChanged(firstOrganization)
+  renderWithProviders(<WmsPutawayQueuePage />)
+
+  expect(await screen.findByText('Task A')).toBeVisible()
+  const table = screen.getByTestId('data-table')
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+  await waitFor(() => expect(table).toHaveAttribute('data-loading', 'true'))
+  expect(screen.getByTestId('data-table')).toBe(table)
+
+  await act(async () => nextPage.resolve({
+    ...firstPage,
+    result: { ...firstPage.result, items: [{ id: 'Task A2' }] },
+  }))
+  expect(await screen.findByText('Task A2')).toBeVisible()
+  expect(table).toHaveAttribute('data-loading', 'false')
+
+  await act(async () => emitOrganizationScopeChanged(secondOrganization))
+  expect(screen.queryByTestId('data-table')).not.toBeInTheDocument()
+  expect(loads.mock.calls.map(([url]) => new URLSearchParams(url.split('?')[1]).get('page'))).toEqual(['1', '2', '1'])
+
+  await act(async () => secondOrganizationPage.resolve({
+    ok: true,
+    result: { items: [{ id: 'Task B' }], total: 1, totalPages: 1 },
+  }))
+  expect(await screen.findByText('Task B')).toBeVisible()
+  expect(screen.queryByText('Task A')).not.toBeInTheDocument()
+
+  await act(async () => emitOrganizationScopeChanged(firstOrganization))
+  expect(await screen.findByText('Task A')).toBeVisible()
+  expect(screen.queryByText('Task B')).not.toBeInTheDocument()
+  expect(loads).toHaveBeenCalledTimes(4)
 })

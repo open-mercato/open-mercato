@@ -136,19 +136,19 @@ test.describe('TC-DIR-015: Sidebar logo aspect-ratio rendering', () => {
       await expect(sidebarLogo).toHaveClass(/object-contain/);
       await expect(sidebarLogo).not.toHaveClass(/rounded-full/);
 
+      await expect.poll(
+        () => sidebarLogo.evaluate((img: HTMLImageElement) => img.naturalWidth - img.naturalHeight),
+        { message: 'The uploaded test logo should load and be wider than tall' },
+      ).toBeGreaterThan(0);
+
       const metrics = await sidebarLogo.evaluate((img) => {
         const element = img as HTMLImageElement;
         const box = element.getBoundingClientRect();
         return {
           width: box.width,
           height: box.height,
-          naturalWidth: element.naturalWidth,
-          naturalHeight: element.naturalHeight,
         };
       });
-      expect(metrics.naturalWidth, 'The uploaded test logo should be wider than tall').toBeGreaterThan(
-        metrics.naturalHeight,
-      );
       expect(metrics.width, 'The expanded sidebar logo box should be wider than tall').toBeGreaterThan(metrics.height);
     } finally {
       await deleteAttachmentIfExists(request, token, attachmentId);

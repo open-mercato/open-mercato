@@ -35,7 +35,7 @@ const mockEm = {
 }
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : key === 'storageDriverFactory' ? { resolveForPartition: mockResolveDriver } : key === 'rbacService' ? { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['documents.view'] } : null,
+    resolve: (key: string) => key === 'em' ? mockEm : key === 'storageDriverFactory' ? { resolveForPartition: mockResolveDriver } : key === 'rbacService' ? { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['attachments.view', 'documents.view'] } : null,
   })),
 }))
 jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
@@ -65,7 +65,8 @@ describe('host file access with an unavailable owning-module resolver', () => {
     mockAttachment.storageMetadata = {}
   })
 
-  it('denies a same-organization caller before storage when the required Documents provider is disabled', async () => {
+  it('denies a same-organization caller before storage when the required Documents resolver is unavailable on a legacy partition', async () => {
+    mockPartition.accessResolverRequirements = []
     expect((await requestFile()).status).toBe(403)
     expect(mockResolveDriver).not.toHaveBeenCalled()
     expect(mockRead).not.toHaveBeenCalled()

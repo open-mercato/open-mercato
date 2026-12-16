@@ -83,6 +83,91 @@ describe('loadOperationalDashboard helpers', () => {
     })
   })
 
+  it('computeLowStockCounts counts reorder critical at or below safety stock above the reorder point', () => {
+    const profiles = [makeProfile({ reorderPoint: '2', safetyStock: '5' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '3' }),
+      makeBalance({ warehouseId: '22222222-2222-4222-8222-222222222222', quantityOnHand: '5' }),
+      makeBalance({ warehouseId: '33333333-3333-4333-8333-333333333333', quantityOnHand: '6' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 2,
+    })
+  })
+
+  it('computeLowStockCounts does not count reorder critical without a safety stock', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '0' })]
+    const balances = [makeBalance({ quantityOnHand: '0' })]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts skips warehouses where a variant has no balance rows', () => {
+    const firstWarehouseId = '11111111-1111-4111-8111-111111111111'
+    const secondWarehouseId = '22222222-2222-4222-8222-222222222222'
+    const stockedVariantId = '44444444-4444-4444-8444-444444444444'
+    const otherVariantId = '66666666-6666-4666-8666-666666666666'
+    const profiles = [
+      makeProfile({ catalogVariantId: stockedVariantId }),
+      makeProfile({ catalogVariantId: otherVariantId }),
+    ]
+    const balances = [
+      makeBalance({ catalogVariantId: stockedVariantId, warehouseId: firstWarehouseId, quantityOnHand: '10' }),
+      makeBalance({ catalogVariantId: otherVariantId, warehouseId: secondWarehouseId, quantityOnHand: '10' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+    expect(computeLowStockCounts(profiles, balances, secondWarehouseId)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts still counts a depleted balance row in its warehouse', () => {
+    const warehouseId = '22222222-2222-4222-8222-222222222222'
+    const profiles = [makeProfile()]
+    const balances = [makeBalance({ warehouseId, quantityOnHand: '0' })]
+
+    expect(computeLowStockCounts(profiles, balances, warehouseId)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
+  it('computeLowStockCounts ignores staging and dock stock, like the low-stock balance filter', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '0' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '2', location: { type: 'bin' } as InventoryBalance['location'] }),
+      makeBalance({ quantityOnHand: '30', location: { type: 'dock' } as InventoryBalance['location'] }),
+      makeBalance({ quantityOnHand: '20', location: { type: 'staging' } as InventoryBalance['location'] }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts counts a variant whose only stock is on a dock', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '1' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '50', location: { type: 'dock' } as InventoryBalance['location'] }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
   it('computeLowStockCounts falls back to a product-level profile for its variants', () => {
     const productId = '55555555-5555-4555-8555-555555555555'
     const variantId = '44444444-4444-4444-8444-444444444444'
@@ -546,6 +631,38 @@ describe('loadOperationalDashboard helpers', () => {
     expect(pastDueSparklineSql).toContain('join wms_inventory_balances b')
     expect(pastDueSparklineSql).toContain('quantity_allocated')
     expect(pastDueSparklineSql).not.toContain('b.warehouse_id = ?')
+
+    jest.useRealTimers()
+  })
+  it('scopes the warehouse-filtered Expiring Soon sparkline balance join to the lot organization and tenant', async () => {
+    const now = new Date('2026-05-28T12:00:00.000Z')
+    jest.useFakeTimers()
+    jest.setSystemTime(now)
+
+    const warehouseId = '11111111-1111-4111-8111-111111111111'
+    findOneWithDecryptionMock.mockResolvedValue({ id: warehouseId } as Warehouse)
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    })
+
+    const sparklineCall = execute.mock.calls.find((call) => {
+      const sql = String(call[0])
+      return sql.includes('generate_series') && sql.includes('l.expires_at >= bucket.day')
+    })
+    const sql = String(sparklineCall?.[0])
+    expect(sql).toContain('join wms_inventory_balances b')
+    expect(sql).toContain('b.organization_id = l.organization_id')
+    expect(sql).toContain('b.tenant_id = l.tenant_id')
+    expect(sql).toContain('b.warehouse_id = ?')
+    expect(sparklineCall?.[1]).toEqual(expect.arrayContaining([warehouseId]))
 
     jest.useRealTimers()
   })

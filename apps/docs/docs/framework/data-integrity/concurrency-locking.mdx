@@ -257,6 +257,26 @@ Notes:
 
 ### 2. Client: round-trip the token
 
+For a new or migrated ordinary `CrudForm`, set `requestLocalMutations` and
+use `context.mutation` in `onSubmit` and `onDelete`. The client binds the form's
+resolved optimistic-lock version and the headers returned by the corresponding
+`onBeforeSave` or `onBeforeDelete` widget hooks. Use `mutation.write` for a JSON
+payload and `mutation.request` for a write without a JSON body. Pass an explicit
+HTTP method and a relative `/api/…` endpoint in either case.
+
+For a separate record written by the same submit callback, use
+`context.mutationFor(updatedAt)` with that record's loaded version, or pass
+`null` when the target has no version. The child client carries the form's
+widget headers and replaces the optimistic-lock header for its target. Keep
+using that client when retrying the same write. After a stale-version conflict,
+reload the record and bind its newly loaded version before trying again.
+
+Forms using section policies receive their policy-bound `context.mutation` as
+before. Existing ordinary forms can adopt `requestLocalMutations` when their
+callbacks move to the bound client.
+
+Custom pages can pass an explicit version with the scoped helper:
+
 ```ts
 // On the page that owns the form
 import { withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'

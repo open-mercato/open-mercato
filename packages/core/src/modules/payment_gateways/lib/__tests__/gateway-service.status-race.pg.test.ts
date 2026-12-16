@@ -320,6 +320,20 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
   }, 30_000)
 
   describe('deterministic interleavings', () => {
+    it.each(['expired', 'cancelled', 'failed'] as const)('records processed capture after %s with one durable status event', async (status) => {
+      const transaction = await seedTransaction(status, {})
+
+      await deliverWebhook(transaction, 'captured', 'lateCaptureMarker')
+      await deliverWebhook(transaction, 'captured', 'repeatCaptureMarker')
+
+      const row = await readTransaction(transaction.id)
+      expect(row.unifiedStatus).toBe('captured')
+      expect(row.capturedAmount).toBe('100')
+      expect(row.organizationId).toBe(transaction.organizationId)
+      expect(row.tenantId).toBe(TENANT_ID)
+      expect(eventsFor(transaction.id)).toEqual(['captured'])
+    })
+
     it('poll that read authorized does not overwrite a partial refund committed by webhooks', async () => {
       const gate = deferred()
       const started = deferred()

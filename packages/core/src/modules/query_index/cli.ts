@@ -784,7 +784,7 @@ const reindex: ModuleCli = {
             },
           },
         ).catch(() => undefined)
-        if (!skipPurge) {
+        if (!skipPurge && tenantId != null && await isTenantlessReindexTarget(baseEm, entity)) {
           console.log(`Purging existing index rows for ${entity}...`)
           await purgeIndexScope(baseEm, { entityType: entity, organizationId: orgId, tenantId })
         }
@@ -932,11 +932,11 @@ const reindex: ModuleCli = {
             },
           },
         ).catch(() => undefined)
-        if (!skipPurge) {
-          console.log(`[${idx + 1}/${entityIds.length}] Purging existing index rows for ${id}...`)
-          await purgeIndexScope(baseEm, { entityType: id, organizationId: orgId, tenantId })
-        }
         if (tenantId != null && await isTenantlessReindexTarget(baseEm, id)) {
+          if (!skipPurge) {
+            console.log(`[${idx + 1}/${entityIds.length}] Purging existing index rows for ${id}...`)
+            await purgeIndexScope(baseEm, { entityType: id, organizationId: orgId, tenantId })
+          }
           console.log(`[${idx + 1}/${entityIds.length}] Skipping ${id}: its table has no tenant_id column, so it is not tenant-scoped`)
           await recordIndexerLog(
             { em: baseEm },
