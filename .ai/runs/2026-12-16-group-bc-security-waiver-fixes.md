@@ -56,12 +56,12 @@ Consolidate 13 maintainer-approved backward-compatibility Emergency Security Exc
 
 ### Phase 1: Low-Drift Security Hardening
 
-- [ ] 1.1 Port #12369 (forms portal submission active actor check)
-- [ ] 1.2 Port #9437 (channel-discord interaction credential ownership verification)
-- [ ] 1.3 Port #9689 (dashboards user widget override target scoping)
-- [ ] 1.4 Port #9794 (channel-resend/ses/smtp operator-backed email sender restriction)
-- [ ] 1.5 Port #9969 (data_sync schedule write infrastructure error sanitization)
-- [ ] 1.6 Port #10460 (messages and ui same-origin relative action href policy)
+- [x] 1.1 Port #12369 (forms portal submission active actor check) — e2e3f4d60d
+- [x] 1.2 Port #9437 (channel-discord interaction credential ownership verification) — c243d82c85
+- [x] 1.3 Port #9689 (dashboards user widget override target scoping) — 37a0f70341
+- [x] 1.4 Port #9794 (channel-resend/ses/smtp operator-backed email sender restriction) — 94435722c5
+- [x] 1.5 Port #9969 (data_sync schedule write infrastructure error sanitization) — a156b73979
+- [x] 1.6 Port #10460 (messages and ui same-origin relative action href policy) — f60ab9fcb5
 
 ### Phase 2: Communications, Notifications, Auth, CRUD & Payments
 
