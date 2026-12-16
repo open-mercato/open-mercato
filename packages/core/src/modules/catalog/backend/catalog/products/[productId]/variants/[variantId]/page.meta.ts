@@ -1,6 +1,8 @@
 export const metadata = {
   requireAuth: true,
   requireFeatures: ['catalog.variants.manage'],
+  pageTitle: 'Edit variant',
+  pageTitleKey: 'catalog.variants.form.editTitle',
   pageGroup: 'Catalog',
   pageGroupKey: 'catalog.nav.group',
   navHidden: true,
