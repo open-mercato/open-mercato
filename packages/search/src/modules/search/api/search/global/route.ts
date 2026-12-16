@@ -10,6 +10,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import type { SearchService } from '@open-mercato/search'
 import type { EmbeddingService } from '../../../../../vector'
 import { resolveEmbeddingConfig } from '../../../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import { resolveGlobalSearchStrategies } from '../../../lib/global-search-config'
 import {
   filterSearchResultsByEntityAccess,
@@ -103,17 +104,24 @@ export async function GET(req: Request) {
     const searchIndexer = container.resolve('searchIndexer') as SearchEntityConfigLookup
 
     // Fetch saved global search strategies (per-tenant; falls back to the instance default)
-    const strategies = await resolveGlobalSearchStrategies(container, { scope: { tenantId: auth.tenantId } })
+    let strategies = await resolveGlobalSearchStrategies(container, { scope: { tenantId: auth.tenantId } })
 
     // Load embedding config for vector strategy (only if vector is enabled)
     if (strategies.includes('vector')) {
       try {
-        const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null })
+        const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null, scope: { tenantId: auth.tenantId } })
         if (embeddingConfig) {
           const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
           embeddingService.updateConfig(embeddingConfig)
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof UnsafeOllamaBaseUrlError) {
+          searchDebug('search.api.search.global', 'refused disallowed persisted tenant Ollama destination', {
+            tenantId: auth.tenantId,
+            reason: err.reason,
+          })
+          strategies = strategies.filter((strategy) => strategy !== 'vector')
+        }
         // Embedding config not available, vector strategy may not work
       }
     }

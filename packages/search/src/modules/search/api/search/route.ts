@@ -11,6 +11,7 @@ import type { SearchService } from '@open-mercato/search'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
 import type { EmbeddingService } from '../../../../vector'
 import { resolveEmbeddingConfig } from '../../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../../vector/lib/ollama-url-safety'
 import {
   filterSearchResultsByEntityAccess,
   resolveReadableEntityTypes,
@@ -103,13 +104,21 @@ export async function GET(req: Request) {
     const searchIndexer = container.resolve('searchIndexer') as SearchEntityConfigLookup
 
     // Load embedding config for vector strategy (same as Vector Search playground)
+    let effectiveStrategies = strategies
     try {
-      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null })
+      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null, scope: { tenantId: auth.tenantId } })
       if (embeddingConfig) {
         const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
         embeddingService.updateConfig(embeddingConfig)
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof UnsafeOllamaBaseUrlError) {
+        searchDebug('search.api.search', 'refused disallowed persisted tenant Ollama destination', {
+          tenantId: auth.tenantId,
+          reason: err.reason,
+        })
+        effectiveStrategies = (strategies ?? ['fulltext', 'tokens']).filter((strategy) => strategy !== 'vector')
+      }
       // Embedding config not available, vector strategy may not work
     }
 
@@ -154,7 +163,7 @@ export async function GET(req: Request) {
       organizationId,
       organizationIds: scopeFilter.organizationIds,
       limit,
-      strategies,
+      strategies: effectiveStrategies,
       entityTypes: readableEntityTypes,
       viewer: { auth, container },
     }

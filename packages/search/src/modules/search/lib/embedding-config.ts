@@ -1,6 +1,10 @@
 import type { ConfigScope, ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { EmbeddingProviderConfig, EmbeddingProviderId } from '../../../vector'
 import { EMBEDDING_CONFIG_KEY, EMBEDDING_PROVIDERS, DEFAULT_EMBEDDING_CONFIG } from '../../../vector'
+import {
+  assertTenantOllamaBaseUrl,
+  UnsafeOllamaBaseUrlError,
+} from '../../../vector/lib/ollama-url-safety'
 
 export { EMBEDDING_CONFIG_KEY }
 
@@ -121,9 +125,24 @@ type Resolver = {
   resolve: <T = unknown>(name: string) => T
 }
 
+function enforcePersistedTenantDestinationPolicy(
+  config: EmbeddingProviderConfig | null,
+  source: EmbeddingConfigSource,
+): void {
+  if (source !== 'tenant' || !config || config.providerId !== 'ollama' || config.baseUrl == null) {
+    return
+  }
+  assertTenantOllamaBaseUrl(config.baseUrl)
+}
+
 export async function resolveEmbeddingConfig(
   resolver: Resolver,
-  options?: { defaultValue?: EmbeddingProviderConfig | null; scope?: ConfigScope }
+  options?: {
+    defaultValue?: EmbeddingProviderConfig | null
+    scope?: ConfigScope
+    /** Allow reading a pre-existing disallowed tenant URL solely so admins can inspect/replace it. */
+    allowDisallowedPersistedTenantBaseUrl?: boolean
+  }
 ): Promise<EmbeddingProviderConfig | null> {
   const fallback = options?.defaultValue ?? null
   let service: ModuleConfigService
@@ -133,12 +152,27 @@ export async function resolveEmbeddingConfig(
     return fallback
   }
   try {
+    if (typeof service.getRecord === 'function') {
+      const record = await service.getRecord('vector', EMBEDDING_CONFIG_KEY, options?.scope)
+      if (!record || !record.value) return fallback
+      const value = record.value as EmbeddingProviderConfig
+      if (!options?.allowDisallowedPersistedTenantBaseUrl) {
+        enforcePersistedTenantDestinationPolicy(value, record.source)
+      }
+      return value
+    }
     const value = await service.getValue<EmbeddingProviderConfig>('vector', EMBEDDING_CONFIG_KEY, {
       defaultValue: fallback,
       scope: options?.scope,
     })
+    if (options?.scope?.tenantId && !options?.allowDisallowedPersistedTenantBaseUrl) {
+      enforcePersistedTenantDestinationPolicy(value, 'tenant')
+    }
     return value
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsafeOllamaBaseUrlError) {
+      throw error
+    }
     return fallback
   }
 }
@@ -154,9 +188,15 @@ export async function saveEmbeddingConfig(
   } catch {
     throw new Error('Configuration service unavailable')
   }
+  const current = await service.getValue<EmbeddingProviderConfig>('vector', EMBEDDING_CONFIG_KEY, {
+    defaultValue: null,
+    scope: options?.scope,
+  })
+  const previousVersion = Date.parse(current?.updatedAt ?? '')
+  const nextVersion = Math.max(Date.now(), Number.isFinite(previousVersion) ? previousVersion + 1 : 0)
   await service.setValue('vector', EMBEDDING_CONFIG_KEY, {
     ...config,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(nextVersion).toISOString(),
   }, options?.scope)
 }
 

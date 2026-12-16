@@ -11,6 +11,7 @@ import type { Kysely } from 'kysely'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveEmbeddingConfig } from '../../../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { searchDebug, searchDebugWarn, searchError } from '../../../../../lib/debug'
 import { acquireReindexLock, clearReindexLock, getReindexLockStatus } from '../../../lib/reindex-lock'
@@ -132,7 +133,7 @@ export async function POST(req: Request) {
 
     // Load saved embedding config and update the embedding service
     try {
-      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null })
+      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null, scope: { tenantId: auth.tenantId } })
       if (embeddingConfig) {
         const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
         embeddingService.updateConfig(embeddingConfig)
@@ -143,6 +144,18 @@ export async function POST(req: Request) {
         })
       }
     } catch (err) {
+      if (err instanceof UnsafeOllamaBaseUrlError) {
+        return NextResponse.json(
+          {
+            error: t(
+              'search.api.errors.invalidOllamaBaseUrl',
+              'Ollama base URL is not allowed. Set OLLAMA_BASE_URL in the environment, or add the host to OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST.',
+            ),
+            reason: err.reason,
+          },
+          { status: 400 },
+        )
+      }
       searchDebugWarn('search.embeddings.reindex', 'failed to load embedding config, using defaults', {
         error: err instanceof Error ? err.message : err,
       })

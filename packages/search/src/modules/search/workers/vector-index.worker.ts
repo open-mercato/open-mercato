@@ -12,6 +12,7 @@ import { refreshCoverageSnapshot } from '@open-mercato/core/modules/query_index/
 import { logVectorOperation } from '../../../vector/lib/vector-logs'
 import { resolveAutoIndexingEnabled } from '../lib/auto-indexing'
 import { resolveEmbeddingConfig } from '../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../vector/lib/ollama-url-safety'
 import { searchDebugWarn, searchWarn } from '../../../lib/debug'
 import { evaluateVectorPreflight, type VectorPreflightResult } from '../../../vector/lib/preflight'
 import { clearReindexLock, updateReindexProgress } from '../lib/reindex-lock'
@@ -269,12 +270,15 @@ export async function handleVectorIndexJob(
 
     // Load saved embedding config to use the correct provider/model
     try {
-      const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null })
+      const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null, scope: { tenantId } })
       if (embeddingConfig) {
         const embeddingService = ctx.resolve<EmbeddingService>('vectorEmbeddingService')
         embeddingService.updateConfig(embeddingConfig)
       }
     } catch (configErr) {
+      if (configErr instanceof UnsafeOllamaBaseUrlError) {
+        throw configErr
+      }
       searchDebugWarn('vector-index.worker', 'Failed to load embedding config for batch, using defaults', {
         error: configErr instanceof Error ? configErr.message : configErr,
       })
@@ -390,12 +394,15 @@ export async function handleVectorIndexJob(
 
   // Load saved embedding config to use the correct provider/model
   try {
-    const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null })
+    const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null, scope: { tenantId } })
     if (embeddingConfig) {
       const embeddingService = ctx.resolve<EmbeddingService>('vectorEmbeddingService')
       embeddingService.updateConfig(embeddingConfig)
     }
   } catch (configErr) {
+    if (jobType === 'index' && configErr instanceof UnsafeOllamaBaseUrlError) {
+      throw configErr
+    }
     // Delete operations don't require embedding, only warn for index operations
     if (jobType === 'index') {
       searchDebugWarn('vector-index.worker', 'Failed to load embedding config, using defaults', {
