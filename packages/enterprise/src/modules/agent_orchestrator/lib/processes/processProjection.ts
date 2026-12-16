@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   ProcessInstance,
@@ -227,21 +228,27 @@ export function sumRunCosts(runs: readonly RunCostSource[]): RunCostTotal {
 
 export type RecomputeResult = { executionId: string; status: ProcessInstanceStatus } | null
 
-/**
- * Recompute one execution row from proposals + runs and upsert it. Returns null
- * when there is no activity for the execution and `createIfMissing` is off (or
- * nothing to project at all). Emits `process.updated` (clientBroadcast,
- * best-effort) after a successful upsert.
- */
-export async function recomputeProcessInstance(
+async function projectInTransaction(
   em: EntityManager,
   scope: ProjectionScope,
   workflowInstanceId: string,
-  opts: RecomputeOptions = {},
-): Promise<RecomputeResult> {
+  opts: RecomputeOptions,
+): Promise<ProcessInstance | null> {
   const where = { tenantId: scope.tenantId, organizationId: scope.organizationId }
 
-  const [proposals, runs, existing] = await Promise.all([
+  // The row is locked FOR UPDATE before anything is derived from it: the terminal
+  // latch below reads `existing.status`, and ~8 persistent subscribers recompute
+  // the same execution concurrently. Without the lock a recompute that read the
+  // row before a terminal signal committed would write `running` over it.
+  // Exclude `milestonesReached` so recompute's UPDATE never touches
+  // `milestones_reached` and cannot clobber milestones concurrently appended
+  // by `recordMilestoneReached`.
+  const existing = await em.findOne(
+    ProcessInstance,
+    { ...where, workflowInstanceId, deletedAt: null },
+    { exclude: ['milestonesReached'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+  )
+  const [proposals, runs] = await Promise.all([
     em.find(
       AgentProposal,
       { ...where, workflowInstanceId, deletedAt: null },
@@ -257,14 +264,6 @@ export async function recomputeProcessInstance(
         orderBy: { createdAt: 'asc' },
         fields: ['id', 'agentId', 'costMinor', 'cost', 'currency', 'stepId', 'createdAt', 'updatedAt'],
       },
-    ),
-    // Exclude `milestonesReached` so recompute's UPDATE never touches
-    // `milestones_reached` and cannot clobber milestones concurrently appended
-    // by `recordMilestoneReached`.
-    em.findOne(
-      ProcessInstance,
-      { ...where, workflowInstanceId, deletedAt: null },
-      { exclude: ['milestonesReached'] },
     ),
   ])
 
@@ -389,6 +388,23 @@ export async function recomputeProcessInstance(
 
   em.persist(row)
   await em.flush()
+  return row
+}
+
+/**
+ * Recompute one execution row from proposals + runs and upsert it. Returns null
+ * when there is no activity for the execution and `createIfMissing` is off (or
+ * nothing to project at all). Emits `process.updated` (clientBroadcast,
+ * best-effort) after a successful upsert.
+ */
+export async function recomputeProcessInstance(
+  em: EntityManager,
+  scope: ProjectionScope,
+  workflowInstanceId: string,
+  opts: RecomputeOptions = {},
+): Promise<RecomputeResult> {
+  const row = await em.transactional((tx) => projectInTransaction(tx, scope, workflowInstanceId, opts))
+  if (!row) return null
 
   // Best-effort live-list echo — a bus failure never fails the projection write.
   try {
