@@ -217,7 +217,6 @@ const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
   'query_index:cf-kinds:*',
   'communication_channels:poll-lease:*',
   'inbox_ops:rate_limit:*',
-  '*:sync_akeneo:media-rejection:*',
 ]
 const CACHE_SEALING_LOG_INTERVAL_MS = 60_000
 const cacheSealingLoggedAt = new Map<string, number>()

@@ -113,6 +113,23 @@ describe('core bootstrap persistent cache sealing', () => {
     expect(JSON.stringify(loggerStub.warn.mock.calls)).not.toContain(tenantId)
   })
 
+  it('keeps allowlisted global callers readable but never lets a user-controlled global key match the allowlist', async () => {
+    const cache = getCachedCacheService()!
+    const crudListKey = (search: string) => `crud|catalog.products|global|/api/catalog/products|${JSON.stringify({ search })}`
+    const crafted = [
+      crudListKey('x:sync_akeneo:media-rejection:y'),
+      crudListKey('rbac:anything'),
+      crudListKey('nav:sidebar:main'),
+    ]
+    await cache.set('rbac:global-acl', { features: ['*'] })
+    for (const key of crafted) await cache.set(key, response)
+
+    await expect(cache.get('rbac:global-acl')).resolves.toEqual({ features: ['*'] })
+    for (const key of crafted) await expect(cache.get(key)).resolves.toBeNull()
+    const stored = await readFile(process.env.CACHE_JSON_FILE_PATH!, 'utf8')
+    expect(stored).not.toContain(response.items[0].email)
+  })
+
   it('reports a sealer failure to the error reporter with a stable code and no tenant id', async () => {
     jest.mocked(getOrm).mockRejectedValueOnce(new Error('database unavailable'))
     const { reportError } = installTelemetry()

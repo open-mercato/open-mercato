@@ -96,10 +96,79 @@ describe('persistent cache record sealing', () => {
       await expect(reader.get('nav:legacy')).resolves.toEqual(response)
       await expect(reader.get(logicalKey)).resolves.toEqual(response)
     })
-    await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], options)).rejects.toThrow('could not open sealed metadata')
     await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], { ...options, recordSealer: sealer })).resolves.toBe(3)
     await runWithCacheTenant(tenantId, () => expect(reader.keys()).resolves.toEqual([]))
     await runWithCacheTenant(secondTenantId, () => expect(reader.get('keep:unrelated')).resolves.toBe(true))
+    await reader.close?.()
+  })
+
+  it('enumerates sealed and legacy entries side by side in read-only mode, preferring the sealed copy', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'off'
+    const jsonFilePath = join(directory, 'cache.json')
+    const options = { strategy: 'jsonfile' as const, jsonFilePath }
+    const legacy = createCacheService(options)
+    await runWithCacheTenant(tenantId, async () => {
+      await legacy.set('nav:legacy-only', 'legacy')
+      await legacy.set('nav:both', 'legacy-copy')
+    })
+    await legacy.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { sealer } = createKeys()
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await writer.set('nav:both', 'sealed-copy')
+      await writer.set('nav:sealed-only', 'sealed')
+    })
+    await writer.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'read-only'
+    const reader = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(reader.has('nav:legacy-only')).resolves.toBe(true)
+      await expect(reader.has('nav:sealed-only')).resolves.toBe(true)
+      await expect(reader.get('nav:both')).resolves.toBe('sealed-copy')
+      await expect(reader.keys('nav:*').then((keys) => keys.sort())).resolves.toEqual(['nav:both', 'nav:legacy-only', 'nav:sealed-only'])
+      await expect(reader.stats()).resolves.toMatchObject({ size: 3, expired: 0 })
+    })
+    await reader.close?.()
+
+    const keyless = createCacheService(options)
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(keyless.has('nav:sealed-only')).resolves.toBe(false)
+      await expect(keyless.keys('nav:*').then((keys) => keys.sort())).resolves.toEqual(['nav:both', 'nav:legacy-only'])
+      await expect(keyless.stats()).resolves.toMatchObject({ size: 2 })
+    })
+    await keyless.close?.()
+  })
+
+  it('drops sealed records it cannot open during structural purge instead of aborting it', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'off'
+    const jsonFilePath = join(directory, 'cache.json')
+    const options = { strategy: 'jsonfile' as const, jsonFilePath }
+    const legacy = createCacheService(options)
+    await runWithCacheTenant(tenantId, async () => {
+      await legacy.set('nav:legacy', response)
+      await legacy.set('keep:legacy', true)
+    })
+    await legacy.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { sealer } = createKeys()
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, () => writer.set(logicalKey, response))
+    await runWithCacheTenant(secondTenantId, () => writer.set('keep:sealed', true))
+    await writer.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'read-only'
+    await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], options)).resolves.toBe(3)
+    const reader = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(reader.keys()).resolves.toEqual(['keep:legacy'])
+      await expect(reader.get('nav:legacy')).resolves.toBeNull()
+      await expect(reader.get(logicalKey)).resolves.toBeNull()
+    })
+    await runWithCacheTenant(secondTenantId, () => expect(reader.get('keep:sealed')).resolves.toBeNull())
     await reader.close?.()
   })
 

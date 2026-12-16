@@ -54,10 +54,12 @@ function touchGeneratedFiles(appDir: string): string[] {
 async function purgeStructuralCacheEntries(appDir: string): Promise<number> {
   const providerId = readSelectedCacheProviderId(process.env)
   const recordSealer = createTenantCacheRecordSealer(async () => {
-    const { prepareKmsDriverFromAppRoot } = await import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+    const { loadBootstrapData, prepareKmsDriverFromAppRoot } = await import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
     await prepareKmsDriverFromAppRoot(appDir)
-    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+    const { getOrm, registerOrmEntities } = await import('@open-mercato/shared/lib/db/mikro')
     const { TenantDataEncryptionService } = await import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
+    const { entities } = await loadBootstrapData(appDir)
+    registerOrmEntities(entities)
     const orm = await getOrm()
     return new TenantDataEncryptionService(orm.em, { defaultEncryptionMaps: [] })
   })

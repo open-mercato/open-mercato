@@ -103,7 +103,9 @@ CACHE_COMPRESSION_MIN_BYTES=1024
 
 ### `CACHE_PERSISTENCE_ENCRYPTION_MODE`
 
-**Values:** `off` (default), `read-only`, `write`
+**Values:** `off` (code default until 0.13.0, which flips it to `write`), `read-only`, `write`
+
+**Shipped settings:** new installs from `.env.example` (app and create-app template) and the `docker-compose.fullapp*.yml` stacks set `write`. Existing `.env` files keep their value.
 
 **Description:** `read-only` accepts sealed and legacy records and writes the legacy format. `write` reads and writes only sealed records for scoped entries with a usable tenant data key. Unscoped entries keep the legacy format only when their logical key is on Core's non-personal allowlist (routing, ACL, configuration, limits and leases); other unscoped entries and unavailable keys produce misses and skip persistent fills. Memory is unaffected. `write` needs `TENANT_DATA_ENCRYPTION`; without it Core logs a startup warning and every tenant fill is skipped.
 
@@ -111,7 +113,7 @@ Skipped seals and failed opens are counted in `om.cache.sealing_issues` (labels 
 
 Sealing happens before `CACHE_COMPRESSION`, so sealed entries compress only back to about their plaintext JSON size: ~1.35× the legacy size with compression off, ~7× the compressed legacy size with `zstd`. Size Redis `maxmemory` for that before switching to `write`.
 
-Enable `write` only after all application, worker and maintenance processes can read and invalidate sealed records. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-16-persistent-cache-sealing.md) before treating the store as protected.
+Enable `write` on an existing store only after all application, worker and maintenance processes can read and invalidate sealed records. The structural purge after `yarn generate` deletes sealed records it cannot open, so it completes even while keys are unavailable. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-16-persistent-cache-sealing.md) before treating the store as protected.
 
 ## Example Configurations
 
