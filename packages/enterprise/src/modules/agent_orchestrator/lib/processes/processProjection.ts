@@ -311,6 +311,9 @@ export async function recomputeProcessInstance(
 
   // Terminal latch: once a row is terminal it can only change via an explicit
   // new terminal signal — a late agent event must not flip completed → running.
+  // A `completed` signal that arrived while a proposal was still pending kept
+  // `status` non-terminal (e.g. `waiting_on_you`) while stamping `completedAt`,
+  // so `completedAt` latches completion until pending proposals clear.
   const priorTerminal: TerminalSignal | null =
     existing && TERMINAL_STATUSES.has(existing.status)
       ? existing.status === 'failed'
@@ -318,7 +321,9 @@ export async function recomputeProcessInstance(
         : existing.status === 'cancelled'
           ? 'cancelled'
           : 'completed'
-      : null
+      : existing?.completedAt
+        ? 'completed'
+        : null
 
   const subjectFraud = subject?.fraud ?? existing?.subjectFraud ?? null
   const docsRequested = readSubjectStatusFlag(subject, 'docsRequested') ?? existing?.docsRequested ?? false
