@@ -11,7 +11,7 @@ import { signAudienceJwt, signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { quoteBoundaryIdentifier } from '../../../../lib/rls/runtime/config'
-import { loadTenantTableManifest } from '../../../../lib/rls/runtime/manifest'
+import { loadTenantTableManifest, type TenantTableManifest } from '../../../../lib/rls/runtime/manifest'
 import { reconcileTenantTablePolicies, rollbackTenantTablePolicies } from '../../../../lib/rls/runtime/policies'
 import type { BoundaryClient } from '../../../../lib/rls/runtime/pool'
 
@@ -34,6 +34,50 @@ async function freePort(): Promise<number> {
   if (!address || typeof address === 'string') throw new Error('[internal] No local test port')
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   return address.port
+}
+
+type FixtureOwnership = { owner: number; database: string; restorePublicTemp: boolean }
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
+async function recordOwnership(admin: Pool, role: string, ownership: FixtureOwnership): Promise<void> {
+  await admin.query(`comment on role ${quoteBoundaryIdentifier(role)} is ${quoteLiteral(JSON.stringify(ownership))}`)
+}
+
+function quoteLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`
+}
+
+async function recoverAbandonedFixture(admin: Pool, manifest: TenantTableManifest): Promise<void> {
+  const leftovers = await admin.query<{ name: string; ownership: string | null }>(
+    "select rolname as name, shobj_description(oid, 'pg_authid') as ownership from pg_roles where rolname ~ '^rls_live_[0-9a-f]{32}$'",
+  )
+  const abandoned = leftovers.rows.flatMap((row) => {
+    try {
+      const ownership = JSON.parse(row.ownership ?? '') as FixtureOwnership
+      return Number.isInteger(ownership.owner) && !processAlive(ownership.owner) ? [{ role: row.name, ownership }] : []
+    } catch { return [] }
+  })
+  if (!abandoned.length || abandoned.length !== leftovers.rows.length) {
+    throw new Error('[internal] Live RLS fixture refuses an already-enrolled canary')
+  }
+  for (const { role, ownership } of abandoned) {
+    const maintenanceRole = role.replace(/^rls_live_/, 'rls_maint_')
+    await admin.query('select pg_terminate_backend(pid) from pg_stat_activity where usename = any($1::name[])', [[role, maintenanceRole]])
+    const client = await admin.connect()
+    try { await rollbackTenantTablePolicies(pinned(client), manifest, role) } finally { client.release() }
+    for (const name of [role, maintenanceRole]) {
+      const exists = await admin.query('select 1 from pg_roles where rolname=$1', [name])
+      if (!exists.rowCount) continue
+      await admin.query(`drop owned by ${quoteBoundaryIdentifier(name)}`)
+      await admin.query(`drop role ${quoteBoundaryIdentifier(name)}`)
+    }
+    if (ownership.restorePublicTemp && ownership.database) {
+      await admin.query(`grant temporary on database ${quoteBoundaryIdentifier(ownership.database)} to public`)
+    }
+  }
 }
 
 function principal(suffix: string): RlsPrincipal {
@@ -123,7 +167,7 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
 
   try {
     const existing = await admin.query('select count(*)::integer as count from pg_policy where polrelid=$1::regclass', ['public.customer_entities'])
-    if (existing.rows[0].count !== 0) throw new Error('[internal] Live RLS fixture refuses an already-enrolled canary')
+    if (existing.rows[0].count !== 0) await recoverAbandonedFixture(admin, manifest)
     for (const actor of [first, second]) {
       await admin.query('insert into tenants(id,name,is_active,created_at,updated_at) values($1,$2,true,now(),now())', [actor.tenantId, actor.slug])
       await admin.query("insert into organizations(id,tenant_id,name,slug,is_active,ancestor_ids,child_ids,descendant_ids,depth,created_at,updated_at) values($1,$2,$3,$3,true,'[]'::jsonb,'[]'::jsonb,'[]'::jsonb,0,now(),now())", [actor.orgId, actor.tenantId, actor.slug])
@@ -146,6 +190,7 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
     await admin.query(`revoke temporary on database ${quoteBoundaryIdentifier(database)} from public`)
     await admin.query(`create role ${quoteBoundaryIdentifier(role)} login password '${password}' nosuperuser nobypassrls nocreaterole nocreatedb noreplication noinherit`)
     roleCreated = true
+    await recordOwnership(admin, role, { owner: process.pid, database, restorePublicTemp })
     await admin.query(`grant usage on schema public to ${quoteBoundaryIdentifier(role)}`)
     await admin.query(`grant select,insert,update,delete on all tables in schema public to ${quoteBoundaryIdentifier(role)}`)
     await admin.query(`grant usage,select on all sequences in schema public to ${quoteBoundaryIdentifier(role)}`)
