@@ -1111,6 +1111,13 @@ Ops/support keep abandoned holds from locking up stock.
 
 ## 18) Changelog
 
+### 2026-12-16 (WS1 implemented, #12775)
+- `wms_sales/lib/salesOrderInventoryAutomation.ts`: `releaseInventoryForDeletedOrder` and `reholdInventoryForRevivedOrder` behind the persistent subscribers `wms:sales-order-deleted-release` and `wms:sales-order-revived-rehold`; the lock-free bodies `reserveMissingOrderHolds` and `releaseActiveOrderHolds`; `reserveInventoryForConfirmedOrder` and `releaseInventoryForCancelledOrder` keep their signatures and gates and now run under the order-hold lock.
+- The lock transaction is opened with an explicit `begin()` on a dedicated fork, not with `em.transactional(cb)`: in MikroORM 7, `transactional()` publishes its fork through the async transaction context, so a command that resolves the global `em` inside the callback would run as a savepoint of the lock transaction, with its writes and post-commit events held until the lock commits. The real-Postgres suite shows the command's row visible from another connection while the lock is held.
+- The new entry points read tenant and organization from the trusted event context first and fall back to the payload only when the context carries none.
+- `wms/lib/inventoryRead.ts`: `WarehouseInventoryReservation` also exposes `metadata`, so the RL-24 gate reads `releasedReason` through `loadInventoryReservations`.
+- §12 real-Postgres cases: `wms_sales/lib/__tests__/salesOrderHoldLifecycle.integration.test.ts`, selected by core's `test:pg-integration` (`wms_sales` added to its pattern). API case: Playwright `TC-WMS-045`. The reservation list does not return `metadata`, so the release reason `sales.order.deleted` is asserted by the unit and real-Postgres suites, not by TC-WMS-045.
+
 ### 2026-12-16 (WS1: order lifecycle inverses for stock, D-R5-RM3, owner decisions RL-24 and RL-25)
 - TLDR: `wms` releases `order` holds on `sales.order.deleted` too, and holds them again when the order is revived or its delete is undone.
 - §4.4: new paragraphs "Order lifecycle inverses (D-R5-RM3, step WS1)", "Short stock on a re-hold" and "Serialization" (the per-order advisory lock on every entry point that writes an order's holds).

@@ -19,8 +19,8 @@
 | 1 | 1.2 | Release order holds on sales.order.deleted | inline | done | 9fb4e74bb6 |
 | 1 | 1.3 | Re-hold order holds on sales.order.revived | inline | done | 01b90e82c2 |
 | 1 | 1.4 | Real-Postgres lifecycle suite and wms_sales in test:pg-integration | inline | done | 22a6c5b8e1 |
-| 1 | 1.5 | Playwright TC-WMS-045 order delete and revive holds | inline | done | (this commit) |
-| 1 | 1.6 | Upgrade note and spec changelog | inline | todo | — |
+| 1 | 1.5 | Playwright TC-WMS-045 order delete and revive holds | inline | done | d0fb7c2050 |
+| 1 | 1.6 | Upgrade note and spec changelog | inline | done | (this commit) |
 
 ## Goal
 
@@ -92,7 +92,7 @@ The "Docs prerequisites" text of the WS1 part file, items 1–7, applied to `.ai
 - Spec-driven addition (roadmap ADR-6 "serialize per order"): the two existing entry points (`reserveInventoryForConfirmedOrder`, `releaseInventoryForCancelledOrder`) take the lock too, which covers the confirmed and cancelled subscribers, the stock-increase re-evaluation and `wms.sales-order.re-run-reservation`.
 - WS1-0 is not a separate docs PR: owner instruction 2026-12-16, first commit of this PR.
 - Lock transaction: explicit `begin()`/`commit()`/`rollback()` on a dedicated fork, not `em.transactional(cb)`. Verified in `@mikro-orm/core` 7.1.14: `transactional()` goes through `TransactionManager`, which publishes the fork via `TransactionContext.create` (AsyncLocalStorage); a command that resolves the global `em` and calls `transactional()` inside `cb` would get the lock transaction back (`getContext()`), and with the default `NESTED` propagation run as a savepoint inside it. `begin()` on a fork created with `useContext: false` (the `fork()` default) stores the transaction only on that fork and publishes nothing.
-- `withOrderHoldLifecycleLock` takes `(ctx, orderId, work)`; the prompt's `scope` argument is not part of the key and is not needed by the helper (to be confirmed at implementation; logged here if kept).
+- `withOrderHoldLifecycleLock` takes `(ctx, orderId, work)`: the prompt's `scope` argument is not part of the key and the helper does not use it.
 - `WarehouseInventoryReservation` (wms `inventoryRead.ts`) gains `metadata` in its `Pick` so the RL-24 gate can read `releasedReason` through `loadInventoryReservations` as the prompt asks. Additive type widening in one `wms` file.
 
 ## Findings from the audits that concern this step
@@ -111,3 +111,5 @@ The "Docs prerequisites" text of the WS1 part file, items 1–7, applied to `.ai
 ## External References
 
 - None (`--skill-url` not passed).
+- TC-WMS-045 does not assert the release reason `sales.order.deleted`: `GET /api/wms/inventory/reservations` does not return `metadata`. The unit and real-Postgres suites assert it.
+- The on_hold delete-undo Playwright leg is not added: `restoredFromDeletion` is not on origin/main (#12644).
