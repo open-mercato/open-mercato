@@ -635,6 +635,19 @@ export class RecordLockService {
       ownedActiveLock.lockedByIp = input.lockedByIp ?? ownedActiveLock.lockedByIp ?? null
       ownedActiveLock.lastHeartbeatAt = now
       ownedActiveLock.expiresAt = new Date(now.getTime() + settings.timeoutSeconds * 1000)
+      if (latest?.id && ownedActiveLock.baseActionLogId !== latest.id && latest.actorUserId === input.userId) {
+        const recentlySavedByOwner = await this.hasRecentSavedRelease({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          now,
+        })
+        if (recentlySavedByOwner) {
+          ownedActiveLock.baseActionLogId = latest.id
+        }
+      }
       await this.em.flush()
 
       activeLocks = await this.findActiveLocks(input, now)
@@ -1286,7 +1299,13 @@ export class RecordLockService {
       ...input,
       reason: input.reason ?? 'saved',
     })
-    if (!releaseResult.released) return
+    if (!releaseResult.released && input.token) {
+      await this.release({
+        ...input,
+        token: undefined,
+        reason: input.reason ?? 'saved',
+      })
+    }
   }
 
   async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {
