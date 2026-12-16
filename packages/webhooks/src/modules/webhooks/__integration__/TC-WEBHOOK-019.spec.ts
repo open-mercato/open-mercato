@@ -101,16 +101,26 @@ test('TC-WEBHOOK-019: an in-flight browser save blocks duplicate submission with
   try {
     await boundary.authenticate(page, manager)
     await openEditor(page, endpoint)
-    await page.getByRole('textbox', { name: 'Description', exact: true }).fill(description)
+    const descriptionField = page.getByRole('textbox', { name: 'Description', exact: true })
+    const editorForm = page.locator('form').filter({ has: descriptionField })
+    await descriptionField.fill(description)
     const saved = page.waitForResponse((response) => (
       response.request().method() === 'PUT' && new URL(response.url()).pathname === path
     ))
     await page.getByRole('button', { name: 'Save', exact: true }).first().click()
     await observedWrite
-    for (const submit of await page.getByRole('button', { name: 'Save', exact: true }).all()) {
-      await expect(submit).toBeDisabled()
-    }
-    await page.keyboard.press('Control+Enter')
+    const pendingSubmitButtons = page.getByRole('button', { name: 'Saving…', exact: true })
+    await expect(pendingSubmitButtons).toHaveCount(2)
+    await expect(pendingSubmitButtons.nth(0)).toBeDisabled()
+    await expect(pendingSubmitButtons.nth(1)).toBeDisabled()
+    const duplicateSubmitDispatched = await editorForm.evaluate((element) => {
+      if (!(element instanceof HTMLFormElement)) throw new Error('[internal] Webhook editor form missing')
+      let dispatched = false
+      element.addEventListener('submit', () => { dispatched = true }, { once: true })
+      element.requestSubmit()
+      return dispatched
+    })
+    expect(duplicateSubmitDispatched).toBe(true)
     expect(writeCount).toBe(1)
     releaseWrite()
     expect((await saved).status()).toBe(200)
