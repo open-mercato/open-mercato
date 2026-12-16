@@ -63,7 +63,6 @@ import {
   ensureTenantScope,
   extractUndoPayload,
   CUSTOMER_ENTITY_UNDO_DATE_OPTIONS,
-  assertFound,
   syncEntityTags,
   loadEntityTagIds,
   shouldBumpOptimisticLockVersion,
@@ -1230,7 +1229,11 @@ const updatePersonCommand = {
       undefined,
       ctx,
     )
-    const record = assertFound(entity, 'Person not found')
+    if (!entity) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+    }
+    const record = entity
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
     const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
@@ -1641,7 +1644,11 @@ const deletePersonCommand: CommandHandler<
             { lockMode: LockMode.PESSIMISTIC_WRITE },
             ctx,
           )
-          record = assertFound(entity, 'Person not found')
+          if (!entity) {
+            const { translate } = await resolveTranslations()
+            throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+          }
+          record = entity
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
 
