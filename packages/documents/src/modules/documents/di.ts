@@ -15,8 +15,11 @@ import {
   DocumentVersion,
   DocumentWatcher,
 } from './data/entities'
+import { registerDocumentDealMergeParticipant } from './lib/deal-merge-participant'
 import { createDocumentsPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
+
+registerDocumentDealMergeParticipant()
 
 export function register(container: AppContainer) {
   container.register({
