@@ -1,4 +1,4 @@
-import { resetRedisForReinstall, type ReinstallRedisClient } from '../lib/redis-reinstall-reset'
+import { parseReinstallRedisConnection, resetRedisForReinstall, type ReinstallRedisClient } from '../lib/redis-reinstall-reset'
 
 function createFakeRedis(keys: string[]) {
   const store = new Set(keys)
@@ -36,5 +36,15 @@ describe('resetRedisForReinstall', () => {
     })
     expect(client.flushdb).not.toHaveBeenCalled()
     expect([...store].sort()).toEqual(['bull:events:id', 'om-prod:bull:events:id'])
+  })
+})
+
+describe('parseReinstallRedisConnection', () => {
+  it.each(['not a URL', 'http://localhost/3', 'redis://localhost/-1', 'redis://localhost/3bad', 'redis://localhost/3/4', 'redis://localhost/1.5', 'redis://localhost/9007199254740992', 'redis://user:%ZZ@localhost/3'])('rejects unsafe target %s', (value) => {
+    expect(() => parseReinstallRedisConnection(value)).toThrow('[internal] Invalid Redis reset target')
+  })
+
+  it.each([['redis://localhost', 0], ['redis://localhost/', 0], ['redis://localhost/3', 3], ['rediss://user:password@localhost:6380/12', 12]])('preserves the exact database from %s', (value, database) => {
+    expect(parseReinstallRedisConnection(String(value)).db).toBe(database)
   })
 })

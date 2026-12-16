@@ -1,3 +1,4 @@
+import type { Redis as RedisClient } from 'ioredis'
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
@@ -27,9 +28,9 @@ import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
-import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
+import { parseReinstallRedisConnection, resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
@@ -1432,28 +1433,30 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         // ETIMEDOUT errors for the rest of the process lifetime.
         const redisUrl = getRedisUrl()
         if (redisUrl && !ephemeralDatabaseGuard) {
-          const Redis = (await import('ioredis')).default
-          const redisConnection = parseRedisUrl(redisUrl)
-          const redis = new Redis({
-            ...redisConnection,
-            lazyConnect: true,
-            connectTimeout: 3000,
-            maxRetriesPerRequest: 1,
-            retryStrategy: () => null,
-            enableOfflineQueue: false,
-          })
-          redis.on('error', () => {})
+          let redis: RedisClient | undefined
           try {
+            const redisConnection = parseReinstallRedisConnection(redisUrl)
+            const Redis = (await import('ioredis')).default
+            redis = new Redis({
+              ...redisConnection,
+              lazyConnect: true,
+              connectTimeout: 3000,
+              maxRetriesPerRequest: 1,
+              retryStrategy: () => null,
+              enableOfflineQueue: false,
+            })
+            redis.on('error', () => {})
             await redis.connect()
+            await redis.select(redisConnection.db)
             const reset = await resetRedisForReinstall(redis)
             console.log(reset.kind === 'flushed'
-              ? createInitTranslator(process.env)('cli.reset.redisDatabaseFlushed', { database: redisConnection.db ?? 0 })
+              ? createInitTranslator(process.env)('cli.reset.redisDatabaseFlushed', { database: redisConnection.db })
               : `   Redis keys under REDIS_KEY_PREFIX "${reset.prefix}" cleared (${reset.deletedKeys}); other keys left untouched.`)
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)
             console.log(`   Redis flush skipped (${message}).`)
           } finally {
-            try { redis.disconnect() } catch {}
+            try { redis?.disconnect() } catch {}
           }
         } else if (ephemeralDatabaseGuard) {
           console.log('[internal] Redis flush skipped: ephemeral database initialization does not own Redis.')

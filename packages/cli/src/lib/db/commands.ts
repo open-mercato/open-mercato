@@ -718,7 +718,6 @@ function cleanGreenfieldMigrationFiles(resolver: PackageResolver, modules: Modul
 export async function dbGreenfield(resolver: PackageResolver, options: GreenfieldOptions): Promise<void> {
   if (resolveQueueSelection().mode === 'npm') {
     throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
-
   }
 
   const databaseUrl = getClientUrl()

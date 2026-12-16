@@ -1,4 +1,23 @@
+import { parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { getRedisKeyPrefix } from '@open-mercato/shared/lib/redis/keyPrefix'
+
+export function parseReinstallRedisConnection(value: string) {
+  const invalidTarget = () => new Error('[internal] Invalid Redis reset target')
+  let target: URL
+  try {
+    target = new URL(value)
+    decodeURIComponent(target.username)
+    decodeURIComponent(target.password)
+  } catch {
+    throw invalidTarget()
+  }
+  if (!['redis:', 'rediss:'].includes(target.protocol) || !target.hostname || !/^\/\d*$/.test(target.pathname || '/')) {
+    throw invalidTarget()
+  }
+  const database = Number(target.pathname.slice(1) || '0')
+  if (!Number.isSafeInteger(database) || database < 0) throw invalidTarget()
+  return { ...parseRedisUrl(value), db: database }
+}
 
 export type ReinstallRedisClient = {
   flushdb: () => Promise<unknown>

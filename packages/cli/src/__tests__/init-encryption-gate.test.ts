@@ -16,6 +16,7 @@ const ENV_KEYS = [
   'NODE_ENV',
   'LC_ALL',
   'REDIS_URL',
+  'REDIS_KEY_PREFIX',
   'TENANT_DATA_ENCRYPTION',
   'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
   'TENANT_DATA_ENCRYPTION_KEY',
@@ -50,6 +51,9 @@ describe('mercato init tenant encryption gate', () => {
   const errors: string[] = []
   const events: string[] = []
   let databaseMissing: boolean
+  const redisSelect = jest.fn()
+  const redisScan = jest.fn()
+  const redisUnlink = jest.fn()
   const redisFlush = jest.fn()
   const redisConstructor = jest.fn()
 
@@ -100,8 +104,11 @@ describe('mercato init tenant encryption gate', () => {
     errors.length = 0
     events.length = 0
     jest.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from([]) as typeof process.stdin)
+    redisSelect.mockReset().mockResolvedValue('OK')
+    redisScan.mockReset()
+    redisUnlink.mockReset()
     redisFlush.mockReset().mockResolvedValue(undefined)
-    redisConstructor.mockReset().mockImplementation(() => ({ on: jest.fn(), connect: jest.fn(), flushdb: redisFlush, disconnect: jest.fn() }))
+    redisConstructor.mockReset().mockImplementation(() => ({ on: jest.fn(), connect: jest.fn(), select: redisSelect, scan: redisScan, unlink: redisUnlink, flushdb: redisFlush, disconnect: jest.fn() }))
     jest.doMock('ioredis', () => ({ __esModule: true, default: redisConstructor }))
     vaultPreflight = jest.fn(async () => ({ ok: false, code: 'unavailable', check: 'health' }) as VaultPreflight)
     mockPg()
@@ -259,6 +266,29 @@ describe('mercato init tenant encryption gate', () => {
     expect(generatorBoundary).toHaveBeenCalledTimes(approved ? 1 : 0)
   })
 
+  it.each(['', 'operator-fixture'])('skips all Redis cleanup when SELECT fails with prefix %j', async (prefix) => {
+    database.users = 2
+    process.env.REDIS_URL = 'redis://127.0.0.1:6533/3'
+    process.env.REDIS_KEY_PREFIX = prefix
+    redisSelect.mockRejectedValue(new Error('ERR DB index is out of range'))
+
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(1)
+
+    expect(redisSelect).toHaveBeenCalledWith(3)
+    expect(redisFlush).not.toHaveBeenCalled()
+    expect(redisScan).not.toHaveBeenCalled()
+    expect(redisUnlink).not.toHaveBeenCalled()
+    expect(events.join('\n')).toContain('Redis flush skipped (ERR DB index is out of range).')
+  })
+
+  it.each(['invalid-url', 'http://127.0.0.1:6533/3', 'redis://127.0.0.1:6533/3junk'])('rejects invalid Redis target %j before connecting', async (target) => {
+    database.users = 2
+    process.env.REDIS_URL = target
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(1)
+    expect(redisConstructor).not.toHaveBeenCalled()
+    expect(redisFlush).not.toHaveBeenCalled()
+  })
+
   it('prints the target before DROP and flushes the Redis database selected by the URL with --yes', async () => {
     database.users = 2
     process.env.REDIS_URL = 'redis://127.0.0.1:6533/3'
@@ -269,6 +299,8 @@ describe('mercato init tenant encryption gate', () => {
     expect(preview).toBeGreaterThanOrEqual(0)
     expect(drop).toBeGreaterThan(preview)
     expect(redisConstructor).toHaveBeenCalledWith(expect.objectContaining({ db: 3 }))
+    expect(redisSelect).toHaveBeenCalledWith(3)
+    expect(redisSelect.mock.invocationCallOrder[0]).toBeLessThan(redisFlush.mock.invocationCallOrder[0])
     expect(redisFlush).toHaveBeenCalledTimes(1)
     expect(events).toContain('   Redis logical database 3 flushed.')
   })
