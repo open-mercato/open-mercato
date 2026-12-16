@@ -229,11 +229,11 @@ describe('deferred shutdown registry', () => {
       drained = true
     })
 
-    // The deadline timer for hung-hook should be unref'd.
-    const unrefSpies = setTimeoutSpy.mock.results
+    // Both hung-hook and sibling-hook schedule deadline timers.
+    const scheduledTimers = setTimeoutSpy.mock.results
       .map((result) => result.value as ReturnType<typeof setTimeout> | undefined)
       .filter((timer): timer is ReturnType<typeof setTimeout> => timer !== undefined)
-    expect(unrefSpies.length).toBeGreaterThanOrEqual(2)
+    expect(scheduledTimers.length).toBeGreaterThanOrEqual(2)
 
     await jest.advanceTimersByTimeAsync(10)
     expect(siblingDone).toHaveBeenCalledTimes(1)
@@ -268,7 +268,7 @@ describe('deferred shutdown registry', () => {
     expect(reportError).toHaveBeenCalledTimes(1)
   })
 
-  it('clears and unrefs the deadline timer when a bounded hook settles before its deadline', async () => {
+  it('keeps the deadline timer referenced during explicit drain and clears it when a bounded hook settles before its deadline', async () => {
     jest.useFakeTimers()
     const realSetTimeout = globalThis.setTimeout
     const unrefSpy = jest.fn()
@@ -301,7 +301,7 @@ describe('deferred shutdown registry', () => {
     registerDeferredShutdownHook('fast-bounded', () => deferred.promise, { deadlineMs: 500 })
 
     const drainPromise = runDeferredShutdownHooks()
-    expect(unrefSpy).toHaveBeenCalledTimes(1)
+    expect(unrefSpy).not.toHaveBeenCalled()
     expect(jest.getTimerCount()).toBe(1)
 
     deferred.resolve()
@@ -309,6 +309,41 @@ describe('deferred shutdown registry', () => {
 
     expect(jest.getTimerCount()).toBe(0)
     expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('unrefs the deadline timer during fire-and-forget immediate signal drain and clears it on settle', async () => {
+    jest.useFakeTimers()
+    const initialSigterm = process.listenerCount('SIGTERM')
+    const realSetTimeout = globalThis.setTimeout
+    const unrefSpy = jest.fn()
+    jest.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const handle = realSetTimeout(fn, ms, ...args)
+      const origUnref = handle.unref?.bind(handle)
+      handle.unref = () => {
+        unrefSpy()
+        return origUnref ? origUnref() : handle
+      }
+      return handle
+    }) as typeof setTimeout)
+
+    const deferred = Promise.withResolvers<void>()
+    registerDeferredShutdownHook('signal-bounded', () => deferred.promise, { deadlineMs: 500 })
+
+    const listener = process.listeners('SIGTERM')[initialSigterm] as (() => void) | undefined
+    if (listener) process.off('SIGTERM', listener)
+    listener?.()
+
+    expect(unrefSpy).toHaveBeenCalledTimes(1)
+    expect(jest.getTimerCount()).toBe(1)
+
+    deferred.resolve()
+    await jest.advanceTimersByTimeAsync(0)
+
+    expect(jest.getTimerCount()).toBe(0)
   })
 
   it('reports deferred_shutdown_failed (not timeout) and clears timer when a bounded hook rejects before its deadline', async () => {

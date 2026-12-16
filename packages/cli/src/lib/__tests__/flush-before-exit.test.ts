@@ -11,7 +11,7 @@ import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
-import { flushBeforeExit } from '../flush-before-exit'
+import { flushBeforeExit, type ExitFlushSteps } from '../flush-before-exit'
 
 describe('flushBeforeExit', () => {
   let warn: jest.SpyInstance
@@ -34,6 +34,17 @@ describe('flushBeforeExit', () => {
       flushTelemetry: async () => { order.push('telemetry') },
     })
     expect(order).toEqual(['broadcasts', 'shutdown-hooks', 'telemetry'])
+  })
+
+  it('accepts legacy two-step ExitFlushSteps callers without runShutdownHooks and still runs default hooks', async () => {
+    const order: string[] = []
+    registerDeferredShutdownHook('cli:legacy-steps', async () => { order.push('hook:default') })
+    const legacySteps: ExitFlushSteps = {
+      flushBroadcasts: async () => { order.push('broadcasts') },
+      flushTelemetry: async () => { order.push('telemetry') },
+    }
+    await flushBeforeExit(legacySteps)
+    expect(order).toEqual(['broadcasts', 'hook:default', 'telemetry'])
   })
 
   it('runs registered deferred shutdown hooks once by default before flushing telemetry', async () => {
@@ -172,8 +183,10 @@ describe('CLI bin natural-exit deferred shutdown integration', () => {
             console.log('hook:regular')
           })
           registerDeferredShutdownHook('fixture:hung', () => new Promise(() => {
-            // Active handle simulating an unreachable I/O call that would hang exit without deadlineMs.
-            setTimeout(() => {}, 60_000)
+            if (process.env.TEST_HUNG_MODE !== 'no-handle') {
+              // Active handle simulating an unreachable I/O call that would hang exit without deadlineMs.
+              setTimeout(() => {}, 60_000)
+            }
           }), { deadlineMs: 30 })
           console.log('command:done')
           return Number(process.env.TEST_EXIT_CODE ?? '0')
@@ -215,6 +228,36 @@ describe('CLI bin natural-exit deferred shutdown integration', () => {
   it('runs registered deferred hooks before telemetry flush, bounds hung hooks, and preserves exit code', () => {
     const result = spawnSync(process.execPath, [binary, 'customers', 'seed'], {
       env: { ...process.env, TELEMETRY_BACKEND: 'console', TEST_EXIT_CODE: '2' },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+
+    expect(result.status).toBe(2)
+    const lines = result.stdout.trim().split('\n')
+    const timeoutWarnLines = lines.filter(
+      (line) => line.includes('Deferred shutdown hook timed out') && line.includes('fixture:hung'),
+    )
+    expect(timeoutWarnLines).toHaveLength(1)
+    expect(lines.filter((line) => !line.includes('Deferred shutdown hook timed out'))).toEqual([
+      'command:done',
+      'close:scheduler-providers',
+      'close:queue-providers',
+      'flush:broadcasts',
+      'hook:regular',
+      'telemetry:report:runtime.deferred_shutdown_timeout',
+      'telemetry:shutdown',
+      'close:event-transports',
+    ])
+  })
+
+  it('keeps the deadline timer referenced for a hanging hook with no active handle so telemetry flushes and nonzero exit code is preserved', () => {
+    const result = spawnSync(process.execPath, [binary, 'customers', 'seed'], {
+      env: {
+        ...process.env,
+        TELEMETRY_BACKEND: 'console',
+        TEST_EXIT_CODE: '2',
+        TEST_HUNG_MODE: 'no-handle',
+      },
       encoding: 'utf8',
       timeout: 5000,
     })

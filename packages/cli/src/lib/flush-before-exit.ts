@@ -4,7 +4,7 @@ import { flushTelemetry } from './flush-telemetry'
 
 export type ExitFlushSteps = {
   flushBroadcasts: () => Promise<void>
-  runShutdownHooks: () => Promise<void>
+  runShutdownHooks?: () => Promise<void>
   flushTelemetry: () => Promise<void>
 }
 

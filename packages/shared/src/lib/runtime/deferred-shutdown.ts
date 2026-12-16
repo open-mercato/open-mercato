@@ -62,7 +62,21 @@ function isThenable(value: unknown): value is PromiseLike<void> {
   )
 }
 
-async function drainHooks(state: DeferredShutdownState): Promise<void> {
+type DrainHooksOptions = {
+  /**
+   * Unref per-hook deadline timers for fire-and-forget signal drains so they
+   * do not pin an otherwise empty event loop. Explicit awaited drains
+   * (`runDeferredShutdownHooks`) keep deadline timers referenced until the
+   * hook settles or times out so Node cannot exit early (status 0) before the
+   * caller's post-drain continuation (telemetry flush, `process.exit(code)`).
+   */
+  unrefDeadlineTimer?: boolean
+}
+
+async function drainHooks(
+  state: DeferredShutdownState,
+  options: DrainHooksOptions = {},
+): Promise<void> {
   if (state.hooks.size === 0) return
   const entries = [...state.hooks.entries()]
   state.hooks.clear()
@@ -130,7 +144,9 @@ async function drainHooks(state: DeferredShutdownState): Promise<void> {
         )
         resolve()
       }, deadlineMs)
-      timer.unref?.()
+      if (options.unrefDeadlineTimer) {
+        timer.unref?.()
+      }
     })
 
     return Promise.race([hookTask, timeoutTask]).finally(() => {
@@ -144,7 +160,7 @@ function ensureImmediateSignalHandlers(state: DeferredShutdownState): void {
   if (state.signalHandlers) return
   const onSignal = () => {
     detachImmediateSignalHandlers(state)
-    void drainHooks(state)
+    void drainHooks(state, { unrefDeadlineTimer: true })
   }
   const sigterm = () => onSignal()
   const sigint = () => onSignal()
@@ -221,7 +237,7 @@ export function isDeferredShutdownEnabled(): boolean {
 export async function runDeferredShutdownHooks(): Promise<void> {
   const state = getState()
   detachImmediateSignalHandlers(state)
-  await drainHooks(state)
+  await drainHooks(state, { unrefDeadlineTimer: false })
 }
 
 /** @internal Clears global deferred-shutdown state between unit tests. */
