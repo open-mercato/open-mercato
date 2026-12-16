@@ -44,3 +44,7 @@ Not run locally: no runnable app in the worktree (no `apps/mercato/.env`, no com
 ## Design-system pass
 
 The PR adds no `className`, color or spacing values; the UI change is option labels, one field spec and one echo string, all via `t()`. `yarn lint:ds` reports 0 errors.
+
+## Re-gate after review fixes (5.1–5.4)
+
+Scope: promotions only (validators, dynamic-labels allowlist, tests, docs). `yarn workspace @open-mercato/promotions test`: 41 suites, 566 tests pass (24 skipped, perf benchmark included). `yarn workspace @open-mercato/promotions typecheck`: pass. No locale, generated or cross-package file changed, so the earlier full-gate results stand.
