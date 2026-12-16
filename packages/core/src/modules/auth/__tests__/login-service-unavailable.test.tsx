@@ -24,6 +24,10 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useSupportedLocales: () => ['en'],
 }))
 
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn().mockResolvedValue({ result: {} }),
 }))
