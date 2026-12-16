@@ -1,0 +1,18 @@
+---
+pr: 12881
+spec: .ai/specs/2026-10-29-queued-system-email-delivery.md
+---
+
+## Purge historical queued system email diagnostics (#12881)
+
+No database migration. Newly completed deliveries clear `last_error`; retry diagnostics and future failure events/logs/telemetry contain only fixed classifications.
+
+For existing data, enable the optional `upgrade_actions` module and `UPGRADE_ACTIONS_ENABLED`, regenerate and rebuild as described in `packages/upgrade-actions/README.md`. Apply the supported module-owned action once for each tenant:
+
+```sh
+yarn mercato upgrade_actions actions up --tenant <tenant-uuid> --organization <active-organization-uuid> --action communication_channels.purge-terminal-system-email-errors --version 0.11.0 --allow-tenant-wide
+```
+
+The explicit tenant-wide opt-in covers every organization and organization-less delivery in that tenant. Only non-null `last_error` on `sent`/`failed` rows is cleared, atomically with the runner's completion ledger. Pending retries and other tenants are untouched. Repeating is safe. Sensitive diagnostics cannot be restored by an undo action.
+
+Separately apply your existing scoped retention/deletion procedures to historical `communication_channels.system_email.delivery_failed` persistent events and system-email worker/enqueue errors in application logs, telemetry sinks, queue archives and replicas; expire affected backups under your retention policy. The database action cannot remove these copies. Restrict access until retention completes and revoke or expire exposed one-time links through the normal account security workflow. Do not copy raw diagnostic content into support reports.
