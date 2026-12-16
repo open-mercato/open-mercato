@@ -74,7 +74,8 @@ Generated from `api/**/route.ts` metadata. Features are shown without the `agent
 | `/proposals` | GET | `proposals.view` | Caseload list (`source = runtime` only) |
 | `/proposals/:id/dispose` | POST | `proposals.dispose` | Human verdict (approve/edit/reject + reason); optimistic-locked on `updated_at` |
 | `/corrections` | POST | `trace.correct` | Record a human correction (flywheel). There is no GET |
-| `/processes`, `/processes/:id` | CRUD | `processes.view` / `processes.manage` | Author process definitions; optimistic-locked on `updated_at` |
+| `/processes` | CRUD | `processes.view` / `processes.manage` | Author process definitions; optimistic-locked on `updated_at` |
+| `/processes/:id` | GET | `processes.view` | One process definition with its declared triggers |
 | `/processes/:id/executions` | POST | `processes.run` | **The external contract.** Start one business execution — 403 without a declared `manual` trigger; always async, `202 { executionId }` |
 | `/processes/:id/kpis` | GET | `processes.view` | Goal, KPIs, value vs cost and insights of a process |
 | `/executions`, `/executions/:id` | GET | `processes.view` | The ONE business-execution surface: derived status, milestones reached, proposals, outcome |
@@ -159,7 +160,7 @@ Override per deployment with `RATE_LIMIT_{PREFIX}_{POINTS,DURATION,BLOCK_DURATIO
 
 ## Backend Cockpit (`backend/`)
 
-`overview` (KPI tiles + needs-attention queue), `agents` + `agents/:id` (registry with runtime tags), `playground`, `caseload` + `caseload/:proposalId` (operator dispose flow), `processes` + `processes/:id` (running executions — the read model), `processes/definitions` + `processes/definitions/:id` (definition authoring; detail nav-hidden), `traces` + `traces/:id` (span/tool-call tree), `costs` (cost stats), `eval-cases/:id`, `eval-runs/:id` + `eval-runs/compare` (nav-hidden), `audit` + `audit/by-instigator/:humanUserId` (nav-hidden). Settings pages (`backend/settings/`, Settings nav group): `auto-approval`, `model-pricing`, `otel-export`, `trace-capture`, `web-search`. Components: `ProposalCard`, `ProposalFacts` (Caseload facts grid + reasoning, FACTS.json-driven with generic fallback), `SkillDrawer`, the trace view in `components/trace/` (`TraceExplorer`, `TraceContent`, …).
+`overview` (KPI tiles + needs-attention queue), `agents` + `agents/:id` (registry with runtime tags), `playground`, `caseload` + `caseload/:proposalId` (operator dispose flow), `processes` + `processes/:id` (running executions — the read model), `processes/definitions` + `processes/definitions/:id` (definition authoring; detail nav-hidden), `traces` + `traces/:id` (span/tool-call tree), `costs` (cost stats), `eval-cases/:id`, `eval-runs/:id` + `eval-runs/compare` (nav-hidden), `audit` + `audit/by-instigator/:humanUserId` (by-instigator nav-hidden). Settings pages (`backend/settings/`, Settings nav group): `auto-approval`, `model-pricing`, `otel-export`, `trace-capture`, `web-search`. Components: `ProposalCard`, `ProposalFacts` (Caseload facts grid + reasoning, FACTS.json-driven with generic fallback), `SkillDrawer`, the trace view in `components/trace/` (`TraceExplorer`, `TraceContent`, …).
 
 ### Operator tags + registry filters
 
@@ -193,7 +194,7 @@ agent_orchestrator/
 │        metrics,cost-stats,pricing,tokens,trace,trace-capture,otel-export,auto-approval,web-search,identity}/
 ├── backend/{overview,agents,playground,caseload,processes,traces,costs,eval-cases,eval-runs,audit,settings}/
 ├── components/  commands/  subscribers/  workers/  migrations/  i18n/  widgets/
-├── agents/<id>/  skills/  examples/  generated/file-agents.generated.ts
+├── skills/  examples/  generated/file-agents.generated.ts   # file agents live in app modules' agents/<id>/
 └── __tests__/  __integration__/
 ```
 
