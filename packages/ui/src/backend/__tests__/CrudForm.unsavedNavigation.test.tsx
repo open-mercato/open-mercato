@@ -42,6 +42,7 @@ import * as React from 'react'
 import { act, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
+import { installPopStateGuardDispatcher, resetPopStateGuardDispatcherForTests } from '../unsavedNavigationGuard'
 
 describe('CrudForm unsaved navigation guard', () => {
   const fields: CrudField[] = [{ id: 'name', label: 'Name', type: 'text' }]
@@ -388,6 +389,8 @@ describe('CrudForm unsaved navigation guard', () => {
     let backSpy: jest.SpyInstance
 
     beforeEach(() => {
+      resetPopStateGuardDispatcherForTests()
+      installPopStateGuardDispatcher()
       routerPopState.mockReset()
       window.addEventListener('popstate', routerPopState)
       goSpy = jest.spyOn(window.history, 'go').mockImplementation(() => {})
@@ -396,6 +399,7 @@ describe('CrudForm unsaved navigation guard', () => {
 
     afterEach(() => {
       window.removeEventListener('popstate', routerPopState)
+      resetPopStateGuardDispatcherForTests()
       goSpy.mockRestore()
       backSpy.mockRestore()
     })

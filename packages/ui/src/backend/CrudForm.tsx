@@ -107,6 +107,7 @@ import { createErrorRevealAttempt, useRevealError } from './utils/useRevealError
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../primitives/dialog'
 import { FieldDefinitionsManager, type FieldDefinitionsManagerHandle } from './custom-fields/FieldDefinitionsManager'
+import { registerPopStateGuard } from './unsavedNavigationGuard'
 import { useConfirmDialog } from './confirm-dialog'
 import { useInjectionSpotEvents, InjectionSpot, useInjectionWidgets } from './injection/InjectionSpot'
 import { dispatchBackendMutationError } from './injection/mutationEvents'
@@ -1434,43 +1435,42 @@ function CrudFormImpl<
     }
     navigationApi?.addEventListener('navigate', navigateHandler)
 
-    // Registered in the capture phase so it runs before the App Router's own
-    // `popstate` listener; stopping propagation keeps the router from starting
-    // the traversal (and unmounting this form) before the user has answered.
-    const popStateHandler = (event: PopStateEvent) => {
+    // Registered through the shared early-installed popstate dispatcher so it runs
+    // ahead of Next.js AppRouter's `popstate` listener in real Chromium (where
+    // AT_TARGET listeners on `window` execute in registration order).
+    const popStateHandler = (_event: PopStateEvent): boolean => {
       const traverseDelta = pendingTraverseDelta ?? -1
       pendingTraverseDelta = null
       if (popStateRollbackRef.current) {
         popStateRollbackRef.current = false
-        event.stopImmediatePropagation()
-        return
+        return true
       }
       if (historyLeaveConfirmedRef.current) {
         historyLeaveConfirmedRef.current = false
-        return
+        return false
       }
-      if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return
-      if (traverseDelta === 0) return
-      event.stopImmediatePropagation()
+      if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return false
+      if (traverseDelta === 0) return false
       popStateRollbackRef.current = true
       window.history.go(-traverseDelta)
-      if (navigationConfirmPendingRef.current) return
+      if (navigationConfirmPendingRef.current) return true
       void confirmUnsavedChanges().then((confirmed) => {
         if (!confirmed) return
         clearDirtyState()
         historyLeaveConfirmedRef.current = true
         window.history.go(traverseDelta)
       })
+      return true
     }
 
     window.history.pushState = createHistoryInterceptor(originalPushState)
     window.history.replaceState = createHistoryInterceptor(originalReplaceState)
-    window.addEventListener('popstate', popStateHandler, true)
+    const unregisterPopStateGuard = registerPopStateGuard(popStateHandler)
 
     return () => {
       window.removeEventListener('beforeunload', beforeUnloadHandler)
       document.removeEventListener('click', clickHandler, true)
-      window.removeEventListener('popstate', popStateHandler, true)
+      unregisterPopStateGuard()
       navigationApi?.removeEventListener('navigate', navigateHandler)
       window.history.pushState = originalPushState
       window.history.replaceState = originalReplaceState
