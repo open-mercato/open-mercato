@@ -208,4 +208,35 @@ describe('sales document create undo', () => {
     expect(tx.remove).toHaveBeenCalledWith(document)
     expect(tx.flush).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['sales.invoices.create', 'invoice'],
+    ['sales.credit_memos.create', 'creditMemo'],
+  ] as const)('refuses to undo %s for a document issued by a recurrence', async (commandId, relation) => {
+    const document = { id: 'document-1', organizationId: 'org-1', tenantId: 'tenant-1' }
+    const tx = {
+      findOne: jest.fn(async () => document),
+      find: jest.fn(async () => [{ id: 'period-1' }]),
+      nativeDelete: jest.fn(),
+      remove: jest.fn(),
+      flush: jest.fn(),
+    }
+    const transactional = jest.fn(async (run: (em: typeof tx) => Promise<void>) => run(tx))
+    const container = createContainer().register({ em: asValue({ fork: () => ({ transactional }) }) })
+    const undoCommand = commandRegistry.get(commandId)?.undo
+    if (!undoCommand) throw new Error(`[internal] Missing undo handler for ${commandId}`)
+    await expect(undoCommand({
+      input: {},
+      logEntry: { commandPayload: { undo: { after: { [relation]: { ...document } } } } },
+      ctx: {
+        container,
+        auth: { sub: 'user-1', orgId: document.organizationId, tenantId: document.tenantId },
+        organizationScope: null,
+        selectedOrganizationId: document.organizationId,
+        organizationIds: [document.organizationId],
+      },
+    })).rejects.toMatchObject({ status: 409, body: { code: 'recurring_invoice' } })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.remove).not.toHaveBeenCalled()
+  })
 })
