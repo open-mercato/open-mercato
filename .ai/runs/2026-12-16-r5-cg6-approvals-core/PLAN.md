@@ -21,8 +21,8 @@
 | 1 | 1.4 | Approval service contract, request and reads with derived expiry and after-commit events | inline | done | 3e04beb84e |
 | 1 | 1.5 | Decide and withdraw as single compare-and-set statements on the database clock | inline | done | c42f878b0a |
 | 2 | 2.1 | Scoped DI keys and the purchase-approval privacy class | inline | done | 42db444c58 |
-| 2 | 2.2 | expire-approvals job, worker, schedule helper and seedDefaults | inline | done | (this commit) |
-| 2 | 2.3 | Real-Postgres concurrency, encryption and Money suite | inline | todo | — |
+| 2 | 2.2 | expire-approvals job, worker, schedule helper and seedDefaults | inline | done | db1c6ae4dd |
+| 2 | 2.3 | Real-Postgres concurrency, encryption and Money suite | inline | done | (this commit) |
 | 2 | 2.4 | Spec changelog: CG6 implemented | inline | todo | — |
 
 ## Goal
