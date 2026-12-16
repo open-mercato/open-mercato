@@ -1,4 +1,6 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -17,6 +19,12 @@ import type {
   AttachmentAccessAction, AttachmentAccessDecision, AttachmentAccessPartition,
   AttachmentAccessRecord, AttachmentAccessRequirement, AttachmentAccessSubject,
 } from './access-types'
+import {
+  evaluateAttachmentParentEntityAccess,
+  mapAttachmentActionToParentAction,
+  type AttachmentParentEntityAccessResult,
+  type AttachmentParentFeatureCache,
+} from './parent-entity-access'
 
 const logger = createLogger('attachments').child({ component: 'access' })
 const DEFAULT_TIMEOUT_MS = 1500
@@ -38,10 +46,12 @@ export type AttachmentAccessContext = {
   container: AwilixContainer
   subjects: Map<string, Promise<AttachmentAccessSubject>>
   resolverCaches: Map<string, Map<string, unknown>>
+  parentFeatureCache?: AttachmentParentFeatureCache
+  parentEntityCache?: Map<string, Promise<AttachmentParentEntityAccessResult>>
 }
 
 export function createAttachmentAccessContext(container: AwilixContainer): AttachmentAccessContext {
-  return { container, subjects: new Map(), resolverCaches: new Map() }
+  return { container, subjects: new Map(), resolverCaches: new Map(), parentEntityCache: new Map(), parentFeatureCache: new Map() }
 }
 
 export type AttachmentAccessResult = AttachmentAccessDecision & { protected: boolean }
@@ -104,16 +114,52 @@ async function projectSubject(
   return pending
 }
 
+export const ORGANIZATION_BRANDING_LOGO_CHECKER_KEY = 'attachmentOrganizationBrandingLogoChecker'
+
+export type OrganizationBrandingLogoChecker = (input: {
+  em: EntityManager
+  tenantId: string
+  organizationId: string
+  attachmentId: string
+}) => Promise<boolean>
+
+const BRANDING_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+
+async function isCurrentOrganizationLogo(
+  context: AttachmentAccessContext,
+  em: EntityManager | undefined,
+  auth: NonNullable<AuthContext>,
+  attachment: AttachmentAccessRecord,
+): Promise<boolean> {
+  const { tenantId, organizationId } = attachment
+  if (auth.isApiKey || !tenantId || !organizationId || tenantId !== auth.tenantId || organizationId !== auth.orgId
+    || attachment.entityId !== 'directory.organization' || attachment.recordId !== organizationId
+    || !BRANDING_IMAGE_TYPES.has(attachment.mimeType ?? '')) return false
+  const resolvedEm = em ?? tryResolve<EntityManager>(context.container, 'em')
+  const checker = tryResolve<OrganizationBrandingLogoChecker>(context.container, ORGANIZATION_BRANDING_LOGO_CHECKER_KEY)
+  if (!resolvedEm || !checker) return false
+  try {
+    return await checker({ em: resolvedEm, tenantId, organizationId, attachmentId: attachment.id })
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.branding_lookup_failed' })
+    return false
+  }
+}
+
 export async function evaluateAttachmentAccess(input: {
   auth: AuthContext | undefined
   attachment: AttachmentAccessRecord
   partition: AttachmentAccessPartition
   action: AttachmentAccessAction
   context?: AttachmentAccessContext | null
+  em?: EntityManager
   requireAuthForPublic?: boolean
   requirePrivateReadFeature?: boolean
+  requireParentEntityAccess?: boolean
+  requireAllParentEntities?: boolean
+  allowOrganizationLogoRender?: boolean
 }): Promise<AttachmentAccessResult> {
-  const { auth, attachment, partition, action, context } = input
+  const { auth, attachment, partition, action, context, em } = input
   const baseline = checkAttachmentAccess(auth, attachment as Attachment, partition as AttachmentPartition, { requireAuthForPublic: input.requireAuthForPublic })
   if (!baseline.ok) return { ok: false, status: baseline.status === 401 ? 401 : 403, reason: 'scope', protected: false }
   const deny = (status: 401 | 403 | 404 | 504, reason: string, resolverId?: string): AttachmentAccessResult => {
@@ -134,7 +180,8 @@ export async function evaluateAttachmentAccess(input: {
   const resolvers = registry.resolvers.filter((resolver) => matchesAttachmentAccessResolver(resolver, partition.code, targets, action))
   const hasOwnerPolicy = requirements.length > 0 || resolvers.length > 0
   const requiresReadFeature = isByteRead && !partition.isPublic
-  if (!hasOwnerPolicy && !requiresReadFeature) return { ok: true, protected: false }
+  const requiresParentEntityAccess = input.requireParentEntityAccess === true
+  if (!hasOwnerPolicy && !requiresReadFeature && !requiresParentEntityAccess) return { ok: true, protected: false }
   if (!auth) return deny(401, 'authentication_required')
   for (const requirement of requirements) {
     const requiredTargets = targets.filter((target) => matchesAttachmentAccessSelector(requirement.targetEntity, target.entityId))
@@ -162,7 +209,11 @@ export async function evaluateAttachmentAccess(input: {
     requiresReadFeature && !hasOwnerPolicy && attachment.tenantId == null && attachment.organizationId == null
     && !subject.isSuperAdmin
   ) return deny(403, 'global_private_attachment')
-  if (requiresReadFeature && !authorizeFeatures(['attachments.view'], {
+  // Only the active branding asset can bypass generic read features. Keep the
+  // live scope and every registered resolver mandatory, even for this asset.
+  const isBranding = action === 'render' && requiresReadFeature && input.allowOrganizationLogoRender === true
+    && await isCurrentOrganizationLogo(context, em, auth, attachment)
+  if (requiresReadFeature && !isBranding && !authorizeFeatures(['attachments.view'], {
     grantedFeatures: subject.userFeatures, unrestricted: subject.isSuperAdmin,
   })) return deny(403, 'read_feature_required')
   for (const resolver of resolvers) {
@@ -184,7 +235,7 @@ export async function evaluateAttachmentAccess(input: {
           code: partition.code, isPublic: partition.isPublic,
           tenantId: partition.tenantId, organizationId: partition.organizationId,
         }),
-        targets, container: context.container, cache, signal: controller.signal,
+        targets, container: context.container, em, cache, signal: controller.signal,
       })), resolver.timeoutMs ?? DEFAULT_TIMEOUT_MS, controller)
       const decision = attachmentAccessDecisionSchema.parse(raw)
       if (!decision.ok) return deny(decision.status, decision.reason, resolver.id)
@@ -199,5 +250,41 @@ export async function evaluateAttachmentAccess(input: {
       return deny(error instanceof AccessTimeout ? 504 : 403, error instanceof AccessTimeout ? 'resolver_timeout' : 'resolver_failed', resolver.id)
     }
   }
-  return { ok: true, protected: hasOwnerPolicy || requiresReadFeature }
+  if (requiresParentEntityAccess && !isBranding) {
+    let resolvedEm = em ?? null
+    if (!resolvedEm) {
+      try {
+        resolvedEm = context.container.resolve<EntityManager>('em')
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'attachments',
+          code: 'attachments.em_resolve_failed',
+          attributes: { attachmentId: attachment.id, action },
+        })
+        resolvedEm = null
+      }
+    }
+    const primaryEntityId = typeof attachment.entityId === 'string' ? attachment.entityId.trim() : ''
+    const parents = input.requireAllParentEntities && targets.length > 0
+      ? targets
+      : [{ entityId: primaryEntityId, recordId: attachment.recordId }]
+    for (const parent of parents) {
+      const hasDedicatedResolver = parent.entityId.length > 0 && resolvers.some((resolver) => {
+        const target = resolver.targetEntity?.trim()
+        return Boolean(target && target !== '*' && matchesAttachmentAccessSelector(target, parent.entityId))
+      })
+      const parentDecision = await evaluateAttachmentParentEntityAccess({
+        ...parent,
+        container: context.container,
+        action: mapAttachmentActionToParentAction(action),
+        subject,
+        em: resolvedEm,
+        hasDedicatedResolver: input.requireAllParentEntities ? hasDedicatedResolver : hasDedicatedResolver || undefined,
+        cache: context.parentEntityCache,
+        featureCache: context.parentFeatureCache,
+      })
+      if (!parentDecision.ok) return deny(parentDecision.status, parentDecision.reason)
+    }
+  }
+  return { ok: true, protected: hasOwnerPolicy || requiresReadFeature || requiresParentEntityAccess }
 }

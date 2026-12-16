@@ -105,11 +105,24 @@ function makeMutationCtx(options: MutationCtxOptions = {}) {
   const em = options.em ?? { flush: jest.fn().mockResolvedValue(undefined) }
   const bus = options.commandBus ?? { execute: jest.fn().mockResolvedValue({ result: { productId: 'product-1' } }) }
   const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const userFeatures = options.userFeatures ?? ['catalog.products.manage']
+  const effectiveFeatures = userFeatures.includes('catalog.products.manage') && !userFeatures.includes('catalog.products.view')
+    ? [...userFeatures, 'catalog.products.view']
+    : userFeatures
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({
+      isSuperAdmin: false,
+      organizations: options.allowedOrganizationIds ?? null,
+      features: effectiveFeatures,
+    }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(effectiveFeatures),
+  }
   const container: FakeContainer = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'commandBus') return bus
       if (name === 'attachmentService') return attachmentService
+      if (name === 'rbacService') return rbacService
       throw new Error(`unexpected resolve: ${name}`)
     }),
   }
@@ -119,7 +132,7 @@ function makeMutationCtx(options: MutationCtxOptions = {}) {
     allowedOrganizationIds: options.allowedOrganizationIds,
     userId: 'user-1',
     container: container as any,
-    userFeatures: options.userFeatures ?? ['catalog.products.manage'],
+    userFeatures,
     isSuperAdmin: false,
     em,
     bus,
@@ -855,6 +868,8 @@ describe('catalog.update_product_media_descriptions — loadBeforeRecords', () =
   it('projects an explicit after so untouched fields do not surface as cleared (regression #7349)', async () => {
     const mediaRow = {
       id: MEDIA_ID_A,
+      entityId: 'catalog:catalog_product',
+      recordId: PRODUCT_ID_A,
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       fileName: 'hero.jpg',
@@ -884,6 +899,8 @@ describe('catalog.update_product_media_descriptions — handler', () => {
   it('handles a single media update (one-or-many contract)', async () => {
     const mediaRow = {
       id: MEDIA_ID_A,
+      entityId: 'catalog:catalog_product',
+      recordId: PRODUCT_ID_A,
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       fileName: 'hero.jpg',
@@ -930,6 +947,8 @@ describe('catalog.update_product_media_descriptions — handler', () => {
   it('handles many media updates in a single flush', async () => {
     const first = {
       id: MEDIA_ID_A,
+      entityId: 'catalog:catalog_product',
+      recordId: PRODUCT_ID_A,
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       fileName: 'a.jpg',
@@ -938,6 +957,8 @@ describe('catalog.update_product_media_descriptions — handler', () => {
     }
     const second = {
       id: MEDIA_ID_B,
+      entityId: 'catalog:catalog_product',
+      recordId: PRODUCT_ID_B,
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       fileName: 'b.jpg',

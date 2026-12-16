@@ -5,6 +5,7 @@
  * - GET /api/workflows/tasks - List user tasks
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -184,13 +185,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error listing user tasks', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to list user tasks',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_list_failed',
+      body: (message) => ({ error: 'Failed to list user tasks', details: message }),
+    })
   }
 }
 

@@ -1,8 +1,9 @@
-import { asClass, asFunction } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { DefaultOrganizationScopeService } from './services/organizationScopeService'
 import { DefaultOrganizationHierarchyService } from './services/organizationHierarchyService'
+import { isCurrentOrganizationBrandingLogo } from './lib/branding-logo-access'
 
 type OrganizationScopeRbac = ConstructorParameters<typeof DefaultOrganizationScopeService>[1]
 
@@ -14,5 +15,6 @@ export function register(container: AppContainer) {
     )
       .scoped()
       .proxy(),
+    attachmentOrganizationBrandingLogoChecker: asValue(isCurrentOrganizationBrandingLogo),
   })
 }

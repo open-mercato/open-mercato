@@ -191,6 +191,7 @@ Spot IDs are the addresses where external modules inject UI. Renaming or removin
 
 ### 7. API Route URLs (STABLE)
 
+- Built-in Documents link owner list routes (Customers people/companies/deals, Catalog products/offers, Sales quotes/orders, and Documents) accept optional UUID query parameters `exactOrganizationId` and `exactTenantId` (#7780). They narrow the existing authenticated scope; they never grant access to another scope. Omitting them preserves ordinary list behavior.
 - MUST NOT rename or remove an existing API route URL
 - MUST NOT change the HTTP method for an existing operation
 - MUST NOT remove fields from existing response schemas
@@ -759,3 +760,7 @@ On v0.10, record-scoped CRUD GET requests, including ID-filtered lists, resolve 
 ## 2026-12-10 — #12179
 
 STABLE API (§7): non-PII checkout transaction searches return empty for non-UUID terms; relation `labelField=email` on `checkout_transactions` returns `400`. Bridge retains PII disclosure. Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149). [Migration](upgrade-notes/unreleased/2026-12-10-checkout-transaction-pii-search.md).
+
+## Scoped API organization authorization (#10338)
+
+STABLE API (§7). Scoped writes validate explicit organization targets. CRM returns localized 404s for denied targets. See the [release migration guidance](UPGRADE_NOTES.md#scoped-api-organization-authorization-10338). The [main-branch waiver](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416) covers the original change. Release-head approval is pending.

@@ -52,6 +52,13 @@ export type ActionLogRedactionProvider<Context = ActionLogRedactionContext> = {
 // Keep the protected prefixes here so historical rows remain protected when
 // the owning module is disabled. Preserve the existing CRM registration key.
 const VIEWER_RESTRICTED_PREFIX = 'messages.'
+const VIEWER_RESTRICTED_EXACT = 'messages'
+
+function matchesResourcePrefix(resourceKind: string | null | undefined, prefix: string): boolean {
+  if (!resourceKind) return false
+  if (resourceKind.startsWith(prefix)) return true
+  return prefix === VIEWER_RESTRICTED_PREFIX && resourceKind === VIEWER_RESTRICTED_EXACT
+}
 
 const protectedResourceProviders = [
   ['customers.', 'actionLogRedactionProvider'],
@@ -59,7 +66,7 @@ const protectedResourceProviders = [
 ] as const
 
 export function requiresAuditPayloadViewer(resourceKind: string): boolean {
-  return resourceKind.startsWith(VIEWER_RESTRICTED_PREFIX)
+  return matchesResourcePrefix(resourceKind, VIEWER_RESTRICTED_PREFIX)
 }
 
 export function suppressActionLogPayload(entry: ActionLog): ActionLog {
@@ -80,7 +87,7 @@ export async function redactActionLogEntries(
 ): Promise<ActionLog[]> {
   const result = entries.slice()
   for (const [prefix, providerKey] of protectedResourceProviders) {
-    const matching = entries.flatMap((entry, index) => entry.resourceKind?.startsWith(prefix) ? [index] : [])
+    const matching = entries.flatMap((entry, index) => matchesResourcePrefix(entry.resourceKind, prefix) ? [index] : [])
     if (matching.length === 0) continue
     const provider = tryResolve<ActionLogRedactionProvider>(container, providerKey)
     if (!provider) {

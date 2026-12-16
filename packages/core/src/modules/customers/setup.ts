@@ -1,4 +1,7 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import type { CacheStrategy } from '@open-mercato/cache'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { getTransactionLifetime, onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
 import {
@@ -10,6 +13,8 @@ import {
 } from './cli'
 import { ensureDictionaryEntry } from './commands/shared'
 import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
+
+import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
 
 const interactionFeatureToggles = [
   {
@@ -60,6 +65,14 @@ export const setup: ModuleSetupConfig = {
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
     await seedCustomerDictionaries(ctx.em, scope)
     await seedCurrencyDictionary(ctx.em, scope)
+    await withAtomicFlush(ctx.em, [async () => {
+      const { outcome } = await seedDealTypes(ctx.em, scope)
+      const cache = ctx.container.hasRegistration('cache') ? ctx.container.resolve<CacheStrategy>('cache') : undefined
+      if (cache && (outcome === 'seeded' || outcome === 'adopted') && getTransactionLifetime(ctx.em)) {
+        const invalidate = prepareDealTypeCacheInvalidation({ ...scope, cache })
+        onTransactionLifetimeComplete(ctx.em, (status) => status === 'committed' ? invalidate() : undefined)
+      }
+    }], { transaction: true })
     await seedDefaultPipeline(ctx.em, scope)
     await ensureCustomerCustomFieldDefinitions(ctx.em, ctx.tenantId)
     await seedInteractionFeatureToggles(ctx.em)
