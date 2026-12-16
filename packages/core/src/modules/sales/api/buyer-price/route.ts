@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -34,7 +35,7 @@ export async function GET(req: Request) {
       })
     }
     const scope = { tenantId: auth.tenantId, organizationId }
-    const query = buyerPriceQuerySchema.parse(Object.fromEntries(new URL(req.url).searchParams))
+    const query = buyerPriceQuerySchema.parse(buildQueryParams(new URL(req.url).searchParams))
     const rbac = container.resolve('rbacService') as RbacService
     const feature = query.kind === 'order' ? 'sales.orders.manage' : 'sales.quotes.manage'
     if (!(await rbac.userHasAllFeatures(auth.sub, [feature], scope))) {

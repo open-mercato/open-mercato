@@ -175,6 +175,19 @@ it('names the side the row carries, and skips a zero price', async () => {
   expect((await request()).body.price).toBeNull()
 })
 
+it.each([
+  ['customerId', dana],
+  ['productId', uuid(0)],
+  ['quantity', '2'],
+])('rejects repeated %s values', async (key, value) => {
+  const params = new URLSearchParams({
+    kind: 'quote', customerId: acme, currencyCode: 'USD', productId: product, quantity: '1',
+  })
+  params.append(key, value)
+  const response = await GET(new Request(`http://localhost/api/sales/buyer-price?${params}`))
+  expect(response.status).toBe(400)
+})
+
 it('requires a session, the manage feature of the document kind and a valid query', async () => {
   expect((await request({ kind: 'order' })).status).toBe(403)
   expect((await request({ quantity: '0' })).status).toBe(400)
