@@ -4,11 +4,15 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * Data Exit declaration for the `@open-mercato/onboarding` (`onboarding`) module.
  *
  * Preserves standard Data Exit table-json behavior (no custom strategies, no
- * exclusions, no tenant-shared opt-in, and defense-in-depth `denyFields` only
- * for `email_hash`, `token_hash`, and `password_hash`, all three of which are
+ * tenant-shared opt-in, and defense-in-depth `denyFields` only for
+ * `email_hash`, `token_hash`, and `password_hash`, all three of which are
  * already globally denied by `DENIED_COLUMNS`).
  *
  * Scoping & encryption notes:
+ * - `onboarding_existing_account_notices` is excluded because it is an
+ *   instance-wide anti-enumeration rate-limit table with no `tenant_id` column
+ *   storing only `email_hash` and notice timestamps; subject erasure is
+ *   handled via `privacy.ts` (`onboarding.existing_account_notices`).
  * - `onboarding_requests` carries nullable `tenant_id` and nullable
  *   `organization_id` (pending/expired pre-provisioning requests have
  *   `tenant_id IS NULL` and are never selected by Data Exit's `tenant_id = ?`
@@ -39,6 +43,12 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  *   sources.
  */
 export const dataExit: DataExitModuleDeclaration = {
+  exclude: {
+    'onboarding:onboarding_existing_account_notice': {
+      reason:
+        'Instance-wide anti-enumeration rate-limit table with no tenant_id column storing only email hashes and notice timestamps; handled by privacy erasure and excluded from tenant exports.',
+    },
+  },
   denyFields: {
     'onboarding:onboarding_request': ['email_hash', 'token_hash', 'password_hash'],
   },

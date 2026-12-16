@@ -89,7 +89,11 @@ describe('onboarding data-exit GDPR return declaration', () => {
     expect(collected[0].moduleId).toBe('onboarding')
 
     expect(validated.strategies).toBeUndefined()
-    expect(validated.exclude).toBeUndefined()
+    expect(validated.exclude).toEqual({
+      'onboarding:onboarding_existing_account_notice': {
+        reason: expect.stringMatching(/no tenant_id/i),
+      },
+    })
     expect(validated.includeTenantSharedRowsInOrgScope).toBeUndefined()
     expect(validated.gdprReturn?.externalObjects).toBeUndefined()
     expect(validated.denyFields).toEqual({
@@ -114,6 +118,18 @@ describe('onboarding data-exit GDPR return declaration', () => {
         supportedEraseModes: ['anonymize', 'hard_delete'],
         capabilities: ['export', 'erase'],
       }),
+      expect.objectContaining({
+        id: 'onboarding.existing_account_notices',
+        subjectKinds: ['auth:user'],
+        identifierKinds: ['email'],
+        tables: ['onboarding_existing_account_notices'],
+        handler: 'onboardingPrivacyHandler',
+        eraseMode: 'delete',
+        erasePhase: 'dependant',
+        eraseOrder: 60,
+        supportedEraseModes: ['anonymize', 'hard_delete'],
+        capabilities: ['erase'],
+      }),
     ])
     expect(onboardingEncryptionMaps).toEqual([
       {
@@ -133,12 +149,13 @@ describe('onboarding data-exit GDPR return declaration', () => {
   it('covers 100% of onboarding ORM entities and snapshot tables with valid scoping, safe columns, and detects missing owned sources', () => {
     const { entities, snapshotTables } = loadOnboardingOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(1)
+    expect(entities).toHaveLength(2)
 
     expect(findMissingOwnedEntitySources(entities, onboardingDataExit)).toEqual([])
-    // Positive control: omitting an owned required entity policy must be detected.
+    // Positive control: omitting owned entity policies/exclusions must be detected.
     expect(findMissingOwnedEntitySources(entities, { gdprReturn: { entities: {} } })).toEqual([
       'onboarding:onboarding_request',
+      'onboarding:onboarding_existing_account_notice',
     ])
 
     // Foreign-module declarations and external object prefixes must fail contract validation.
@@ -160,7 +177,12 @@ describe('onboarding data-exit GDPR return declaration', () => {
     const declaredEntities = onboardingDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities)).toEqual(['onboarding:onboarding_request'])
 
-    const [entry] = entities
+    const entry = entities.find((item) => item.entityId === 'onboarding:onboarding_request')!
+    const noticeEntry = entities.find(
+      (item) => item.entityId === 'onboarding:onboarding_existing_account_notice',
+    )!
+    expect(Object.keys(noticeEntry.table.columns)).not.toContain('tenant_id')
+    expect(Object.keys(noticeEntry.table.columns)).not.toContain('organization_id')
     const physicalColumns = new Set(Object.keys(entry.table.columns))
     // Pre-provisioning rows carry tenant_id IS NULL and are never selected by tenant_id = ?;
     // org-scoped runs stay isolated to organization_id = ? because includeTenantSharedRowsInOrgScope is unset.
