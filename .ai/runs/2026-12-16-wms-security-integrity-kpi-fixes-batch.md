@@ -65,8 +65,8 @@ Run the full `validation.commands` gate, run `om-auto-review-pr --autofix` and `
 
 ### Phase 2: Location Hierarchy & Stock-Protection Invariants
 
-- [ ] 2.1 Integrate #12703, #12509, #11631, #11624, and #11617 (location parent, archive, and cross-warehouse move guards + OpenAPI + i18n)
-- [ ] 2.2 Integrate #11681 (inactive location stock guard) and #11811 (catalog variant/product delete stock interceptor + yarn generate)
+- [x] 2.1 Integrate #12703, #12509, #11631, #11624, and #11617 (location parent, archive, and cross-warehouse move guards + OpenAPI + i18n) — f7e4c8f8ed
+- [x] 2.2 Integrate #11681 (inactive location stock guard) and #11811 (catalog variant/product delete stock interceptor + yarn generate) — 3f48ca7be5
 
 ### Phase 3: KPI Accuracy & Balance Export UI Fixes
 
