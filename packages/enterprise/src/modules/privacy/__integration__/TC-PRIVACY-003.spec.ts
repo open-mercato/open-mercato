@@ -240,7 +240,7 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     const selectedList = await list(selectedOrgId, selected.receipt)
     expect(selectedList.status()).toBe(200)
     expect(await readJsonSafe(selectedList)).toMatchObject({ items: [{ id: selected.id }], total: 1, totalPages: 1 })
-    await actor.openSession(page, { selectedOrgId })
+    await actor.openSession(page, { selectedOrgId, locale: 'en' })
     await page.goto('/backend/config/privacy/requests')
     await expect(page.getByText(selected.receipt, { exact: true })).toBeVisible()
     await expect(page.getByText(home.receipt, { exact: true })).toHaveCount(0)
@@ -259,12 +259,17 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     ))
     expect(recordedScope.rows).toEqual([{ organization_id: selectedOrgId }])
     await page.screenshot({ path: testInfo.outputPath('privacy-selected-inbox.png'), fullPage: true })
-    await actor.openSession(page, { selectedOrgId: actor.homeOrgId })
-    await page.evaluate(({ organizationId, tenantId }) => {
-      window.dispatchEvent(new CustomEvent('om:organization-scope-changed', {
-        detail: { organizationId, tenantId },
-      }))
-    }, { organizationId: actor.homeOrgId, tenantId: actor.tenantId })
+    const homeOrganization = await apiRequest(request, 'GET', `/api/directory/organizations?view=options&tenantId=${actor.tenantId}&ids=${actor.homeOrgId}`, {
+      token: actor.token,
+    })
+    expect(homeOrganization.status()).toBe(200)
+    const homeOptions = await readJsonSafe<{ items: Array<{ id: string; name: string }> }>(homeOrganization)
+    const homeName = homeOptions?.items.find((item) => item.id === actor.homeOrgId)?.name
+    expect(homeName).toBeTruthy()
+    const switcher = page.getByRole('button', { name: /^Organization:/ }).first()
+    await switcher.click()
+    await page.getByRole('button', { name: homeName!, exact: true }).click()
+    await expect(switcher).toHaveAccessibleName(`Organization: ${homeName}`)
     await expect(page.getByText(home.receipt, { exact: true })).toBeVisible()
     await expect(page.getByText(selected.receipt, { exact: true })).toHaveCount(0)
     await expect(page.getByText(recorded.receipt, { exact: true })).toHaveCount(0)
