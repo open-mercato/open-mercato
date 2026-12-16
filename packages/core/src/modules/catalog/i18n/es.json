@@ -706,6 +706,7 @@
   "catalog.products.create.variantsBuilder.vatColumn": "Clase de impuesto",
   "catalog.products.create.variantsBuilder.vatOptionDefault": "Usar clase de impuesto del producto ({{label}})",
   "catalog.products.create.variantsBuilder.vatOptionNone": "Sin clase de impuesto",
+  "catalog.products.detail.title": "Detalles del producto",
   "catalog.products.edit.actions.backToList": "Volver a productos",
   "catalog.products.edit.custom.title": "Atributos personalizados",
   "catalog.products.edit.dimensions": "Dimensiones y peso",

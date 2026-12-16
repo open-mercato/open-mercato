@@ -15,6 +15,17 @@ describe('flashMutationError', () => {
     jest.clearAllMocks()
   })
 
+  it.each([
+    ['tracking_required', 'wms.errors.trackingRequired'],
+    ['duplicate_serial', 'wms.backend.asns.receive.errors.duplicateSerial'],
+  ])('translates the %s receive error code instead of flashing the raw code', (code, key) => {
+    const error = Object.assign(new Error(code), { status: 422, error: code })
+
+    flashMutationError(error, 'Failed to receive ASN line.', (translationKey) => `translated:${translationKey}`)
+
+    expect(flash).toHaveBeenCalledWith(`translated:${key}`, 'error')
+  })
+
   it('names the missing WMS permission when ForbiddenError carries requiredFeatures', () => {
     const error = new ForbiddenError('Forbidden', {
       requiredFeatures: ['wms.manage_locations'],

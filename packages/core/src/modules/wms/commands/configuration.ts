@@ -146,6 +146,27 @@ async function buildCrudLog(
   }
 }
 
+const CONFIGURATION_ERRORS = {
+  warehouseNotFound: { status: 404, code: 'warehouse_not_found', key: 'wms.validation.warehouse.notFound', fallback: 'Warehouse not found.' },
+  zoneNotFound: { status: 404, code: 'zone_not_found', key: 'wms.validation.zone.notFound', fallback: 'Warehouse zone not found.' },
+  locationNotFound: { status: 404, code: 'location_not_found', key: 'wms.validation.location.notFound', fallback: 'Warehouse location not found.' },
+  inventoryProfileNotFound: { status: 404, code: 'inventory_profile_not_found', key: 'wms.validation.inventoryProfile.notFound', fallback: 'Inventory profile not found.' },
+  lotNotFound: { status: 404, code: 'lot_not_found', key: 'wms.validation.lot.notFound', fallback: 'Inventory lot not found.' },
+  warehouseCodeExists: { status: 409, code: 'warehouse_code_exists', key: 'wms.validation.warehouse.codeExists', fallback: 'Warehouse code already exists in this organization.' },
+  zoneCodeExists: { status: 409, code: 'zone_code_exists', key: 'wms.validation.zone.codeExists', fallback: 'Zone code already exists in this warehouse.' },
+  locationCodeExists: { status: 409, code: 'location_code_exists', key: 'wms.validation.location.codeExists', fallback: 'Location code already exists in this warehouse.' },
+  inventoryProfileExists: { status: 409, code: 'inventory_profile_exists', key: 'wms.validation.inventoryProfile.alreadyExists', fallback: 'Inventory profile already exists for this product scope.' },
+  lotNumberExists: { status: 409, code: 'lot_number_exists', key: 'wms.validation.lot.numberExists', fallback: 'Lot number already exists for this variant.' },
+  zoneUndoParentMissing: { status: 409, code: 'undo_parent_warehouse_missing', key: 'wms.validation.zone.undoParentWarehouseMissing', fallback: 'Cannot undo zone: parent warehouse no longer exists.' },
+  locationUndoParentMissing: { status: 409, code: 'undo_parent_warehouse_missing', key: 'wms.validation.location.undoParentWarehouseMissing', fallback: 'Cannot undo location: parent warehouse no longer exists.' },
+} as const
+
+async function configurationError(name: keyof typeof CONFIGURATION_ERRORS): Promise<CrudHttpError> {
+  const entry = CONFIGURATION_ERRORS[name]
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(entry.status, { error: translate(entry.key, entry.fallback), code: entry.code })
+}
+
 async function loadWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -159,7 +180,7 @@ async function loadWarehouse(
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
     resolveScope(ctx),
   )
-  if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+  if (!warehouse) throw await configurationError('warehouseNotFound')
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
@@ -167,7 +188,7 @@ async function loadWarehouse(
 
 async function loadZone(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const zone = await findOneWithDecryption(em, WarehouseZone, { id, deletedAt: null }, undefined, resolveScope(ctx))
-  if (!zone) throw new CrudHttpError(404, { error: 'Warehouse zone not found.' })
+  if (!zone) throw await configurationError('zoneNotFound')
   ensureTenantScope(ctx, zone.tenantId)
   ensureOrganizationScope(ctx, zone.organizationId)
   return zone
@@ -186,7 +207,7 @@ async function loadLocation(
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined,
     resolveScope(ctx),
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
+  if (!location) throw await configurationError('locationNotFound')
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
   return location
@@ -194,7 +215,7 @@ async function loadLocation(
 
 async function loadProfile(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const profile = await findOneWithDecryption(em, ProductInventoryProfile, { id, deletedAt: null }, undefined, resolveScope(ctx))
-  if (!profile) throw new CrudHttpError(404, { error: 'Inventory profile not found.' })
+  if (!profile) throw await configurationError('inventoryProfileNotFound')
   ensureTenantScope(ctx, profile.tenantId)
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
@@ -202,7 +223,7 @@ async function loadProfile(em: EntityManager, ctx: CommandRuntimeContext, id: st
 
 async function loadLot(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const lot = await findOneWithDecryption(em, InventoryLot, { id, deletedAt: null }, undefined, resolveScope(ctx))
-  if (!lot) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
+  if (!lot) throw await configurationError('lotNotFound')
   ensureTenantScope(ctx, lot.tenantId)
   ensureOrganizationScope(ctx, lot.organizationId)
   return lot
@@ -589,7 +610,7 @@ async function ensureWarehouseCodeUnique(
     { tenantId, organizationId }
   )
   if (existing && existing.id !== excludeId) {
-    throw new CrudHttpError(409, { error: 'Warehouse code already exists in this organization.' })
+    throw await configurationError('warehouseCodeExists')
   }
 }
 
@@ -790,7 +811,7 @@ async function ensureZoneCodeUnique(
     { tenantId, organizationId }
   )
   if (existing && existing.id !== excludeId) {
-    throw new CrudHttpError(409, { error: 'Zone code already exists in this warehouse.' })
+    throw await configurationError('zoneCodeExists')
   }
 }
 
@@ -810,7 +831,7 @@ async function ensureLocationCodeUnique(
     { tenantId, organizationId }
   )
   if (existing && existing.id !== excludeId) {
-    throw new CrudHttpError(409, { error: 'Location code already exists in this warehouse.' })
+    throw await configurationError('locationCodeExists')
   }
 }
 
@@ -846,7 +867,7 @@ async function ensureProfileUniqueness(
     { tenantId: input.tenantId, organizationId: input.organizationId }
   )
   if (existing && existing.id !== excludeId) {
-    throw new CrudHttpError(409, { error: 'Inventory profile already exists for this product scope.' })
+    throw await configurationError('inventoryProfileExists')
   }
 }
 
@@ -869,7 +890,7 @@ async function ensureLotUniqueness(
     { tenantId: input.tenantId, organizationId: input.organizationId }
   )
   if (existing && existing.id !== excludeId) {
-    throw new CrudHttpError(409, { error: 'Lot number already exists for this variant.' })
+    throw await configurationError('lotNumberExists')
   }
 }
 
@@ -1479,7 +1500,7 @@ async function restoreZoneFromSnapshot(em: EntityManager, before: WarehouseZoneS
   const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
   const warehouseRef = await findOneWithDecryption(em, Warehouse, { id: before.warehouseId }, undefined, scope)
   if (!warehouseRef) {
-    throw new CrudHttpError(409, { error: 'Cannot undo zone: parent warehouse no longer exists.' })
+    throw await configurationError('zoneUndoParentMissing')
   }
   let record = await findOneWithDecryption(em, WarehouseZone, { id: before.id }, undefined, scope)
   if (!record) {
@@ -1683,7 +1704,7 @@ async function restoreLocationFromSnapshot(
   )
   const warehouseRef = lockedWarehouses.get(before.warehouseId) ?? null
   if (!warehouseRef) {
-    throw new CrudHttpError(409, { error: 'Cannot undo location: parent warehouse no longer exists.' })
+    throw await configurationError('locationUndoParentMissing')
   }
   const locationIdsToLock = before.parentId ? [before.id, before.parentId] : [before.id]
   const lockedLocations = await lockLocationsInOrder(em, ctx, locationIdsToLock, scope, {
@@ -1872,7 +1893,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
           const locationIdsToLock = parsed.parentId ? [parsed.id, parsed.parentId] : [parsed.id]
           const lockedLocations = await lockLocationsInOrder(em, ctx, locationIdsToLock, scope)
           const location = lockedLocations.get(parsed.id)
-          if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
+          if (!location) throw await configurationError('locationNotFound')
           const currentWarehouseId = getLocationWarehouseId(location)
           if (!lockedWarehouses.has(currentWarehouseId)) {
             await throwLocationMovedConflict()
@@ -1881,7 +1902,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
           if (parsed.warehouseId !== undefined) {
             const candidate = lockedWarehouses.get(parsed.warehouseId) ?? null
             if (!candidate || candidate.deletedAt) {
-              throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+              throw await configurationError('warehouseNotFound')
             }
             ensureTenantScope(ctx, candidate.tenantId)
             ensureOrganizationScope(ctx, candidate.organizationId)
@@ -1899,7 +1920,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
               parent = null
             } else {
               const lockedParent = lockedLocations.get(parsed.parentId)
-              if (!lockedParent) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
+              if (!lockedParent) throw await configurationError('locationNotFound')
               ensureTenantScope(ctx, lockedParent.tenantId)
               ensureOrganizationScope(ctx, lockedParent.organizationId)
               if (getLocationWarehouseId(lockedParent) !== warehouseId) {

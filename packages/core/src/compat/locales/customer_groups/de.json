@@ -1,4 +1,5 @@
 {
+  "auth.acl.modules.customer_groups": "Kundengruppen und B2B-Konditionen",
   "customer_groups.errors.adoptConflict": "Eine andere Änderung hat die Kundengruppen während der Übernahme verändert. Laden Sie neu und versuchen Sie es erneut.",
   "customer_groups.errors.codeDuplicate": "Eine Kundengruppe mit diesem Code existiert bereits.",
   "customer_groups.errors.customerNotFound": "Kunde nicht gefunden.",

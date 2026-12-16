@@ -315,7 +315,10 @@ describe('WMS location and zone delete undo — code reused since the delete', (
       harness.codes.push({ warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-01', id: OTHER_ID })
     })
 
-    await expect(undo).rejects.toMatchObject({ status: 409, body: { error: 'Location code already exists in this warehouse.' } })
+    await expect(undo).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'Location code already exists in this warehouse.', code: 'location_code_exists' },
+    })
     expect(location.deletedAt).toBeInstanceOf(Date)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
@@ -328,7 +331,10 @@ describe('WMS location and zone delete undo — code reused since the delete', (
       harness.codes.push({ warehouseId: SOURCE_WAREHOUSE_ID, code: 'PICK', id: OTHER_ID })
     })
 
-    await expect(undo).rejects.toMatchObject({ status: 409, body: { error: 'Zone code already exists in this warehouse.' } })
+    await expect(undo).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'Zone code already exists in this warehouse.', code: 'zone_code_exists' },
+    })
     expect(zone.deletedAt).toBeInstanceOf(Date)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })

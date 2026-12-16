@@ -96,6 +96,14 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.backend.inventory.receive.errors.serialRequired',
     fallback: 'Serial number is required for this variant.',
   },
+  tracking_required: {
+    key: 'wms.errors.trackingRequired',
+    fallback: 'Lot or serial tracking data is required for this product.',
+  },
+  duplicate_serial: {
+    key: 'wms.backend.asns.receive.errors.duplicateSerial',
+    fallback: 'Duplicate serial numbers are not allowed.',
+  },
 }
 
 function resolveErrorCodeMessage(code: string, t?: TranslateFn): string | null {

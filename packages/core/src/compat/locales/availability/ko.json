@@ -1,4 +1,5 @@
 {
+  "auth.acl.modules.availability": "가용성",
   "availability.audit.create": "재고 가용성 정책 생성",
   "availability.audit.delete": "재고 가용성 정책 삭제",
   "availability.audit.update": "재고 가용성 정책 수정",

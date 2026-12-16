@@ -706,6 +706,7 @@
   "catalog.products.create.variantsBuilder.vatColumn": "세금 클래스",
   "catalog.products.create.variantsBuilder.vatOptionDefault": "상품 세금 클래스 사용 ({{label}})",
   "catalog.products.create.variantsBuilder.vatOptionNone": "세금 클래스 없음",
+  "catalog.products.detail.title": "상품 상세",
   "catalog.products.edit.actions.backToList": "상품 목록으로 돌아가기",
   "catalog.products.edit.custom.title": "사용자 지정 속성",
   "catalog.products.edit.dimensions": "크기 및 무게",

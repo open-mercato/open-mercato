@@ -1,4 +1,5 @@
 {
+  "auth.acl.modules.availability": "Verfügbarkeit",
   "availability.audit.create": "Verfügbarkeitsrichtlinie erstellen",
   "availability.audit.delete": "Verfügbarkeitsrichtlinie löschen",
   "availability.audit.update": "Verfügbarkeitsrichtlinie aktualisieren",

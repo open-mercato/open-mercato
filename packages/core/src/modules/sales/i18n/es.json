@@ -242,6 +242,7 @@
   "sales.config.adjustmentKinds.table.empty": "Aún no hay tipos de ajuste.",
   "sales.config.adjustmentKinds.table.label": "Etiqueta",
   "sales.config.adjustmentKinds.title": "Tipos de ajustes",
+  "sales.config.nav.sales": "Ventas",
   "sales.config.numbering.actions.refresh": "Actualizar",
   "sales.config.numbering.actions.refreshing": "Actualizando…",
   "sales.config.numbering.actions.reset": "Restablecer cambios",

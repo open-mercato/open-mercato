@@ -279,7 +279,9 @@ export default function CreateCatalogProductPage() {
     mediaUploadingRef.current = isUploading;
   }, []);
   if (!initialValuesRef.current) {
-    const initial = createInitialProductFormValues();
+    const initial = createInitialProductFormValues({
+      defaultVariantTitle: t("catalog.products.create.variants.default", "Default variant"),
+    });
     if (inboxDraft?.payload) {
       const p = inboxDraft.payload;
       if (typeof p.title === "string" && p.title.trim()) initial.title = p.title.trim();
@@ -668,6 +670,7 @@ export default function CreateCatalogProductPage() {
                 : [
                     createVariantDraft(formValues.taxRateId ?? null, {
                       isDefault: true,
+                      title: t("catalog.products.create.variants.default", "Default variant"),
                     }),
                   ],
               variantPriceEditsRef.current,
@@ -1206,7 +1209,10 @@ function ProductBuilder({
     if (!values.hasVariants || !optionDefinitions.length) {
       if (!values.variants || !values.variants.length) {
         setValue("variants", [
-          createVariantDraft(values.taxRateId ?? null, { isDefault: true }),
+          createVariantDraft(values.taxRateId ?? null, {
+            isDefault: true,
+            title: t("catalog.products.create.variants.default", "Default variant"),
+          }),
         ]);
       }
       return;
@@ -1255,6 +1261,7 @@ function ProductBuilder({
     values.hasVariants,
     values.taxRateId,
     setValue,
+    t,
   ]);
 
   React.useEffect(() => {
@@ -1733,6 +1740,7 @@ function ProductBuilder({
                     : [
                         createVariantDraft(values.taxRateId ?? null, {
                           isDefault: true,
+                          title: t("catalog.products.create.variants.default", "Default variant"),
                         }),
                       ]
                   ).map((variant) => (

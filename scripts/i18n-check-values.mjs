@@ -86,7 +86,7 @@ function parseArgs(argv) {
 }
 
 function deriveModuleName(enJsonPath) {
-  const rel = path.relative(ROOT, path.dirname(path.dirname(enJsonPath)))
+  const rel = path.relative(ROOT, path.dirname(path.dirname(enJsonPath))).split(path.sep).join('/')
   return rel
     .replace(/^packages\/core\/src\/modules\//, '')
     .replace(/^packages\/([^/]+)\/src\/modules\//, '$1/')
