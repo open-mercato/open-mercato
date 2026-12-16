@@ -79,7 +79,9 @@ snapshot is updated alongside. Each step changes the entity, its writers/readers
 - Event payload `agent_orchestrator.proposal.disposed` changes shape (`dispositionBy` → `dispositionByUserId` + `dispositionRule`); Pre-GA, in-module consumers updated.
 - Non-UUID, non-rule legacy `disposition_by` values (demo seed `demo.operator`) backfill to both-null.
 - Legacy file-imported eval cases have no recoverable `external_key`; import keeps matching them by their deterministic `source_id` and migrates them on the next write.
-- Snapshot is hand-maintained (no live DB for `db:generate`); verified by schema tests over `readMigrationsSql`.
+- Snapshot is hand-maintained; verified by an offline `yarn db:generate` run that reports `agent_orchestrator: no changes` (unrelated modules' output discarded) and by the snapshot assertions in `entity-hygiene-dropped-fields.test.ts`.
+- `process_instances.triggered_by_ref` is `varchar(255)` rather than 200: an event-pattern ref can be 255 characters long.
+- `agent_run_sessions` TTL defaults to 120 minutes, the per-run session token lifetime.
 
 ## Progress
 
@@ -98,11 +100,11 @@ snapshot is updated alongside. Each step changes the entity, its writers/readers
 - [x] 2.2 ProcessInstance docs_requested and question_open columns — 2d22a68aef7
 - [x] 2.3 ProcessInstance triggered_by columns and indexed debounce — 16279f24d8a
 - [x] 2.4 AgentEvalCase manual source, external_key, input_key on POST and PUT — 7a9e02757f3
-- [ ] 2.5 AgentProposal disposition_by split
-- [ ] 2.6 AgentRunSession expires_at TTL
-- [ ] 2.7 updated_at on eval case runs and run artifacts, JSDoc cleanup
+- [x] 2.5 AgentProposal disposition_by split — 748a2195dd5
+- [x] 2.6 AgentRunSession expires_at TTL — c3f3a2dc038
+- [x] 2.7 updated_at on eval case runs and run artifacts, JSDoc cleanup — 132e7a03416
 
 ### Phase 3: Docs and verification
 
-- [ ] 3.1 Sync data-model docs and add zero-reference guard
+- [x] 3.1 Sync data-model docs and add zero-reference guard — ca42996350a
 - [ ] 3.2 Full validation gate
