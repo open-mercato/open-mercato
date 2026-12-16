@@ -225,7 +225,6 @@ export const OPTIONAL_CLOSURE_MODULES = [
   'security',
   'agent_orchestrator',
   'agent_examples',
-  'marketing_automation',
   'storage_s3',
   'backups',
 ] as const

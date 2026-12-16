@@ -325,7 +325,6 @@ test.describe.serial(
         orgSharedTrace: `ORG_SHARED_TRACE_SECRET_SENTINEL_${suffix}`,
         orgSharedArtifact: `ORG_SHARED_ARTIFACT_SECRET_SENTINEL_${suffix}`,
         inlineRunInput: `INLINE_RUN_INPUT_SECRET_SENTINEL_${suffix}`,
-        inlineContextRouting: `INLINE_CONTEXT_ROUTING_SECRET_SENTINEL_${suffix}`,
         nestedRunOutputSecret: `NESTED_RUN_OUTPUT_SECRET_SENTINEL_${suffix}`,
         spanAttrSecret: `SPAN_ATTR_SECRET_SENTINEL_${suffix}`,
         inlineToolReq: `INLINE_TOOL_REQ_SECRET_SENTINEL_${suffix}`,
@@ -417,8 +416,8 @@ test.describe.serial(
 
       await withClient(async (client) => {
         await client.query(
-          `insert into agent_runs (id, tenant_id, organization_id, agent_id, source, status, input, output, output_artifact_key, context_routing, result_kind, completed_at, created_at, updated_at)
-           values ($1, $2, $3, 'qa-agent-return', 'runtime', 'completed', $4::jsonb, $5::jsonb, $6, $7::jsonb, 'artifact', now(), now(), now())`,
+          `insert into agent_runs (id, tenant_id, organization_id, agent_id, source, status, input, output, output_artifact_key, result_kind, completed_at, created_at, updated_at)
+           values ($1, $2, $3, 'qa-agent-return', 'runtime', 'completed', $4::jsonb, $5::jsonb, $6, 'artifact', now(), now(), now())`,
           [
             ownRunId,
             ownOrg.tenantId,
@@ -426,7 +425,6 @@ test.describe.serial(
             JSON.stringify({ prompt: traceSentinels.inlineRunInput }),
             JSON.stringify(sealedOwnRunOutput.encrypted ? sealedOwnRunOutput.value : ownRunOutputPlain),
             traceRunOutputS3Key,
-            JSON.stringify({ internal: traceSentinels.inlineContextRouting }),
           ],
         )
         await client.query(
@@ -679,7 +677,7 @@ test.describe.serial(
 
       // Verify manifest.omittedColumns records every DB pointer and inline opaque payload column.
       expect(manifest.omittedColumns['agent_orchestrator:agent_run']).toEqual(
-        expect.arrayContaining(['context_routing', 'input', 'output_artifact_key']),
+        expect.arrayContaining(['input', 'output_artifact_key']),
       )
       expect(manifest.omittedColumns['agent_orchestrator:agent_tool_call']).toEqual(
         expect.arrayContaining([
