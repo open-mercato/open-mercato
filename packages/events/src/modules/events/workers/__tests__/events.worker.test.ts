@@ -1,7 +1,8 @@
-import type { QueuedJob, JobContext } from '@open-mercato/queue'
+import type { JobContext } from '@open-mercato/queue'
+import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createEventBus } from '../../../../bus'
-import type { EmitOptions, EventBus, SubscriberDescriptor } from '../../../../types'
+import type { EventBus, SubscriberDescriptor } from '../../../../types'
 import handle, { metadata, EVENTS_QUEUE_NAME } from '../events.worker'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -20,21 +21,16 @@ const workerLoggerError = createLogger('events').error as jest.Mock
 const workerLoggerWarn = createLogger('events').warn as jest.Mock
 const workerLoggerDebug = createLogger('events').debug as jest.Mock
 
-type WorkerJobPayload = {
-  event: string
-  payload: unknown
-  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'allowAllTenants'>
-  persistentDeliveredInline?: boolean
-}
+type WorkerJob = Parameters<typeof handle>[0]
 
 type WorkerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
 
 const createMockJob = (
   event: string,
   payload: unknown,
-  options?: WorkerJobPayload['options'],
-  extra?: { persistentDeliveredInline?: boolean },
-): QueuedJob<WorkerJobPayload> => ({
+  options?: WorkerJob['payload']['options'],
+  extra?: Pick<WorkerJob['payload'], 'persistentDeliveredInline' | 'scopeProvenance'>,
+): WorkerJob => ({
   id: 'test-job-id',
   payload: { event, payload, options, ...extra },
   createdAt: new Date().toISOString(),
@@ -135,6 +131,52 @@ describe('Events Worker', () => {
       await handle(createMockJob('user.created', {}), { ...baseContext, container: jobContainer })
 
       expect(seen).toEqual([jobContainer])
+    })
+
+    it.each([undefined, eventScopeProvenanceVersion])('preserves an existing inferred tenant marker (version %s)', async (scopeProvenance) => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId: 'tenant-1', databaseTenantInferred: true }
+      await handle(createMockJob('test.event', {}, options, { scopeProvenance }), createMockContext(bus))
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining(options))
+      expect(workerLoggerWarn).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['legacy tenant-only job', undefined, undefined],
+      ['legacy job with a blank organization', undefined, ' '],
+      ['job with an unknown scope version', 2, null],
+    ] as const)('marks the tenant and logs the event and job IDs for a %s', async (_name, scopeProvenance, organizationId) => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId: 'tenant-1', organizationId }
+      const job = createMockJob('test.event', {}, options, { scopeProvenance })
+
+      await handle(job, createMockContext(bus))
+
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining({
+        tenantId: options.tenantId, organizationId: organizationId ?? null, databaseTenantInferred: true,
+      }))
+      expect(workerLoggerWarn).toHaveBeenCalledWith(
+        'Outbound webhook dispatch withheld for legacy queued event without producer scope provenance',
+        { event: 'test.event', jobId: job.id },
+      )
+    })
+
+    it.each([
+      ['legacy organization-scoped job', undefined, 'tenant-1', 'org-1'],
+      ['legacy job without a tenant', undefined, null, null],
+      ['stamped tenant-wide job', eventScopeProvenanceVersion, 'tenant-1', null],
+    ] as const)('preserves the scope of a %s', async (_name, scopeProvenance, tenantId, organizationId) => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId, organizationId }
+
+      await handle(createMockJob('test.event', {}, options, { scopeProvenance }), createMockContext(bus))
+
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining(options))
+      expect(subscriber.mock.calls[0][1]).not.toHaveProperty('databaseTenantInferred')
+      expect(workerLoggerWarn).not.toHaveBeenCalled()
     })
 
     it('throws an actionable error when the job container has no event bus', async () => {

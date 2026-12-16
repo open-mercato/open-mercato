@@ -1,16 +1,18 @@
 "use client"
 
 import * as React from 'react'
-import { ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { CheckCheck, ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import type { GuardrailCheckView, IntegrityOutcomeView } from '../types'
+import type { GuardrailCheckView, IntegrityOutcomeView, RunReviewDetailView } from '../types'
 import { guardrailKindLabelKey, humanizeRuleId } from '../guardrailEvidence'
 import { InspectorCard } from './InspectorCard'
+import { RunReviewSummaryBlock } from './ReviewAcknowledgementDialog'
 import { diffStructures, type StructuralChangeKind } from './structuralDiff'
 
 /**
@@ -161,6 +163,10 @@ export function GuardrailsCard({
   integrityOutcome = null,
   rawOutputKey = null,
   returnedOutput = null,
+  review = null,
+  isReviewEligible = false,
+  canAcknowledgeReview = false,
+  onMarkReviewed,
 }: {
   checks: GuardrailCheckView[]
   runId: string
@@ -169,6 +175,10 @@ export function GuardrailsCard({
   integrityOutcome?: IntegrityOutcomeView | null
   rawOutputKey?: string | null
   returnedOutput?: unknown
+  review?: RunReviewDetailView | null
+  isReviewEligible?: boolean
+  canAcknowledgeReview?: boolean
+  onMarkReviewed?: () => void
 }) {
   const t = useT()
   const [openId, setOpenId] = React.useState<string | null>(null)
@@ -239,6 +249,14 @@ export function GuardrailsCard({
                       {check.holdsAutoApproval ? (
                         <StatusBadge variant="warning">{t('agent_orchestrator.traces.detail.integrity.holdsApproval')}</StatusBadge>
                       ) : null}
+                      {check.outcome === 'needs_review' || check.outcome === 'not_applicable' ? (
+                        <StatusBadge variant={INTEGRITY_OUTCOME_VARIANT[check.outcome]}>
+                          {t(`agent_orchestrator.traces.detail.integrity.outcome.${check.outcome}`, check.outcome)}
+                        </StatusBadge>
+                      ) : null}
+                      {check.shadow ? (
+                        <StatusBadge variant="neutral">{t('agent_orchestrator.traces.detail.integrity.shadow')}</StatusBadge>
+                      ) : null}
                       {check.ruleId ? (
                         <code
                           className="min-w-0 max-w-full truncate font-mono"
@@ -292,6 +310,27 @@ export function GuardrailsCard({
         <p className="mt-4 border-t border-border pt-4 text-xs text-muted-foreground">
           {t('agent_orchestrator.traces.detail.integrity.rawUnavailable')}
         </p>
+      ) : null}
+      {review ? (
+        <div className="mt-4 border-t border-border pt-4">
+          <RunReviewSummaryBlock review={review} testId="guardrails-review-summary" />
+        </div>
+      ) : isReviewEligible && canAcknowledgeReview && onMarkReviewed ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+          <span className="text-xs text-muted-foreground">
+            {t('agent_orchestrator.traces.detail.review.pendingHint')}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onMarkReviewed}
+            data-testid="guardrails-mark-reviewed"
+          >
+            <CheckCheck className="size-4" />
+            {t('agent_orchestrator.traces.detail.review.actionMarkReviewed')}
+          </Button>
+        </div>
       ) : null}
     </InspectorCard>
   )

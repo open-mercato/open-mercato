@@ -5,7 +5,11 @@ import { z } from 'zod'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { isSessionBoundApiKey } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
-import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  SELECTED_TENANT_COOKIE,
+  isAllOrganizationsSelection,
+} from '@open-mercato/core/modules/directory/constants'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
@@ -229,8 +233,8 @@ function isMalformedOrganizationSelection(selection: string | null): boolean {
 export function getSelectedOrganizationFromRequest(req: Request | { cookies?: { get: (name: string) => { value: string } | undefined }; headers?: { get(name: string): string | null } }): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_org')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -242,8 +246,8 @@ export function getSelectedTenantFromRequest(
 ): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_tenant')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_TENANT_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -894,7 +898,7 @@ export async function resolveAuthorizedOrganizationIdForRequest({
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
     const headers = 'method' in request && request.method === 'GET'
-      ? { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' }
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
       : undefined
     throw new CrudHttpError(422, {
       error: translate(

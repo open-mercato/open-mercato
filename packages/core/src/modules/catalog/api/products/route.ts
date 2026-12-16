@@ -50,6 +50,8 @@ import { omnibusBlockSchema, type OmnibusBlock } from "../../lib/omnibusTypes";
 import {
   buildProductFilters,
   catalogProductFilterQuerySchema,
+  compareProductSearchRelevance,
+  hasExplicitProductSort,
   parseIdList,
   scoreProductSearchRelevance,
   type CatalogProductFilterQuery,
@@ -629,14 +631,9 @@ async function decorateProductsAfterList(
   }
 
   const searchTerm = ctx.query.search ? sanitizeSearchTerm(ctx.query.search) : null;
-  if (searchTerm && !ctx.query.sortField && Array.isArray(payload.items)) {
+  if (searchTerm && !hasExplicitProductSort(ctx.query) && Array.isArray(payload.items)) {
     const needle = searchTerm.toLowerCase();
-    payload.items.sort((a, b) => {
-      const scoreA = scoreProductSearchRelevance(needle, a.title, a.sku);
-      const scoreB = scoreProductSearchRelevance(needle, b.title, b.sku);
-      if (scoreA !== scoreB) return scoreA - scoreB;
-      return (a.title ?? "").localeCompare(b.title ?? "");
-    });
+    payload.items.sort((a, b) => compareProductSearchRelevance(needle, a, b));
   }
 }
 
@@ -727,11 +724,16 @@ const crud = makeCrudRoute({
       updatedAt: F.updated_at,
       updated_at: F.updated_at,
     },
-    buildFilters: async (query, ctx) => ({
-      ...await buildProductFilters(query, ctx),
-      ...(query.exactOrganizationId ? { organization_id: { $eq: query.exactOrganizationId } } : {}),
-      ...(query.exactTenantId ? { tenant_id: { $eq: query.exactTenantId } } : {}),
-    }),
+    buildFilters: async (query, ctx) => {
+      const filters = await buildProductFilters(query, ctx);
+      if (query.exactOrganizationId) {
+        filters.organization_id = { $eq: query.exactOrganizationId };
+      }
+      if (query.exactTenantId) {
+        filters.tenant_id = { $eq: query.exactTenantId };
+      }
+      return filters;
+    },
     transformItem: (item: ProductListItem | null | undefined) => {
       if (!item) return item;
       const normalized = { ...item };

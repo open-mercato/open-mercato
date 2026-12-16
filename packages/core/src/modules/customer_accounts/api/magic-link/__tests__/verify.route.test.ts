@@ -99,7 +99,7 @@ describe('POST /api/customer_accounts/magic-link/verify', () => {
       email: user.email,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
     expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(mockEmitCustomerAccountsEvent.mock.invocationCallOrder[0])
   })
 

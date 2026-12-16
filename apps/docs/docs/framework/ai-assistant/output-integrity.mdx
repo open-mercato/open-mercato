@@ -49,7 +49,7 @@ Every rule has an `onViolation`:
 | `flag` | Keeps the item and records a `warn` with `holdsAutoApproval`, which holds auto-approval of a proposal (`auto_disposition_block = 'guardrail'`). |
 | `block` | Fails the run. Nothing is stored as the run output. |
 
-Each rule that runs writes one guardrail check row, visible in the run trace: `pass`, `warn` or `block`, with counts, item paths and reason codes. A rule that blocks ends the run, so the rules after it write no row. Quoted text and input text are never written to a check row. When rules changed the output, the model's original output is kept as an encrypted `raw_output` artifact.
+Each rule that runs writes one guardrail check row, visible in the run trace: `pass`, `warn` or `block`, with counts, item paths and reason codes. A rule that blocks ends the run, so the rules after it write no row. Quoted text and input text are never written to a check row. When rules changed the output, the model's original output is kept as an encrypted `raw_output` artifact whose key is stored on the run. The run also stores its overall integrity outcome (`clean`, `repaired`, `flagged`, `not_applicable` or `needs_review`), so the Traces list can filter by it (`GET /api/agent_orchestrator/runs?integrityOutcome=…`).
 
 ## Rule kinds
 
