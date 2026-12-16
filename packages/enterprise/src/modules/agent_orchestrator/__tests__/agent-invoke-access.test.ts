@@ -19,6 +19,7 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime', (
 
 const createRunMock = jest.fn<Promise<string>, unknown[]>()
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
@@ -62,7 +63,8 @@ jest.mock('../lib/runtime/admission', () => {
 })
 
 import { z } from 'zod'
-import { AgentRuntimeService, AgentInvokeDeniedError } from '../lib/runtime/agentRuntime'
+import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
+import { AgentInvokeDeniedError } from '../lib/runtime/errors'
 import { registerFileAgent, getAgentEntry, DELEGATE_TOOL_ID, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { resetAgentAdmissionForTests } from '../lib/runtime/admission'
 import { getCurrentRunInvoker, withRunContext } from '../lib/runtime/runContext'
@@ -95,7 +97,7 @@ function registerAgent(id: string, requiredFeatures?: string[]): AgentRegistryEn
     label: 'Invoke access test agent',
     description: 'Researcher agent for invoke-access tests.',
     instructions: 'inform',
-    runtime: 'in-process',
+    runtime: 'native',
     ...(requiredFeatures ? { requiredFeatures } : {}),
   }
   registerFileAgent(entry)
@@ -333,7 +335,7 @@ describe('delegate_agent invoke inheritance', () => {
       label: 'Delegating parent',
       description: 'Parent that declares the delegate children.',
       instructions: 'delegate',
-      runtime: 'in-process',
+      runtime: 'native',
     })
   })
 

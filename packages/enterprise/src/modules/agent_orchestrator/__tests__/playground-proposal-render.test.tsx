@@ -86,14 +86,14 @@ describe('mapAdHocProposal — the run result projected onto the Caseload shape'
     expect(normalizeProposalEnvelope(adHoc.payload)).toEqual(normalizeProposalEnvelope(persisted!.payload))
   })
 
-  it('lifts a pre-envelope `{actions, confidence}` result to one option rather than none', () => {
+  it('no longer lifts a pre-envelope `{actions, confidence}` result — the runner rejects that shape', () => {
     const view = mapAdHocProposal('legacy_agent', {
       actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }],
       confidence: 0.7,
       rationale: 'Only one sensible move.',
     })
-    expect(normalizeProposalEnvelope(view.payload).options).toHaveLength(1)
-    expect(view.confidence).toBe(0.7)
+    expect(normalizeProposalEnvelope(view.payload).options).toHaveLength(0)
+    expect(view.confidence).toBeNull()
   })
 
   it('reports an empty option set as empty — the one case that IS `none_proposed`', () => {
