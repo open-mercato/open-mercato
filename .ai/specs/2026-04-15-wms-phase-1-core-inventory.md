@@ -558,7 +558,13 @@ Other modules MUST NOT create or depend on tenant roles named `operator` or `sup
 - **Additive (default, unchecked):** `quantity` is the amount received into that warehouse/location bucket, added to whatever on-hand quantity already exists there (`delta = quantity`). Never reduces stock.
 - **Reconcile (opt-in, checked):** `quantity` is the absolute target on-hand balance for that bucket (`delta = quantity - currentOnHand`); this can reduce stock and surfaces an explicit "will change existing stock levels" warning banner on the Step 3 preview, listing the current → new quantity per affected row, before the user commits. Intended for full stocktakes / initial opening-balance loads.
 
-The apply endpoint recalculates the reconcile-mode delta against the live balance (not the client-submitted value) to guard against staleness between validate and apply.
+The apply endpoint recalculates the reconcile-mode delta against the live balance to guard against staleness between validate and apply. A revalidated retry must match the original absolute target. Apply checks for a committed movement within the scoped batch row lock before treating a zero delta as a new no-op.
+
+The import dialog stays open on a partial apply, shows the result, and keeps the original batch ID on retry and revalidation. The movement records the submitted row's normalized fingerprint and import identity in the same transaction as the stock change. Command interceptor rewrites can change the posted adjustment while the retry still matches the submitted inventory row.
+
+The import dialog, JSON CSV validation, and file upload accept comma and semicolon separators. The parser compares required inventory mappings and sampled row widths, with commas on a tie. Quoted cells retain separators and escaped quotes across line breaks.
+
+Apply requests with a repeated row number receive HTTP 400 before any adjustments. The route checks both the incoming payload and mutation-guard rewrites. An additive retry reuses committed movements when the batch row, target bucket, and movement quantity match. It reports `import_row_replay_mismatch` when the target or amount changed. Rows that did not commit can still apply on retry, and a new batch can import the same file again. Older movements are matched through their scoped batch and row metadata. Reconcile requests continue to validate the delta against live stock.
 
 **Alternative considered:** API-only bulk bootstrap — rejected for Month 1 because operations teams expect spreadsheet-based cutover for initial stock loads.
 
