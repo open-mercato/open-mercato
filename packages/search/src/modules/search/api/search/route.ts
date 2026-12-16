@@ -118,6 +118,15 @@ export async function GET(req: Request) {
           reason: err.reason,
         })
         effectiveStrategies = (strategies ?? ['fulltext', 'tokens']).filter((strategy) => strategy !== 'vector')
+        if (effectiveStrategies.length === 0) {
+          return NextResponse.json({
+            results: [],
+            strategiesUsed: [],
+            timing: 0,
+            query,
+            limit,
+          })
+        }
       }
       // Embedding config not available, vector strategy may not work
     }

@@ -121,6 +121,16 @@ export async function GET(req: Request) {
             reason: err.reason,
           })
           strategies = strategies.filter((strategy) => strategy !== 'vector')
+          if (strategies.length === 0) {
+            return NextResponse.json({
+              results: [],
+              strategiesUsed: [],
+              strategiesEnabled: strategies,
+              timing: 0,
+              query,
+              limit,
+            })
+          }
         }
         // Embedding config not available, vector strategy may not work
       }

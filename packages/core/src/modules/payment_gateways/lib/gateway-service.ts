@@ -837,12 +837,13 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction.providerKey,
           { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
         )
-        const parsedExpectedAmount = Number(transaction.amount)
+        const hasStoredAmount = transaction.amount !== undefined && transaction.amount !== null
+        const parsedExpectedAmount = hasStoredAmount ? Number(transaction.amount) : undefined
         status = await adapter.getStatus({
           sessionId: readProviderSessionId(transaction),
           credentials,
-          ...(Number.isFinite(parsedExpectedAmount) && parsedExpectedAmount > 0
-            ? { expectedAmount: parsedExpectedAmount }
+          ...(hasStoredAmount
+            ? { expectedAmount: Number.isFinite(parsedExpectedAmount) ? parsedExpectedAmount : 0 }
             : {}),
           ...(transaction.currencyCode ? { expectedCurrency: transaction.currencyCode } : {}),
         })
