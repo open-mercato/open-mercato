@@ -1947,7 +1947,7 @@
   "workflows.tours.firstRun.instances.title": "Sigue la instancia",
   "workflows.tours.firstRun.start.body": "Pulsa Iniciar para lanzar una nueva instancia de este workflow. El recorrido continúa en cuanto se inicie.",
   "workflows.tours.firstRun.start.title": "Inicia una instancia",
-  "workflows.tours.firstRun.steps.body": "Este lienzo muestra todos los pasos de la definición. Observa cómo está organizado el flujo y continúa.",
+  "workflows.tours.firstRun.steps.body": "Cada ejecución comienza en este paso de inicio. Sigue las rutas desde aquí por el lienzo para ver todos los pasos de la definición y continúa.",
   "workflows.tours.firstRun.steps.title": "Revisa los pasos",
   "workflows.tours.firstRun.title": "Tu primera ejecución de workflow",
   "workflows.transitions.activities": "Actividades",

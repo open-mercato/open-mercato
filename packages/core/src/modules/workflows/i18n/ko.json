@@ -1947,7 +1947,7 @@
   "workflows.tours.firstRun.instances.title": "인스턴스 따라가기",
   "workflows.tours.firstRun.start.body": "시작을 눌러 이 워크플로의 새 인스턴스를 실행하세요. 시작되는 즉시 투어가 이어집니다.",
   "workflows.tours.firstRun.start.title": "인스턴스 시작",
-  "workflows.tours.firstRun.steps.body": "이 캔버스에는 정의의 모든 단계가 표시됩니다. 흐름이 어떻게 구성되어 있는지 확인한 후 계속하세요.",
+  "workflows.tours.firstRun.steps.body": "모든 실행은 이 시작 단계에서 시작됩니다. 여기에서 캔버스의 경로를 따라 정의의 모든 단계를 확인한 후 계속하세요.",
   "workflows.tours.firstRun.steps.title": "단계 살펴보기",
   "workflows.tours.firstRun.title": "첫 워크플로 실행",
   "workflows.transitions.activities": "액티비티",

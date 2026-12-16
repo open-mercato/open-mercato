@@ -1947,7 +1947,7 @@
   "workflows.tours.firstRun.instances.title": "Follow the instance",
   "workflows.tours.firstRun.start.body": "Press Start to launch a new instance of this workflow. The tour continues as soon as it starts.",
   "workflows.tours.firstRun.start.title": "Start an instance",
-  "workflows.tours.firstRun.steps.body": "This canvas shows every step of the definition. Take a moment to see how the flow is laid out, then continue.",
+  "workflows.tours.firstRun.steps.body": "Every run begins at this Start step. Follow the routes from here across the canvas to see each step of the definition, then continue.",
   "workflows.tours.firstRun.steps.title": "Review the steps",
   "workflows.tours.firstRun.title": "Your first workflow run",
   "workflows.transitions.activities": "Activities",

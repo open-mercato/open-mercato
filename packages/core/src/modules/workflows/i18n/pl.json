@@ -1947,7 +1947,7 @@
   "workflows.tours.firstRun.instances.title": "Śledź instancję",
   "workflows.tours.firstRun.start.body": "Naciśnij Start, aby uruchomić nową instancję tego workflow. Wycieczka przejdzie dalej po jej uruchomieniu.",
   "workflows.tours.firstRun.start.title": "Uruchom instancję",
-  "workflows.tours.firstRun.steps.body": "Ten obszar pokazuje wszystkie kroki definicji. Zobacz, jak przebiega przepływ, a następnie kontynuuj.",
+  "workflows.tours.firstRun.steps.body": "Każde uruchomienie zaczyna się od tego kroku Start. Prześledź trasy od tego miejsca na obszarze roboczym, aby zobaczyć wszystkie kroki definicji, a następnie kontynuuj.",
   "workflows.tours.firstRun.steps.title": "Przejrzyj kroki",
   "workflows.tours.firstRun.title": "Twoje pierwsze uruchomienie workflow",
   "workflows.transitions.activities": "Działania",
