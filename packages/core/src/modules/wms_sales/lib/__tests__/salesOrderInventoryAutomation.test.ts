@@ -29,8 +29,12 @@ import {
   reevaluateReservationsAfterStockIncrease,
   releaseInventoryForCancelledOrder,
   releaseInventoryForDeletedOrder,
+  reholdInventoryForRevivedOrder,
   reserveInventoryForConfirmedOrder,
 } from '../salesOrderInventoryAutomation'
+import handleSalesOrderRevived, {
+  metadata as salesOrderRevivedMetadata,
+} from '../../subscribers/sales-order-revived-rehold'
 import handleSalesOrderDeleted, {
   metadata as salesOrderDeletedMetadata,
 } from '../../subscribers/sales-order-deleted-release'
@@ -785,5 +789,328 @@ describe('releaseInventoryForDeletedOrder', () => {
       'wms.inventory.release',
       expect.objectContaining({ input: expect.objectContaining({ reason: 'sales.order.deleted' }) }),
     )
+  })
+})
+
+describe('reholdInventoryForRevivedOrder', () => {
+  type FakeReservation = {
+    id: string
+    catalogVariantId: string
+    quantity: string
+    status: 'active' | 'released'
+    sourceId: string
+    organizationId: string
+    metadata: Record<string, unknown> | null
+  }
+
+  const payload = { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+
+  function buildWorld(options: {
+    orderStatus?: string | null
+    orderExists?: boolean
+    onHand?: number
+    lineQuantity?: number
+    reservations?: FakeReservation[]
+    trusted?: { tenantId?: string | null; organizationId?: string | null }
+    journal?: OrderHoldLockJournal
+  } = {}) {
+    const reservations: FakeReservation[] = [...(options.reservations ?? [])]
+    let nextId = 1
+    const onHand = options.onHand ?? 10
+    const reservedOnBalance = () =>
+      reservations
+        .filter((reservation) => reservation.status === 'active')
+        .reduce((sum, reservation) => sum + Number(reservation.quantity), 0)
+
+    findWithDecryptionMock.mockImplementation(async (_em, entity, where) => {
+      const filter = where as { status?: string; sourceId?: string; organizationId?: string }
+      if (entity === InventoryReservation) {
+        return reservations.filter(
+          (reservation) =>
+            reservation.sourceId === filter.sourceId &&
+            reservation.organizationId === filter.organizationId &&
+            (!filter.status || reservation.status === filter.status),
+        ) as never
+      }
+      if (entity === InventoryBalance) {
+        return [
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: String(onHand),
+            quantityReserved: String(reservedOnBalance()),
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+          },
+        ] as never
+      }
+      return []
+    })
+
+    const execute = jest.fn(async (commandId: string, args: { input: Record<string, unknown> }) => {
+      if (commandId !== 'wms.inventory.reserve') return { result: {} }
+      const quantity = Number(args.input.quantity)
+      if (onHand - reservedOnBalance() < quantity) {
+        throw new CrudHttpError(409, { error: 'insufficient_stock' })
+      }
+      reservations.push({
+        id: `reservation-new-${nextId++}`,
+        catalogVariantId: String(args.input.catalogVariantId),
+        quantity: String(quantity),
+        status: 'active',
+        sourceId: String(args.input.sourceId),
+        organizationId: String(args.input.organizationId),
+        metadata: args.input.metadata as Record<string, unknown>,
+      })
+      options.journal?.push(`wms.inventory.reserve:${quantity}`)
+      return { result: {} }
+    })
+
+    const query = jest.fn(async (entity: string) => {
+      if (entity === 'sales:sales_order') {
+        if (options.orderExists === false) return { items: [] }
+        return { items: [{ id: 'order-1', order_number: 'SO-1', status: options.orderStatus ?? 'on_hold' }] }
+      }
+      return {
+        items: [
+          { id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: String(options.lineQuantity ?? 3) },
+        ],
+      }
+    })
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+    const ctx = {
+      ...(options.trusted ?? {}),
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => forkWithLockTransaction(options.journal) }
+        if (name === 'commandBus') return { execute }
+        if (name === 'queryEngine') return { query }
+        if (name === 'featureTogglesService') return featureTogglesService
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    }
+    const activeQuantity = () =>
+      reservations
+        .filter((reservation) => reservation.status === 'active' && reservation.sourceId === 'order-1')
+        .reduce((sum, reservation) => sum + Number(reservation.quantity), 0)
+    return { ctx, execute, query, reservations, activeQuantity }
+  }
+
+  function releasedRow(id: string, quantity: number, releasedReason: string | null): FakeReservation {
+    return {
+      id,
+      catalogVariantId: 'variant-1',
+      quantity: String(quantity),
+      status: 'released',
+      sourceId: 'order-1',
+      organizationId: 'org-1',
+      metadata: releasedReason ? { automation: 'sales.order.confirmed', releasedReason } : null,
+    }
+  }
+
+  function activeRow(id: string, quantity: number): FakeReservation {
+    return {
+      id,
+      catalogVariantId: 'variant-1',
+      quantity: String(quantity),
+      status: 'active',
+      sourceId: 'order-1',
+      organizationId: 'org-1',
+      metadata: { automation: 'sales.order.confirmed' },
+    }
+  }
+
+  beforeEach(() => {
+    findWithDecryptionMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    emitWmsEventMock.mockReset()
+    mockReportError.mockReset()
+  })
+
+  it('holds required minus active again for a cancel-released order revived to on_hold', async () => {
+    const journal: OrderHoldLockJournal = []
+    const world = buildWorld({
+      orderStatus: 'on_hold',
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled'), activeRow('reservation-kept', 1)],
+      journal,
+    })
+
+    await reholdInventoryForRevivedOrder({ ...payload, previousStatus: 'canceled', status: 'on_hold' } as never, world.ctx)
+
+    expect(world.execute).toHaveBeenCalledTimes(1)
+    expect(world.execute).toHaveBeenCalledWith('wms.inventory.reserve', {
+      input: {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        warehouseId: 'warehouse-1',
+        catalogVariantId: 'variant-1',
+        quantity: 2,
+        sourceType: 'order',
+        sourceId: 'order-1',
+        metadata: {
+          automation: 'sales.order.revived',
+          orderId: 'order-1',
+          orderNumber: 'SO-1',
+          catalogVariantId: 'variant-1',
+        },
+      },
+      ctx: expect.objectContaining({ tenantId: 'tenant-1', selectedOrganizationId: 'org-1' }),
+    })
+    expect(world.activeQuantity()).toBe(3)
+    expect(journal).toEqual([
+      'begin',
+      'lock:wms_sales_order_hold_lifecycle:order-1',
+      'wms.inventory.reserve:2',
+      'commit',
+    ])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it('holds the stock again for an order restored after its holds were released on delete', async () => {
+    const world = buildWorld({
+      orderStatus: 'in_fulfillment',
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.deleted')],
+    })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.activeQuantity()).toBe(3)
+  })
+
+  it('holds again for a payload with previousStatus null', async () => {
+    const world = buildWorld({
+      orderStatus: 'draft',
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.deleted')],
+    })
+
+    await reholdInventoryForRevivedOrder({ ...payload, previousStatus: null, status: 'draft' } as never, world.ctx)
+
+    expect(world.activeQuantity()).toBe(3)
+  })
+
+  it.each([
+    ['a draft that never held stock', [] as FakeReservation[]],
+    ['an order whose holds staff released by hand', [releasedRow('reservation-manual', 3, 'manual release')]],
+    ['an order whose released rows carry no reason', [releasedRow('reservation-unknown', 3, null)]],
+  ])('holds nothing for %s', async (_label, reservations) => {
+    const world = buildWorld({ orderStatus: 'draft', reservations })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.execute).not.toHaveBeenCalled()
+    expect(world.query).toHaveBeenCalledTimes(1)
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['cancelled', { orderStatus: 'canceled' }],
+    ['missing', { orderExists: false }],
+  ])('holds nothing for an order that is %s now', async (_label, state) => {
+    const world = buildWorld({ ...state, reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')] })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.execute).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('holds what is free and emits one shortfall when stock is short, leaving the order live', async () => {
+    const world = buildWorld({
+      onHand: 1,
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')],
+    })
+
+    await expect(reholdInventoryForRevivedOrder(payload, world.ctx)).resolves.toBeUndefined()
+
+    expect(world.activeQuantity()).toBe(1)
+    expect(world.execute).toHaveBeenCalledTimes(1)
+    expect(world.execute).not.toHaveBeenCalledWith(expect.stringMatching(/sales\./), expect.anything())
+    expect(emitWmsEventMock).toHaveBeenCalledTimes(1)
+    expect(emitWmsEventMock).toHaveBeenCalledWith(
+      'wms.inventory.reservation_shortfall',
+      expect.objectContaining({
+        orderId: 'order-1',
+        shortfalls: [
+          { catalogVariantId: 'variant-1', requiredQuantity: 3, reservedQuantity: 1, shortfallQuantity: 2 },
+        ],
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('holds the quantity once when both sales.order.revived and sales.order.confirmed arrive', async () => {
+    const world = buildWorld({
+      orderStatus: 'confirmed',
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')],
+    })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+    await reserveInventoryForConfirmedOrder(payload, world.ctx)
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.execute).toHaveBeenCalledTimes(1)
+    expect(world.activeQuantity()).toBe(3)
+  })
+
+  it('acts only in the trusted event scope when the payload names another organization', async () => {
+    const world = buildWorld({
+      trusted: { tenantId: 'tenant-1', organizationId: 'org-1' },
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')],
+    })
+
+    await reholdInventoryForRevivedOrder({ ...payload, organizationId: 'org-other' }, world.ctx)
+
+    expect(world.query).toHaveBeenCalledWith(
+      'sales:sales_order',
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+    )
+    for (const [, , where] of findWithDecryptionMock.mock.calls) {
+      expect(where).toEqual(expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }))
+    }
+    expect(world.execute).toHaveBeenCalledWith(
+      'wms.inventory.reserve',
+      expect.objectContaining({ input: expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }) }),
+    )
+    expect(world.execute).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ input: expect.objectContaining({ organizationId: 'org-other' }) }),
+    )
+  })
+
+  it('reports and rethrows an unexpected reserve error so the event is redelivered', async () => {
+    const world = buildWorld({ reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')] })
+    const failure = new Error('[internal] deadlock detected')
+    world.execute.mockRejectedValueOnce(failure)
+
+    await expect(reholdInventoryForRevivedOrder(payload, world.ctx)).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'wms_sales',
+      code: 'wms_sales.order_hold_lifecycle_failed',
+      attributes: {
+        eventId: 'sales.order.revived',
+        orderId: 'order-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+    })
+  })
+
+  it('is wired as the persistent wms:sales-order-revived-rehold subscriber', async () => {
+    const world = buildWorld({ reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')] })
+
+    await handleSalesOrderRevived(payload, world.ctx)
+
+    expect(salesOrderRevivedMetadata).toEqual({
+      event: 'sales.order.revived',
+      persistent: true,
+      id: 'wms:sales-order-revived-rehold',
+    })
+    expect(world.activeQuantity()).toBe(3)
   })
 })

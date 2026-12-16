@@ -647,6 +647,48 @@ export async function releaseInventoryForDeletedOrder(
   })
 }
 
+const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseReason>([
+  'sales.order.cancelled',
+  'sales.order.deleted',
+])
+
+function wasReleasedByOrderLifecycle(reservation: WarehouseInventoryReservation): boolean {
+  const metadata = reservation.metadata
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  const releasedReason = (metadata as Record<string, unknown>).releasedReason
+  return typeof releasedReason === 'string' && LIFECYCLE_RELEASE_REASONS.has(releasedReason)
+}
+
+/**
+ * `sales.order.revived` (a revival out of a cancelled status, or the restore of a deleted
+ * order): holds again the stock the lifecycle automation released. Acts on the order row read
+ * under the lock, never on the event's status fields; an order that never held stock, or whose
+ * holds staff released by hand, gets nothing (RL-24). Short stock holds what is free and emits
+ * one `wms.inventory.reservation_shortfall`; the order is never cancelled or blocked (RL-25).
+ */
+export async function reholdInventoryForRevivedOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<void> {
+  await runOrderHoldLifecycleHandler('sales.order.revived', payload, ctx, async (orderId, scope) => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (!order || typeof order.id !== 'string' || isCancelledOrderStatus(order.status)) return
+    const em = ctx.resolve<EntityManager>('em').fork()
+    const releasedReservations = await loadInventoryReservations(em, 'order', order.id, scope, 'released')
+    if (!releasedReservations.some(wasReleasedByOrderLifecycle)) {
+      logger.debug('[internal] order hold re-hold skipped an order whose holds the lifecycle did not release', {
+        orderId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return
+    }
+    await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
+      automation: 'sales.order.revived',
+    })
+  })
+}
+
 export async function releaseInventoryForCancelledOrder(
   payload: SalesOrderLifecyclePayload,
   ctx: EventContext,
