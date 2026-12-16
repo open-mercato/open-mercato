@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { createPromotionFixture, deletePromotionIfExists, promotionTreePath, uniqueStamp } from './helpers';
 
 /**
@@ -64,7 +65,7 @@ test.describe('TC-PROM-094: delivery promotion tree-builder round trip', () => {
       await page.getByRole('option', { name: 'Delivery discount', exact: true }).click();
       await expect(deliveryCodeFields).toHaveCount(2);
       await deliveryCodeFields.nth(1).locator('input').fill('standard');
-      await expect(page.getByRole('radio')).toHaveText(['Whole order']);
+      await expect(page.getByRole('radiogroup', { name: 'Applies to' }).getByRole('radio')).toHaveText(['Whole order']);
 
       const discountTypeField = page.locator('label').filter({ hasText: /^Discount type/ });
       await discountTypeField.getByRole('combobox').click();
@@ -158,6 +159,15 @@ test.describe('TC-PROM-094: delivery promotion tree-builder round trip', () => {
         },
       });
       expect(response.status(), 'a capped delivery_discount must be rejected 422').toBe(422);
+      const body = await readJsonSafe<{ issues?: Array<{ path?: Array<string | number>; message?: string }> }>(response);
+      expect(body?.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: expect.arrayContaining(['config', 'maxQuantity']),
+            message: expect.stringContaining('Quantity caps are not meaningful'),
+          }),
+        ]),
+      );
     } finally {
       await deletePromotionIfExists(request, token, promotionId);
     }
