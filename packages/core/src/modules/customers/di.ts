@@ -1,3 +1,4 @@
+import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -72,6 +73,7 @@ const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   container.register({
+    'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
