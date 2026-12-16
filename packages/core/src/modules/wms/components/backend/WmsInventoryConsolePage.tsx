@@ -902,15 +902,16 @@ export function InventoryReservationsSection({
   const rowActions = React.useCallback(
     (row: InventoryReservationRow) => {
       const status = (row.status ?? '').trim().toLowerCase()
+      const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
-      if (access.canAllocate && status === 'active') {
+      if (access.canAllocate && status === 'active' && !isSystemOnlySource) {
         items.push({
           id: 'allocate',
           label: t('wms.backend.inventory.reservations.actions.allocate', 'Allocate'),
           onSelect: () => void handleAllocate(row),
         })
       }
-      if (access.canRelease && status === 'active') {
+      if (access.canRelease && status === 'active' && !isSystemOnlySource) {
         items.push({
           id: 'release',
           label: t('wms.backend.inventory.reservations.actions.release', 'Release'),
