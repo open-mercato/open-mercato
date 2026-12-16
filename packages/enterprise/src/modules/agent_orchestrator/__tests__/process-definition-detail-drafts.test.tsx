@@ -75,7 +75,7 @@ jest.mock('../components/processKpis/ProcessGoalEditor', () => ({
     if (!open) return null
     return (
       <div role="dialog" aria-label="goal-editor">
-        <input aria-label="goal-input" value={goal} onChange={(e) => setGoal(e.target.value)} />
+        <input aria-label="goal-input" value={goal} onChange={(event) => setGoal(event.target.value)} />
         <button type="button" onClick={() => void onSave({ ...initial, goal: goal.trim() || null })}>
           save-goal
         </button>
@@ -254,7 +254,7 @@ describe('ProcessDefinitionDetailPage section draft isolation', () => {
     expect(server.updates).toHaveLength(2)
     expect(server.updates[0].expectedUpdatedAt).toBe('2026-12-16T10:00:01.000Z')
     expect(server.updates[1].expectedUpdatedAt).toBe('2026-12-16T10:00:02.000Z')
-    expect(server.stored.milestones.map((m) => m.label)).toEqual(['Received', 'Shipped'])
+    expect(server.stored.milestones.map((milestone) => milestone.label)).toEqual(['Received', 'Shipped'])
     expect(surfaceRecordConflict).not.toHaveBeenCalled()
     expect(withScopedApiRequestHeaders).toHaveBeenCalledTimes(2)
   })
@@ -319,7 +319,7 @@ describe('ProcessDefinitionDetailPage section draft isolation', () => {
     fireEvent.click(screen.getByRole('button', { name: `${translations}.milestones.save` }))
     await waitFor(() => expect(flash).toHaveBeenCalledWith(`${translations}.milestones.saved`, 'success'))
 
-    expect(server.updates.map((u) => u.expectedUpdatedAt)).toEqual([
+    expect(server.updates.map((update) => update.expectedUpdatedAt)).toEqual([
       '2026-12-16T10:00:01.000Z',
       '2026-12-16T10:00:02.000Z',
       '2026-12-16T10:00:03.000Z',
