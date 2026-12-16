@@ -1,10 +1,57 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
-import { apiRequest } from '@open-mercato/core/helpers/integration/api'
-import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
-import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequestWithSelectedOrg, createOrganizationFixture, createRoleFixture, createUserFixture, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import { dotSeparatedItemName, INTERACTIONS_PATH, localTimeAt, waitForCalendarLoaded } from './helpers/calendarFixtures'
+
+async function createMultiOrgAdmin(request: APIRequestContext, input: { features: string[]; label: string }) {
+  const adminToken = await getAuthToken(request, 'superadmin')
+  const { tenantId } = getTokenContext(adminToken)
+  const stamp = randomUUID()
+  const email = `calendar-${stamp}@example.com`
+  const password = `Calendar-${stamp}!`
+  const organizationIds: string[] = []
+  let roleId: string | null = null
+  let userId: string | null = null
+  const cleanup = async () => {
+    await deleteUserIfExists(request, adminToken, userId)
+    await deleteRoleIfExists(request, adminToken, roleId)
+    for (const organizationId of organizationIds.reverse()) {
+      await deleteOrganizationIfExists(request, adminToken, organizationId)
+    }
+  }
+  try {
+    for (const label of ['Home', 'Other']) {
+      organizationIds.push(await createOrganizationFixture(request, adminToken, {
+        tenantId, name: `QA Scoped Org ${input.label} ${label} ${stamp}`,
+      }))
+    }
+    const [homeOrgId, otherOrgId] = organizationIds
+    roleId = await createRoleFixture(request, adminToken, { tenantId, name: `calendar-${stamp}` })
+    await setRoleAclFeatures(request, adminToken, { roleId, features: input.features, organizations: organizationIds })
+    userId = await createUserFixture(request, adminToken, { email, password, organizationId: homeOrgId, roles: [roleId] })
+    const token = await getAuthToken(request, email, password)
+    return {
+      token, userId, homeOrgId, otherOrgId, cleanup,
+      openSession: async (page: Page, options: { selectedOrgId: string; locale: string }) => {
+        const baseUrl = process.env.BASE_URL?.trim() || 'http://localhost:3000'
+        const response = await page.request.post(`${baseUrl}/api/auth/login`, { data: { email, password } })
+        expect(response.ok()).toBe(true)
+        await page.context().addCookies([
+          { name: 'om_selected_org', value: options.selectedOrgId, url: baseUrl },
+          { name: 'om_selected_tenant', value: tenantId, url: baseUrl },
+          { name: 'om_locale', value: options.locale, url: baseUrl },
+        ])
+        await acknowledgeGlobalNotices(page)
+      },
+    }
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
+}
 
 test('TC-CAL-12726: calendar events and activity labels follow the organization switcher', async ({ page, request }) => {
   test.slow()
@@ -68,8 +115,8 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
     await expect(secondEvent).toHaveCount(0)
 
     await page.getByRole('button', { name: /^Organization:/ }).first().click()
-    await page.getByRole('button', { name: /^QA Scoped Org calendar-scope / }).click()
-    await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope / })).toBeVisible()
+    await page.getByRole('button', { name: /^QA Scoped Org calendar-scope Other / }).click()
+    await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope Other / })).toBeVisible()
 
     await expect(agenda).toBeChecked()
     await expect(firstEvent).toHaveCount(0)

@@ -112,16 +112,6 @@ export type UseCalendarItemsResult = {
   refetch: () => void
 }
 
-<<<<<<< HEAD
-export function useCalendarItems(range: CalendarRange): UseCalendarItemsResult {
-  const [payloads, setPayloads] = React.useState<CalendarInteractionPayload[]>([])
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
-  const [truncated, setTruncated] = React.useState(false)
-  const [typeLabels, setTypeLabels] = React.useState<Record<string, string>>({})
-  const [typeColors, setTypeColors] = React.useState<Record<string, string | null>>({})
-  const [typeIcons, setTypeIcons] = React.useState<Record<string, string | null>>({})
-=======
 type ActivityTypes = Pick<UseCalendarItemsResult, 'typeLabels' | 'typeColors' | 'typeIcons'>
 type InteractionWindow = Pick<UseCalendarItemsResult, 'isLoading' | 'error' | 'truncated'> & {
   payloads: CalendarInteractionPayload[]
@@ -130,14 +120,10 @@ type InteractionWindow = Pick<UseCalendarItemsResult, 'isLoading' | 'error' | 't
 const emptyActivityTypes: ActivityTypes = { typeLabels: {}, typeColors: {}, typeIcons: {} }
 const loadingWindow: InteractionWindow = { payloads: [], isLoading: true, error: null, truncated: false }
 
-export function useCalendarItems(
-  range: CalendarRange,
-  { maxItems = MAX_WINDOW_ITEMS }: UseCalendarItemsOptions = {},
-): UseCalendarItemsResult {
+export function useCalendarItems(range: CalendarRange): UseCalendarItemsResult {
   const scopeVersion = useOrganizationScopeVersion()
   const [activityTypes, setActivityTypes] = React.useState<(ActivityTypes & { scopeVersion: number }) | null>(null)
   const [interactionWindow, setInteractionWindow] = React.useState<(InteractionWindow & { scopeVersion: number }) | null>(null)
->>>>>>> 1b70c84298 (fix(customers): refresh calendar when switching organizations (#12759))
   const [reloadToken, setReloadToken] = React.useState(0)
 
   const { typeLabels, typeColors, typeIcons } = activityTypes?.scopeVersion === scopeVersion
@@ -208,11 +194,7 @@ export function useCalendarItems(
       cancelled = true
       controller.abort()
     }
-<<<<<<< HEAD
-  }, [fromTime, toTime, reloadToken])
-=======
-  }, [scopeVersion, fromTime, toTime, itemLimit, reloadToken])
->>>>>>> 1b70c84298 (fix(customers): refresh calendar when switching organizations (#12759))
+  }, [scopeVersion, fromTime, toTime, reloadToken])
 
   const items = React.useMemo(() => {
     const expansionWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
