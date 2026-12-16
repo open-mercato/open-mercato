@@ -186,22 +186,9 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         resourceKind: 'wms.inventory',
         resourceId: parsed.importBatchId,
         operation: 'custom',
-<<<<<<< HEAD
         requestMethod: options.request.method,
         requestHeaders: options.request.headers,
         metadata: guardResult.metadata ?? null,
-=======
-        mutationPayload: parsed,
-      },
-    })
-    if (!guard.ok) return guard.response
-    const input = guard.modifiedPayload
-      ? inventoryImportApplyRequestSchema.parse({
-        ...guard.modifiedPayload,
-        organizationId: parsed.organizationId,
-        tenantId: parsed.tenantId,
-        importBatchId: parsed.importBatchId,
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
       })
     }
 

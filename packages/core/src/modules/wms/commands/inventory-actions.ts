@@ -32,15 +32,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-<<<<<<< HEAD
-=======
 import {
   onTransactionLifetimeComplete,
   ownsTransactionLifetime,
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
 import { emitWmsEvent } from '../events'
 import { E } from '#generated/entities.ids.generated'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -79,21 +74,10 @@ import {
 } from '../lib/inventoryPolicy'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
-<<<<<<< HEAD
   buildMovementIdempotencyKey,
   buildReservationIdempotencyKey,
 } from '../lib/inventoryIdempotency'
-=======
-  balanceHasEligibleLot,
-  extractReservationMetadata,
-  findReservationBucketBalance,
-  requireReservation,
-  WmsReservationService,
-  type AllocationBucket,
-} from '../lib/wmsReservationService'
-import { buildMovementIdempotencyKey } from '../lib/inventoryIdempotency'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
 import {
   ensureOrganizationScope,
   ensureTenantScope,
@@ -1368,7 +1352,6 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       delete input.metadata.csvImportSubmittedRowFingerprint
     }
     const adjust = async (trx: EntityManager) => {
-      await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
@@ -1458,23 +1441,6 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         movements: [{ entity: result.movementEntity, action: 'created' }],
         balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
       })
-<<<<<<< HEAD
-      void emitWmsEvent('wms.inventory.adjusted', {
-        id: result.movementId,
-        movementId: result.movementId,
-        warehouseId: result.warehouseId,
-        catalogVariantId: result.catalogVariantId,
-        quantity: toNumericString(result.quantity),
-        tenantId: result.tenantId,
-        organizationId: result.organizationId,
-      }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
-        resolveEm(ctx),
-        ctx,
-        { tenantId: result.tenantId, organizationId: result.organizationId },
-        result.catalogVariantId,
-      ).catch(() => undefined)
-=======
       const publishAdjustEvents = () => {
         void emitWmsEvent('wms.inventory.adjusted', {
           id: result.movementId,
@@ -1485,12 +1451,12 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           tenantId: result.tenantId,
           organizationId: result.organizationId,
         }).catch(() => undefined)
-        void emitLowStockEventSafely(
+        void emitLowStockEventIfNeeded(
           resolveEm(ctx),
           ctx,
           { tenantId: result.tenantId, organizationId: result.organizationId },
           result.catalogVariantId,
-        )
+        ).catch(() => undefined)
       }
       if (ambientEm) {
         onTransactionLifetimeComplete(ambientEm, (outcome) => {
@@ -1499,7 +1465,6 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       } else {
         publishAdjustEvents()
       }
->>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
     }
     return { movementId: result.movementId }
   },
