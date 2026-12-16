@@ -1145,6 +1145,7 @@
   "wms.backend.sku.distribution.footer.showing": "Widoczne lokalizacje: {shown} z {total}",
   "wms.backend.sku.distribution.footer.viewAll": "Zobacz wszystkie lokalizacje →",
   "wms.backend.sku.distribution.status.available": "Dostępne",
+  "wms.backend.sku.distribution.status.empty": "Puste",
   "wms.backend.sku.distribution.status.expired": "Przeterminowane",
   "wms.backend.sku.distribution.status.lowStock": "Niski stan",
   "wms.backend.sku.distribution.status.nearExpiry": "Bliska daty ważności",

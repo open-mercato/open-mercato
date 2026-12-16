@@ -1145,6 +1145,7 @@
   "wms.backend.sku.distribution.footer.showing": "Showing {shown} of {total} locations",
   "wms.backend.sku.distribution.footer.viewAll": "View all locations →",
   "wms.backend.sku.distribution.status.available": "Available",
+  "wms.backend.sku.distribution.status.empty": "Empty",
   "wms.backend.sku.distribution.status.expired": "Expired",
   "wms.backend.sku.distribution.status.lowStock": "Low stock",
   "wms.backend.sku.distribution.status.nearExpiry": "Near expiry",

@@ -1145,6 +1145,7 @@
   "wms.backend.sku.distribution.footer.showing": "{total} 위치 중 {shown} 표시 중",
   "wms.backend.sku.distribution.footer.viewAll": "모든 위치 보기 →",
   "wms.backend.sku.distribution.status.available": "사용 가능",
+  "wms.backend.sku.distribution.status.empty": "비어 있음",
   "wms.backend.sku.distribution.status.expired": "만료됨",
   "wms.backend.sku.distribution.status.lowStock": "재고 부족",
   "wms.backend.sku.distribution.status.nearExpiry": "만료 임박",

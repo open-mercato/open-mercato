@@ -1145,6 +1145,7 @@
   "wms.backend.sku.distribution.footer.showing": "Mostrando {shown} de {total} ubicaciones",
   "wms.backend.sku.distribution.footer.viewAll": "Ver todas las ubicaciones →",
   "wms.backend.sku.distribution.status.available": "Disponible",
+  "wms.backend.sku.distribution.status.empty": "Vacío",
   "wms.backend.sku.distribution.status.expired": "Caducado",
   "wms.backend.sku.distribution.status.lowStock": "Stock bajo",
   "wms.backend.sku.distribution.status.nearExpiry": "Próximo a caducar",

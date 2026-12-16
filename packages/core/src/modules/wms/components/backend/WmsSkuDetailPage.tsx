@@ -178,12 +178,23 @@ function isExpired(expiresAt: string | null | undefined, nowMs: number): boolean
   return !Number.isNaN(expires) && expires <= nowMs
 }
 
-function resolveBalanceStatus(
+export function resolveBalanceStatus(
   row: InventoryBalanceRow,
   lot: InventoryLotRow | undefined,
   reorderPoint: number,
   nowMs: number,
 ): { variant: StatusBadgeVariant; labelKey: string; labelFallback: string } {
+  if (
+    toNumber(row.quantity_on_hand) === 0 &&
+    toNumber(row.quantity_reserved) === 0 &&
+    toNumber(row.quantity_allocated) === 0
+  ) {
+    return {
+      variant: 'neutral',
+      labelKey: 'wms.backend.sku.distribution.status.empty',
+      labelFallback: 'Empty',
+    }
+  }
   if (lot?.status === 'expired' || isExpired(lot?.expires_at, nowMs)) {
     return {
       variant: 'error',
