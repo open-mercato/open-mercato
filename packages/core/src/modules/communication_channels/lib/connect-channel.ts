@@ -362,13 +362,16 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
   }
 
   if (args.adoptUnidentifiedChannel && effectiveExternalIdentifier && !isTenantWidePush) {
-    const unidentified = (await findWithDecryption(
+    const unidentified = ((await findWithDecryption(
       em,
       CommunicationChannel,
       { ...dscope, userId, providerKey, externalIdentifier: null, deletedAt: null },
       { orderBy: { createdAt: 'desc' } },
       dscope,
-    )) as CommunicationChannel[]
+    )) as CommunicationChannel[]).filter((row) => {
+      const storedSubject = readStoredProviderSubject(row.channelState)
+      return !storedSubject || storedSubject === incomingProviderSubject
+    })
     const [adopted, ...superseded] = unidentified
     if (adopted) {
       const adoptedRef = await resolveCredentialsRef(adopted.id, adopted.organizationId ?? null)
@@ -412,7 +415,7 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
   // inserting a second live row next to it — this is also what makes a reconnect
   // that waited behind a delete undo heal the restored row.
   if (!effectiveExternalIdentifier && !isTenantWidePush) {
-    const [current] = (await findWithDecryption(
+    const candidates = (await findWithDecryption(
       em,
       CommunicationChannel,
       {
@@ -423,9 +426,13 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
         externalIdentifier: null,
         deletedAt: null,
       },
-      { orderBy: { createdAt: 'desc' }, limit: 1 },
+      { orderBy: { createdAt: 'desc' } },
       dscope,
     )) as CommunicationChannel[]
+    const current = candidates.find((row) => {
+      const storedSubject = readStoredProviderSubject(row.channelState)
+      return !storedSubject || storedSubject === incomingProviderSubject
+    })
     if (current) {
       applyConnectionState(current, await resolveCredentialsRef(current.id, current.organizationId ?? null))
       await em.flush()

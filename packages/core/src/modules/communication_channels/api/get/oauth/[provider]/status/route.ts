@@ -6,10 +6,8 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
-import {
-  resolveProviderRequiredConnectFeatures,
-  resolveValidatedOrganizationScopeForOAuth,
-} from '../../../../../lib/provider-policy'
+import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
 
 export const metadata = {
   path: '/communication_channels/oauth/[provider]/status',

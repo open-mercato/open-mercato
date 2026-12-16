@@ -13,10 +13,8 @@ import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { CommunicationChannel } from '../../../../../data/entities'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
-import {
-  resolveProviderRequiredConnectFeatures,
-  resolveValidatedOrganizationScopeForOAuth,
-} from '../../../../../lib/provider-policy'
+import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   COMMUNICATION_CHANNELS_OAUTH_STATE_TTL_MS,
@@ -191,23 +189,35 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const integrationId = `channel_${provider}`
   if (stateService && typeof stateService.isEnabled === 'function') {
     let enabled: boolean
-    if (activeOrganizationId) {
-      enabled = await stateService.isEnabled(integrationId, {
-        tenantId: auth.tenantId as string,
-        organizationId: activeOrganizationId,
+    try {
+      if (activeOrganizationId) {
+        enabled = await stateService.isEnabled(integrationId, {
+          tenantId: auth.tenantId as string,
+          organizationId: activeOrganizationId,
+        })
+      } else if (validatedOrgScope.filter.organizationIds && validatedOrgScope.filter.organizationIds.length > 0) {
+        const checks = await Promise.all(
+          validatedOrgScope.filter.organizationIds.map((orgId) =>
+            stateService.isEnabled(integrationId, {
+              tenantId: auth.tenantId as string,
+              organizationId: orgId,
+            }),
+          ),
+        )
+        enabled = checks.some(Boolean)
+      } else {
+        enabled = getIntegration(integrationId)?.defaultState?.isEnabled !== false
+      }
+    } catch (err) {
+      logger.warn('integrationStateService.isEnabled failed during OAuth initiate', { provider, err })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'communication_channels',
+        code: 'communication_channels.oauth_initiate.integration_state_failed',
       })
-    } else if (validatedOrgScope.filter.organizationIds && validatedOrgScope.filter.organizationIds.length > 0) {
-      const checks = await Promise.all(
-        validatedOrgScope.filter.organizationIds.map((orgId) =>
-          stateService.isEnabled(integrationId, {
-            tenantId: auth.tenantId as string,
-            organizationId: orgId,
-          }),
-        ),
+      return NextResponse.json(
+        { error: 'Provider status temporarily unavailable', code: 'provider_status_unavailable' },
+        { status: 503 },
       )
-      enabled = checks.some(Boolean)
-    } else {
-      enabled = getIntegration(integrationId)?.defaultState?.isEnabled !== false
     }
     if (!enabled) {
       return NextResponse.json(
@@ -259,17 +269,20 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       )
     }
     const targetOrgId = targetChannel.organizationId ?? null
-    if (targetOrgId !== null && activeOrganizationId !== null && targetOrgId !== activeOrganizationId) {
-      return NextResponse.json(
-        { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
-        { status: 403 },
-      )
-    }
-    if (targetOrgId !== null && activeOrganizationId === null) {
-      return NextResponse.json(
-        { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
-        { status: 403 },
-      )
+    if (targetOrgId !== null) {
+      if (validatedOrgScope.isAllOrganizations) {
+        if (!validatedOrgScope.isOrganizationPermitted(targetOrgId)) {
+          return NextResponse.json(
+            { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
+            { status: 403 },
+          )
+        }
+      } else if (activeOrganizationId === null || targetOrgId !== activeOrganizationId) {
+        return NextResponse.json(
+          { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
+          { status: 403 },
+        )
+      }
     }
     boundReconnectChannelId = targetChannel.id
     reconnectOrgId = targetOrgId
@@ -302,9 +315,10 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // userId = null). A missing row means the provider has not been set up yet;
   // we surface that as an actionable error instead of handing an empty object to
   // the adapter (which would throw a cryptic Zod "expected string" message).
+  const credentialLookupOrgId = boundReconnectChannelId ? (reconnectOrgId ?? activeOrganizationId) : activeOrganizationId
   const credentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: auth.tenantId as string,
-    organizationId: activeOrganizationId,
+    organizationId: credentialLookupOrgId,
   }, {
     requireComplete: true,
     fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,

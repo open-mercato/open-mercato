@@ -158,6 +158,40 @@ describe('GET /api/calendar_sync/providers', () => {
     expect(await res.json()).toEqual({ items: [] })
   })
 
+  it('uses actorOrgId under All organizations scope so disabled-state and credentials stay accurate', async () => {
+    registerCalendarProviderAdapter(
+      new FakeCalendarProviderAdapter({ providerKey: 'google_calendar' }),
+    )
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      buildOAuthAuthorizeUrl: jest.fn(),
+    })
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_ID,
+      actorTenantId: TENANT_ID,
+      isSuperAdmin: true,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockIsEnabled.mockResolvedValueOnce(false)
+
+    const disabledRes = await GET(new Request('https://app.example.test/api/calendar_sync/providers'))
+    expect(disabledRes.status).toBe(200)
+    expect(await disabledRes.json()).toEqual({ items: [] })
+    expect(mockIsEnabled).toHaveBeenCalledWith('channel_google_calendar', {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+  })
+
   it('reports forbidden when caller lacks communication_channels.connect_user_channel', async () => {
     registerCalendarProviderAdapter(
       new FakeCalendarProviderAdapter({ providerKey: 'google_calendar' }),

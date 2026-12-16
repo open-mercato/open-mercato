@@ -125,6 +125,7 @@ type OAuthReturnBanner = {
 type PendingReturnState = {
   channelId: string | null
   providerKey: string | null
+  kind: 'oauth_return' | 'retry_setup' | 'retry_org_required'
   startedAt: number
   timedOut: boolean
 }
@@ -340,6 +341,7 @@ export function CalendarConnectionsSettings() {
 
   const lastTriggerRef = React.useRef<HTMLElement | null>(null)
   const transitioningToConsentRef = React.useRef(false)
+  const providerRadioRefs = React.useRef<Record<string, HTMLButtonElement | null>>({})
   const oauthHandledRef = React.useRef<string | null>(null)
 
   const rememberTrigger = React.useCallback(() => {
@@ -442,6 +444,7 @@ export function CalendarConnectionsSettings() {
       setPendingReturn({
         channelId: channelIdParam,
         providerKey: providerParam,
+        kind: 'oauth_return',
         startedAt: Date.now(),
         timedOut: false,
       })
@@ -521,12 +524,22 @@ export function CalendarConnectionsSettings() {
     const targetProvisioned = pendingReturn.channelId
       ? connections.some(
           (conn) => conn.channelId === pendingReturn.channelId && conn.status !== 'requires_reauth',
-        ) || orgRequired.some((conn) => conn.channelId === pendingReturn.channelId)
+        )
       : connections.some((conn) => conn.status !== 'requires_reauth') && !hasSettingUpRow
 
     if (targetProvisioned) {
       setPendingReturn(null)
       setStatusAnnouncement(t('calendar_sync.hub.return.connected', 'Calendar connected.'))
+      return
+    }
+
+    const targetNeedsOrg =
+      pendingReturn.kind !== 'retry_org_required' &&
+      pendingReturn.channelId !== null &&
+      orgRequired.some((conn) => conn.channelId === pendingReturn.channelId)
+    if (targetNeedsOrg) {
+      setPendingReturn(null)
+      setStatusAnnouncement(t('calendar_sync.hub.status.organizationRequired', 'Organization required'))
       return
     }
 
@@ -722,7 +735,10 @@ export function CalendarConnectionsSettings() {
     }
   }
 
-  const handleRetrySetup = async (channelId: string) => {
+  const handleRetrySetup = async (
+    channelId: string,
+    kind: 'retry_setup' | 'retry_org_required' = 'retry_setup',
+  ) => {
     setRetryingChannelId(channelId)
     try {
       const mutationPayload = { channelId }
@@ -746,13 +762,19 @@ export function CalendarConnectionsSettings() {
           const msg = t('calendar_sync.connections.retryQueued', 'Setup retry queued')
           flash(msg, 'success')
           setStatusAnnouncement(msg)
-          setPendingReturn({
-            channelId,
-            providerKey: null,
-            startedAt: Date.now(),
-            timedOut: false,
-          })
-          await load({ silent: true })
+          const latest = await load({ silent: true })
+          const alreadyActive = latest?.connections.some(
+            (conn) => conn.channelId === channelId && conn.status !== 'requires_reauth',
+          )
+          if (!alreadyActive) {
+            setPendingReturn({
+              channelId,
+              providerKey: null,
+              kind,
+              startedAt: Date.now(),
+              timedOut: false,
+            })
+          }
         },
       })
     } catch {
@@ -1157,7 +1179,7 @@ export function CalendarConnectionsSettings() {
                         size="sm"
                         variant="outline"
                         disabled={retryingChannelId === conn.channelId}
-                        onClick={() => void handleRetrySetup(conn.channelId)}
+                        onClick={() => void handleRetrySetup(conn.channelId, 'retry_org_required')}
                       >
                         <RotateCcw className="size-3.5" aria-hidden />
                         {t('calendar_sync.connections.retrySetup', 'Retry setup')}
@@ -1529,7 +1551,32 @@ export function CalendarConnectionsSettings() {
               {t('calendar_sync.hub.picker.description', 'Available in your organization')}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2" role="radiogroup" aria-label={t('calendar_sync.hub.picker.title', 'Choose a provider')}>
+          <div
+            className="space-y-2"
+            role="radiogroup"
+            aria-label={t('calendar_sync.hub.picker.title', 'Choose a provider')}
+            onKeyDown={(event) => {
+              if (providers.length < 2) return
+              if (
+                event.key !== 'ArrowDown' &&
+                event.key !== 'ArrowRight' &&
+                event.key !== 'ArrowUp' &&
+                event.key !== 'ArrowLeft'
+              ) {
+                return
+              }
+              event.preventDefault()
+              const currentIndex = providers.findIndex(
+                (item) => item.providerKey === (selectedProvider?.providerKey ?? null),
+              )
+              const delta = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1
+              const nextIndex = ((currentIndex < 0 ? 0 : currentIndex) + delta + providers.length) % providers.length
+              const nextProvider = providers[nextIndex]
+              if (!nextProvider) return
+              setSelectedProviderKey(nextProvider.providerKey)
+              providerRadioRefs.current[nextProvider.providerKey]?.focus()
+            }}
+          >
             {providers.map((provider) => {
               const suiteLabel = t(provider.suiteLabelKey, provider.providerKey)
               const productLabel = t(provider.labelKey, provider.providerKey)
@@ -1543,9 +1590,13 @@ export function CalendarConnectionsSettings() {
               return (
                 <button
                   key={provider.providerKey}
+                  ref={(el) => {
+                    providerRadioRefs.current[provider.providerKey] = el
+                  }}
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
+                  tabIndex={isSelected ? 0 : -1}
                   onClick={() => setSelectedProviderKey(provider.providerKey)}
                   className={`flex w-full items-center justify-between gap-3 rounded-lg border p-3 text-left transition-colors ${
                     isSelected

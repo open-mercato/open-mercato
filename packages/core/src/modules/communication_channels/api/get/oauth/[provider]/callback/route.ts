@@ -12,10 +12,8 @@ import {
 } from '../../../../../lib/connect-channel'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
-import {
-  resolveProviderRequiredConnectFeatures,
-  resolveValidatedOrganizationScopeForOAuth,
-} from '../../../../../lib/provider-policy'
+import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   consumeOAuthStateOnce,
@@ -211,10 +209,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const currentOrgId = validatedOrgScope.organizationId
   const stateOrgId = statePayload.organizationId ?? null
   const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
-  if (
-    (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
-    (!isOrgLessReconnect && adapter.channelType === 'calendar' && currentOrgId !== null && stateOrgId === null)
-  ) {
+  const orgMismatch = validatedOrgScope.isAllOrganizations
+    ? stateOrgId !== null && !validatedOrgScope.isOrganizationPermitted(stateOrgId)
+    : (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
+      (!isOrgLessReconnect && adapter.channelType === 'calendar' && currentOrgId !== null && stateOrgId === null)
+  if (orgMismatch) {
     return redirectWithFlash(req, returnUrl, {
       type: 'error',
       code: 'organization_mismatch',

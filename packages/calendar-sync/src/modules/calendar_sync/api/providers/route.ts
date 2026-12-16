@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
@@ -46,7 +49,19 @@ export async function GET(req: Request) {
         { headers: { 'Cache-Control': 'no-store' } },
       )
     }
-    const organizationId = calendarOrganizationId(scope, auth)
+    let organizationId = calendarOrganizationId(scope, auth)
+    if (!organizationId) {
+      const activeOrgId = resolveActiveOrganizationId(
+        auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
+      )
+      if (
+        activeOrgId &&
+        (!scope.filterIds || scope.filterIds.includes(activeOrgId)) &&
+        (!scope.allowedIds || scope.allowedIds.includes(activeOrgId))
+      ) {
+        organizationId = activeOrgId
+      }
+    }
 
     const items = await listCalendarProviderCatalog({
       container,

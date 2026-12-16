@@ -220,6 +220,7 @@ const connectionItemSchema = z.object({
   providerIcon: z.string().nullable().optional(),
   providerAvailable: z.boolean().optional(),
   accountIdentifier: z.string().nullable().optional(),
+  channelUpdatedAt: z.string().nullable().optional(),
   externalCalendarId: z.string(),
   status: z.enum(['active', 'paused', 'error', 'requires_reauth']),
   shareEventDetails: z.boolean(),

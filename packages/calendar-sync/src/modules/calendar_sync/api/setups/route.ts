@@ -3,9 +3,16 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import {
+  isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { calendarOrganizationId } from '../../lib/organization'
 import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
 import { calendarSetupsQuerySchema } from '../../data/validators'
 import { readChannelRowsByIds } from '../../lib/channel-reader'
@@ -52,6 +59,27 @@ export async function GET(req: Request) {
     }
 
     const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+    }
+    const orgFilter = resolveOrganizationScopeFilter(scope, auth)
+    if (isExplicitlyEmptyOrganizationScope(scope) || (orgFilter.organizationIds !== undefined && orgFilter.organizationIds.length === 0)) {
+      return NextResponse.json({ setups: [], organizationRequiredConnections: [] })
+    }
+    let resolvedOrgId = calendarOrganizationId(scope, auth)
+    if (!resolvedOrgId) {
+      const activeOrgId = resolveActiveOrganizationId(
+        auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
+      )
+      if (
+        activeOrgId &&
+        (!scope.filterIds || scope.filterIds.includes(activeOrgId)) &&
+        (!scope.allowedIds || scope.allowedIds.includes(activeOrgId))
+      ) {
+        resolvedOrgId = activeOrgId
+      }
+    }
     const em = (container.resolve('em') as EntityManager).fork()
 
     // Deliberately cross-organization for the caller's own rows (tenant_id + user_id).
@@ -98,7 +126,8 @@ export async function GET(req: Request) {
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`
       const providerAvailable = await isCalendarProviderAvailable(container, providerKey, {
         tenantId: auth.tenantId!,
-        organizationId: setup.organizationId ?? channel?.organizationId ?? auth.orgId ?? null,
+        organizationId: setup.organizationId ?? channel?.organizationId ?? resolvedOrgId,
+        organizationIds: orgFilter.organizationIds,
       })
       return {
         channelId: setup.channelId,
@@ -129,7 +158,8 @@ export async function GET(req: Request) {
       const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`
       const providerAvailable = await isCalendarProviderAvailable(container, conn.providerKey, {
         tenantId: auth.tenantId!,
-        organizationId: auth.orgId ?? null,
+        organizationId: resolvedOrgId,
+        organizationIds: orgFilter.organizationIds,
       })
       return {
         id: conn.id,
@@ -186,6 +216,7 @@ export const openApi = {
                 providerIcon: z.string().nullable().optional(),
                 providerAvailable: z.boolean().optional(),
                 accountIdentifier: z.string().nullable().optional(),
+                channelUpdatedAt: z.string().nullable().optional(),
                 attempts: z.number().int(),
                 lastAttemptAt: z.string().nullable(),
                 lastError: z.string().nullable(),
@@ -203,6 +234,7 @@ export const openApi = {
                 providerIcon: z.string().nullable().optional(),
                 providerAvailable: z.boolean().optional(),
                 accountIdentifier: z.string().nullable().optional(),
+                channelUpdatedAt: z.string().nullable().optional(),
                 externalCalendarId: z.string(),
                 status: z.string(),
                 lastError: z.string(),

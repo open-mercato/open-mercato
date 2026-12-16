@@ -155,6 +155,57 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
   })
 
+  it('allows reconnecting an owned non-home-org channel under All organizations scope', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_ID,
+      actorTenantId: TENANT_ID,
+      isSuperAdmin: true,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+      providerKey: 'google_calendar',
+      externalIdentifier: 'alex@example.org',
+      channelState: { providerSubject: 'sub-alex-123' },
+    })
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync', reconnectChannelId: CHANNEL_ID }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(200)
+    const state = decryptOAuthState(parseStateCookie(res.headers.get('set-cookie')))
+    expect(state.organizationId).toBe(OTHER_ORG_ID)
+    expect(state.reconnectChannelId).toBe(CHANNEL_ID)
+  })
+
+  it('fails closed with 503 when integrationStateService.isEnabled throws', async () => {
+    mockIsEnabled.mockRejectedValueOnce(new Error('DB connection lost'))
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync' }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(503)
+    expect((await res.json()).code).toBe('provider_status_unavailable')
+  })
+
   it('binds reconnectChannelId, expectedSubject, and loginHint when caller owns the target channel', async () => {
     mockFindOneWithDecryption.mockResolvedValue({
       id: CHANNEL_ID,
