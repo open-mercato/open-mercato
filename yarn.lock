@@ -11184,6 +11184,7 @@ __metadata:
   resolution: "@open-mercato/core@workspace:packages/core"
   dependencies:
     "@dagrejs/dagre": "npm:^3.0.0"
+    "@date-fns/tz": "npm:^1.4.1"
     "@dnd-kit/core": "npm:^6.3.1"
     "@mikro-orm/core": "npm:^7.1.14"
     "@mikro-orm/decorators": "npm:^7.1.14"
@@ -13097,6 +13098,7 @@ __metadata:
   resolution: "@open-mercato/ui@workspace:packages/ui"
   dependencies:
     "@codemirror/view": "npm:^6.23.0"
+    "@date-fns/tz": "npm:^1.4.1"
     "@dnd-kit/core": "npm:^6.3.1"
     "@dnd-kit/sortable": "npm:^10.0.0"
     "@dnd-kit/utilities": "npm:^3.2.2"
@@ -13187,6 +13189,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@open-mercato/vector-store-pgvector@workspace:packages/vector-store-pgvector"
   dependencies:
+    "@open-mercato/shared": "workspace:*"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^26.4.0"
     jest: "npm:^30.4.2"
