@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
@@ -76,7 +77,8 @@ export async function handleCalendarWebhookRequest(
     )
   } catch (err) {
     if (err instanceof WebhookBodyTooLargeError) {
-      return new Response(JSON.stringify({ error: 'Payload too large' }), {
+      const { t } = await resolveTranslations()
+      return new Response(JSON.stringify({ error: t('calendar_sync.errors.webhookBodyTooLarge') }), {
         status: 413,
         headers: {
           'content-type': 'application/json',
@@ -90,7 +92,8 @@ export async function handleCalendarWebhookRequest(
   // 2. Lookup provider adapter
   const adapter = (deps.getAdapter ?? getCalendarProviderAdapter)(providerKey)
   if (!adapter || typeof adapter.parseNotification !== 'function') {
-    return new Response(JSON.stringify({ error: 'Unknown calendar webhook provider' }), {
+    const { t } = await resolveTranslations()
+    return new Response(JSON.stringify({ error: t('calendar_sync.errors.unknownWebhookProvider') }), {
       status: 404,
       headers: { 'content-type': 'application/json' },
     })

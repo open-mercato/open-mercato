@@ -67,11 +67,17 @@ export async function POST(req: Request) {
       throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
+    const guarded = calendarConnectionRunSchema.parse({
+      ...parsed,
+      ...guardResult.modifiedPayload,
+      id: parsed.id,
+    })
+
     const em = (container.resolve('em') as EntityManager).fork()
     const now = new Date()
 
     let progressJobId: string | null = null
-    if (parsed.mode === 'full') {
+    if (guarded.mode === 'full') {
       try {
         const progressService = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
         if (progressService?.createJob) {
@@ -79,7 +85,7 @@ export async function POST(req: Request) {
             {
               jobType: 'calendar_sync.full_resync',
               name: (await resolveTranslations()).t('calendar_sync.errors.progress'),
-              meta: { connectionId: parsed.id },
+              meta: { connectionId: guarded.id },
             },
             { tenantId: auth.tenantId, organizationId, userId: auth.sub },
           )
@@ -93,7 +99,7 @@ export async function POST(req: Request) {
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
       const conn = await trx.findOne(
         CalendarConnection,
-        { id: parsed.id, tenantId: auth.tenantId!, organizationId, userId: auth.sub!, deletedAt: null },
+        { id: guarded.id, tenantId: auth.tenantId!, organizationId, userId: auth.sub!, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!conn) {
@@ -113,7 +119,7 @@ export async function POST(req: Request) {
         throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.channelError'), code: 'channel_error' })
       }
 
-      if (parsed.mode === 'full' && conn.fullResyncRequestedAt) {
+      if (guarded.mode === 'full' && conn.fullResyncRequestedAt) {
         const elapsed = now.getTime() - conn.fullResyncRequestedAt.getTime()
         if (elapsed < FULL_RESYNC_COOLDOWN_MS) {
           throw new CrudHttpError(429, {
@@ -135,7 +141,7 @@ export async function POST(req: Request) {
         conn.consecutiveFailures = 0
       }
 
-      if (parsed.mode === 'full') {
+      if (guarded.mode === 'full') {
         conn.fullResyncRequestedAt = now
         conn.traversalMode = null
         conn.traversalRunId = null
@@ -157,6 +163,7 @@ export async function POST(req: Request) {
       connectionId: outcome.connectionId,
       tenantId: outcome.tenantId,
     })
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json(
       {

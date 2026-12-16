@@ -190,12 +190,13 @@ export async function PUT(req: Request) {
       throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
+    const input = calendarConnectionUpdateSchema.parse({ ...parsed, ...guardResult.modifiedPayload, id: parsed.id })
     const commandBus = container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute<
-      typeof parsed,
+      typeof input,
       { id: string; updatedAt: string }
     >('calendar_sync.connection.update', {
-      input: parsed,
+      input,
       ctx: {
         container,
         auth,
@@ -205,6 +206,8 @@ export async function PUT(req: Request) {
         request: req,
       },
     })
+
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ ok: true, id: result.id, updatedAt: result.updatedAt })
   } catch (err) {

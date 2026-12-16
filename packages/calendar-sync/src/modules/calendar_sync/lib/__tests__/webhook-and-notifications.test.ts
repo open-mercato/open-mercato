@@ -36,6 +36,16 @@ function makeEm(channel: Record<string, unknown> | null, conn: CalendarConnectio
   return em as unknown as EntityManager
 }
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => {
+    const { createTranslator } = jest.requireActual<typeof import('@open-mercato/shared/lib/i18n/translate')>(
+      '@open-mercato/shared/lib/i18n/translate',
+    )
+    const dictionary = jest.requireActual<typeof import('../../i18n/pl.json')>('../../i18n/pl.json')
+    return { t: createTranslator(dictionary) }
+  },
+}))
+
 describe('handleCalendarWebhookRequest', () => {
   it('returns 413 when body exceeds maxBodyBytes before calling adapter', async () => {
     const parseNotification = jest.fn()
@@ -50,6 +60,8 @@ describe('handleCalendarWebhookRequest', () => {
       getAdapter: () => ({ parseNotification } as unknown as CalendarProviderAdapter),
     })
     expect(res.status).toBe(413)
+    expect(res.headers.get('connection')).toBe('close')
+    expect(await res.json()).toEqual({ error: 'Treść żądania jest zbyt duża' })
     expect(parseNotification).not.toHaveBeenCalled()
   })
 
@@ -63,6 +75,7 @@ describe('handleCalendarWebhookRequest', () => {
       getAdapter: () => null,
     })
     expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Nieznany dostawca webhooka kalendarza' })
   })
 
   it('always serves validation challenges as text/plain; charset=utf-8 with nosniff', async () => {

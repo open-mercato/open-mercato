@@ -210,20 +210,36 @@ export async function PUT(
       resourceKind: 'calendar_sync.event_link',
       resourceId: parsedParams.data.interactionId,
       operation: 'update',
-      mutationPayload: parsedBody.data as Record<string, unknown>,
+      mutationPayload: { ...parsedBody.data, interactionId: parsedParams.data.interactionId },
     },
   })
   if (!guardOutcome.ok) {
     return guardOutcome.response
   }
 
+  const guardedBody = calendarEventLinkUpdateSchema.safeParse({
+    ...parsedBody.data,
+    ...guardOutcome.modifiedPayload,
+    interactionId: parsedParams.data.interactionId,
+  })
+  if (!guardedBody.success) {
+    return NextResponse.json(
+      { error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: guardedBody.error.flatten() },
+      { status: 400 },
+    )
+  }
+
+  const input = {
+    ...guardedBody.data,
+    pushEnabled: parsedBody.data.pushEnabled && guardedBody.data.pushEnabled,
+    notifyAttendees: guardedBody.data.notifyAttendees === true
+      ? parsedBody.data.notifyAttendees
+      : guardedBody.data.notifyAttendees,
+  }
   const commandBus = container.resolve<CommandBus>('commandBus')
   try {
     const { result } = await commandBus.execute('calendar_sync.event_link.update', {
-      input: {
-        ...parsedBody.data,
-        interactionId: parsedParams.data.interactionId,
-      },
+      input,
       ctx: {
         container,
         auth,
@@ -233,6 +249,7 @@ export async function PUT(
         request: req,
       },
     })
+    await guardOutcome.runAfterSuccess()
     return NextResponse.json(result, { status: 200 })
   } catch (err) {
     const rejection = getCommandInterceptorHttpRejection(err)

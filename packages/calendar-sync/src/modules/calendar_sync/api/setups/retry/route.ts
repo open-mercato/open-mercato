@@ -54,7 +54,13 @@ export async function POST(req: Request) {
       throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
-    const rateKey = `${auth.tenantId}:${parsed.channelId}`
+    const { channelId } = calendarSetupRetrySchema.parse({
+      ...parsed,
+      ...guardResult.modifiedPayload,
+      channelId: parsed.channelId,
+    })
+
+    const rateKey = `${auth.tenantId}:${channelId}`
     const nowMs = Date.now()
     const lastCallMs = retryLimiter.get(rateKey)
     if (lastCallMs !== undefined && nowMs - lastCallMs < RETRY_RATE_LIMIT_MS) {
@@ -67,13 +73,13 @@ export async function POST(req: Request) {
     const em = (container.resolve('em') as EntityManager).fork()
 
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
-      const channel = await readChannelRow(trx, parsed.channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
+      const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
       if (!channel || channel.userId !== auth.sub) {
         throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
       }
 
       const existingConn = await trx.findOne(CalendarConnection, {
-        channelId: parsed.channelId,
+        channelId,
         tenantId: auth.tenantId!,
         deletedAt: null,
       })
@@ -101,7 +107,7 @@ export async function POST(req: Request) {
 
       const setup = await trx.findOne(
         CalendarChannelSetup,
-        { channelId: parsed.channelId, tenantId: auth.tenantId! },
+        { channelId, tenantId: auth.tenantId! },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
 
@@ -119,7 +125,7 @@ export async function POST(req: Request) {
 
       // Guarded insert: create setup row if still no connection exists
       const connRecheck = await trx.findOne(CalendarConnection, {
-        channelId: parsed.channelId,
+        channelId,
         tenantId: auth.tenantId!,
         deletedAt: null,
       })
@@ -151,9 +157,10 @@ export async function POST(req: Request) {
       ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
       : undefined
     await enqueueLifecycleReconcile(
-      { channelId: parsed.channelId, tenantId: auth.tenantId },
+      { channelId, tenantId: auth.tenantId },
       delayMs && delayMs > 0 ? { delayMs } : undefined,
     )
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json(
       {

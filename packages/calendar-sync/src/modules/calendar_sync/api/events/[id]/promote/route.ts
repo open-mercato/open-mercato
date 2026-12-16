@@ -85,6 +85,18 @@ export async function POST(
     return guardOutcome.response
   }
 
+  const guardedBody = calendarExternalEventPromoteSchema.safeParse({
+    ...parsedBody.data,
+    ...guardOutcome.modifiedPayload,
+    externalEventId: parsedParams.data.id,
+  })
+  if (!guardedBody.success) {
+    return NextResponse.json(
+      { error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: guardedBody.error.flatten() },
+      { status: 400 },
+    )
+  }
+
   const commandBus = container.resolve<CommandBus>('commandBus')
   try {
     const { result } = await commandBus.execute<
@@ -92,9 +104,10 @@ export async function POST(
       { interactionId: string; created: boolean }
     >('calendar_sync.external_event.promote', {
       input: {
-        externalEventId: parsedParams.data.id,
-        entityId: parsedBody.data.entityId,
-        confirmSharePrivate: parsedBody.data.confirmSharePrivate,
+        ...guardedBody.data,
+        confirmSharePrivate: guardedBody.data.confirmSharePrivate === true
+          ? parsedBody.data.confirmSharePrivate
+          : guardedBody.data.confirmSharePrivate,
       },
       ctx: {
         container,
@@ -105,6 +118,7 @@ export async function POST(
         request: req,
       },
     })
+    await guardOutcome.runAfterSuccess()
     return NextResponse.json(result, { status: 200 })
   } catch (err) {
     const rejection = getCommandInterceptorHttpRejection(err)

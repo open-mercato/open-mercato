@@ -110,9 +110,10 @@ export async function PUT(req: Request) {
       throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
+    const input = calendarSyncSettingsUpdateSchema.parse({ ...parsed, ...guardResult.modifiedPayload })
     const commandBus = container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute<
-      typeof parsed,
+      typeof input,
       {
         id: string
         autoCreateEnabled: boolean
@@ -122,7 +123,7 @@ export async function PUT(req: Request) {
         turnedAutoCreateOn: boolean
       }
     >('calendar_sync.settings.update', {
-      input: parsed,
+      input,
       ctx: {
         container,
         auth,
@@ -132,6 +133,8 @@ export async function PUT(req: Request) {
         request: req,
       },
     })
+
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({
       id: result.id,
