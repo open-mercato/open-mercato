@@ -891,11 +891,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         changedBy,
         changedById: actorId,
         at: new Date().toISOString(),
-      }, {
-        persistent: true,
-        tenantId: identifiers.tenantId,
-        organizationId: identifiers.organizationId,
-      }).catch(() => undefined)
+      }, { persistent: true }).catch(() => undefined)
     }
 
     if (Array.isArray(parsed.roles) && rolesBefore) {

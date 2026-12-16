@@ -1,4 +1,3 @@
-import { matchingOrganizationEventScope, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { sql } from 'kysely'
@@ -30,7 +29,7 @@ function shouldAllowDeleteCoverageRefresh(entityType: string, tenantId: string |
   return true
 }
 
-export default async function handle(payload: any, ctx: { tenantId?: string | null; organizationId?: string | null; resolve: <T=any>(name: string) => T }) {
+export default async function handle(payload: any, ctx: { resolve: <T=any>(name: string) => T }) {
   // Forked EntityManager — this awaited subscriber runs synchronously on the request
   // `em`; isolating it prevents our queries/writes from resetting the originating CRUD
   // write's UnitOfWork and dropping its pending changes. See upsert_one.ts for detail.
@@ -58,9 +57,6 @@ export default async function handle(payload: any, ctx: { tenantId?: string | nu
     })
     organizationId = resolvedScope.organizationId
     tenantId = resolvedScope.tenantId
-    const searchEventScope = sourceScope.kind === 'row'
-      ? organizationEventScope(sourceScope.scope)
-      : matchingOrganizationEventScope(ctx, resolvedScope)
 
     if (alwaysConsistent) {
       const db = (em as any).getKysely()
@@ -124,17 +120,7 @@ export default async function handle(payload: any, ctx: { tenantId?: string | nu
           delayMs: coverageRefreshDelay,
         }, { rethrowHandlerErrors: true })
       }
-<<<<<<< HEAD
       await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true })
-=======
-      await bus.emitEvent('search.delete_record', {
-        entityId: entityType,
-        recordId,
-        organizationId,
-        tenantId,
-        ...(requireAcknowledgement ? { requireAcknowledgement: true } : {}),
-      }, { rethrowHandlerErrors: true, ...searchEventScope })
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       return
     }
 
@@ -226,32 +212,7 @@ export default async function handle(payload: any, ctx: { tenantId?: string | nu
           },
         ).catch(() => {})
       }
-<<<<<<< HEAD
     })()
-=======
-      const deletePayload = { entityId: entityType, recordId, organizationId, tenantId }
-      if (requireAcknowledgement) {
-        await bus.emitEvent('search.delete_record', { ...deletePayload, requireAcknowledgement: true }, { rethrowHandlerErrors: true, ...searchEventScope })
-      } else {
-        await bus.emitEvent('search.delete_record', deletePayload, searchEventScope)
-      }
-    } catch (error) {
-      if (requireAcknowledgement) throw error
-      await recordIndexerError(
-        { em },
-        {
-          source: 'query_index',
-          handler: 'event:query_index.delete_one:coverage_search',
-          error,
-          entityType,
-          recordId,
-          tenantId: tenantId ?? null,
-          organizationId: organizationId ?? null,
-          payload,
-        },
-      ).catch(() => {})
-    }
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   } catch (error) {
     await recordIndexerError(
       { em },

@@ -45,7 +45,6 @@
  *     land, which is the behaviour a day of drafts wants.
  */
 
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../lib/time-tracking/featureAccess'
 import { z } from 'zod'
@@ -439,7 +438,7 @@ export async function POST(req: Request) {
         organizationId,
         staffMemberId,
         date: toDay,
-      }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
+      }, { persistent: true }).catch((err) => {
         logger.error('staff.timesheets emit time_entry.copied failed', { err, sourceId })
       })
     }

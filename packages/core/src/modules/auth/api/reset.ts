@@ -65,13 +65,7 @@ export async function POST(req: Request) {
     tenantId: user.tenantId ? String(user.tenantId) : null,
     organizationId: user.organizationId ? String(user.organizationId) : null,
     at: new Date().toISOString(),
-<<<<<<< HEAD
   }, { persistent: true }).catch(() => undefined)
-=======
-  }, { persistent: true, tenantId, organizationId }).catch(() => {
-    reportResetFailure('Failed to emit password reset event', 'auth.reset_event_failed')
-  })
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   const { translate } = await resolveTranslations()
   const subject = translate('auth.email.resetPassword.subject', 'Reset your password')

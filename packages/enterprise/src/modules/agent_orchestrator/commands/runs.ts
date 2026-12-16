@@ -1,4 +1,3 @@
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -133,7 +132,7 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       agentId: run.agentId,
       tenantId: run.tenantId,
       organizationId: run.organizationId,
-    }, { persistent: true, ...organizationEventScope(run) })
+    }, { persistent: true })
 
     return { runId: run.id }
   },

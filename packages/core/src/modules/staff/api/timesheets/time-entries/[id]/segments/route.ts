@@ -1,4 +1,3 @@
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -172,7 +171,7 @@ export async function POST(req: Request) {
       timeEntryId: segment.timeEntryId,
       tenantId,
       organizationId,
-    }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
+    }, { persistent: true }).catch((err) => {
       logger.error('staff.timesheets emit time_entry_segment.created failed', { err })
     })
 

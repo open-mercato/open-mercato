@@ -1,4 +1,3 @@
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -153,7 +152,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     throw new Error('Transaction is missing provider session id')
   }
 
-  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown> & { tenantId: string; organizationId: string }, transaction: GatewayTransaction) {
+  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown> & { tenantId: string; organizationId: string }) {
     type PaymentGatewayEventId = Parameters<typeof emitPaymentGatewayEvent>[0]
     const eventMap: Partial<Record<UnifiedPaymentStatus, PaymentGatewayEventId>> = {
       authorized: 'payment_gateways.payment.authorized',
@@ -164,7 +163,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     }
     const eventId = eventMap[status]
     if (!eventId) return
-    await emitPaymentGatewayEvent(eventId, payload, organizationEventScope(transaction))
+    await emitPaymentGatewayEvent(eventId, payload, { tenantId: payload.tenantId, organizationId: payload.organizationId })
   }
 
   async function writeTransactionLog(
@@ -293,7 +292,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           providerKey: transaction.providerKey,
           organizationId: transaction.organizationId,
           tenantId: transaction.tenantId,
-        }, transaction)
+        })
       }
       await input.afterCommit(transaction, result)
       return result
@@ -367,7 +366,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       status: transaction.unifiedStatus,
       organizationId: transaction.organizationId,
       tenantId: transaction.tenantId,
-    }, organizationEventScope(transaction))
+    })
     await writeTransactionLog(
       transaction.providerKey,
       scope,
@@ -695,82 +694,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
 
     async getPaymentStatus(transactionId: string, scope: { organizationId: string; tenantId: string }): Promise<GatewayPaymentStatus> {
       const transaction = await findTransactionOrThrow(transactionId, scope)
-<<<<<<< HEAD
       const { adapter, credentials } = await resolveAdapterAndCredentials(
-=======
-      let status: GatewayPaymentStatus
-      try {
-        const { adapter, credentials } = await resolveAdapterAndCredentials(
-          transaction.providerKey,
-          { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
-        )
-        status = await adapter.getStatus({
-          sessionId: readProviderSessionId(transaction),
-          credentials,
-        })
-      } catch (error) {
-        try {
-          await stampLastPolledAt(transaction, new Date())
-        } catch (stampError) {
-          logger.warn('Failed to record last poll time after a failed status read', {
-            transactionId: transaction.id,
-            providerKey: transaction.providerKey,
-            err: stampError,
-          })
-        }
-        throw error
-      }
-
-      const polledAt = new Date()
-      if (status.status === transaction.unifiedStatus) {
-        await stampLastPolledAt(transaction, polledAt)
-        return status
-      }
-
-      // Use a fresh identity map so the locked reread cannot reuse the pre-poll transaction.
-      const outcome = await em.fork().transactional(async (tx) => {
-        const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
-        const lockedStatus = locked.unifiedStatus as UnifiedPaymentStatus
-        if (status.status === 'cancelled' && hasCapturedOrReservedFunds(locked)) {
-          return { applied: false, previousStatus: lockedStatus, retainedStatus: lockedStatus }
-        }
-        if (!isValidTransition(lockedStatus, status.status)) {
-          return { applied: false, previousStatus: lockedStatus }
-        }
-        locked.unifiedStatus = status.status
-        alignCapturedAmountWithStatus(locked, status.status)
-        locked.gatewayStatus = status.status
-        locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), statusResult: status.providerData ?? null }
-        locked.lastPolledAt = polledAt
-        await tx.flush()
-        return { applied: true, previousStatus: lockedStatus }
-      })
-
-      if (!outcome.applied) {
-        await stampLastPolledAt(transaction, polledAt)
-        return outcome.retainedStatus ? { ...status, status: outcome.retainedStatus } : status
-      }
-
-      try {
-        await findTransactionOrThrow(transactionId, scope, em, { refresh: true })
-      } catch (refreshError) {
-        logger.warn('Failed to re-read transaction after a polled status update', {
-          transactionId,
-          providerKey: transaction.providerKey,
-          err: refreshError,
-        })
-        reportErrorSafely(refreshError, 'payment_gateways.poll_status_reread_failed')
-      }
-      await emitStatusEvent(status.status, {
-        transactionId: transaction.id,
-        paymentId: transaction.paymentId,
-        providerKey: transaction.providerKey,
-        previousStatus: outcome.previousStatus,
-        organizationId: transaction.organizationId,
-        tenantId: transaction.tenantId,
-      }, transaction)
-      await writeTransactionLog(
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
         transaction.providerKey,
         { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
       )
@@ -859,18 +783,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           previousStatus,
           organizationId: transaction.organizationId,
           tenantId: transaction.tenantId,
-<<<<<<< HEAD
         })
-=======
-        }
-        if (impliedCaptureStatus) {
-          await emitStatusEvent(impliedCaptureStatus, { ...eventPayload, previousStatus }, transaction)
-        }
-        await emitStatusEvent(update.unifiedStatus, {
-          ...eventPayload,
-          previousStatus: impliedCaptureStatus ?? previousStatus,
-        }, transaction)
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       }
       await writeTransactionLog(
         transaction.providerKey,

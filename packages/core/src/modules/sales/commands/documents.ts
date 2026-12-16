@@ -3037,7 +3037,7 @@ function mapQuoteAdjustmentToDraft(
   };
 }
 
-export async function emitTotalsCalculated(
+async function emitTotalsCalculated(
   eventBus: EventBus | null | undefined,
   payload: {
     documentKind: SalesDocumentKind;
@@ -3050,13 +3050,7 @@ export async function emitTotalsCalculated(
   },
 ): Promise<void> {
   if (!eventBus) return;
-  // Trusted scope (#7174): pass the document's own tenantId/organizationId as EmitOptions, not
-  // just in the payload. Subscribers (e.g. outbound webhook dispatch) read ctx.tenantId, which
-  // the bus populates from options — never from payload — for a non-broadcast event like this.
-  await eventBus.emitEvent("sales.document.totals.calculated", payload, {
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
-  });
+  await eventBus.emitEvent("sales.document.totals.calculated", payload);
 }
 
 function isStoredRowSourcedLine(line: DocumentLineCreateInput): boolean {

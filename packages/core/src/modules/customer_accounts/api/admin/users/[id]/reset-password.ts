@@ -1,4 +1,3 @@
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -58,16 +57,16 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     tenantId: user.tenantId,
     organizationId: user.organizationId,
     resetBy: auth.sub,
-  }, organizationEventScope(user)).catch(() => undefined)
+  }).catch(() => undefined)
 
-  const eventScope = { tenantId: user.tenantId, organizationId: user.organizationId }
   void emitCustomerAccountsEvent('customer_accounts.password.changed', {
     userId: user.id,
-    ...eventScope,
+    tenantId: user.tenantId,
+    organizationId: user.organizationId,
     changedBy: 'admin',
     changedById: auth.sub,
     at: new Date().toISOString(),
-  }, eventScope).catch(() => undefined)
+  }).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
 }

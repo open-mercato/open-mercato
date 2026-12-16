@@ -1,10 +1,5 @@
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
-<<<<<<< HEAD
-=======
-import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
-import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isSingleDeliveryRequested } from './single-delivery'
@@ -229,8 +224,6 @@ type EventJobData = {
   event: string
   payload: EventPayload
   options?: EmitOptions
-  /** Attests that this producer distinguishes database-inferred tenants from explicit routing scope. */
-  scopeProvenance: typeof eventScopeProvenanceVersion
   /**
    * Set by the producer when it already ran the persistent subscribers inline
    * (single-delivery reconciled off). The worker skips such jobs, so the app and
@@ -450,7 +443,6 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
               eventScope: readSubscriberEventScope(options),
-              ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
             }),
           )
         } catch (error) {
@@ -545,7 +537,6 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
             tenantId: options?.tenantId ?? null,
             organizationId: options?.organizationId ?? null,
             eventScope: readSubscriberEventScope(options),
-            ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
           }),
         ),
       ),
@@ -605,25 +596,6 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     payload: EventPayload,
     options?: EmitOptions
   ): Promise<void> {
-<<<<<<< HEAD
-=======
-    const execution = await resolveCurrentDatabaseExecutionContext()
-    const inferTenant = execution?.kind === 'tenant' && options?.tenantId == null
-    if (execution?.kind === 'tenant') {
-      if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
-        throw new Error('[internal] Event tenant conflicts with its database invocation')
-      }
-      options = { ...options, tenantId: execution.tenantId }
-    }
-    const subscriberOptions = inferTenant ? { ...options, ...databaseTenantInferred } : options
-    const validateInvocation = async (): Promise<void> => {
-      if (!execution) return
-      const current = await resolveCurrentDatabaseExecutionContext()
-      if (!current || current.kind !== execution.kind || current.tenantId !== execution.tenantId) {
-        throw new Error('[internal] Event database invocation changed during delivery')
-      }
-    }
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     const runGlobalTaps = async (): Promise<void> => {
       const taps = getGlobalEventTaps()
       for (const tap of taps) {
@@ -695,11 +667,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
       || (Boolean(options?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
-<<<<<<< HEAD
       const delivered = await deliver(event, payload, options, skipPersistentInline)
-=======
-      const delivered = await deliver(event, payload, subscriberOptions, skipPersistentInline, validateInvocation)
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       inlinePersistentFailed = delivered.persistentFailures > 0
     }
 
@@ -715,8 +683,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
       await q.enqueue({
         event,
         payload,
-        options: subscriberOptions,
-        scopeProvenance: eventScopeProvenanceVersion,
+        options,
         // Only record the inline run as complete when every persistent
         // subscriber actually succeeded. Inline delivery logs-and-continues, so a
         // handler that threw has no retry of its own; leaving the job unstamped

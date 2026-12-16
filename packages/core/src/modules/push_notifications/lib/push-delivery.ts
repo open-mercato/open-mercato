@@ -1,8 +1,3 @@
-<<<<<<< HEAD
-=======
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
-import { createHash } from 'node:crypto'
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { raw, type EntityName } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -127,7 +122,7 @@ async function finalize(
       provider: delivery.provider,
       status: finalStatus,
     },
-    { persistent: true, ...organizationEventScope(delivery) },
+    { persistent: true },
   )
   return { status: finalStatus, deliveryId: delivery.id }
 }
@@ -196,7 +191,7 @@ async function handleRetryableFailure(
             provider: delivery.provider,
             status: 'failed',
           },
-          { persistent: true, ...organizationEventScope(delivery) },
+          { persistent: true },
         )
       }
       return { status: 'failed', deliveryId: delivery.id }
@@ -216,7 +211,7 @@ async function handleRetryableFailure(
         status: 'retrying',
         willRetry: true,
       },
-      { persistent: true, ...organizationEventScope(delivery) },
+      { persistent: true },
     )
     return { status: 'pending', deliveryId: delivery.id }
   }

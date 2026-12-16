@@ -166,77 +166,9 @@ describe('staff timesheets access-requests route', () => {
         timeProjectId: projectId,
         timeProjectName: 'Fintechly Portal',
       }),
-      { tenantId: tenantA, organizationId },
     )
   })
 
-<<<<<<< HEAD
-=======
-  it('uses selected scope for authorization, guards, project, dedupe and manager notification', async () => {
-    const selectedScope = { tenantId: tenantA, organizationId: selectedOrganizationId }
-    scopeValue = { tenantId: tenantA, selectedId: selectedOrganizationId }
-    projectRows = [{ ...selectedScope, id: projectId, name: 'Selected project', deletedAt: null }]
-    memberRows = [{ ...selectedScope, userId, displayName: 'Selected requester', deletedAt: null }]
-    const validate = jest.fn(async () => ({ ok: true }))
-    registerMutationGuards([{
-      moduleId: 'test',
-      guards: [{ id: 'test.selected-scope', targetEntity: '*', operations: ['create'], validate }],
-    }])
-
-    const response = await POST(postRequest({ timeProjectId: projectId }))
-
-    expect(response.status).toBe(200)
-    expect(userHasAllFeatures).toHaveBeenCalledWith(userId, ['staff.timesheets.view'], selectedScope)
-    expect(getGrantedFeatures).toHaveBeenCalledWith(userId, selectedScope)
-    expect(validate).toHaveBeenCalledWith(expect.objectContaining(selectedScope))
-    expect(findOneWithDecryption).toHaveBeenCalledWith(
-      expect.anything(), StaffTimeProject, expect.objectContaining(selectedScope), expect.anything(), selectedScope,
-    )
-    expect(cache.set).toHaveBeenCalledWith(
-      buildAccessRequestDedupeKey({ ...selectedScope, requesterUserId: userId, timeProjectId: projectId }),
-      expect.anything(),
-      { ttl: ACCESS_REQUEST_DEDUPE_WINDOW_MS },
-    )
-    expect(emitStaffEvent).toHaveBeenCalledWith(
-      'staff.timesheets.project_access.requested',
-      expect.objectContaining({ ...selectedScope, timeProjectId: projectId, requesterName: 'Selected requester' }),
-      { tenantId: tenantA, organizationId: selectedOrganizationId },
-    )
-    const payload = emitStaffEvent.mock.calls[0][1] as Parameters<typeof notifyAccessRequest>[0]
-    await notifyAccessRequest(payload, { resolve: <Value,>() => ({}) as Value })
-    expect(createForFeature).toHaveBeenCalledTimes(1)
-    expect(createForFeature).toHaveBeenCalledWith(
-      expect.objectContaining({ restrictRecipientsToOrganization: true }), selectedScope,
-    )
-  })
-
-  it.each([
-    { tenantId: tenantA, selectedId: organizationId, selectionRejected: true },
-    { tenantId: tenantA, selectedId: null },
-    { tenantId: null, selectedId: organizationId },
-  ])('rejects unusable selected write scope before project lookup or emission: %j', async (scope) => {
-    scopeValue = scope
-
-    const response = await POST(postRequest({ timeProjectId: projectId }))
-
-    expect(response.status).toBe(400)
-    expect(findOneWithDecryption).not.toHaveBeenCalled()
-    expect(emitStaffEvent).not.toHaveBeenCalled()
-    expect(cache.set).not.toHaveBeenCalled()
-  })
-
-  it('rejects a feature denial before guards and emission in selected scope', async () => {
-    scopeValue = { tenantId: tenantA, selectedId: selectedOrganizationId }
-    grantedFeatures = []
-
-    const response = await POST(postRequest({ timeProjectId: projectId }))
-
-    expect(response.status).toBe(403)
-    expect(findOneWithDecryption).not.toHaveBeenCalled()
-    expect(emitStaffEvent).not.toHaveBeenCalled()
-  })
-
->>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   it('emits a general request when no project is supplied', async () => {
     const response = await POST(postRequest({}))
 
@@ -244,7 +176,6 @@ describe('staff timesheets access-requests route', () => {
     expect(emitStaffEvent).toHaveBeenCalledWith(
       'staff.timesheets.project_access.requested',
       expect.objectContaining({ timeProjectId: null, timeProjectName: null }),
-      { tenantId: tenantA, organizationId },
     )
   })
 
@@ -256,7 +187,6 @@ describe('staff timesheets access-requests route', () => {
     expect(emitStaffEvent).toHaveBeenCalledWith(
       'staff.timesheets.project_access.requested',
       expect.objectContaining({ requesterName: 'tomasz@example.test' }),
-      { tenantId: tenantA, organizationId },
     )
   })
 
@@ -272,7 +202,6 @@ describe('staff timesheets access-requests route', () => {
     expect(emitStaffEvent).toHaveBeenCalledWith(
       'staff.timesheets.project_access.requested',
       expect.objectContaining({ timeProjectId: null, timeProjectName: null }),
-      { tenantId: tenantA, organizationId },
     )
   })
 
