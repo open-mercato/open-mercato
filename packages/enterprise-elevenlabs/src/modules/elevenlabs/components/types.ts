@@ -35,6 +35,7 @@ export type BindingItem = {
   maxDurationSeconds: number
   ringTimeoutSeconds: number
   provisionedTools: Record<string, string>
+  pendingToolRemovals?: string[]
   toolEndpointPath?: string
   snapshotVersionId: string | null
   snapshotFetchedAt: string | null
@@ -79,6 +80,7 @@ export type ProvisioningDiff = {
   create: string[]
   update: string[]
   remove: string[]
+  retryRemovals: string[]
   keptForeignToolCount: number
   overridesToDisable: string[]
   enableAuth: boolean

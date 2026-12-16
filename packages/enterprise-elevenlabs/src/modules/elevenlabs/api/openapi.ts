@@ -76,6 +76,7 @@ export const provisioningDiffSchema = z.object({
   create: z.array(z.string()),
   update: z.array(z.string()),
   remove: z.array(z.string()),
+  retryRemovals: z.array(z.string()).describe('Remote tool ids whose deletion failed earlier; deleted again on this run'),
   keptForeignToolCount: z.number(),
   overridesToDisable: z.array(z.string()),
   enableAuth: z.boolean(),

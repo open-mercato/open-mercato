@@ -150,6 +150,8 @@ export default function BindingDetailPage({ params }: { params?: { id?: string }
             <ProvisioningPanel
               bindingId={binding.id}
               provisionedTools={binding.provisionedTools}
+              pendingToolRemovals={binding.pendingToolRemovals ?? []}
+              bindingUpdatedAt={binding.updatedAt}
               canManage={canManageBindings}
               onChanged={load}
             />

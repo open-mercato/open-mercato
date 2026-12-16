@@ -40,6 +40,8 @@ export type ToolPlanEntry = {
 export type ProvisioningPlan = {
   tools: ToolPlanEntry[]
   removals: Array<{ toolName: string; remoteToolId: string }>
+  /** Remote tool ids whose deletion failed in an earlier run; deleted again after the agent patch. */
+  retryRemovals: string[]
   foreignToolIds: string[]
   overridesToDisable: string[]
   enableAuth: boolean
@@ -52,6 +54,7 @@ export type ProvisioningDiff = {
   create: string[]
   update: string[]
   remove: string[]
+  retryRemovals: string[]
   keptForeignToolCount: number
   overridesToDisable: string[]
   enableAuth: boolean
@@ -204,6 +207,7 @@ export function planProvisioning(params: {
   allowedTools: string[]
   candidates: ProvisioningToolCandidate[]
   provisionedTools: Record<string, string>
+  pendingRemovals?: string[]
   agent: RemoteAgent
   routeKey: string
   publicBaseUrl: string | null
@@ -250,7 +254,9 @@ export function planProvisioning(params: {
     .filter(([toolName]) => !allowed.has(toolName))
     .map(([toolName, remoteToolId]) => ({ toolName, remoteToolId }))
 
-  const omIds = new Set(Object.values(params.provisionedTools))
+  const provisionedIds = new Set(Object.values(params.provisionedTools))
+  const retryRemovals = [...new Set(params.pendingRemovals ?? [])].filter((id) => !provisionedIds.has(id))
+  const omIds = new Set([...provisionedIds, ...retryRemovals])
   const foreignToolIds = readAgentToolIds(params.agent).filter((id) => !omIds.has(id))
   const platform = isRecord(params.agent.platform_settings) ? params.agent.platform_settings : {}
   const overrides = isRecord(platform.overrides) ? platform.overrides : {}
@@ -260,6 +266,7 @@ export function planProvisioning(params: {
   return {
     tools,
     removals,
+    retryRemovals,
     foreignToolIds,
     overridesToDisable: previouslyEnabled,
     enableAuth: auth.enable_auth !== true,
@@ -274,6 +281,7 @@ export function summarizePlan(plan: ProvisioningPlan): ProvisioningDiff {
     create: plan.tools.filter((entry) => entry.action === 'create').map((entry) => entry.toolName),
     update: plan.tools.filter((entry) => entry.action === 'update').map((entry) => entry.toolName),
     remove: plan.removals.map((entry) => entry.toolName),
+    retryRemovals: plan.retryRemovals,
     keptForeignToolCount: plan.foreignToolIds.length,
     overridesToDisable: plan.overridesToDisable,
     enableAuth: plan.enableAuth,
@@ -325,9 +333,10 @@ export function buildAgentPatch(params: {
 export function buildDeprovisionPatch(params: {
   agent: RemoteAgent
   provisionedTools: Record<string, string>
+  pendingRemovals?: string[]
   postCallWebhookId: string | null
 }): Record<string, unknown> {
-  const omIds = new Set(Object.values(params.provisionedTools))
+  const omIds = new Set([...Object.values(params.provisionedTools), ...(params.pendingRemovals ?? [])])
   const prompt = { ...(params.agent.conversation_config?.agent?.prompt ?? {}) } as Record<string, unknown>
   delete prompt.tools
   prompt.tool_ids = readAgentToolIds(params.agent).filter((id) => !omIds.has(id))
@@ -347,7 +356,7 @@ export type ProvisioningResult = {
   provisionedTools: Record<string, string>
   agent: RemoteAgent
   removedToolIds: string[]
-  /** Tools no longer referenced by the agent whose deletion failed; safe to retry later. */
+  /** Tools no longer referenced by the agent whose deletion failed; persisted and retried on the next run. */
   failedRemovals: string[]
 }
 
@@ -391,13 +400,14 @@ export async function executeProvisioning(params: {
     agentPatched = true
     const removedToolIds: string[] = []
     const failedRemovals: string[] = []
-    for (const removal of params.plan.removals) {
+    const toRemove = [...params.plan.removals.map((removal) => removal.remoteToolId), ...params.plan.retryRemovals]
+    for (const remoteToolId of [...new Set(toRemove)]) {
       try {
-        await params.client.deleteTool(removal.remoteToolId)
-        removedToolIds.push(removal.remoteToolId)
+        await params.client.deleteTool(remoteToolId)
+        removedToolIds.push(remoteToolId)
       } catch (error) {
-        if ((error as { code?: string }).code === 'not_found') removedToolIds.push(removal.remoteToolId)
-        else failedRemovals.push(removal.remoteToolId)
+        if ((error as { code?: string }).code === 'not_found') removedToolIds.push(remoteToolId)
+        else failedRemovals.push(remoteToolId)
       }
     }
     return { provisionedTools: provisioned, agent, removedToolIds, failedRemovals }

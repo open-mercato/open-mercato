@@ -327,8 +327,9 @@ export async function acceptConversation(params: {
 
   const answeredAt = new Date()
   const deadlineAt = computeAnsweredDeadline(binding, answeredAt)
+  let transition: TransitionConversationResult
   try {
-    await transitionConversation(container, {
+    transition = await transitionConversation(container, {
       ...scopeOf(conversation),
       to: 'in_progress',
       from: ['requested'],
@@ -339,6 +340,10 @@ export async function acceptConversation(params: {
   } catch (error) {
     if (isInvalidTransitionError(error)) return { ok: false, code: 'not_requested' }
     throw error
+  }
+  if (!transition.changed) {
+    logger.info('concurrent accept lost the race; minted token discarded', { conversationId: conversation.id })
+    return { ok: false, code: 'not_requested' }
   }
   await reportRunProgress(container, conversation.agentRunId, buildCallPhaseProgress('on_call', conversation.id))
   return {

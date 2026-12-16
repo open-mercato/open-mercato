@@ -86,6 +86,7 @@ export type BindingListItem = {
   maxDurationSeconds: number
   ringTimeoutSeconds: number
   provisionedTools: Record<string, string>
+  pendingToolRemovals: string[]
   toolEndpointPath: string
   snapshotVersionId: string | null
   snapshotFetchedAt: string | null
@@ -112,6 +113,7 @@ function toItem(record: ElevenLabsAgentBinding, withMirror: boolean): BindingLis
     maxDurationSeconds: record.maxDurationSeconds,
     ringTimeoutSeconds: record.ringTimeoutSeconds,
     provisionedTools: { ...(record.provisionedTools ?? {}) },
+    pendingToolRemovals: [...(record.pendingToolRemovals ?? [])],
     toolEndpointPath: `/api/elevenlabs/b/${encodeURIComponent(record.routeKey)}/tools`,
     snapshotVersionId: record.snapshotVersionId ?? null,
     snapshotFetchedAt: record.snapshotFetchedAt ? record.snapshotFetchedAt.toISOString() : null,
@@ -188,6 +190,7 @@ const bindingListItemSchema = z.object({
   maxDurationSeconds: z.number(),
   ringTimeoutSeconds: z.number(),
   provisionedTools: z.record(z.string(), z.string()),
+  pendingToolRemovals: z.array(z.string()).describe('Remote tool ids whose deletion failed; retried on the next provision or removal'),
   toolEndpointPath: z.string().describe('Path prefix of the binding server-tool endpoint (append /{toolName}); calls also need the tool secret header'),
   snapshotVersionId: z.string().nullable(),
   snapshotFetchedAt: z.string().nullable(),
@@ -214,7 +217,7 @@ const crudOpenApi = createElevenLabsCrudOpenApi({
   },
   del: {
     responseSchema: defaultOkResponseSchema,
-    description: 'Deletes a binding (by `id` query parameter). Refused with 409 `binding_provisioned` while tools are provisioned.',
+    description: 'Deletes a binding (by `id` query parameter). Refused with 409 `binding_provisioned` while tools are provisioned or tool deletions are still pending.',
   },
 })
 

@@ -4,8 +4,11 @@ import * as React from 'react'
 import { RefreshCw, UploadCloud, Unplug } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -16,6 +19,8 @@ import type { ApiErrorBody, ProvisioningDiff, ProvisionResponse } from './types'
 type Props = {
   bindingId: string
   provisionedTools: Record<string, string>
+  pendingToolRemovals?: string[]
+  bindingUpdatedAt?: string | null
   canManage: boolean
   onChanged?: () => void | Promise<void>
 }
@@ -39,7 +44,8 @@ function DiffList({ title, items }: { title: string; items: string[] }) {
 /** Renders a provisioning plan returned by the dry-run endpoint. */
 export function ProvisioningDiffView({ diff }: { diff: ProvisioningDiff }) {
   const t = useT()
-  const nothingToDo = diff.create.length === 0 && diff.update.length === 0 && diff.remove.length === 0
+  const retryRemovals = diff.retryRemovals ?? []
+  const nothingToDo = diff.create.length === 0 && diff.update.length === 0 && diff.remove.length === 0 && retryRemovals.length === 0
   return (
     <div className="space-y-3" data-testid="elevenlabs-provisioning-diff">
       {diff.errors.length > 0 ? (
@@ -68,6 +74,7 @@ export function ProvisioningDiffView({ diff }: { diff: ProvisioningDiff }) {
       <DiffList title={t('elevenlabs.provisioning.create', 'Tools to create')} items={diff.create} />
       <DiffList title={t('elevenlabs.provisioning.update', 'Tools to update')} items={diff.update} />
       <DiffList title={t('elevenlabs.provisioning.remove', 'Tools to remove')} items={diff.remove} />
+      <DiffList title={t('elevenlabs.provisioning.retryRemovals', 'Earlier failed deletions to retry')} items={retryRemovals} />
       {nothingToDo ? (
         <p className="text-sm text-muted-foreground">{t('elevenlabs.provisioning.noToolChanges', 'No tool changes.')}</p>
       ) : null}
@@ -105,9 +112,10 @@ export function ProvisioningDiffView({ diff }: { diff: ProvisioningDiff }) {
 
 /**
  * Status of the tools Open Mercato pushed to the ElevenLabs agent, with a dry-run preview
- * before every provisioning run.
+ * before every provisioning run. Every action carries the binding version, so a stale page gets
+ * the shared record-conflict bar instead of overwriting a newer provisioning state.
  */
-export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onChanged }: Props) {
+export function ProvisioningPanel({ bindingId, provisionedTools, pendingToolRemovals = [], bindingUpdatedAt, canManage, onChanged }: Props) {
   const t = useT()
   const { post } = useElevenLabsMutation('elevenlabs-provisioning')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -115,26 +123,49 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
   const [pending, setPending] = React.useState<'preview' | 'provision' | 'remove' | null>(null)
   const base = `/api/elevenlabs/bindings/${encodeURIComponent(bindingId)}`
   const provisionedNames = Object.keys(provisionedTools).sort((left, right) => left.localeCompare(right))
+  const hasPendingRemovals = pendingToolRemovals.length > 0
+
+  React.useEffect(() => {
+    setDiff(null)
+  }, [bindingUpdatedAt])
+
+  const send = React.useCallback(
+    async (url: string, body: Record<string, unknown>, payload: Record<string, unknown>) => {
+      const response = await withScopedApiRequestHeaders(buildOptimisticLockHeader(bindingUpdatedAt), () =>
+        post<ProvisionResponse & ApiErrorBody>(url, body, payload),
+      )
+      const conflict = !response.ok && surfaceRecordConflict({ status: response.status, body: response.result }, t, {
+        onRefresh: onChanged ? () => { void onChanged() } : null,
+      })
+      return { response, conflict }
+    },
+    [bindingUpdatedAt, onChanged, post, t],
+  )
 
   const preview = React.useCallback(async () => {
     setPending('preview')
     try {
-      const response = await post<ProvisionResponse & ApiErrorBody>(`${base}/provision-tools`, { dryRun: true }, { bindingId, dryRun: true })
+      const { response, conflict } = await send(`${base}/provision-tools`, { dryRun: true }, { bindingId, dryRun: true })
       if (response.ok && response.result) {
         setDiff(response.result.diff)
         return
       }
+      if (conflict) return
       if (response.result?.diff) setDiff(response.result.diff)
       flash(describeApiError(response.result, t, 'elevenlabs.provisioning.previewFailed', 'Could not prepare the provisioning preview.'), 'error')
     } finally {
       setPending(null)
     }
-  }, [base, bindingId, post, t])
+  }, [base, bindingId, send, t])
 
   const provision = React.useCallback(async () => {
     setPending('provision')
     try {
-      const response = await post<ProvisionResponse & ApiErrorBody>(`${base}/provision-tools`, { dryRun: false }, { bindingId, dryRun: false })
+      const { response, conflict } = await send(`${base}/provision-tools`, { dryRun: false }, { bindingId, dryRun: false })
+      if (conflict) {
+        setDiff(null)
+        return
+      }
       if (!response.ok || !response.result) {
         if (response.result?.diff) setDiff(response.result.diff)
         flash(describeApiError(response.result, t, 'elevenlabs.provisioning.failed', 'Provisioning failed.'), 'error')
@@ -143,7 +174,7 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
       setDiff(null)
       if (response.result.failedRemovals.length > 0) {
         flash(
-          t('elevenlabs.provisioning.partial', 'Provisioned, but {count} old tools could not be removed from ElevenLabs.', {
+          t('elevenlabs.provisioning.partial', 'Provisioned, but {count} old tools could not be removed from ElevenLabs. Their deletion is retried on the next run.', {
             count: response.result.failedRemovals.length,
           }),
           'error',
@@ -155,7 +186,7 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
     } finally {
       setPending(null)
     }
-  }, [base, bindingId, onChanged, post, t])
+  }, [base, bindingId, onChanged, send, t])
 
   const deprovision = React.useCallback(async () => {
     const confirmed = await confirm({
@@ -168,18 +199,29 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
     if (!confirmed) return
     setPending('remove')
     try {
-      const response = await post<ProvisionResponse & ApiErrorBody>(`${base}/deprovision-tools`, {}, { bindingId })
+      const { response, conflict } = await send(`${base}/deprovision-tools`, {}, { bindingId })
+      if (conflict) return
       if (!response.ok) {
         flash(describeApiError(response.result, t, 'elevenlabs.provisioning.removeFailed', 'Could not remove the tools.'), 'error')
         return
       }
       setDiff(null)
-      flash(t('elevenlabs.provisioning.removed', 'Provisioned tools removed.'), 'success')
+      const failedCount = response.result?.failedRemovals?.length ?? 0
+      if (failedCount > 0) {
+        flash(
+          t('elevenlabs.provisioning.removePartial', 'Tools detached, but {count} could not be deleted from ElevenLabs. Retry the removal later.', {
+            count: failedCount,
+          }),
+          'error',
+        )
+      } else {
+        flash(t('elevenlabs.provisioning.removed', 'Provisioned tools removed.'), 'success')
+      }
       await onChanged?.()
     } finally {
       setPending(null)
     }
-  }, [base, bindingId, confirm, onChanged, post, t])
+  }, [base, bindingId, confirm, onChanged, send, t])
 
   return (
     <div className="space-y-4" data-testid="elevenlabs-provisioning-panel">
@@ -190,6 +232,16 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
             : t('elevenlabs.provisioning.statusNone', 'Not provisioned')}
         </StatusBadge>
       </div>
+      {hasPendingRemovals ? (
+        <Alert status="warning" data-testid="elevenlabs-pending-removals">
+          <AlertTitle>{t('elevenlabs.provisioning.pendingRemovalsTitle', 'Some tools could not be deleted from ElevenLabs')}</AlertTitle>
+          <AlertDescription>
+            {t('elevenlabs.provisioning.pendingRemovalsText', '{count} tools are detached from the agent but still exist in ElevenLabs. They are deleted again on the next provisioning or removal.', {
+              count: pendingToolRemovals.length,
+            })}
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {provisionedNames.length > 0 ? (
         <ul className="space-y-1 text-sm">
           {provisionedNames.map((name) => (
@@ -212,7 +264,7 @@ export function ProvisioningPanel({ bindingId, provisionedTools, canManage, onCh
               {t('elevenlabs.provisioning.apply', 'Provision tools')}
             </Button>
           ) : null}
-          {provisionedNames.length > 0 ? (
+          {provisionedNames.length > 0 || hasPendingRemovals ? (
             <Button type="button" variant="destructive-outline" onClick={() => void deprovision()} disabled={pending !== null}>
               <Unplug className="size-4" />
               {t('elevenlabs.provisioning.removeAction', 'Remove tools')}

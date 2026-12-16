@@ -1125,3 +1125,11 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   4 KB invitee bodies, per-IP invitee/link limits and a uniform 404 for unknown / unauthenticated / wrong invitee;
   per-IP + per-route-key server-tool limits; 120 s replay window in the tool idempotency key; invitee users covered
   by the conversations privacy handler.
+- 2026-12-16 - Review fixes (M4-M6): accept returns the token only when its `requested -> in_progress` transition
+  actually changed the row (the losing concurrent accept answers 409 `already_answered`); tool deletions that fail
+  during provision/deprovision are kept in `elevenlabs_agent_bindings.pending_tool_removals`, retried on the next
+  run, shown in the diff (`retryRemovals`) and as a warning in the UI, and block binding deletion; provision and
+  deprovision take a per-binding lease (`provisioning_started_at`, conditional claim, 5 min expiry; a held lease
+  answers 409 `provisioning_in_progress`), and preview/apply/remove honour the binding `updatedAt` optimistic-lock
+  header (stale -> 409 `optimistic_lock_conflict`, surfaced via `surfaceRecordConflict`). Migration
+  `Migration20261216140000_elevenlabs_provisioning_fence`.

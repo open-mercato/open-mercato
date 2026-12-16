@@ -434,7 +434,7 @@ const deleteBindingCommand: CommandHandler<{ id: string }, { bindingId: string }
     )
     if (!record) throw notFound(await translateError('elevenlabs.errors.bindingNotFound', 'Binding not found'))
     ensureBindingCommandScope(ctx, record)
-    if (Object.keys(record.provisionedTools ?? {}).length > 0) {
+    if (Object.keys(record.provisionedTools ?? {}).length > 0 || (record.pendingToolRemovals ?? []).length > 0) {
       throw new CrudHttpError(409, {
         error: await translateError('elevenlabs.errors.bindingProvisioned', 'Remove the provisioned tools from the ElevenLabs agent before deleting this binding.'),
         code: 'binding_provisioned',

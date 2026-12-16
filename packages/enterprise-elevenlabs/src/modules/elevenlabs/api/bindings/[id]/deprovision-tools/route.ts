@@ -33,6 +33,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Detach OM tools and the OM post-call webhook from the agent and delete the OM tools',
+      description: 'Also retries deletions left pending by earlier runs; deletions that fail again are returned in `failedRemovals` and kept on the binding. Honours `x-om-ext-optimistic-lock-expected-updated-at` (stale: 409 `optimistic_lock_conflict`); a run already holding the binding answers 409 `provisioning_in_progress`.',
       responses: [
         {
           status: 200,

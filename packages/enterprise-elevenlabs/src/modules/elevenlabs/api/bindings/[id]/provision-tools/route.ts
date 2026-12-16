@@ -40,7 +40,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Create/update webhook tools, require auth, disable caller overrides and attach the post-call webhook',
-      description: 'With `dryRun: true` returns the diff without changing ElevenLabs. Blocked plans answer 400 `provisioning_blocked` with the diff.',
+      description: 'With `dryRun: true` returns the diff without changing ElevenLabs. Blocked plans answer 400 `provisioning_blocked` with the diff. Send `x-om-ext-optimistic-lock-expected-updated-at` with the binding `updatedAt`; a stale value answers 409 `optimistic_lock_conflict`. A run already holding the binding answers 409 `provisioning_in_progress`. `failedRemovals` lists tool ids whose deletion is still pending (retried on the next run).',
       requestBody: { schema: bodySchema },
       responses: [
         {

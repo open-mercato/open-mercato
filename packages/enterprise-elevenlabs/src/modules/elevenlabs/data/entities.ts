@@ -43,6 +43,8 @@ export class ElevenLabsAgentBinding {
     | 'snapshotFetchedAt'
     | 'remoteUpdatedAt'
     | 'provisionedTools'
+    | 'pendingToolRemovals'
+    | 'provisioningStartedAt'
     | 'isActive'
     | 'createdAt'
     | 'updatedAt'
@@ -104,6 +106,14 @@ export class ElevenLabsAgentBinding {
 
   @Property({ name: 'provisioned_tools', type: 'json' })
   provisionedTools: ElevenLabsProvisionedTools = {}
+
+  /** Remote tool ids detached from the agent whose deletion failed; retried on the next provision or removal. */
+  @Property({ name: 'pending_tool_removals', type: 'json' })
+  pendingToolRemovals: string[] = []
+
+  /** Per-binding provisioning lease: set by a conditional claim, cleared when the run ends, expires on its own. */
+  @Property({ name: 'provisioning_started_at', type: Date, nullable: true })
+  provisioningStartedAt?: Date | null
 
   @Property({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean = true

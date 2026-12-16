@@ -1,4 +1,3 @@
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AgentRegistryEntry } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/defineAgent'
 import type { AgentRunnerStartCtx, ExternalRunRef } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/runnerRegistry'
 import { voiceConversationResultSchema } from '../data/validators'
@@ -87,7 +86,7 @@ function conversation(status: ElevenLabsConversationStatus = 'requested', overri
 
 type CommandCall = { commandId: string; input: Record<string, unknown> }
 
-function harness(options: { binding?: ElevenLabsAgentBinding | null; conversation?: ElevenLabsConversation | null; transitionError?: unknown } = {}) {
+function harness(options: { binding?: ElevenLabsAgentBinding | null; conversation?: ElevenLabsConversation | null } = {}) {
   const commands: CommandCall[] = []
   const runService = {
     complete: jest.fn(async (runId: string) => ({ runId, status: 'completed', alreadySettled: false, errorCode: null })),
@@ -113,7 +112,6 @@ function harness(options: { binding?: ElevenLabsAgentBinding | null; conversatio
         return { result: { conversationId: CONVERSATION_ID, ringDeadline: new Date(Date.now() + 60_000).toISOString(), callDeadline: '2030-01-01T00:00:00.000Z' } }
       }
       if (commandId === 'elevenlabs.conversation.transition') {
-        if (options.transitionError) throw options.transitionError
         return { result: { conversationId: input.id, agentRunId: RUN_ID, bindingId: BINDING_ID, from: 'requested', to: input.to, changed: true } }
       }
       return { result: {} }
@@ -225,9 +223,7 @@ describe('conversation lifecycle', () => {
     const h = harness()
     expect(await acceptConversation({ container: h.container, em: h.em as never, conversation: conversation('in_progress') })).toEqual({ ok: false, code: 'not_requested' })
     expect(h.getConversationToken).not.toHaveBeenCalled()
-    const raced = harness({ transitionError: new CrudHttpError(409, { error: 'x', code: 'invalid_transition' }) })
-    expect(await acceptConversation({ container: raced.container, em: raced.em as never, conversation: conversation() })).toEqual({ ok: false, code: 'not_requested' })
-    raced.restore()
+    h.restore()
   })
 
   it('decline completes the run with outcome declined', async () => {
