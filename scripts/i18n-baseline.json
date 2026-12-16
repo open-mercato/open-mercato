@@ -1625,23 +1625,6 @@
         ],
         "empty": []
       },
-      "marketing-automation/marketing_automation": {
-        "count": 9,
-        "identical": [
-          "marketing_automation.history.version",
-          "marketing_automation.nav.group",
-          "marketing_automation.runs.columns.status",
-          "marketing_automation.scoreRules.columns.status",
-          "notifications.categories.marketing"
-        ],
-        "short": [
-          "marketing_automation.audience.field.tags",
-          "marketing_automation.blocks.html",
-          "marketing_automation.profile.kpi.rfm",
-          "marketing_automation.step.add_tag.param.tagId"
-        ],
-        "empty": []
-      },
       "promotions/promotions": {
         "count": 23,
         "identical": [
@@ -4647,20 +4630,6 @@
         ],
         "short": [
           "ledger.journal_entries.list.columns.sequenceNumber"
-        ],
-        "empty": []
-      },
-      "marketing-automation/marketing_automation": {
-        "count": 6,
-        "identical": [
-          "marketing_automation.history.version",
-          "marketing_automation.nav.group",
-          "marketing_automation.nps.band.detractor",
-          "notifications.categories.marketing"
-        ],
-        "short": [
-          "marketing_automation.blocks.html",
-          "marketing_automation.profile.kpi.rfm"
         ],
         "empty": []
       },
@@ -9478,36 +9447,6 @@
         ],
         "empty": []
       },
-      "marketing-automation/marketing_automation": {
-        "count": 22,
-        "identical": [
-          "marketing_automation.history.version",
-          "marketing_automation.jobs.columns.status",
-          "marketing_automation.nav.group",
-          "marketing_automation.nps.band.promoter",
-          "marketing_automation.runs.columns.status",
-          "marketing_automation.scoreRules.columns.status",
-          "marketing_automation.tier.bronze",
-          "notifications.categories.marketing"
-        ],
-        "short": [
-          "marketing_automation.audience.field.customer.displayName",
-          "marketing_automation.audience.field.tags",
-          "marketing_automation.blocks.columns.name",
-          "marketing_automation.blocks.html",
-          "marketing_automation.hooks.columns.name",
-          "marketing_automation.jobs.columns.kind",
-          "marketing_automation.list.columns.name",
-          "marketing_automation.profile.kpi.rfm",
-          "marketing_automation.profile.tags",
-          "marketing_automation.referrals.columns.code",
-          "marketing_automation.scoreRules.columns.name",
-          "marketing_automation.segments.columns.name",
-          "marketing_automation.step.add_tag.param.tagId",
-          "marketing_automation.tier.gold"
-        ],
-        "empty": []
-      },
       "onboarding/onboarding": {
         "count": 1,
         "identical": [
@@ -13164,17 +13103,6 @@
         "identical": [],
         "short": [
           "ledger.journal_entries.list.columns.sequenceNumber"
-        ],
-        "empty": []
-      },
-      "marketing-automation/marketing_automation": {
-        "count": 3,
-        "identical": [
-          "marketing_automation.history.version"
-        ],
-        "short": [
-          "marketing_automation.blocks.html",
-          "marketing_automation.profile.kpi.rfm"
         ],
         "empty": []
       },

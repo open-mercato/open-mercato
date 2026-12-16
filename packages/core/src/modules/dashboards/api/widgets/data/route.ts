@@ -23,6 +23,7 @@ import { widgetDataRequestSchema, widgetDataResponseSchema } from './schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
+import { resolveWeekStartsOnScope } from '../../../lib/weekStartsOnScope'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data' })
 
@@ -112,7 +113,7 @@ export async function POST(req: Request) {
     })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
+      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, tenantId)) },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),

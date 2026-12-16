@@ -90,4 +90,27 @@ describe('PortalMagicLinkPage', () => {
     await findByText(/invalid or has expired/i)
     expect(replaceWithPageReloadMock).not.toHaveBeenCalled()
   })
+
+  it('renders the translated server message instead of the invalid-link text on HTTP 503', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      result: { ok: false, error: 'Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.' },
+    })
+
+    const { findByText, queryByText } = await submit()
+
+    await findByText('Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.')
+    expect(queryByText(/invalid or has expired/i)).toBeNull()
+    expect(replaceWithPageReloadMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the generic sign-in error on HTTP 503 without a server message', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 503, result: { ok: false } })
+
+    const { findByText, queryByText } = await submit()
+
+    await findByText(/sign-in failed\. please try again\./i)
+    expect(queryByText(/invalid or has expired/i)).toBeNull()
+  })
 })
