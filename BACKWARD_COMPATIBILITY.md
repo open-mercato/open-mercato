@@ -636,3 +636,7 @@ and [specification](.ai/specs/2026-11-20-workflow-event-emission-scope.md#migrat
 STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor restoration.
 Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
 history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
+
+## #9118 (2026-11-13)
+
+The STABLE settings PUT rejects masked keys when an adapter URL changes. A compatibility bridge would retain the credential disclosure. The source change received a steps 1–3 waiver. The v0.9 backport requires named maintainer approval and personal security QA on the final head. [Migration](UPGRADE_NOTES.md#web-search-credentials-must-be-re-entered-when-urls-change-9118) · [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md#credential-retargeting-protection-9118) · [Source waiver by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)
