@@ -411,15 +411,20 @@ describe('createPasswordHasher', () => {
       const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: configured }), { loadArgon2 })
       await hasher.equalizeTiming('warm-up')
 
-      for (const historical of [{ ...configured, memoryCost: 1024 }, { ...configured, timeCost: 1 }]) {
+      for (const [historical, expectedPadding] of [
+        [{ ...configured, memoryCost: 1024 }, { memoryCost: 2048, timeCost: 1, parallelism: 1 }],
+        [{ ...configured, timeCost: 1 }, { memoryCost: 2048, timeCost: 1, parallelism: 1 }],
+        [{ ...configured, memoryCost: 3072, timeCost: 1 }, { memoryCost: 1024, timeCost: 1, parallelism: 1 }],
+        [{ ...configured, memoryCost: 512, timeCost: 3 }, { memoryCost: 1280, timeCost: 2, parallelism: 1 }],
+      ]) {
         const stored = await realArgon2.hash('Secret#1', historical)
         padHash.mockClear()
         await expect(hasher.verify('Secret#1', stored)).resolves.toBe(true)
         await expect(hasher.verify('wrong', stored)).resolves.toBe(false)
         expect(hasher.needsRehash(stored)).toBe(true)
         expect(padHash.mock.calls.map(([, params]) => params)).toEqual([
-          { memoryCost: 2048, timeCost: 1, parallelism: 1 },
-          { memoryCost: 2048, timeCost: 1, parallelism: 1 },
+          expectedPadding,
+          expectedPadding,
         ])
       }
     })
