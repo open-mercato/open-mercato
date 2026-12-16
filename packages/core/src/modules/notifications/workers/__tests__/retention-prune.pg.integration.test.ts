@@ -481,20 +481,24 @@ describeWithPostgres('TC-NOTIFICATIONS-RET-001 against disposable real PostgreSQ
     }
 
     const preAUser1 = await queryRoute(tenantA, tenantA.userId)
-    // User A1 visible unread before prune: aExpiredPastWindowUnread + aOldUnreadNoExpiry + aOldUnreadFutureExpiry + aOldUnreadExpiryInsideWindow (push-only excluded!)
-    expect(preAUser1.unreadBody.unreadCount).toBe(4)
+    // User A1 visible unread before prune: aOldUnreadNoExpiry + aOldUnreadFutureExpiry (expired and push-only rows are hidden from in-app surfaces)
+    expect(preAUser1.unreadBody.unreadCount).toBe(2)
     expect(preAUser1.listBody.items.map((item) => item.id)).toEqual(
-      expect.arrayContaining([aOldRead, aOldActioned, aTenantWideOldRead, aExpiredPastWindowUnread, aYoungReadWithOldExpiry]),
+      expect.arrayContaining([aOldRead, aOldActioned, aTenantWideOldRead, aOldUnreadNoExpiry, aOldUnreadFutureExpiry, aYoungRead]),
     )
+    expect(preAUser1.listBody.items.map((item) => item.id)).not.toContain(aExpiredPastWindowUnread)
+    expect(preAUser1.listBody.items.map((item) => item.id)).not.toContain(aYoungReadWithOldExpiry)
+    expect(preAUser1.listBody.items.map((item) => item.id)).not.toContain(aOldUnreadExpiryInsideWindow)
 
     const preAUser2 = await queryRoute(tenantA, tenantA.secondUserId)
     expect(preAUser2.unreadBody.unreadCount).toBe(1)
 
     const preBUser1 = await queryRoute(tenantB, tenantB.userId)
-    expect(preBUser1.unreadBody.unreadCount).toBe(2)
+    expect(preBUser1.unreadBody.unreadCount).toBe(1)
     expect(preBUser1.listBody.items.map((item) => item.id)).toEqual(
-      expect.arrayContaining([bOldRead, bExpiredPastWindowUnread, bOldUnreadKept, bYoungActionedKept]),
+      expect.arrayContaining([bOldRead, bOldUnreadKept, bYoungActionedKept]),
     )
+    expect(preBUser1.listBody.items.map((item) => item.id)).not.toContain(bExpiredPastWindowUnread)
 
     const preCUser1 = await queryRoute(tenantC, tenantC.userId)
     expect(preCUser1.unreadBody.unreadCount).toBe(1)
@@ -563,16 +567,16 @@ describeWithPostgres('TC-NOTIFICATIONS-RET-001 against disposable real PostgreSQ
 
     // Post-prune readback via cached HTTP routes immediately reflects fresh DB state (no stale cache)
     const postAUser1 = await queryRoute(tenantA, tenantA.userId)
-    expect(postAUser1.unreadBody.unreadCount).toBe(3)
+    expect(postAUser1.unreadBody.unreadCount).toBe(2)
     expect(postAUser1.listBody.items.map((item) => item.id).sort()).toEqual(
       [
         aOldUnreadNoExpiry,
         aOldUnreadFutureExpiry,
-        aOldUnreadExpiryInsideWindow,
         aYoungRead,
       ].sort(),
     )
-    // Push-only unread remains preserved in DB but hidden from in-app list
+    // Expired-inside-window and push-only unread rows remain preserved in DB but hidden from in-app list
+    expect(postAUser1.listBody.items.map((item) => item.id)).not.toContain(aOldUnreadExpiryInsideWindow)
     expect(postAUser1.listBody.items.map((item) => item.id)).not.toContain(aPushOnlyOldUnread)
 
     const postAUser2 = await queryRoute(tenantA, tenantA.secondUserId)
@@ -597,12 +601,11 @@ describeWithPostgres('TC-NOTIFICATIONS-RET-001 against disposable real PostgreSQ
       organizationIds: [tenantA.organizationId],
       userId: tenantA.userId,
     })
-    expect(pollA.unreadCount).toBe(3)
+    expect(pollA.unreadCount).toBe(2)
     expect(pollA.recent.map((item) => item.id).sort()).toEqual(
       [
         aOldUnreadNoExpiry,
         aOldUnreadFutureExpiry,
-        aOldUnreadExpiryInsideWindow,
         aYoungRead,
       ].sort(),
     )

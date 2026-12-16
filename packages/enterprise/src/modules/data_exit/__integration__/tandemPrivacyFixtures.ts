@@ -1017,12 +1017,16 @@ export async function seedTandemPrivacyFixtures(
   ])
   expect(cfDefRes.status(), `POST /api/entities/definitions.batch failed`).toBe(200)
   cleanup.unshift(() =>
-    withClient((client) =>
-      client.query(
+    withClient(async (client) => {
+      await client.query(
+        `delete from custom_field_values where entity_id = 'customers:customer_entity' and field_key = $1 and tenant_id = $2`,
+        [customFieldKey, org.tenantId],
+      )
+      await client.query(
         `delete from custom_field_defs where entity_id = 'customers:customer_entity' and key = $1 and tenant_id = $2`,
         [customFieldKey, org.tenantId],
-      ),
-    ),
+      )
+    }),
   )
 
   // Create target + independent positive control identity bundles with completely disjoint suffixes

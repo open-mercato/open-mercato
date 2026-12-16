@@ -1,6 +1,7 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue, asFunction } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
   createAgentDelegationsPrivacyHandler,
@@ -240,6 +241,7 @@ function registerLegacy(container: AppContainer) {
             return outcome.status
           },
         },
+        cache: scope.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
       }),
     ),
     agentDelegationsPrivacyHandler: asScopedService((scope) =>
