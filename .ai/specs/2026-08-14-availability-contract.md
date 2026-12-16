@@ -1086,6 +1086,12 @@ Ops/support keep abandoned holds from locking up stock.
 
 ## 18) Changelog
 
+### 2026-12-16 (AV1: hold table and system-only 'checkout' source)
+- §5.3 is implemented as written: `availability_reservations` with the `stock_lost` status, `expires_at` NOT NULL, `warehouse_ids` and `shortfall` nullable, no `deleted_at`, and exactly three indexes (the idempotency key unique over every status, declared with `@Unique`; the partial `expires_at` index on active holds; the source lookup). The migration has a `down()` that drops the table, and its real-Postgres suite (`availability/migrations/__tests__/`, selected by `test:pg-integration`) proves the columns, the indexes, the key uniqueness across statuses and the revert. The table is declared in `availability/privacy.ts` `exemptTables`; there is no encryption map and no optimistic-lock header.
+- §4.1 "Validation": the snapshot quantities use one decimal helper, `availabilityDecimalQuantitySchema` in `availability/data/validators.ts` (finite, at most 4 decimal places, positive or non-negative). AV2a's input schemas reuse it. Quantities computed by the gate carry floating-point noise, so AV2a rounds them to 4 places before it writes the snapshot. `AvailabilityShortfallLine` and its schema live in the same file; AV2a's `lib/reservationCommands.ts` re-exports the type where §4.1 places it.
+- §4.4, §8, §12: `wms.inventory.allocate` refuses a `'checkout'` row too (D-R5-AV5). The check runs right after the row is loaded and before the `409 invalid_reservation_state` status check. On release, `releaseInTransaction` checks `options.rejectSourceTypes` under the row lock, before the `alreadyReleased` branch. A `'checkout'` row therefore answers 400 whatever its status, never 409. Reserve refuses `sourceType: 'checkout'` after the parse and before any lookup. None of the three writes a row, a balance change, an event, a side effect or an audit entry: the command bus logs only after a successful `execute`.
+- §12 "UI paths": `WmsInventoryConsolePage` offers no Allocate and no Release on a `'checkout'` row, so the console never surfaces the 400. Proof: `WmsInventoryConsolePage.checkoutRowActions.test.tsx` and TC-WMS-CHECKOUT-SOURCE-001, which sets `source_type` through the database because no route can create such a row.
+
 ### 2026-12-16 (#9248, #11336)
 
 - Undo of a policy target change validates the previous variant in the policy scope before restoring it. `TC-AVAIL-006` verifies that a deleted target is refused and the current policy is preserved.

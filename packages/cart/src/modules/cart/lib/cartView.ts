@@ -31,6 +31,7 @@ import type { CartMergeSummary } from '../commands/merge'
 import type { CartPriceChange } from './reprice'
 import { resolveCartWarningMessage } from './warningMessages'
 import { resolveCartCurrencyDecimalPlaces, resolvedPriceString } from './exactPricing'
+import { hasUnitPriceOverride } from './unitPriceOverride'
 
 // Step 5.2 — PLAN.md's own plan-correction note: Step 4.5's `commands/cart.ts` deferred
 // building "the richer public `CartView` envelope (§10.1 ... that lands with the routes and
@@ -532,7 +533,8 @@ export async function buildCartResponseEnvelope(params: BuildCartResponseEnvelop
   for (const line of lines) {
     const rows = filterRowsForVariant(rowsByProduct.get(line.productId) ?? [], line.variantId ?? null)
     let nextTier: CartLineNextTierView | null = null
-    if (rows.length) {
+    // §4.2 (D-R5-19): an override line has no tier ladder, so `nextTier` stays null.
+    if (rows.length && !hasUnitPriceOverride(line)) {
       const context = buildBuyerPricingContext(cart, Number(line.quantity), now, currencyDecimalPlaces)
       const resolved = await buyerPricingService.resolveLinePrice(em, rows, context, scope)
       nextTier = buildNextTierView(resolved, cart)
