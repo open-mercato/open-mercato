@@ -131,6 +131,13 @@ test.describe('TC-AGENT-UXC-001: trace detail live refresh', () => {
       await page.goto(`/backend/traces/${first.runId}`, { waitUntil: 'domcontentloaded' })
       const statusBadge = page.getByText('Running', { exact: true }).first()
       await expect(statusBadge).toBeVisible({ timeout: 15_000 })
+      // Rendering can finish while the native stream is reconnecting. The
+      // event bridge has no replay, so wait for its current subscription.
+      await page.waitForFunction(
+        () => (window as unknown as { __omEventBridgeReady?: boolean }).__omEventBridgeReady === true,
+        undefined,
+        { timeout: 30_000 },
+      )
 
       // 3. Second ingest of the same (runtime, externalRunId) completes the
       //    run. The run.ingested clientBroadcast reaches the open page (SSE);
