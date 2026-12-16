@@ -92,6 +92,16 @@ describe('message draft attachment commands purge document structure', () => {
         excludeIds: [keptAttachmentId],
       })
       expect(enqueueMessageAttachmentSectionCleanupMock).toHaveBeenCalledWith(deleted)
+      expect(em.find).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          id: { $in: [keptAttachmentId] },
+          entityId: 'messages:message',
+          recordId: messageId,
+          tenantId,
+          organizationId,
+        },
+      )
       expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(
         enqueueMessageAttachmentSectionCleanupMock.mock.invocationCallOrder[0],
       )

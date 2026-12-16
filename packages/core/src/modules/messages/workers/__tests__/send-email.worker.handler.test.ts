@@ -44,8 +44,13 @@ describe('messages send-email worker handler', () => {
   function createWorkerContext(overrides: Partial<{
     recipient: unknown
     nativeUpdateResults: number[]
+    hasEmail: boolean
+    attachmentService: unknown
   }> = {}) {
     const nativeUpdateResults = [...(overrides.nativeUpdateResults ?? [1])]
+    const attachmentService = overrides.attachmentService === undefined
+      ? { readScoped: jest.fn() }
+      : overrides.attachmentService
 
     const emFork = {
       findOne: jest.fn(async (entity: unknown) => {
@@ -73,11 +78,13 @@ describe('messages send-email worker handler', () => {
       queueName: 'messages-email',
       resolve: (name: string) => {
         if (name === 'em') return emFork
+        if (name === 'rbacService') return { userHasAllFeatures: async () => overrides.hasEmail !== false }
+        if (name === 'attachmentService') return attachmentService
         return null
       },
     }
 
-    return { emFork, ctx }
+    return { emFork, ctx, attachmentService }
   }
 
   it('skips when message does not exist', async () => {
@@ -99,6 +106,111 @@ describe('messages send-email worker handler', () => {
 
     expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
     expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
+  })
+
+  it('skips draft messages without claiming or sending', async () => {
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === Message ? { ...baseMessage, isDraft: true } : null
+    ))
+    const { emFork, ctx } = createWorkerContext()
+
+    await handle(
+      {
+        payload: {
+          type: 'external',
+          messageId: 'message-1',
+          email: 'outside@example.com',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      } as never,
+      ctx as never,
+    )
+
+    expect(emFork.nativeUpdate).not.toHaveBeenCalled()
+    expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects external delivery when the sender has lost messages.email and releases the delivery claim', async () => {
+    const { ctx, emFork } = createWorkerContext({ hasEmail: false, nativeUpdateResults: [1, 1] })
+
+    await handle(
+      {
+        payload: {
+          type: 'external',
+          messageId: 'message-1',
+          email: 'outside@example.com',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      } as never,
+      ctx as never,
+    )
+
+    expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      Message,
+      expect.any(Object),
+      expect.objectContaining({ externalEmailSentAt: null, externalEmailError: expect.any(String) }),
+    )
+  })
+
+  it('rejects recipient delivery when the sender has lost messages.email or no longer exists', async () => {
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: string }) => {
+      if (entity === Message) return baseMessage
+      if (entity === User && where.id === 'sender-1') return null
+      if (entity === User && where.id === 'recipient-1') return { id: 'recipient-1', email: 'recipient@example.com' }
+      return null
+    })
+    const { ctx, emFork } = createWorkerContext({ hasEmail: true, nativeUpdateResults: [1, 1] })
+
+    await handle(
+      {
+        payload: {
+          type: 'recipient',
+          messageId: 'message-1',
+          recipientUserId: 'recipient-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      } as never,
+      ctx as never,
+    )
+
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      MessageRecipient,
+      expect.any(Object),
+      expect.objectContaining({ emailSentAt: null, emailError: expect.any(String) }),
+    )
+  })
+
+  it('passes sender attachmentAccess to sendMessageEmailToRecipient when attachmentService is registered', async () => {
+    const { ctx, attachmentService } = createWorkerContext({ nativeUpdateResults: [1] })
+
+    await handle(
+      {
+        payload: {
+          type: 'recipient',
+          messageId: 'message-1',
+          recipientUserId: 'recipient-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      } as never,
+      ctx as never,
+    )
+
+    expect(sendMessageEmailToRecipientMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachmentAccess: {
+          auth: { sub: 'sender-1', tenantId: 'tenant-1', orgId: 'org-1' },
+          service: attachmentService,
+        },
+      }),
+    )
   })
 
   it('sends recipient email when claim succeeds and recipient email exists', async () => {
