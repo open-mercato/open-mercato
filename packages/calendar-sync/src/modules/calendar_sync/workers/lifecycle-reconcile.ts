@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CALENDAR_SYNC_QUEUES, type LifecycleReconcileJobPayload } from '../lib/queues'
 import { reconcileCalendarChannelLifecycle } from '../lib/lifecycle'
@@ -24,6 +25,7 @@ export default async function handle(
     logger.warn('Skipping lifecycle reconcile job with missing channelId or tenantId')
     return
   }
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('integrations')) return
   const em = (ctx.resolve('em') as EntityManager).fork()
   const credentialsService = ctx.resolve<CredentialsServiceLike>('integrationCredentialsService')
   await reconcileCalendarChannelLifecycle(

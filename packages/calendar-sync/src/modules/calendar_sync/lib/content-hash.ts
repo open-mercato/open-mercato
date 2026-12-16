@@ -149,7 +149,7 @@ function stableJson(value: unknown): string {
     return `[${value.map((v) => stableJson(v)).join(',')}]`
   }
   const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
+  const keys = Object.keys(obj).sort((first, second) => (first < second ? -1 : first > second ? 1 : 0))
   return `{${keys
     .filter((k) => obj[k] !== undefined)
     .map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`)
@@ -196,8 +196,8 @@ export function arraysEqualSorted(
   a: readonly string[] | null | undefined,
   b: readonly string[] | null | undefined,
 ): boolean {
-  const left = [...(a ?? [])].sort()
-  const right = [...(b ?? [])].sort()
+  const left = [...(a ?? [])].sort((first, second) => (first < second ? -1 : first > second ? 1 : 0))
+  const right = [...(b ?? [])].sort((first, second) => (first < second ? -1 : first > second ? 1 : 0))
   if (left.length !== right.length) return false
   for (let i = 0; i < left.length; i += 1) {
     if (left[i] !== right[i]) return false

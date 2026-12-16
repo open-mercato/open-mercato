@@ -1,4 +1,5 @@
 {
+  "notifications.categories.calendar_sync": "Synchronizacja kalendarza",
   "calendar_sync.audit.connection.update": "Aktualizacja ustawień połączenia kalendarza",
   "calendar_sync.audit.event_link.update": "Aktualizacja ustawień powiązania kalendarza",
   "calendar_sync.audit.external_event.promote": "Promowanie zewnętrznego wydarzenia do spotkania CRM",
@@ -119,6 +120,9 @@
   "calendar_sync.notifications.privacyChangedKept.action": "Otwórz synchronizację kalendarza",
   "calendar_sync.notifications.privacyChangedKept.body": "Zsynchronizowane spotkanie oznaczono jako prywatne w zewnętrznym kalendarzu. Rekord CRM został zachowany, a aktualizacje z tej kopii wstrzymano.",
   "calendar_sync.notifications.privacyChangedKept.title": "Prywatne spotkanie zachowane w CRM",
+  "calendar_sync.optionalRequires.customers": "Łączenie wydarzeń ze spotkaniami CRM",
+  "calendar_sync.optionalRequires.integrations": "Wyświetlanie dziennika synchronizacji",
+  "calendar_sync.optionalRequires.scheduler": "Automatyczna synchronizacja kalendarzy",
   "calendar_sync.providers.fake": "Kalendarz testowy",
   "calendar_sync.providers.google_calendar": "Kalendarz Google",
   "calendar_sync.settings.autoCreateEnabled": "Automatycznie twórz osoby w CRM z nieznanych uczestników",

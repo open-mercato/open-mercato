@@ -1,3 +1,4 @@
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { calendarOrganizationId } from '../../lib/organization'
 import { NextResponse } from 'next/server'
@@ -124,6 +125,8 @@ export async function PUT(req: Request) {
       resyncHint: result.turnedAutoCreateOn,
     })
   } catch (err) {
+    const rejection = getCommandInterceptorHttpRejection(err)
+    if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })

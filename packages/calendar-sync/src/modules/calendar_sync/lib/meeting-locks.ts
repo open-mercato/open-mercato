@@ -71,7 +71,7 @@ export async function acquireInteractionLocksOrdered(
   trx: EntityManager,
   interactionIds: readonly string[],
 ): Promise<void> {
-  const unique = [...new Set(interactionIds.filter(Boolean))].sort()
+  const unique = [...new Set(interactionIds.filter(Boolean))].sort((first, second) => (first < second ? -1 : first > second ? 1 : 0))
   for (const id of unique) {
     await acquireInteractionLock(trx, id)
   }

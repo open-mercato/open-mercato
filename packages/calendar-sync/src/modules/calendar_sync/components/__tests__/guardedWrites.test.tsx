@@ -6,6 +6,8 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { CalendarSyncOrgSettings } from '../CalendarSyncOrgSettings'
 import { ExternalEventDetails } from '../ExternalEventDetails'
 
+const mockModuleEnabled = jest.fn()
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: (id: string) => mockModuleEnabled(id) }))
 const mockTrigger = jest.fn()
 const mockWrite = jest.fn()
 const mockRead = jest.fn()
@@ -44,6 +46,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (...args: un
 beforeEach(() => {
   mockScopeVersion = 0
   jest.clearAllMocks()
+  mockModuleEnabled.mockReturnValue(true)
   mockTrigger.mockResolvedValue({ ok: true }).mockResolvedValueOnce({ ok: false })
 })
 
@@ -114,4 +117,24 @@ it('retries creation and promotion independently without creating a second perso
     body: JSON.stringify({ entityId: 'person-1' }),
   }))
   expect(onPromoted).toHaveBeenCalledTimes(1)
+})
+
+it('keeps attendees visible without CRM actions when customers is disabled', async () => {
+  mockModuleEnabled.mockReturnValue(false)
+  mockRead.mockResolvedValue({
+    ok: true,
+    result: {
+      id: 'event-1',
+      redacted: false,
+      canPromote: true,
+      attendees: [{ email: 'person@example.test', personId: 'person-1', canCreatePerson: true }],
+    },
+  })
+  render(<ExternalEventDetails
+    item={{ id: 'event-1', key: 'event-1', sourceId: 'calendar', kind: 'meeting', redacted: false }}
+    onPromoted={jest.fn()}
+  />)
+  expect(await screen.findByText('person@example.test')).toBeTruthy()
+  expect(screen.queryByRole('link')).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
 })

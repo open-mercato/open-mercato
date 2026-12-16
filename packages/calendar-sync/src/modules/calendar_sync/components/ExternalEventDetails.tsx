@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { ExternalLink, Link2, MapPin, Plus, UserPlus, Users } from 'lucide-react'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -61,6 +62,7 @@ type CustomerSearchHit = {
 }
 
 export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsProps) {
+  const customersEnabled = useModuleEnabled('customers') === true
   const t = useT()
   const { runMutation, retryLastMutation } = useGuardedMutation({
     contextId: 'calendar-sync-promote',
@@ -105,7 +107,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
   }, [item.id, item.redacted])
 
   React.useEffect(() => {
-    if (!linkOpen) return
+    if (!customersEnabled || !linkOpen) return
     const q = searchQuery.trim()
     if (q.length < 2) {
       setSearchHits([])
@@ -138,7 +140,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
       })()
     }, 250)
     return () => clearTimeout(timer)
-  }, [linkOpen, searchQuery])
+  }, [customersEnabled, linkOpen, searchQuery])
 
   const runPromote = async (options?: { entityId?: string }) => {
     if (!detail || detail.redacted) return
@@ -275,7 +277,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
             {detail.attendees.map((att) => (
               <li key={att.email} className="flex items-center justify-between gap-2">
                 <div className="min-w-0 truncate">
-                  {att.personId ? (
+                  {customersEnabled && att.personId ? (
                     <Link
                       href={`/backend/customers/people/${encodeURIComponent(att.personId)}`}
                       className="font-medium text-primary hover:underline"
@@ -288,7 +290,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
                     </span>
                   )}
                 </div>
-                {detail.canPromote && att.canCreatePerson ? (
+                {customersEnabled && detail.canPromote && att.canCreatePerson ? (
                   <Button
                     type="button"
                     size="sm"
@@ -309,7 +311,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
         </div>
       ) : null}
 
-      {detail.canPromote ? (
+      {customersEnabled && detail.canPromote ? (
         <div className="space-y-2 border-t border-border pt-2">
           <div className="flex flex-wrap items-center gap-2">
             {hasMatchedPerson ? (

@@ -1,3 +1,4 @@
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { calendarOrganizationId } from '../../../../lib/organization'
 import { NextResponse } from 'next/server'
@@ -234,6 +235,8 @@ export async function PUT(
     })
     return NextResponse.json(result, { status: 200 })
   } catch (err) {
+    const rejection = getCommandInterceptorHttpRejection(err)
+    if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
     if (err instanceof CrudHttpError) {
       return NextResponse.json(err.body, { status: err.status })
     }

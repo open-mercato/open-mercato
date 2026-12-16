@@ -1,4 +1,5 @@
 {
+  "notifications.categories.calendar_sync": "Calendar sync",
   "calendar_sync.audit.connection.update": "Update calendar connection settings",
   "calendar_sync.audit.event_link.update": "Update calendar sync link settings",
   "calendar_sync.audit.external_event.promote": "Promote external calendar event to CRM meeting",
@@ -119,6 +120,9 @@
   "calendar_sync.notifications.privacyChangedKept.action": "Open calendar sync",
   "calendar_sync.notifications.privacyChangedKept.body": "A synced meeting was marked private in your external calendar. The CRM record was kept and updates from that copy are paused.",
   "calendar_sync.notifications.privacyChangedKept.title": "Private calendar meeting kept in CRM",
+  "calendar_sync.optionalRequires.customers": "Link events to CRM meetings",
+  "calendar_sync.optionalRequires.integrations": "View sync logs",
+  "calendar_sync.optionalRequires.scheduler": "Run automatic calendar sync",
   "calendar_sync.providers.fake": "Test calendar",
   "calendar_sync.providers.google_calendar": "Google Calendar",
   "calendar_sync.settings.autoCreateEnabled": "Auto-create CRM people from unknown attendees",

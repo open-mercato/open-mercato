@@ -1,4 +1,5 @@
 {
+  "notifications.categories.calendar_sync": "Kalendersynchronisierung",
   "calendar_sync.audit.connection.update": "Kalenderverbindungseinstellungen aktualisieren",
   "calendar_sync.audit.event_link.update": "Einstellungen der Kalenderverknüpfung aktualisieren",
   "calendar_sync.audit.external_event.promote": "Externen Kalendertermin zu CRM-Termin hochstufen",
@@ -119,6 +120,9 @@
   "calendar_sync.notifications.privacyChangedKept.action": "Kalendersynchronisierung öffnen",
   "calendar_sync.notifications.privacyChangedKept.body": "Ein synchronisierter Termin wurde im externen Kalender als privat markiert. Der CRM-Eintrag blieb erhalten und Aktualisierungen dieser Kopie wurden pausiert.",
   "calendar_sync.notifications.privacyChangedKept.title": "Privater Termin im CRM behalten",
+  "calendar_sync.optionalRequires.customers": "Termine mit CRM-Besprechungen verknüpfen",
+  "calendar_sync.optionalRequires.integrations": "Synchronisierungsprotokolle anzeigen",
+  "calendar_sync.optionalRequires.scheduler": "Kalender automatisch synchronisieren",
   "calendar_sync.providers.fake": "Testkalender",
   "calendar_sync.providers.google_calendar": "Google Kalender",
   "calendar_sync.settings.autoCreateEnabled": "CRM-Personen automatisch aus unbekannten Teilnehmern erstellen",

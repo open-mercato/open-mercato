@@ -197,7 +197,7 @@ export function buildAttendeeHashes(attendees: readonly NormalizedCalendarAttend
     if (!email || !email.includes('@')) continue
     hashes.add(hashAttendeeEmail(email))
   }
-  return [...hashes].sort()
+  return [...hashes].sort((first, second) => (first < second ? -1 : first > second ? 1 : 0))
 }
 
 function buildExternalAttendees(attendees: readonly NormalizedCalendarAttendee[]): CalendarExternalAttendee[] {

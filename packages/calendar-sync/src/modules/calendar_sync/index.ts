@@ -2,6 +2,8 @@ import type { ModuleInfo } from '@open-mercato/shared/modules/registry'
 
 export const metadata: ModuleInfo = {
   name: 'calendar_sync',
+  requires: ['communication_channels'],
+  optionalRequires: ['customers', 'integrations', 'scheduler'],
   title: 'Calendar Sync',
   version: '0.1.0',
   description: 'Provider-neutral Calendar Sync Hub for two-way CRM calendar synchronization.',
