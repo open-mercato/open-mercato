@@ -8,7 +8,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { DomainMappingService, DomainMappingUnavailableError } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+
+import { hasDomainMappingErrorCode } from '../../../../lib/domainMappingLifecycle'
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -63,7 +65,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         code: 'domain_mapping_not_verified',
       }, { status: 409 })
     }
-    if (err instanceof DomainMappingUnavailableError) {
+    if (hasDomainMappingErrorCode(err, 'domain_mapping_unavailable')) {
       return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
     }
     return toRouteErrorResponse(err, {

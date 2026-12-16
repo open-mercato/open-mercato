@@ -111,12 +111,12 @@ export default function ReconciliationsPage() {
     { accessorKey: 'providerKey', header: t('payment_gateways.reconciliation.provider') },
     { accessorKey: 'transactionId', header: t('payment_gateways.reconciliation.transaction'), meta: { truncate: true, maxWidth: '16rem' } },
     { accessorKey: 'providerSessionId', header: t('payment_gateways.reconciliation.providerSession'), meta: { truncate: true, maxWidth: '16rem' } },
-    { id: 'amount', header: t('payment_gateways.reconciliation.amount'), cell: ({ row }) => `${row.original.reconciliation.capturedAmountExact} ${row.original.reconciliation.currencyCode}` },
+    { id: 'amount', header: t('payment_gateways.reconciliation.amount'), cell: ({ row }) => `${row.original.reconciliation.capture.amount} ${row.original.reconciliation.capture.currencyCode}` },
     { id: 'status', header: t('payment_gateways.reconciliation.status'), cell: ({ row }) => t(`payment_gateways.reconciliation.${row.original.reconciliation.status}`) },
   ], [t])
   const fields = React.useMemo<CrudField[]>(() => [
     { id: 'refundReference', type: 'text', required: true, label: t('payment_gateways.reconciliation.refundReference') },
-    { id: 'refundedAmountExact', type: 'text', required: true, label: t('payment_gateways.reconciliation.amount') },
+    { id: 'refundAmount', type: 'text', required: true, label: t('payment_gateways.reconciliation.amount') },
     { id: 'currencyCode', type: 'text', required: true, label: t('payment_gateways.reconciliation.currency') },
     { id: 'confirmedAt', type: 'text', required: true, label: t('payment_gateways.reconciliation.confirmedAt') },
     { id: 'confirmed', type: 'checkbox', required: true, label: t('payment_gateways.reconciliation.attestation') },
@@ -136,7 +136,7 @@ export default function ReconciliationsPage() {
     />}
     {selected ? <section className="mt-6 rounded-lg border border-border p-4">
       <h2 className="mb-2 text-lg font-semibold">{selected.id}</h2>
-      <p className="mb-4 text-sm">{selected.reconciliation.capturedAmountExact} {selected.reconciliation.currencyCode}</p>
+      <p className="mb-4 text-sm">{selected.reconciliation.capture.amount} {selected.reconciliation.capture.currencyCode}</p>
       <dl className="mb-4 grid gap-2 text-sm">
         {[
           [t('payment_gateways.reconciliation.provider'), selected.providerKey],
@@ -153,14 +153,15 @@ export default function ReconciliationsPage() {
         <p className="mt-4 text-sm text-muted-foreground">{t('payment_gateways.reconciliation.errors.forbidden')}</p>
       ) : <CrudForm
         key={selected.id} title={t('payment_gateways.reconciliation.resolve')} fields={fields}
-        initialValues={{ updatedAt: selected.updatedAt, refundedAmountExact: selected.reconciliation.capturedAmountExact,
-          currencyCode: selected.reconciliation.currencyCode, confirmed: false }}
+        initialValues={{ updatedAt: selected.updatedAt, refundAmount: selected.reconciliation.capture.amount,
+          currencyCode: selected.reconciliation.capture.currencyCode, confirmed: false }}
         submitLabel={t('payment_gateways.reconciliation.resolve')}
         cancelHref="/backend/payment-gateways/reconciliations"
         onSubmit={async (values) => {
+          const { refundAmount, currencyCode, ...evidence } = values
           const payload = {
-            ...values,
-            refundedAmountExact: normalizeReconciliationAmountInput(values.refundedAmountExact),
+            ...evidence,
+            refund: { amount: normalizeReconciliationAmountInput(refundAmount), currencyCode },
           }
           await withScopedApiRequestHeaders(buildOptimisticLockHeader(selected.updatedAt), () => createCrud(
             `payment_gateways/reconciliations/${selected.id}/resolve`, payload,

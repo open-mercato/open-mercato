@@ -1139,7 +1139,7 @@ describe('ActionLogService.claimForUndo / releaseUndoClaim (TOCTOU guard)', () =
     ['release', 'undone'],
   ] as const)('can %s an in-flight redo claim', async (settle, executionState) => {
     const { service, nativeUpdate } = buildServiceWithNativeUpdate(1)
-    const transactionalUpdate = jest.fn(async () => 1)
+    const transactionalUpdate = jest.fn(async (_entity: unknown, _where: unknown, _data: { updatedAt: Date }) => 1)
     const transactionalEm = { nativeUpdate: transactionalUpdate } as never
 
     const claim = await service.beginRedoReplay('log-1', transactionalEm)
@@ -1153,83 +1153,69 @@ describe('ActionLogService.claimForUndo / releaseUndoClaim (TOCTOU guard)', () =
     expect(transactionalUpdate).toHaveBeenNthCalledWith(
       2,
       ActionLog,
-      { id: 'log-1', executionState: 'redoing', deletedAt: null },
+      {
+        id: 'log-1',
+        executionState: 'redoing',
+        updatedAt: transactionalUpdate.mock.calls[0]?.[2].updatedAt,
+        deletedAt: null,
+      },
       expect.objectContaining({ executionState, updatedAt: expect.any(Date) }),
     )
     expect(nativeUpdate).not.toHaveBeenCalled()
   })
 
-  it('recoverStrandedRedoClaim completes a stranded redoing row when a committed redo successor exists', async () => {
-    const nativeUpdate = jest.fn(async () => 1)
-    const entry = {
-      id: 'log-source',
-      executionState: 'redoing',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
-      actorUserId: 'user-1',
-      updatedAt: new Date(),
-      deletedAt: null,
+  it('completes idempotently when another request already settled the redo claim', async () => {
+    const { service, nativeUpdate } = buildServiceWithNativeUpdate(1)
+    const transactionalEm = {
+      nativeUpdate: jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0),
+      count: jest.fn().mockResolvedValue(1),
     }
-    const successor = {
-      id: 'log-successor',
-      executionState: 'done',
-      contextJson: { historyAction: 'redo', sourceLogId: 'log-source' },
-      deletedAt: null,
-    }
-    const fakeEm = {
-      isInTransaction: () => false,
-      fork: jest.fn(),
-      findOne: jest.fn(async () => entry),
-      find: jest.fn(async () => [successor]),
-      nativeUpdate,
-    }
-    fakeEm.fork.mockReturnValue(fakeEm)
-    const service = new ActionLogService(fakeEm as never)
+    const claim = await service.beginRedoReplay('log-1', transactionalEm as never)
 
-    await expect(service.recoverStrandedRedoClaim('log-source')).resolves.toBe('completed')
-    expect(nativeUpdate).toHaveBeenCalledWith(
-      ActionLog,
-      { id: 'log-source', executionState: 'redoing', deletedAt: null },
-      expect.objectContaining({ executionState: 'redone', updatedAt: expect.any(Date) }),
+    await expect(claim?.complete()).resolves.toBe(true)
+    expect(transactionalEm.count).toHaveBeenCalledWith(
+      ActionLog, { id: 'log-1', executionState: 'redone', deletedAt: null },
     )
+    expect(nativeUpdate).not.toHaveBeenCalled()
   })
 
-  it('recoverStrandedRedoClaim keeps active claims blocked and releases stale crashed claims without a successor', async () => {
-    const nativeUpdate = jest.fn(async () => 1)
-    const now = new Date('2026-12-16T12:00:00.000Z')
-    const freshEntry = {
-      id: 'log-fresh',
+  it.each([
+    ['committed successor', { id: 'log-successor' }, 'completed'],
+    ['unknown outcome', null, 'active'],
+  ] as const)('recovers a redo claim with %s only when its outcome is known', async (_, successor, outcome) => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const entry = {
+      ...scope,
+      id: 'log-source',
+      commandId: 'customers.people.create',
       executionState: 'redoing',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
-      actorUserId: 'user-1',
-      updatedAt: new Date('2026-12-16T11:58:00.000Z'),
+      updatedAt: new Date('2026-12-16T11:50:00.000Z'),
       deletedAt: null,
     }
-    const staleEntry = {
-      ...freshEntry,
-      id: 'log-stale',
-      updatedAt: new Date('2026-12-16T11:50:00.000Z'),
-    }
-    const fakeEm = {
+    const nativeUpdate = jest.fn(async () => 1)
+    const findOne = jest.fn().mockResolvedValueOnce(entry).mockResolvedValueOnce(successor)
+    const lookupEm = { findOne, nativeUpdate }
+    const service = new ActionLogService({
       isInTransaction: () => false,
-      fork: jest.fn(),
-      findOne: jest.fn(async (_entity: unknown, filter: { id: string }) => (filter.id === 'log-fresh' ? freshEntry : staleEntry)),
-      find: jest.fn(async () => []),
-      nativeUpdate,
+      fork: jest.fn(() => lookupEm),
+    } as never)
+
+    await expect(service.recoverStrandedRedoClaim(entry.id, scope)).resolves.toBe(outcome)
+    expect(findOne).toHaveBeenNthCalledWith(1, ActionLog, {
+      ...scope, id: entry.id, executionState: 'redoing', deletedAt: null,
+    })
+    expect(findOne).toHaveBeenNthCalledWith(2, ActionLog, expect.objectContaining({
+      ...scope, commandId: entry.commandId, createdAt: { $gte: entry.updatedAt },
+    }), { fields: ['id'] })
+    if (successor) {
+      expect(nativeUpdate).toHaveBeenCalledWith(
+        ActionLog,
+        { ...scope, id: entry.id, executionState: 'redoing', updatedAt: entry.updatedAt, deletedAt: null },
+        expect.objectContaining({ executionState: 'redone', updatedAt: expect.any(Date) }),
+      )
+    } else {
+      expect(nativeUpdate).not.toHaveBeenCalled()
     }
-    fakeEm.fork.mockReturnValue(fakeEm)
-    const service = new ActionLogService(fakeEm as never)
-
-    await expect(service.recoverStrandedRedoClaim('log-fresh', { now, staleAfterMs: 5 * 60 * 1000 })).resolves.toBe('active')
-    expect(nativeUpdate).not.toHaveBeenCalled()
-
-    await expect(service.recoverStrandedRedoClaim('log-stale', { now, staleAfterMs: 5 * 60 * 1000 })).resolves.toBe('released')
-    expect(nativeUpdate).toHaveBeenCalledWith(
-      ActionLog,
-      { id: 'log-stale', executionState: 'redoing', updatedAt: staleEntry.updatedAt, deletedAt: null },
-      { executionState: 'undone', updatedAt: now },
-    )
   })
 
   it('releaseRedoClaim reverts only a redone source back to undone on a forked EntityManager', async () => {

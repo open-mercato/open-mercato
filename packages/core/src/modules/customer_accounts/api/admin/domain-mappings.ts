@@ -14,20 +14,16 @@ import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimi
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { registerDomainSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import {
-  DomainMappingService,
-  DomainMappingOrgScopeError,
-  DomainMappingRegistrationConflict,
-  type ResolveResult,
-} from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import type { DomainMappingService, ResolveResult } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DomainMapping } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
-  DOMAIN_UNAVAILABLE_MESSAGE,
+  MAX_DOMAINS_PER_ORG,
   MAX_VERIFIABLE_HOSTNAME_LENGTH,
   UNVERIFIED_DOMAIN_STATUSES,
   domainOwnershipRecord,
   domainVerificationDeadline,
+  hasDomainMappingErrorCode,
   liveDomainMappings,
 } from '../../lib/domainMappingLifecycle'
 
@@ -197,16 +193,15 @@ export async function POST(req: Request) {
       tenantId: auth.tenantId,
     })
   } catch (err: unknown) {
-    if (isUniqueViolation(err)) {
-      return NextResponse.json(
-        { ok: false, error: DOMAIN_UNAVAILABLE_MESSAGE },
-        { status: 409 },
-      )
+    if (isUniqueViolation(err) || hasDomainMappingErrorCode(err, 'domain_registration_conflict')) {
+      const { translate } = await resolveTranslations()
+      const limitReached = typeof err === 'object' && err !== null && 'reason' in err && err.reason === 'limit'
+      const error = limitReached
+        ? translate('customer_accounts.domainMapping.registrationLimit', undefined, { limit: MAX_DOMAINS_PER_ORG })
+        : translate('customer_accounts.domainMapping.alreadyClaimed')
+      return NextResponse.json({ ok: false, error }, { status: 409 })
     }
-    if (err instanceof DomainMappingRegistrationConflict) {
-      return NextResponse.json({ ok: false, error: err.message }, { status: 409 })
-    }
-    if (err instanceof DomainMappingOrgScopeError) {
+    if (hasDomainMappingErrorCode(err, 'domain_mapping_org_scope')) {
       return NextResponse.json(
         { ok: false, error: 'Organization was not found in the current tenant.' },
         { status: 400 },

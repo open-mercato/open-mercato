@@ -129,12 +129,16 @@ export async function runRouteMutationGuards(params: {
   input: RouteMutationGuardInput
   /** Original operation for routes migrating from the legacy, four-operation DI contract. */
   legacyOperation?: RouteMutationGuardOperation
+  /** Original pre-write resource ID for routes whose registry guard targets a different resource. */
+  legacyValidationResourceId?: string
 }): Promise<RouteMutationGuardResult> {
   const { container, req, auth, input } = params
   const operation = toRegistryMutationOperation(input.operation)
 
   const allGuards: MutationGuard[] = [...getAllMutationGuardInstances()]
-  const legacyGuard = bridgeLegacyGuard(container, auth.organizationScope, params.legacyOperation)
+  const legacyGuard = bridgeLegacyGuard(
+    container, auth.organizationScope, params.legacyOperation, params.legacyValidationResourceId,
+  )
   if (legacyGuard) allGuards.push(legacyGuard)
 
   const userFeatures = await resolveRouteUserFeatures(container, auth)

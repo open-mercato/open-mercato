@@ -8,7 +8,8 @@ export class Migration20261216120000_customer_accounts extends Migration {
     this.addSql(`alter table "domain_mappings" add "deleted_at" timestamptz null, add "reserved_until" timestamptz null;`);
     this.addSql(`update "domain_mappings"
       set "status" = 'pending', "verified_at" = null, "last_dns_check_at" = null,
-          "dns_failure_reason" = null, "tls_failure_reason" = null, "tls_retry_count" = 0, "updated_at" = now()
+          "dns_failure_reason" = null, "tls_failure_reason" = null, "tls_retry_count" = 0, "updated_at" = now(),
+          "reserved_until" = now() + interval '7 days'
       where "status" in ('verified', 'tls_failed', 'active');`);
   }
 

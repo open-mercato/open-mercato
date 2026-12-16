@@ -18,6 +18,11 @@ jest.mock('../queue', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
 import { registerDataSyncAdapter } from '../adapter-registry'
@@ -43,6 +48,8 @@ function buildAdapter(overrides: Partial<DataSyncAdapter> = {}): DataSyncAdapter
 
 function buildServices() {
   const createJob = jest.fn(async () => ({ id: 'progress-1' }))
+  const failJob = jest.fn(async () => ({ id: 'progress-1' }))
+  const markStatus = jest.fn(async (): Promise<{ progressJobId: string } | null> => ({ progressJobId: 'progress-1' }))
   const createRun = jest.fn(async (
     _input: Parameters<SyncRunService['createRun']>[0],
     _scope: Parameters<SyncRunService['createRun']>[1],
@@ -51,8 +58,10 @@ function buildServices() {
   return {
     createJob,
     createRun,
-    progressService: { createJob } as unknown as ProgressService,
-    syncRunService: { createRun } as unknown as SyncRunService,
+    failJob,
+    markStatus,
+    progressService: { createJob, failJob } as unknown as ProgressService,
+    syncRunService: { createRun, markStatus } as unknown as SyncRunService,
   }
 }
 
@@ -101,6 +110,33 @@ describe('startDataSyncRun — adapter-described progress job', () => {
     expect(result.progressJob).toBeNull()
     await expect(createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: null })
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
+  })
+
+
+  it.each([true, false])('fails progress after an enqueue error only when pending run compensation succeeds (%s)', async (compensated) => {
+    const { syncRunService, progressService, markStatus, failJob } = buildServices()
+    const failure = new Error('queue connection unavailable')
+    mockEnqueue.mockRejectedValueOnce(failure)
+    if (!compensated) markStatus.mockResolvedValueOnce(null)
+
+    await expect(startDataSyncRun({
+      syncRunService,
+      progressService,
+      scope: SCOPE,
+      input: { integrationId: 'sync_feed', entityType: 'sales.order', direction: 'import' },
+    })).rejects.toBe(failure)
+
+    expect(markStatus).toHaveBeenCalledWith(
+      'run-1', 'failed', SCOPE, 'Failed to start sync run', { expectedStatus: 'pending' },
+    )
+    if (compensated) {
+      expect(failJob).toHaveBeenCalledWith('progress-1', { errorMessage: 'Failed to start sync run' }, SCOPE)
+    } else {
+      expect(failJob).not.toHaveBeenCalled()
+    }
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'data_sync', code: 'data_sync.enqueue_failed',
+    })
   })
 
   it('keeps the core defaults when the adapter declares no hook', async () => {

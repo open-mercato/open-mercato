@@ -64,6 +64,13 @@ describe('Email OTP setup abuse limits with the real rate limiter and provider',
     expect(sendEmail).not.toHaveBeenCalled()
   })
 
+  test('maps an unexpected limiter rejection to 503 and never sends an email', async () => {
+    const limiter = createLimiter()
+    jest.spyOn(limiter, 'consume').mockRejectedValue(new Error('[internal] Rate limiter unavailable'))
+    await expect(new OtpEmailProvider().setup('user-1', { email: 'owner@example.test' }, context(limiter))).rejects.toMatchObject({ status: 503 })
+    expect(sendEmail).not.toHaveBeenCalled()
+  })
+
   test('replaces a previous pending code for the same user', async () => {
     const previousMode = process.env.OM_TEST_MODE
     process.env.OM_TEST_MODE = 'true'

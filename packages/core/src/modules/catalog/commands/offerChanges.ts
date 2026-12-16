@@ -7,9 +7,8 @@ import {
 import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
-import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { loadCustomFieldValues, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
@@ -83,8 +82,16 @@ export function snapshotVersionedOffer(offer: CatalogOffer): OfferChangesSnapsho
   }
 }
 
-export async function snapshotOfferCustom(em: EntityManager, id: string, scope: Scope) {
-  return loadCustomFieldSnapshot(em, { entityId: E.catalog.catalog_offer, recordId: id, ...scope })
+export async function snapshotOfferCustomFields(em: EntityManager, recordIds: string[], scope: Scope) {
+  const values = await loadCustomFieldValues({
+    em,
+    entityId: E.catalog.catalog_offer,
+    recordIds,
+    tenantIdByRecord: Object.fromEntries(recordIds.map((id) => [id, scope.tenantId])),
+    organizationIdByRecord: Object.fromEntries(recordIds.map((id) => [id, scope.organizationId])),
+    tenantFallbacks: [scope.tenantId],
+  })
+  return new Map(recordIds.map((id) => [id, splitCustomFieldPayload(values[id] ?? {}).custom]))
 }
 
 async function guardOfferChange(
@@ -139,6 +146,9 @@ export async function planOfferChanges(
   }, scope)
   const byId = new Map(offers.map((offer) => [offer.id, offer]))
   const retained = new Map(offers.map((offer) => [offer.id, offer.channelId.toLowerCase()]))
+  const touchedIds = [...input.deletes, ...input.upserts]
+    .flatMap(({ id }) => id && byId.has(id.toLowerCase()) ? [id.toLowerCase()] : [])
+  const existingCustomFields = await snapshotOfferCustomFields(em, touchedIds, scope)
   const snapshots = new Map<string, OfferAuditSnapshot>()
   const upserts: Array<{
     id: string
@@ -156,7 +166,7 @@ export async function planOfferChanges(
     if (guard?.modifiedPayload?.id !== undefined && guard.modifiedPayload.id !== id) {
       throw new CrudHttpError(422, { error: 'mutation_guard_rejected' })
     }
-    const custom = await snapshotOfferCustom(em, id, scope)
+    const custom = existingCustomFields.get(id) ?? {}
     snapshots.set(id, { ...snapshotVersionedOffer(record), custom })
     deletes.push({ record, custom, afterSuccess: guard?.runAfterSuccess })
     retained.delete(id)
@@ -179,7 +189,7 @@ export async function planOfferChanges(
     if (record) {
       snapshots.set(record.id, {
         ...snapshotVersionedOffer(record),
-        custom: await snapshotOfferCustom(em, record.id, scope),
+        custom: existingCustomFields.get(record.id) ?? {},
       })
     }
     const offerId = record?.id ?? randomUUID()

@@ -29,7 +29,7 @@ import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, t
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse } from './reconciliation'
+import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
 import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import {
@@ -363,7 +363,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
               incompatibleConcurrentStatus = current.unifiedStatus as UnifiedPaymentStatus
             }
             return { statusChanged: outcome === 'applied', settledStatus: current.unifiedStatus,
-              ...(reconciliation ? { storedResult: { ...(completionResult as unknown as Record<string, unknown>), [RECONCILIATION_KEY]: reconciliation } } : {}) }
+              ...(reconciliation ? { storedResult: { ...(completionResult as unknown as Record<string, unknown>), [RECONCILIATION_KEY]: storeReconciliationState(reconciliation) } } : {}) }
           },
         )
         return { result: completionResult, statusChanged }

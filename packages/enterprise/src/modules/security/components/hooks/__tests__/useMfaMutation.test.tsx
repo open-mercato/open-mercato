@@ -2,20 +2,25 @@
 import { act, renderHook } from '@testing-library/react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useOptionalSudoChallenge } from '../useSudoChallenge'
 import { useMfaMutation } from '../useMfaMutation'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn(), readApiResultOrThrow: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({ raiseCrudError: jest.fn() }))
-jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(), retryLastMutation: jest.fn() }),
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => (key: string, fallback?: string) => fallback ?? key,
 }))
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({ useGuardedMutation: jest.fn() }))
 jest.mock('../useSudoChallenge', () => ({ useOptionalSudoChallenge: jest.fn() }))
 const requireSudo = jest.fn()
+const runMutation = jest.fn(({ operation }: { operation: () => Promise<unknown> }) => operation())
+const retryLastMutation = jest.fn()
 
 describe('MFA client sudo retry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.mocked(useGuardedMutation).mockReturnValue({ runMutation, retryLastMutation } as never)
     jest.mocked(useOptionalSudoChallenge).mockReturnValue({ requireSudo, isSudoActive: false })
     jest.mocked(raiseCrudError).mockRejectedValue(new Error('[internal] original rejection'))
   })
@@ -46,13 +51,29 @@ describe('MFA client sudo retry', () => {
     requireSudo.mockResolvedValue(null)
     const { result } = renderHook(() => useMfaMutation())
     await act(async () => {
-      await expect(result.current('/api/security/mfa/recovery-codes/regenerate', { method: 'POST' })).rejects.toThrow('original rejection')
+      await expect(result.current('/api/security/mfa/recovery-codes/regenerate', { method: 'POST' })).rejects.toThrow(
+        error === 'sudo_required' ? 'security.admin.sudo.flash.cancelled' : 'original rejection',
+      )
     })
     expect(readApiResultOrThrow).not.toHaveBeenCalled()
     expect(requireSudo).toHaveBeenCalledTimes(error === 'sudo_required' ? 1 : 0)
   })
 
+  test('runs method removal through one guard with the original provider context', async () => {
+    jest.mocked(apiCall).mockResolvedValue({ ok: true, status: 200, result: { ok: true } } as never)
+    const { result } = renderHook(() => useMfaMutation('security-mfa-provider:totp'))
+    const payload = { providerType: 'totp', methodId: 'totp-1' }
+    await act(async () => { await result.current('/api/security/mfa/methods/totp-1', { method: 'DELETE' }, payload) })
+    expect(useGuardedMutation).toHaveBeenCalledWith(expect.objectContaining({ contextId: 'security-mfa-provider:totp' }))
+    expect(runMutation).toHaveBeenCalledTimes(1)
+    expect(runMutation).toHaveBeenCalledWith(expect.objectContaining({
+      context: { ...payload, retryLastMutation },
+      mutationPayload: payload,
+    }))
+  })
+
   test('works without SudoProvider in portal MFA flows', async () => {
+    jest.mocked(useGuardedMutation).mockReturnValue({ runMutation, retryLastMutation } as never)
     jest.mocked(useOptionalSudoChallenge).mockReturnValue(null)
     jest.mocked(readApiResultOrThrow).mockResolvedValue({ ok: true })
     const { result } = renderHook(() => useMfaMutation())

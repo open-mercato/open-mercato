@@ -1,3 +1,4 @@
+import { DOMAIN_OWNERSHIP_UNVERIFIED } from '@open-mercato/core/modules/customer_accounts/lib/domainMappingLifecycle'
 import { describeDomainFailureReason } from '../storeDomains'
 
 describe('describeDomainFailureReason', () => {
@@ -28,7 +29,7 @@ describe('describeDomainFailureReason', () => {
       { actual: '1.2.3.4' },
     ],
     [
-      'ownership_unverified',
+      DOMAIN_OWNERSHIP_UNVERIFIED,
       'ecommerce.backend.store.domains.failure.ownershipUnverified',
       {},
     ],

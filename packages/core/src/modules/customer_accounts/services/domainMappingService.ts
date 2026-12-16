@@ -19,10 +19,8 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { HostnameNormalizationError, normalizeHostname, tryNormalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 import {
-  DOMAIN_LIMIT_MESSAGE,
   DOMAIN_OWNERSHIP_UNVERIFIED,
   DOMAIN_RESERVATION_MS,
-  DOMAIN_UNAVAILABLE_MESSAGE,
   MAX_DOMAINS_PER_ORG,
   MAX_VERIFIABLE_HOSTNAME_LENGTH,
   UNVERIFIED_DOMAIN_STATUSES,
@@ -36,15 +34,25 @@ import { platformDomains } from '@open-mercato/core/modules/customer_accounts/li
 import { detectProxy, isInKnownProxyRange } from '@open-mercato/core/modules/customer_accounts/lib/proxyRanges'
 
 export class DomainMappingOrgScopeError extends Error {
+  readonly code = 'domain_mapping_org_scope'
+
   constructor(organizationId: string) {
     super(`[internal] organizationId ${organizationId} does not belong to the caller's tenant`)
     this.name = 'DomainMappingOrgScopeError'
   }
 }
 
-export class DomainMappingRegistrationConflict extends Error {}
+export class DomainMappingRegistrationConflict extends Error {
+  readonly code = 'domain_registration_conflict'
 
-export class DomainMappingUnavailableError extends Error {}
+  constructor(readonly reason: 'unavailable' | 'limit') {
+    super(`[internal] Domain registration conflict: ${reason}`)
+  }
+}
+
+export class DomainMappingUnavailableError extends Error {
+  readonly code = 'domain_mapping_unavailable'
+}
 
 const DOMAIN_ROUTING_TAG = 'domain_routing'
 const RESOLVE_KEY_PREFIX = 'domain_routing:resolve:txt-v1'
@@ -375,14 +383,14 @@ export class DomainMappingService {
       if (existing) {
         const expired = UNVERIFIED_DOMAIN_STATUSES.includes(existing.status) && domainVerificationDeadline(existing.createdAt) <= now
         if ((!existing.deletedAt && !expired) || (reservedUntil && existing.tenantId !== scope.tenantId)) {
-          throw new DomainMappingRegistrationConflict(DOMAIN_UNAVAILABLE_MESSAGE)
+          throw new DomainMappingRegistrationConflict('unavailable')
         }
         if (!existing.deletedAt && expired && existing.tenantId === scope.tenantId && existing.organizationId === scope.organizationId) {
           replacedExpiredId = existing.id
         }
       }
       const count = await tx.count(DomainMapping, { ...scope, ...liveDomainMappings(now) })
-      if (count >= MAX_DOMAINS_PER_ORG) throw new DomainMappingRegistrationConflict(DOMAIN_LIMIT_MESSAGE)
+      if (count >= MAX_DOMAINS_PER_ORG) throw new DomainMappingRegistrationConflict('limit')
 
       if (existing) {
         tx.remove(existing)

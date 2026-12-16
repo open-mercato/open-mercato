@@ -27,7 +27,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ initialValu
 
 const required = { id: 'case-fixture', transactionId: 'transaction', providerKey: 'fixture', updatedAt: '2026-01-01T00:00:00.000Z',
   paymentId: 'internal-payment-fixture', providerSessionId: 'provider-session-fixture', gatewayPaymentId: 'provider-charge-fixture', parentDeleted: true,
-  reconciliation: { status: 'required', capturedAmountExact: '100.000000000000000001', currencyCode: 'USD' } }
+  reconciliation: { status: 'required', capture: { amount: '100.000000000000000001', currencyCode: 'USD' } } }
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -54,7 +54,7 @@ it('keeps an actionable case visible and sends its own version and exact amount'
   expect(screen.getByText('payment_gateways.reconciliation.deletedParent')).toBeTruthy()
   fireEvent.click(await screen.findByText('Submit evidence'))
   await waitFor(() => expect(mockCreate).toHaveBeenCalledWith('payment_gateways/reconciliations/case-fixture/resolve', expect.objectContaining({
-    refundedAmountExact: '100.000000000000000001', confirmed: true,
+    refund: { amount: '100.000000000000000001', currencyCode: 'USD' }, confirmed: true,
   }), expect.anything()))
   expect(mockHeaders).toHaveBeenCalledWith({ 'x-om-ext-optimistic-lock-expected-updated-at': required.updatedAt })
 })

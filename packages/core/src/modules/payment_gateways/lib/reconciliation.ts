@@ -2,11 +2,14 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { decimalsEqual, resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
+import {
+  CurrencyNotResolvedError, createMoney, moneyEquals, resolveMoney, snapshotMoney,
+} from '@open-mercato/shared/lib/money'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { GatewayPaymentOperation, GatewayTransaction } from '../data/entities'
-import { reconciliationRecordSchema, reconciliationResolutionSchema, type ReconciliationRecord, type ReconciliationResolution } from '../data/validators'
+import { reconciliationRecordSchema, reconciliationResolutionSchema, reconciliationStateSchema, type ReconciliationRecord, type ReconciliationResolution, type ReconciliationState } from '../data/validators'
 import { resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 
 export const RECONCILIATION_KEY = '__paymentReconciliation'
@@ -17,24 +20,26 @@ export function readReconciliation(
   currencyCode: string,
 ): ReconciliationRecord | null {
   if (operation.operationType !== 'capture' || operation.status !== 'succeeded' || !operation.result) return null
-  const stored = operation.result[RECONCILIATION_KEY]
-  if (stored !== undefined) {
-    const parsed = reconciliationRecordSchema.safeParse(stored)
-    return parsed.success ? parsed.data : null
+  const capture = {
+    amount: resolveExactDecimal(operation.result.capturedAmountExact, operation.result.capturedAmount),
+    currencyCode,
   }
-  if (!['captured', 'partially_captured'].includes(String(operation.result.status))) return null
-  if (!['cancelled', 'failed', 'expired'].includes(String(operation.result.__settledTransactionStatus))) return null
-  const capturedAmountExact = resolveExactDecimal(operation.result.capturedAmountExact, operation.result.capturedAmount)
-  const parsed = reconciliationRecordSchema.safeParse({
+  const stored = operation.result[RECONCILIATION_KEY]
+  if (stored === undefined && !['captured', 'partially_captured'].includes(String(operation.result.status))) return null
+  const state = reconciliationStateSchema.safeParse(stored !== undefined ? stored : {
     version: 1,
     status: 'required',
     detectedAt: operation.updatedAt.toISOString(),
     observedStatus: operation.result.__settledTransactionStatus,
-    capturedAmountExact,
-    currencyCode,
     resolution: null,
   })
+  if (!state.success) return null
+  const parsed = reconciliationRecordSchema.safeParse({ ...state.data, capture })
   return parsed.success ? parsed.data : null
+}
+
+export function storeReconciliationState(record: ReconciliationRecord): ReconciliationState {
+  return reconciliationStateSchema.parse(record)
 }
 
 export function reconciliationResponse(operationId: string) {
@@ -78,7 +83,7 @@ export async function listReconciliations(em: EntityManager, scope: Scope, query
 export async function resolveReconciliation(em: EntityManager, input: {
   id: string; evidence: ReconciliationResolution; actorUserId: string; scope: Scope; container: AwilixContainer; request?: Request
 }) {
-  const evidence = reconciliationResolutionSchema.parse(input.evidence)
+  const { refund, ...evidence } = reconciliationResolutionSchema.parse(input.evidence)
   const translate = await resolvePaymentGatewayTranslator()
   const refuse = (key: string, status = 409): never => {
     throw new CrudHttpError(status, { error: translate(`payment_gateways.reconciliation.errors.${key}`), code: `payment_reconciliation_${key}` })
@@ -96,25 +101,32 @@ export async function resolveReconciliation(em: EntityManager, input: {
     if (!reconciliation) return refuse('notFound', 404)
     if (reconciliation.status === 'resolved') {
       const previous = reconciliation.resolution
-      if (previous && previous.refundReference === evidence.refundReference && previous.currencyCode === evidence.currencyCode
-        && decimalsEqual(previous.refundedAmountExact, evidence.refundedAmountExact) && previous.confirmedAt === evidence.confirmedAt) {
+      if (previous && previous.refundReference === evidence.refundReference && previous.refund.currencyCode === refund.currencyCode
+        && previous.refund.amount === refund.amount && previous.confirmedAt === evidence.confirmedAt) {
         return { id: operation.id, updatedAt: operation.updatedAt.toISOString(), reconciliation, ...input.scope }
       }
       return refuse('alreadyResolved')
     }
     await enforceCommandOptimisticLockWithGuards(input.container, { resourceKind: 'payment_gateways.payment_operation', resourceId: operation.id, current: operation.updatedAt, request: input.request })
-    if (evidence.currencyCode !== reconciliation.currencyCode || !decimalsEqual(evidence.refundedAmountExact, reconciliation.capturedAmountExact)
+    if (refund.currencyCode !== reconciliation.capture.currencyCode
       || new Date(evidence.confirmedAt).getTime() > Date.now()
       || new Date(evidence.confirmedAt).getTime() < operation.createdAt.getTime()) return refuse('evidenceMismatch')
     const reused = await transactionEm.createQueryBuilder(GatewayPaymentOperation, 'operation').where({
       ...input.scope, providerKey: operation.providerKey, id: { $ne: operation.id },
     }).andWhere(`"operation"."result"->'${RECONCILIATION_KEY}'->'resolution'->>'refundReference' = ?`, [evidence.refundReference]).getCount()
     if (reused) return refuse('receiptUsed')
+    const refundMoney = await resolveMoney(input.container, input.scope, refund).catch((error: unknown) => {
+      if (error instanceof CurrencyNotResolvedError) return refuse('currencyUnavailable')
+      throw error
+    })
+    if (!moneyEquals(refundMoney, createMoney(reconciliation.capture.amount, refundMoney.currency))) {
+      return refuse('evidenceMismatch')
+    }
     const resolved: ReconciliationRecord = {
       ...reconciliation, status: 'resolved',
-      resolution: { ...evidence, actorUserId: input.actorUserId, recordedAt: new Date().toISOString() },
+      resolution: { ...evidence, refund: snapshotMoney(refundMoney), actorUserId: input.actorUserId, recordedAt: new Date().toISOString() },
     }
-    operation.result = { ...operation.result, [RECONCILIATION_KEY]: resolved }
+    operation.result = { ...operation.result, [RECONCILIATION_KEY]: storeReconciliationState(resolved) }
     operation.updatedAt = new Date()
     await transactionEm.flush()
     return { id: operation.id, updatedAt: operation.updatedAt.toISOString(), reconciliation: resolved, ...input.scope }

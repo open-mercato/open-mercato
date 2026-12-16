@@ -6,7 +6,9 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { DomainMappingService, DomainMappingUnavailableError } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+
+import { hasDomainMappingErrorCode } from '../../../../lib/domainMappingLifecycle'
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -53,7 +55,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     result = await service.verify(id)
   } catch (err) {
-    if (err instanceof DomainMappingUnavailableError) {
+    if (hasDomainMappingErrorCode(err, 'domain_mapping_unavailable')) {
       return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
     }
     return toRouteErrorResponse(err, {

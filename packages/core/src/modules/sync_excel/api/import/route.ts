@@ -198,11 +198,6 @@ export async function POST(request: Request) {
       },
     })
 
-    await em.transactional(async () => {
-      upload.syncRunId = run.id
-      upload.status = 'importing'
-    })
-
     await guarded.runAfterSuccess()
 
     return NextResponse.json(syncExcelImportResponseSchema.parse({

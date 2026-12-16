@@ -154,18 +154,10 @@ describe('Akeneo first import sequence', () => {
     expect(progressService.completeJob).not.toHaveBeenCalled()
   })
 
-  it('joins the winning run when a competing import claims admission between precheck and createRun', async () => {
+  it('joins the winning run even if a competing import finishes before the admission error is handled', async () => {
     const { container, progressService, syncRunService } = buildHarness()
-    const competingRun = {
-      id: 'run-categories-winner',
-      status: 'running',
-      progressJobId: 'winner-job-1',
-    }
-    syncRunService.findRunningOverlap
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(competingRun as never)
-      .mockResolvedValue(null)
-    syncRunService.createRun.mockRejectedValueOnce(new SyncRunOverlapError())
+    syncRunService.findRunningOverlap.mockResolvedValue(null)
+    syncRunService.createRun.mockRejectedValueOnce(new SyncRunOverlapError('run-categories-winner'))
 
     await runAkeneoFirstImportSequence({ container, progressJobId: 'sequence-job-1', scope })
 

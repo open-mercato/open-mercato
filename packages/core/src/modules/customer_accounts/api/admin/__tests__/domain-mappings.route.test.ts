@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { GET, POST, DELETE } from '../domain-mappings'
 import { POST as verify } from '../domain-mappings/[id]/verify'
 import { POST as healthCheck } from '../domain-mappings/[id]/health-check'
@@ -42,12 +43,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFind(...args),
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/services/domainMappingService', () => ({
-  DomainMappingOrgScopeError: class extends Error {},
-  DomainMappingRegistrationConflict: class extends Error {},
-  DomainMappingUnavailableError: class extends Error {},
 }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -246,6 +241,18 @@ describe('domain registration authorization', () => {
     }))
   })
 
+  it('maps a registration refusal from another bundle to a translated conflict', async () => {
+    mockService.register.mockRejectedValueOnce(runInNewContext(
+      'Object.assign(new Error("internal details"), { code: "domain_registration_conflict", reason: "limit" })',
+    ))
+
+    const response = await POST(createRequest(organizationA))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ ok: false, error: 'customer_accounts.domainMapping.registrationLimit' })
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
   it('honors mutation guard rejection for an authorized organization', async () => {
     mockGuard.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
 
@@ -293,6 +300,17 @@ describe.each(actions)('domain $name authorization', ({ invoke, mutation }) => {
 })
 
 describe('domain ownership TXT proof, stale delete, and request-scoped guards (#9146)', () => {
+  it.each(actions.filter(({ name }) => name !== 'delete'))('maps a concurrent removal during $name to 404', async ({ invoke, mutation }) => {
+    mutation.mockRejectedValueOnce(runInNewContext(
+      'Object.assign(new Error("internal details"), { code: "domain_mapping_unavailable" })',
+    ))
+
+    const response = await invoke()
+
+    expect(response.status).toBe(404)
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
   afterEach(() => {
     registerMutationGuards([])
   })

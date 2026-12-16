@@ -190,8 +190,10 @@ export async function runAkeneoFirstImportSequence(params: {
       } catch (error) {
         if (!isSyncRunOverlapError(error)) throw error
         em.clear()
-        const activeRun = await syncRunService.findRunningOverlap('sync_akeneo', entityType, 'import', scope)
-        run = activeRun ?? (await startStepRun()).run
+        run = error.runId
+          ? await syncRunService.getRun(error.runId, scope)
+          : await syncRunService.findRunningOverlap('sync_akeneo', entityType, 'import', scope)
+        if (!run) throw error
       }
     }
 

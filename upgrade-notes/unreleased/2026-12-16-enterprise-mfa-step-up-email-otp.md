@@ -5,7 +5,7 @@ spec: .ai/specs/enterprise/2026-11-18-mfa-self-management-step-up.md
 
 ## MFA self-management step-up and verified Email OTP enrollment (#12786)
 
-Backoffice MFA confirmation (`PUT /api/security/mfa/provider/:providername`), method removal (`DELETE /api/security/mfa/methods/:id`), recovery-code regeneration (`POST /api/security/mfa/recovery-codes/regenerate`), and request-backed staff command replay now require sudo step-up for `security.mfa.self.manage`. Confirmed compelled first enrollment with no active methods remains exempt.
+Backoffice MFA confirmation (`PUT /api/security/mfa/provider/:providername`), method removal (`DELETE /api/security/mfa/methods/:id`), recovery-code regeneration (`POST /api/security/mfa/recovery-codes/regenerate`), and request-backed staff command replay now require sudo step-up by default for `security.mfa.self.manage`. Confirmed compelled first enrollment with no active methods remains exempt. Existing administrator-configured sudo policies continue to apply.
 
 **Clients.** Handle `403 { error: "sudo_required" }`, obtain a scoped challenge token for `security.mfa.self.manage`, and retry with `X-Sudo-Token`. Email OTP clients must collect the 6-digit verification code emailed during `POST /api/security/mfa/provider/otp_email` and submit `payload.code` on `PUT`. Empty confirmation payloads no longer succeed, and confirmation-time `email` no longer overrides the pending destination.
 

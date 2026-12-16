@@ -19,8 +19,7 @@ describe('resolveReconciliation provider-wide refund receipt uniqueness', () => 
   const updatedAt = new Date('2026-11-20T09:05:00.000Z')
   const evidence = {
     refundReference: 're_shared_provider_receipt_001',
-    refundedAmountExact: '100.00',
-    currencyCode: 'USD',
+    refund: { amount: '100', currencyCode: 'USD' },
     confirmedAt: '2026-11-20T09:10:00.000Z',
     confirmed: true as const,
   }

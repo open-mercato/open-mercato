@@ -27,7 +27,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({ Page: ({ children }: { child
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: ({ data, onRowClick }: { data: Array<{ id: string }>; onRowClick: (row: { id: string }) => void }) => <div>{data.map((row) => <button key={row.id} onClick={() => onRowClick(row)}>{row.id}</button>)}</div> }))
 
 const row = { id: 'case-real-form', transactionId: 'transaction', paymentId: 'payment', providerKey: 'fixture', providerSessionId: 'charge-session', gatewayPaymentId: 'charge', parentDeleted: true,
-  updatedAt: new Date().toISOString(), reconciliation: { status: 'required', capturedAmountExact: '100', currencyCode: 'USD' } }
+  updatedAt: new Date().toISOString(), reconciliation: { status: 'required', capture: { amount: '100', currencyCode: 'USD' } } }
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -98,7 +98,7 @@ it('normalizes Polish decimal-comma amounts before submitting reconciliation evi
   await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
   await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(
     `payment_gateways/reconciliations/${row.id}/resolve`,
-    expect.objectContaining({ refundedAmountExact: '123.45', refundReference: 'fixture-receipt', confirmed: true }),
+    expect.objectContaining({ refund: { amount: '123.45', currencyCode: 'USD' }, refundReference: 'fixture-receipt', confirmed: true }),
     expect.anything(),
   ))
 })

@@ -153,19 +153,47 @@ describeWithPostgres('data sync run admission in PostgreSQL', () => {
     expect(eventBus.emit).toHaveBeenCalledTimes(1)
     expect(observedVisibility).toEqual([true])
 
-    // Simulate a failed SyncRun insert after ProgressJob creation by passing an invalid integrationId length > 100
     const failingEventBus = { emit: jest.fn() }
-    const failingProgressService = createProgressService(orm.em.fork(), failingEventBus as never)
+    const failingProgressService = createProgressService(orm.em.fork(), failingEventBus)
     const beforeJobs = await orm.em.fork().count(ProgressJob, { tenantId: scope.tenantId, organizationId: scope.organizationId })
-    await expect(startDataSyncRun({
-      syncRunService: createSyncRunService(orm.em.fork()),
-      progressService: failingProgressService,
-      scope,
-      input: { integrationId: 'x'.repeat(200), entityType: 'catalog.product', direction: 'import' },
-    })).rejects.toThrow()
-    const afterJobs = await orm.em.fork().count(ProgressJob, { tenantId: scope.tenantId, organizationId: scope.organizationId })
-    expect(afterJobs).toBe(beforeJobs)
-    expect(failingEventBus.emit).not.toHaveBeenCalled()
+    await orm.em.execute(`
+      alter table sync_runs add constraint reject_rollback_fixture
+      check (integration_id <> 'sync_rollback_fixture')
+    `)
+    try {
+      await expect(startDataSyncRun({
+        syncRunService: createSyncRunService(orm.em.fork()),
+        progressService: failingProgressService,
+        scope,
+        input: { integrationId: 'sync_rollback_fixture', entityType: 'catalog.product', direction: 'import' },
+      })).rejects.toThrow('reject_rollback_fixture')
+      const afterJobs = await orm.em.fork().count(ProgressJob, { tenantId: scope.tenantId, organizationId: scope.organizationId })
+      expect(afterJobs).toBe(beforeJobs)
+      expect(failingEventBus.emit).not.toHaveBeenCalled()
+    } finally {
+      await orm.em.execute('alter table sync_runs drop constraint reject_rollback_fixture')
+    }
+  })
+
+  it('unblocks the next admission after a queue failure by failing the pending run and its progress job', async () => {
+    const scope = { organizationId: randomUUID(), tenantId: randomUUID(), userId: randomUUID() }
+    const em = orm.em.fork()
+    const syncRunService = createSyncRunService(em)
+    const progressService = createProgressService(em, { emit: jest.fn(async () => undefined) })
+    const input = {
+      integrationId: 'sync_enqueue_failure', entityType: 'catalog.product', direction: 'import' as const,
+    }
+    mockEnqueue.mockRejectedValueOnce(new Error('queue connection unavailable'))
+
+    await expect(startDataSyncRun({ syncRunService, progressService, scope, input })).rejects.toThrow('queue connection unavailable')
+    const failed = await orm.em.fork().findOneOrFail(SyncRun, {
+      tenantId: scope.tenantId, organizationId: scope.organizationId, integrationId: input.integrationId,
+    })
+    expect(failed.status).toBe('failed')
+    await expect(orm.em.fork().findOne(ProgressJob, { id: failed.progressJobId! })).resolves.toMatchObject({ status: 'failed' })
+    await expect(startDataSyncRun({ syncRunService, progressService, scope, input })).resolves.toMatchObject({
+      run: { status: 'pending' },
+    })
   })
 
   it('enforces single 201 and 409 refusals at the HTTP route, retry, and scheduled boundaries with scoped actors', async () => {
@@ -247,7 +275,7 @@ describeWithPostgres('data sync run admission in PostgreSQL', () => {
       entityType: 'catalog.product',
       direction: 'import',
       scheduleType: 'cron',
-      cronExpression: '*/5 * * * *',
+      scheduleValue: '*/5 * * * *',
       fullSync: false,
       isEnabled: true,
       lastRunAt: null,

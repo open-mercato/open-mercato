@@ -80,6 +80,7 @@ it('resolves incremental cursor inside the admission transaction after taking th
     SCOPE,
     async (_tx, deferAfterCommit) => {
       events.push('prepareProgressJob')
+      deferAfterCommit(() => { throw new Error('progress event unavailable') })
       deferAfterCommit(() => { events.push('progress.job.created') })
       return 'progress-1'
     },
@@ -407,6 +408,22 @@ describe('SyncRunService.markStatus — stalled-job recovery', () => {
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.refresh).toHaveBeenCalledWith(run)
     expect(result).toBe(run)
+  })
+
+  it('does not fail an already claimed run after an enqueue error', async () => {
+    const em = buildFakeEm()
+    em.nativeUpdate.mockResolvedValueOnce(0)
+    const service = createSyncRunService(em as unknown as EntityManager)
+
+    const result = await service.markStatus('run-1', 'failed', SCOPE, 'Queue refused the run', { expectedStatus: 'pending' })
+
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      SyncRun,
+      expect.objectContaining({ ...SCOPE, status: { $in: ['pending'] } }),
+      expect.objectContaining({ status: 'failed' }),
+    )
+    expect(result).toBeNull()
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it('returns the terminal winner when a concurrent transition wins the compare-and-swap', async () => {

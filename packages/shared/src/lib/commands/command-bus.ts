@@ -794,6 +794,7 @@ export class CommandBus {
           sourceLogId: existing.sourceLogId,
           err: settleErr,
         })
+        reportTelemetryError(settleErr, { module: 'shared', code: 'shared.redo_reconciliation_failed' })
         throw settleErr
       }
     }

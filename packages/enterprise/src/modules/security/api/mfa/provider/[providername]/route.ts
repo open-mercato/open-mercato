@@ -132,7 +132,9 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid provider type or payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'MFA enrollment is not permitted', schema: securityErrorSchema },
+        { status: 403, description: 'MFA enrollment is not permitted or requires sudo', schema: securityErrorSchema },
+        { status: 404, description: 'MFA setup session not found', schema: securityErrorSchema },
+        { status: 409, description: 'MFA method or setup verification conflicts with another operation', schema: securityErrorSchema },
       ],
     },
   },

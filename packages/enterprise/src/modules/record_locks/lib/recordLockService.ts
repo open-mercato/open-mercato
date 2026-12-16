@@ -638,11 +638,12 @@ export class RecordLockService {
       if (latest?.id && ownedActiveLock.baseActionLogId !== latest.id && latest.actorUserId === input.userId) {
         const recentlySavedByOwner = await this.hasRecentSavedRelease({
           tenantId: input.tenantId,
-          organizationId: input.organizationId,
+          organizationId: ownedActiveLock.organizationId ?? null,
           userId: input.userId,
           resourceKind: input.resourceKind,
           resourceId: input.resourceId,
           now,
+          exactOrganization: true,
         })
         if (recentlySavedByOwner) {
           ownedActiveLock.baseActionLogId = latest.id
@@ -1750,6 +1751,7 @@ export class RecordLockService {
     resourceKind: string
     resourceId: string
     now: Date
+    exactOrganization?: boolean
   }): Promise<boolean> {
     const cutoff = new Date(input.now.getTime() - PARTICIPANT_REJOIN_AFTER_SAVE_SUPPRESS_MS)
     const where: FilterQuery<RecordLock> = {
@@ -1768,7 +1770,7 @@ export class RecordLockService {
 
     const scoped = await this.em.findOne(RecordLock, where, { orderBy: { releasedAt: 'desc' } })
     if (scoped) return true
-    if (input.organizationId === undefined) return false
+    if (input.exactOrganization || input.organizationId === undefined) return false
 
     return Boolean(await this.em.findOne(RecordLock, {
       tenantId: input.tenantId,

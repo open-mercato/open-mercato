@@ -17,11 +17,12 @@ export async function limitOtpEmailSetup(
   if (!commandContext || !auth?.tenantId || auth.sub !== userId) {
     throw new CrudHttpError(403, { error: translate('api.errors.forbidden') })
   }
+  const unavailable = () => new CrudHttpError(503, { error: translate(RATE_LIMIT_UNAVAILABLE_KEY) })
   let limiter: RateLimiterService
   try {
     limiter = commandContext.container.resolve<RateLimiterService>('rateLimiterService')
   } catch {
-    throw new CrudHttpError(503, { error: translate(RATE_LIMIT_UNAVAILABLE_KEY) })
+    throw unavailable()
   }
   const destination = createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
   const ip = getClientIp(context.request, limiter.trustProxyDepth)
@@ -35,8 +36,8 @@ export async function limitOtpEmailSetup(
       points: bucket.points,
       duration: 600,
       keyPrefix: 'security_mfa_email_setup',
-    })
-    if (result.degraded) throw new CrudHttpError(503, { error: translate(RATE_LIMIT_UNAVAILABLE_KEY) })
+    }).catch(() => { throw unavailable() })
+    if (result.degraded) throw unavailable()
     if (!result.allowed) throw new CrudHttpError(429, { error: translate(RATE_LIMIT_ERROR_KEY) })
   }
 }

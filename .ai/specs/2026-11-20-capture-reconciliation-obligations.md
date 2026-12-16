@@ -101,7 +101,7 @@ and explicitly accept the human-attestation trust model and ownership of unresol
 Schema-free, scoped, additive contracts; existing refund permission and idempotency machinery;
 guarded mutations, audited command, async optional record-lock enrichment and no automatic
 payment operations. Full and partial capture obligations share first/replay references;
-accepted lowercase currencies are normalized only at the reconciliation boundary. Finance
+accepted lowercase currencies are normalized only at the reconciliation boundary. The attestation endpoint accepts refund evidence as a MoneyInput with decimal amount and currency code. It snapshots exact resolved Money in the operation JSON and leaves existing provider result amounts intact. An unavailable organization currency leaves the case open until staff enable it. Finance
 can inspect payment/provider identifiers even when a parent transaction was deleted.
 Independent review findings have corrections and synthetic database/route/real-form coverage;
 final re-review, declared-toolchain full gate and human financial QA remain pending.

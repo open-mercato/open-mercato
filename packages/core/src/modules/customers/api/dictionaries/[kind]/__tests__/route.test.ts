@@ -729,7 +729,8 @@ describe('customer dictionary POST mutation guards', () => {
     expect(guards).toHaveBeenCalledTimes(1)
     expect(guards).toHaveBeenCalledWith(expect.objectContaining({
       auth: expect.objectContaining({ userId, tenantId, organizationId }),
-      legacyOperation: operation,
+      legacyOperation: 'create',
+      legacyValidationResourceId: '',
       input: expect.objectContaining({
         resourceKind: 'customers.dictionary_entry', resourceId, operation,
         mutationPayload: expect.objectContaining({ value: value.trim() }),

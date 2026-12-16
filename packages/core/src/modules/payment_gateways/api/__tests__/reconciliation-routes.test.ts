@@ -29,7 +29,7 @@ jest.mock('../guards', () => ({
 
 const auth = { sub: 'finance-user', tenantId: 'tenant', orgId: 'organization' }
 const id = '00000000-0000-4000-8000-000000000001'
-const evidence = { refundReference: 'receipt-fixture', refundedAmountExact: '100', currencyCode: 'USD', confirmedAt: new Date(Date.now() - 1000).toISOString(), confirmed: true as const }
+const evidence = { refundReference: 'receipt-fixture', refund: { amount: '100', currencyCode: 'USD' }, confirmedAt: new Date(Date.now() - 1000).toISOString(), confirmed: true as const }
 const request = (body: unknown = evidence) => new Request('http://localhost/api/payment_gateways/reconciliations', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
 
 beforeEach(() => {

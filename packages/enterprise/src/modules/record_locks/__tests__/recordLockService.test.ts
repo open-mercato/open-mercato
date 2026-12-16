@@ -1729,7 +1729,7 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it('advances an existing owned lock baseline on post-save acquire when the same actor just saved', async () => {
+  it.each([true, false])('advances the baseline only after an exact-organization save release (found=%s)', async (found) => {
     const now = new Date()
     const activeLock = buildLock({
       resourceKind: 'catalog.product',
@@ -1751,7 +1751,8 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
       findLatestResourceHistory: jest.fn(async () => justSavedLog),
     })
     em.find.mockResolvedValue([activeLock])
-    em.findOne.mockResolvedValueOnce({ id: 'recent-saved-release', releaseReason: 'saved' })
+    em.findOne.mockResolvedValueOnce(found ? { id: 'recent-saved-release', releaseReason: 'saved' } : null)
+    em.findOne.mockResolvedValueOnce({ id: 'other-organization-release', releaseReason: 'saved' })
 
     const acquired = await service.acquire({
       tenantId: activeLock.tenantId,
@@ -1764,7 +1765,13 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
     expect(acquired.ok).toBe(true)
     if (!acquired.ok) throw new Error('Expected acquire to succeed')
     expect(acquired.latestActionLogId).toBe('log-2')
-    expect(acquired.lock?.baseActionLogId).toBe('log-2')
-    expect(activeLock.baseActionLogId).toBe('log-2')
+    expect(acquired.lock?.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
+    expect(activeLock.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
+    expect(em.findOne).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: activeLock.organizationId, releaseReason: 'saved' }),
+      expect.anything(),
+    )
   })
 })

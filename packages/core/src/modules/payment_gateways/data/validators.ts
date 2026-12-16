@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { moneyInputSchema, moneySnapshotSchema } from '@open-mercato/shared/lib/money'
 import { decimalToNumber, isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
 
 /**
@@ -86,32 +87,32 @@ export const listTransactionsQuerySchema = z.object({
 
 export type ListTransactionsQuery = z.infer<typeof listTransactionsQuerySchema>
 
-const exactPositiveAmountSchema = z.string().max(200).refine(
-  (value) => isDecimalInput(value) && toDecimal(value).gt(0),
+const positiveMoneyInputSchema = moneyInputSchema.refine(
+  ({ amount }) => toDecimal(amount).gt(0),
   { message: 'payment_gateways.errors.amountMustBePositive' },
 )
 
-const reconciliationCurrencySchema = z.string().length(3).transform((value) => value.replace(/[a-z]/g, (letter) => letter.toUpperCase()))
-
 export const reconciliationResolutionSchema = z.object({
   refundReference: z.string().trim().min(1).max(200),
-  refundedAmountExact: exactPositiveAmountSchema,
-  currencyCode: reconciliationCurrencySchema,
+  refund: positiveMoneyInputSchema,
   confirmedAt: z.string().datetime(),
   confirmed: z.literal(true),
 })
 
-export const reconciliationRecordSchema = z.object({
+export const reconciliationStateSchema = z.object({
   version: z.literal(1),
   status: z.enum(['required', 'resolved']),
   detectedAt: z.string().datetime(),
   observedStatus: z.enum(['cancelled', 'failed', 'expired']),
-  capturedAmountExact: exactPositiveAmountSchema,
-  currencyCode: reconciliationCurrencySchema,
   resolution: reconciliationResolutionSchema.extend({
+    refund: moneySnapshotSchema,
     actorUserId: z.string().min(1),
     recordedAt: z.string().datetime(),
   }).nullable(),
+})
+
+export const reconciliationRecordSchema = reconciliationStateSchema.extend({
+  capture: positiveMoneyInputSchema,
 })
 
 export const listReconciliationsSchema = z.object({
@@ -121,4 +122,5 @@ export const listReconciliationsSchema = z.object({
 })
 
 export type ReconciliationResolution = z.infer<typeof reconciliationResolutionSchema>
+export type ReconciliationState = z.infer<typeof reconciliationStateSchema>
 export type ReconciliationRecord = z.infer<typeof reconciliationRecordSchema>

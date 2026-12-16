@@ -32,6 +32,14 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: EntityManager, ...args: Parameters<EntityManager['find']>) => em.find(...args.slice(0, 3) as typeof args),
   findOneWithDecryption: (em: EntityManager, ...args: Parameters<EntityManager['findOne']>) => em.findOne(...args.slice(0, 3) as typeof args),
 }))
+jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/custom-fields'),
+  loadCustomFieldValues: async ({ recordIds }: { recordIds: string[] }) => Object.fromEntries(
+    recordIds.map((recordId) => [recordId, Object.fromEntries(
+      Object.entries(customValues.get(recordId) ?? {}).map(([key, value]) => [`cf_${key}`, value]),
+    )]),
+  ),
+}))
 jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/commands/customFieldSnapshots'),
   loadCustomFieldSnapshot: async (_em: EntityManager, { recordId }: { recordId: string }) =>

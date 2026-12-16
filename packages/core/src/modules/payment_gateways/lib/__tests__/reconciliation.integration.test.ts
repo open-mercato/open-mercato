@@ -6,7 +6,7 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { GatewayPaymentOperation, GatewayTransaction } from '../../data/entities'
-import { listReconciliations, readReconciliation, reconciliationResponse, RECONCILIATION_KEY, resolveReconciliation } from '../reconciliation'
+import { listReconciliations, readReconciliation, reconciliationResponse, RECONCILIATION_KEY, resolveReconciliation, storeReconciliationState } from '../reconciliation'
 import { completePaymentOperation } from '../payment-operation-idempotency'
 import { createPaymentGatewayService } from '../gateway-service'
 import { GET } from '../../api/reconciliations/route'
@@ -24,6 +24,8 @@ jest.mock('../../api/guards', () => ({
   runPaymentGatewayMutationGuards: async () => ({ ok: true, afterSuccessCallbacks: [] }),
   runPaymentGatewayMutationGuardAfterSuccess: async () => undefined,
 }))
+
+const currencyPrecisionService = { getDecimalPlaces: async () => 2 }
 
 const withDatabase = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -63,8 +65,8 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
       result: { status: 'captured', capturedAmount: 100, capturedAmountExact: '100.000000000000000001', __settledTransactionStatus: 'cancelled' },
     })
     await em.persist([transaction, operation]).flush()
-    const evidence = { refundReference: randomUUID(), refundedAmountExact: '100.000000000000000001', currencyCode: 'USD', confirmedAt: new Date(Date.now() - 1000).toISOString(), confirmed: true as const }
-    const input = { id: operation.id, scope, actorUserId: randomUUID(), evidence, container: createContainer() }
+    const evidence = { refundReference: randomUUID(), refund: { amount: '100.000000000000000001', currencyCode: 'USD' }, confirmedAt: new Date(Date.now() - 1000).toISOString(), confirmed: true as const }
+    const input = { id: operation.id, scope, actorUserId: randomUUID(), evidence, container: createContainer().register({ currencyPrecisionService: asValue(currencyPrecisionService) }) }
     return { scope, transaction, operation, input }
   }
 
@@ -81,6 +83,7 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
     let allowed = false
     mockResolve.mockImplementation((key: string) => {
       if (key === 'em') return orm.em.fork()
+      if (key === 'currencyPrecisionService') return currencyPrecisionService
       if (key === 'rbacService') return { userHasAllFeatures: async () => allowed }
       if (key === 'commandBus') return { execute: async (_id: string, call: { input: Parameters<typeof resolveReconciliationCommand.execute>[0]; ctx: CommandRuntimeContext }) => ({
         result: await resolveReconciliationCommand.execute(call.input, call.ctx),
@@ -107,7 +110,7 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
     expect(stored).toMatchObject({ status: 'succeeded', requestHash: operation.requestHash, providerIdempotencyKey: operation.providerIdempotencyKey })
     const { [RECONCILIATION_KEY]: reconciliation, ...original } = stored.result ?? {}
     expect(original).toEqual(operation.result)
-    expect(reconciliation).toMatchObject({ status: 'resolved', resolution: { actorUserId: input.actorUserId } })
+    expect(reconciliation).toMatchObject({ status: 'resolved', resolution: { actorUserId: input.actorUserId, refund: { ...input.evidence.refund, currencyDecimalPlaces: 2 } } })
     expect(await orm.em.fork().findOneOrFail(GatewayTransaction, transaction.id)).toMatchObject({ unifiedStatus: 'cancelled', capturedAmount: '100.000000000000000001' })
     expect((await listReconciliations(orm.em.fork(), scope, { page: 1, pageSize: 20, status: 'required' })).total).toBe(0)
     expect((await listReconciliations(orm.em.fork(), scope, { page: 1, pageSize: 20, status: 'resolved' })).total).toBe(1)
@@ -116,13 +119,23 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
   it('refuses partial, wrong-currency, future and earlier-than-capture evidence', async () => {
     const { input } = await fixture()
     for (const evidence of [
-      { ...input.evidence, refundedAmountExact: '100' }, { ...input.evidence, currencyCode: 'EUR' },
+      { ...input.evidence, refund: { ...input.evidence.refund, amount: '100' } },
+      { ...input.evidence, refund: { ...input.evidence.refund, currencyCode: 'EUR' } },
       { ...input.evidence, confirmedAt: new Date(Date.now() + 60_000).toISOString() },
       { ...input.evidence, confirmedAt: new Date(0).toISOString() },
     ]) await expect(resolveReconciliation(orm.em.fork(), { ...input, evidence })).rejects.toMatchObject({ status: 409 })
     await expect(resolveReconciliation(orm.em.fork(), { ...input, evidence: { ...input.evidence, confirmed: false } as unknown as typeof input.evidence })).rejects.toThrow()
     const stored = await orm.em.fork().findOneOrFail(GatewayPaymentOperation, input.id)
     expect(stored.result?.[RECONCILIATION_KEY]).toBeUndefined()
+  })
+
+  it('keeps the operation open if the organization currency cannot be resolved', async () => {
+    const { input, scope } = await fixture()
+    input.container.register({ currencyPrecisionService: asValue({ getDecimalPlaces: async () => null }) })
+    await expect(resolveReconciliation(orm.em.fork(), input))
+      .rejects.toMatchObject({ status: 409, body: { code: 'payment_reconciliation_currencyUnavailable' } })
+    const list = await listReconciliations(orm.em.fork(), scope, { status: 'required', page: 1, pageSize: 20 })
+    expect(list.items).toMatchObject([{ id: input.id, reconciliation: { capture: input.evidence.refund } }])
   })
 
   it.each(['tenantId', 'organizationId'] as const)('refuses foreign %s', async (field) => {
@@ -150,8 +163,8 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
   it('discovers and resolves accepted lowercase legacy currency without rewriting transaction history', async () => {
     const { input, scope, transaction } = await fixture('usd')
     const listed = await listReconciliations(orm.em.fork(), scope, { page: 1, pageSize: 20, status: 'required' })
-    expect(listed.items[0].reconciliation.currencyCode).toBe('USD')
-    expect((await resolveReconciliation(orm.em.fork(), { ...input, evidence: { ...input.evidence, currencyCode: 'usd' } })).reconciliation.status).toBe('resolved')
+    expect(listed.items[0].reconciliation.capture.currencyCode).toBe('USD')
+    expect((await resolveReconciliation(orm.em.fork(), { ...input, evidence: { ...input.evidence, refund: { ...input.evidence.refund, currencyCode: 'usd' } } })).reconciliation.status).toBe('resolved')
     expect((await orm.em.fork().findOneOrFail(GatewayTransaction, transaction.id)).currencyCode).toBe('usd')
   })
 
@@ -218,16 +231,17 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
       const reconciliation = readReconciliation({ operationType: 'capture', status: 'succeeded', updatedAt: new Date(), result: {
         ...providerResult, __settledTransactionStatus: current.unifiedStatus,
       } }, current.currencyCode)
-      expect(reconciliation).toMatchObject({ status: 'required', currencyCode: 'USD' })
-      return { statusChanged: false, settledStatus: current.unifiedStatus, storedResult: { ...completionResult, [RECONCILIATION_KEY]: reconciliation } }
+      expect(reconciliation).toMatchObject({ status: 'required', capture: { amount: capturedAmountExact, currencyCode: 'USD' } })
+      if (!reconciliation) throw new Error('[internal] Expected a reconciliation obligation')
+      return { statusChanged: false, settledStatus: current.unifiedStatus, storedResult: { ...completionResult, [RECONCILIATION_KEY]: storeReconciliationState(reconciliation) } }
     })
     const stored = await orm.em.fork().findOneOrFail(GatewayPaymentOperation, operation.id)
-    expect(stored.result).toMatchObject({ ...completionResult, [RECONCILIATION_KEY]: { status: 'required', capturedAmountExact, currencyCode: 'USD' } })
+    expect(stored.result).toMatchObject({ ...completionResult, [RECONCILIATION_KEY]: { status: 'required', resolution: null } })
     const credentials = { resolve: jest.fn() }
     const replay = () => createPaymentGatewayService({ em: orm.em.fork(), integrationCredentialsService: credentials as never })
       .capturePayment(transaction.id, undefined, input.scope, operation.operationId)
     await expect(replay()).resolves.toEqual(completionResult)
-    await resolveReconciliation(orm.em.fork(), { ...input, evidence: { ...input.evidence, refundedAmountExact: capturedAmountExact } })
+    await resolveReconciliation(orm.em.fork(), { ...input, evidence: { ...input.evidence, refund: { ...input.evidence.refund, amount: capturedAmountExact } } })
     await expect(replay()).resolves.toEqual(completionResult)
     expect(credentials.resolve).not.toHaveBeenCalled()
   })

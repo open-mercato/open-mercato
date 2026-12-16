@@ -10,7 +10,7 @@ import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/en
 import { EnforcementAudience, EnforcementScope, MfaEnforcementPolicy, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
-import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderUser } from '../lib/mfa-provider-interface'
+import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderSetupResult, MfaProviderUser } from '../lib/mfa-provider-interface'
 import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
 import {
   audienceForPrincipal,
@@ -24,11 +24,6 @@ import {
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
 import { resolveEffectivePortalPolicy, type MfaEnforcementService } from './MfaEnforcementService'
-
-type SetupResult = {
-  setupId: string
-  clientData: Record<string, unknown>
-}
 
 type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
 
@@ -69,19 +64,19 @@ export class MfaService {
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<SetupResult>
+  ): Promise<MfaProviderSetupResult>
   async setupMethod(
     principal: MfaPrincipal,
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<SetupResult>
+  ): Promise<MfaProviderSetupResult>
   async setupMethod(
     principalInput: string | MfaPrincipal,
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<SetupResult> {
+  ): Promise<MfaProviderSetupResult> {
     const principal = toMfaPrincipal(principalInput)
     const userId = principal.id
     const provider = this.mfaProviderRegistry.get(providerType)
@@ -98,21 +93,29 @@ export class MfaService {
     }
     const tenantId = user.tenantId
 
-    const setup = async (em: EntityManager): Promise<SetupResult> => {
+    const resolveSetupPayload = async () => provider.resolveSetupPayload
+      ? provider.resolveSetupPayload({
+        id: user.id,
+        email: user.email ?? null,
+        tenantId,
+        organizationId: user.organizationId ?? null,
+      }, payload)
+      : payload
+
+    const beginSetup = async () => {
+      const resolvedPayload = await resolveSetupPayload()
+      return context
+        ? provider.setup(userId, resolvedPayload, context)
+        : provider.setup(userId, resolvedPayload)
+    }
+
+    const setup = async (
+      em: EntityManager,
+      activatePendingSetup?: () => MfaProviderSetupResult,
+    ): Promise<MfaProviderSetupResult> => {
       await this.ensureProviderCanBeConfigured(principal, providerType, provider.allowMultiple, em)
 
-      const resolvedPayload = provider.resolveSetupPayload
-        ? await provider.resolveSetupPayload({
-          id: user.id,
-          email: user.email ?? null,
-          tenantId,
-          organizationId: user.organizationId ?? null,
-        }, payload)
-        : payload
-
-      const result = context
-        ? await provider.setup(userId, resolvedPayload, context)
-        : await provider.setup(userId, resolvedPayload)
+      const result = activatePendingSetup ? activatePendingSetup() : await beginSetup()
       const now = new Date()
       const pending = providerType === 'otp_email'
         ? await findOneWithDecryption(em, UserMfaMethod, {
@@ -146,9 +149,15 @@ export class MfaService {
     }
 
     if (providerType !== 'otp_email') return setup(this.em)
+
+    let activatePendingSetup: (() => MfaProviderSetupResult) | undefined
+    if (provider.prepareSetup) {
+      await this.ensureProviderCanBeConfigured(principal, providerType, provider.allowMultiple)
+      activatePendingSetup = await provider.prepareSetup(userId, await resolveSetupPayload(), context)
+    }
     return this.em.transactional(async (em) => {
       await em.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [enrollmentLockKey(principal)])
-      return setup(em)
+      return setup(em, activatePendingSetup)
     })
   }
 

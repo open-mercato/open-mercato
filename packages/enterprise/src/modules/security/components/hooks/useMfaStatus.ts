@@ -32,9 +32,9 @@ type UseMfaStatusResult = {
   setRecoveryCodes: (codes: string[]) => void
 }
 
-export function useMfaStatus(): UseMfaStatusResult {
+export function useMfaStatus(providerType?: string): UseMfaStatusResult {
   const apiBase = useMfaApiBase()
-  const mutateMfa = useMfaMutation()
+  const mutateMfa = useMfaMutation(providerType === undefined ? undefined : `security-mfa-provider:${providerType || 'unknown'}`)
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
@@ -80,12 +80,13 @@ export function useMfaStatus(): UseMfaStatusResult {
         body
           ? { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
           : { method: 'DELETE' },
+        providerType === undefined ? undefined : { providerType, methodId },
       )
       await reload()
     } finally {
       setSaving(false)
     }
-  }, [apiBase, mutateMfa, reload])
+  }, [apiBase, mutateMfa, providerType, reload])
 
   const regenerateRecoveryCodes = React.useCallback(async (body?: Record<string, unknown>) => {
     setSaving(true)

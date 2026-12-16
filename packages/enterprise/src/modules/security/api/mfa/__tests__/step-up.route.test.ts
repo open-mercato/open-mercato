@@ -5,6 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { MfaProviderRegistry } from '../../../lib/mfa-provider-registry'
 import type { MfaProviderInterface } from '../../../lib/mfa-provider-interface'
 import { OtpEmailProvider } from '../../../lib/providers/OtpEmailProvider'
+import { defaultSecurityModuleConfig } from '../../../lib/security-config'
 import { MfaService } from '../../../services/MfaService'
 import { emitSecurityEvent } from '../../../events'
 import { resolveMfaRequestContext } from '../_shared'
@@ -128,12 +129,12 @@ describe('MFA HTTP mutations with real sudo middleware and enrollment service', 
     expect((await PUT(request('PUT'), { params: Promise.resolve({ providername: 'totp' }) })).status).toBe(403)
   })
 
-  test('real Email OTP confirmation maps a wrong code to 400 without activating, then accepts the sent code', async () => {
+  test('real Email OTP handles expired and invalid setup requests before accepting the sent code', async () => {
     const previousTestMode = process.env.OM_TEST_MODE
     process.env.OM_TEST_MODE = 'true'
     try {
-      const provider = new OtpEmailProvider()
-      const setup = await provider.setup('user-1', { email: 'owner@example.test' })
+      const provider = new OtpEmailProvider(defaultSecurityModuleConfig)
+      const expiredSetup = await provider.setup('user-1', { email: 'owner@example.test' })
       const registry = new MfaProviderRegistry()
       registry.register(provider)
       const { method, em } = enrollmentContext(0)
@@ -148,15 +149,27 @@ describe('MFA HTTP mutations with real sudo middleware and enrollment service', 
         commandContext: { auth, container },
         mfaService: new MfaService(em as unknown as EntityManager, registry),
       } as never)
-      const confirm = (code: unknown) => PUT(new Request('https://example.test/api/security/mfa/provider/otp_email', {
+      const confirm = (setupId: string, code: unknown) => PUT(new Request('https://example.test/api/security/mfa/provider/otp_email', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', 'x-sudo-token': 'valid' },
-        body: JSON.stringify({ setupId: setup.setupId, payload: { code, email: 'substituted@example.test' } }),
+        body: JSON.stringify({ setupId, payload: { code, email: 'substituted@example.test' } }),
       }), { params: Promise.resolve({ providername: 'otp_email' }) })
+      const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + defaultSecurityModuleConfig.otpEmail.setupTtlMs + 1)
+      try {
+        const expired = await confirm(expiredSetup.setupId, expiredSetup.clientData.code)
+        expect(expired.status).toBe(400)
+        expect(await expired.json()).toMatchObject({ error: 'Email OTP setup session expired.' })
+        expect(method.isActive).toBe(false)
+      } finally {
+        now.mockRestore()
+      }
+      expect((await confirm(expiredSetup.setupId, expiredSetup.clientData.code)).status).toBe(404)
+
+      const setup = await provider.setup('user-1', { email: 'owner@example.test' })
       const wrongCode = setup.clientData.code === '000000' ? '111111' : '000000'
-      expect((await confirm(wrongCode)).status).toBe(400)
+      expect((await confirm(setup.setupId, wrongCode)).status).toBe(400)
       expect(method.isActive).toBe(false)
-      expect((await confirm(setup.clientData.code)).status).toBe(200)
+      expect((await confirm(setup.setupId, setup.clientData.code)).status).toBe(200)
       expect(method.providerMetadata).toMatchObject({ email: 'owner@example.test' })
     } finally {
       if (previousTestMode === undefined) delete process.env.OM_TEST_MODE

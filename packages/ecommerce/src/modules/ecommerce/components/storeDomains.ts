@@ -125,7 +125,7 @@ const DOMAIN_FAILURE_REASON_PATTERNS: readonly DomainFailureReasonPattern[] = [
     params: ['actual'],
   },
   {
-    pattern: /^ownership_unverified$/,
+    pattern: /^domain_ownership_txt_unverified$/,
     key: 'ecommerce.backend.store.domains.failure.ownershipUnverified',
     fallback: 'Add the required TXT ownership verification record and try again',
     params: [],

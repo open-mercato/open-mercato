@@ -3,7 +3,11 @@ import { IsolationLevel } from '@mikro-orm/core'
 import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SyncCursor, SyncRun } from '../data/entities'
+
+const logger = createLogger('data_sync').child({ component: 'sync-run-service' })
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -34,15 +38,16 @@ const SYNC_RUN_OVERLAP_MARKER = Symbol.for('@open-mercato/data_sync/SyncRunOverl
 export class SyncRunOverlapError extends Error {
   readonly [SYNC_RUN_OVERLAP_MARKER] = true
 
-  constructor() {
+  constructor(readonly runId?: string) {
     super(SYNC_RUN_OVERLAP_MESSAGE)
     this.name = 'SyncRunOverlapError'
   }
 }
 
-export function isSyncRunOverlapError(error: unknown): boolean {
+export function isSyncRunOverlapError(error: unknown): error is { runId?: string } {
   return typeof error === 'object' && error !== null &&
-    SYNC_RUN_OVERLAP_MARKER in error && error[SYNC_RUN_OVERLAP_MARKER] === true
+    SYNC_RUN_OVERLAP_MARKER in error && error[SYNC_RUN_OVERLAP_MARKER] === true &&
+    (!('runId' in error) || error.runId === undefined || typeof error.runId === 'string')
 }
 
 async function findRunningOverlap(
@@ -175,9 +180,8 @@ export function createSyncRunService(em: EntityManager) {
       }
       const row = await em.transactional(async (tx) => {
         await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
-        if (await findRunningOverlap(tx, integrationId, entityType, direction, scope)) {
-          throw new SyncRunOverlapError()
-        }
+        const activeRun = await findRunningOverlap(tx, integrationId, entityType, direction, scope)
+        if (activeRun) throw new SyncRunOverlapError(activeRun.id)
 
         let resolvedCursor = input.cursor ?? null
         if (input.resolveCursorOnAdmission === 'shared') {
@@ -232,7 +236,12 @@ export function createSyncRunService(em: EntityManager) {
         return created
       }, { isolationLevel: IsolationLevel.READ_COMMITTED })
       for (const callback of afterCommitCallbacks) {
-        await callback()
+        try {
+          await callback()
+        } catch (error) {
+          logger.error('A sync admission after-commit callback failed', { runId: row.id, err: error })
+          reportTelemetryError(error, { module: 'data_sync', code: 'data_sync.admission_callback_failed' })
+        }
       }
       return row
     },
@@ -291,7 +300,13 @@ export function createSyncRunService(em: EntityManager) {
       return { items, total }
     },
 
-    async markStatus(runId: string, status: SyncRun['status'], scope: SyncScope, error?: string): Promise<SyncRun | null> {
+    async markStatus(
+      runId: string,
+      status: SyncRun['status'],
+      scope: SyncScope,
+      error?: string,
+      options?: { expectedStatus: SyncRun['status'] },
+    ): Promise<SyncRun | null> {
       const allowedStatuses: SyncRun['status'][] = status === 'running'
         ? ['pending', 'running']
         : status === 'paused'
@@ -308,7 +323,9 @@ export function createSyncRunService(em: EntityManager) {
           // terminal transition must atomically beat cancellation/failure in a
           // different request EntityManager. No transition can revive or
           // replace a different terminal state.
-          status: { $in: allowedStatuses },
+          status: { $in: options
+            ? allowedStatuses.filter((current) => current === options.expectedStatus)
+            : allowedStatuses },
         },
         {
           status,
@@ -316,7 +333,7 @@ export function createSyncRunService(em: EntityManager) {
           updatedAt: new Date(),
         },
       )
-      if (updated === 0 && status === 'running') return null
+      if (updated === 0 && (status === 'running' || options)) return null
 
       const row = await this.getRun(runId, scope)
       if (row && typeof em.refresh === 'function') {

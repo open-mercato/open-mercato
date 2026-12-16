@@ -206,7 +206,14 @@ describe('sync_excel import route', () => {
     expect(mockStartDataSyncRun).not.toHaveBeenCalled()
   })
 
-  it('starts a sync run, persists mapping, and updates the upload status', async () => {
+  it('starts the run and persists the mapping without overwriting a fast worker’s completed upload', async () => {
+    const startRun = mockStartDataSyncRun.getMockImplementation()!
+    mockStartDataSyncRun.mockImplementationOnce(async (params: unknown) => {
+      const result = await startRun(params)
+      mockUpload.syncRunId = result.run.id
+      mockUpload.status = 'completed'
+      return result
+    })
     const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -251,7 +258,8 @@ describe('sync_excel import route', () => {
       offset: 0,
     })
     expect(mockUpload.syncRunId).toBe('44444444-4444-4444-8444-444444444444')
-    expect(mockUpload.status).toBe('importing')
+    expect(mockUpload.status).toBe('completed')
+    expect(mockEm.transactional).toHaveBeenCalledTimes(1)
     expect(mockEm.flush).toHaveBeenCalled()
     expect(mockInvalidateCredentialsMap).toHaveBeenCalledTimes(1)
     expect(transactionEvents.slice(0, 3)).toEqual(['begin', 'commit', 'invalidate'])

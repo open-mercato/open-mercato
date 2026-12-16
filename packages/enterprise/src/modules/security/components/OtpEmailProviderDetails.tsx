@@ -78,7 +78,7 @@ export default function OtpEmailProviderDetails({
         },
       )
       if (!setup.setupId) {
-        throw new Error('[internal] Missing setupId')
+        throw new Error(t('security.api.errors.mfaRequestFailed'))
       }
       setSetupId(setup.setupId)
       setCode('')

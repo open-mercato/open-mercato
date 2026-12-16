@@ -123,7 +123,7 @@ import {
   isDuplicateOfferChannel,
   offerProductScope,
   planOfferChanges,
-  snapshotOfferCustom,
+  snapshotOfferCustomFields,
   snapshotVersionedOffer,
   type OfferChangeEffect,
   type OfferChangePlan,
@@ -864,12 +864,15 @@ async function restoreOffersFromSnapshot(
   const versionedIds = new Set(
     [...list, ...(baseline ?? [])].filter((entry) => entry.custom !== undefined).map((entry) => entry.id),
   );
-  const current = new Map(await Promise.all(existing.map(async (offer) => {
+  const customFields = await snapshotOfferCustomFields(
+    em, existing.filter((offer) => versionedIds.has(offer.id)).map((offer) => offer.id), scope,
+  );
+  const current = new Map(existing.map((offer) => {
     const snapshot = versionedIds.has(offer.id)
-      ? { ...snapshotVersionedOffer(offer), custom: await snapshotOfferCustom(em, offer.id, scope) }
+      ? { ...snapshotVersionedOffer(offer), custom: customFields.get(offer.id) ?? {} }
       : serializeOffer(offer);
     return [offer.id, snapshot] as const;
-  })));
+  }));
   const beforeReplay = captureReplay && [...current.values()];
   const baselineById = new Map(
     (hasBaseline ? baseline : []).map((snap) => [snap.id, snap]),
@@ -2461,12 +2464,10 @@ const updateProductCommand = {
     };
     if (offerPlan && offerSnapshots) {
       const upsertedIds = new Set(offerPlan.upserts.map((entry) => entry.id));
-      const after = await Promise.all(offerSnapshots
+      const customFields = await snapshotOfferCustomFields(em, [...upsertedIds], offerProductScope(record));
+      const after = offerSnapshots
         .filter((snapshot) => upsertedIds.has(snapshot.id))
-        .map(async (snapshot) => ({
-          ...snapshot,
-          custom: await snapshotOfferCustom(em, snapshot.id, offerProductScope(record)),
-        })));
+        .map((snapshot) => ({ ...snapshot, custom: customFields.get(snapshot.id) ?? {} }));
       replayedProductOffers.set(result, { before: [...offerPlan.snapshots.values()], after });
     } else if (redoLogEntry) {
       replayedProductOffers.set(result, replayedOffers ?? { before: [], after: [] });

@@ -1,7 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ProgressService } from '../../progress/lib/progressService'
 import type { DataSyncProgressJobDescription } from './adapter'
 import { resolveAdapterForIntegration } from './adapter-registry'
@@ -165,24 +166,41 @@ export async function startDataSyncRun(params: {
     prepareProgressJob,
   )
 
-  const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
-  const queue = getSyncQueue(queueName)
-  await queue.enqueue(withAccessSubject({
-    runId: run.id,
-    // Resolved HERE rather than in each caller because every start path funnels
-    // through this helper — the run route, Retry, the scheduled worker, and any
-    // provider route that enqueues a run of its own. A caller that names no page
-    // size gets the adapter's, and a future one cannot forget to ask.
-    batchSize: input.batchSize ?? defaultBatchSizeFor(
-      resolveAdapterForIntegration(input.integrationId),
-      input.entityType,
-    ),
-    scope: {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      userId: scope.userId ?? null,
-    },
-  }, input.accessSubject))
+  try {
+    const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
+    const queue = getSyncQueue(queueName)
+    await queue.enqueue(withAccessSubject({
+      runId: run.id,
+      // Resolved HERE rather than in each caller because every start path funnels
+      // through this helper — the run route, Retry, the scheduled worker, and any
+      // provider route that enqueues a run of its own. A caller that names no page
+      // size gets the adapter's, and a future one cannot forget to ask.
+      batchSize: input.batchSize ?? defaultBatchSizeFor(
+        resolveAdapterForIntegration(input.integrationId),
+        input.entityType,
+      ),
+      scope: {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        userId: scope.userId ?? null,
+      },
+    }, input.accessSubject))
+  } catch (error) {
+    logger.error('Failed to enqueue the admitted sync run', { runId: run.id, err: error })
+    reportTelemetryError(error, { module: 'data_sync', code: 'data_sync.enqueue_failed' })
+    try {
+      const { translate } = await resolveTranslations()
+      const errorMessage = translate('data_sync.dashboard.start.error', 'Failed to start sync run')
+      const failed = await syncRunService.markStatus(run.id, 'failed', scope, errorMessage, { expectedStatus: 'pending' })
+      if (failed?.progressJobId) {
+        await progressService?.failJob(failed.progressJobId, { errorMessage }, scope)
+      }
+    } catch (settleError) {
+      logger.error('Failed to settle the sync run after an enqueue error', { runId: run.id, err: settleError })
+      reportTelemetryError(settleError, { module: 'data_sync', code: 'data_sync.enqueue_settlement_failed' })
+    }
+    throw error
+  }
 
   return {
     run,

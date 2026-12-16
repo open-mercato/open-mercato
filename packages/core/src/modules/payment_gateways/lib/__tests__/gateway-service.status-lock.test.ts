@@ -504,7 +504,7 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(harness.adapter.capture).toHaveBeenCalledTimes(1)
       expect(Array.from(harness.operations.values())).toEqual([
         expect.objectContaining({ operationId: 'capture-after-cancel', status: 'succeeded', result: expect.objectContaining({
-          __paymentReconciliation: expect.objectContaining({ status: 'required', capturedAmountExact: '100', currencyCode: 'USD' }),
+          __paymentReconciliation: expect.objectContaining({ status: 'required', resolution: null }),
         }) }),
       ])
       expect(harness.integrationLogService.write).toHaveBeenCalledWith(

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { DomainMapping } from '../../data/entities'
+import { emitCustomerAccountsEvent } from '../../events'
 import { domainOwnershipRecord } from '../../lib/domainMappingLifecycle'
 import { Migration20260430120000_customer_accounts } from '../../migrations/Migration20260430120000_customer_accounts'
 import { Migration20261216120000_customer_accounts } from '../../migrations/Migration20261216120000_customer_accounts'
@@ -60,7 +61,7 @@ describeWithPostgres('custom domain lifecycle on PostgreSQL', () => {
     }
     await em.execute(`insert into domain_mappings (hostname, tenant_id, organization_id, status, verified_at, created_at)
       values (?, ?, ?, 'active', now(), now() - interval '3 days')`,
-      ['expired-active.example.test', scope.tenantId, scope.organizationId])
+      ['expired-active.example.test', otherScope.tenantId, otherScope.organizationId])
     const upgrade = new Migration20261216120000_customer_accounts(orm.em.getDriver(), orm.config)
     await upgrade.up()
     for (const query of upgrade.getQueries()) await em.execute(query)
@@ -94,6 +95,15 @@ describeWithPostgres('custom domain lifecycle on PostgreSQL', () => {
     const expired = await database().findOneOrFail(DomainMapping, { hostname: 'expired-active.example.test' })
     expect(expired).toMatchObject({ status: 'pending', verifiedAt: null })
     await expect(service.verify(expired.id)).rejects.toBeInstanceOf(DomainMappingUnavailableError)
+    await service.pruneExpiredMappings()
+    await expect(service.register({ ...scope, hostname: expired.hostname }))
+      .rejects.toBeInstanceOf(DomainMappingRegistrationConflict)
+    const replacement = await service.register({ ...otherScope, hostname: expired.hostname })
+    expect(replacement.id).not.toBe(expired.id)
+    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.domain_mapping.replaced',
+      expect.objectContaining({ id: replacement.id, replacedDomainId: expired.id, ...otherScope }),
+    )
     const legacy = await database().findOneOrFail(DomainMapping, { hostname: 'active.example.test' })
     let ownershipTxt: string[][] = []
     const verifying = new DomainMappingService(database(), {

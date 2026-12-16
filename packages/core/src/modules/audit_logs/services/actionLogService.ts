@@ -1163,10 +1163,6 @@ export class ActionLogService {
       if (recovery === 'completed') {
         return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
       }
-      if (recovery === 'released') {
-        latest.executionState = 'undone'
-        return latest
-      }
     }
     return latest
   }
@@ -1206,10 +1202,11 @@ export class ActionLogService {
    */
   async beginRedoReplay(id: string, transactionalEm?: EntityManager) {
     const operationEm = transactionalEm ?? this.em
+    const claimedAt = new Date()
     const affected = await operationEm.nativeUpdate(
       ActionLog,
       { id, executionState: 'undone', strippedAt: null, deletedAt: null },
-      { executionState: 'redoing', undoToken: null, updatedAt: new Date() },
+      { executionState: 'redoing', undoToken: null, updatedAt: claimedAt },
     )
     if (affected !== 1) return null
 
@@ -1219,10 +1216,13 @@ export class ActionLogService {
       const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
       const updated = await settlementEm.nativeUpdate(
         ActionLog,
-        { id, executionState: 'redoing', deletedAt: null },
+        { id, executionState: 'redoing', updatedAt: claimedAt, deletedAt: null },
         { executionState, updatedAt: new Date() },
       )
-      return updated === 1
+      if (updated === 1) return true
+      return executionState === 'redone' && (await settlementEm.count(ActionLog, {
+        id, executionState: 'redone', deletedAt: null,
+      })) === 1
     }
     return {
       complete: () => settle('redone'),
@@ -1246,107 +1246,55 @@ export class ActionLogService {
   }
 
   /**
-   * Restart-safe recovery for a `redoing` row left behind by a process exit or
-   * failed settlement write. Distinguishes committed redos (a successor redo
-   * ActionLog with `contextJson.sourceLogId === id` already exists → settle to
-   * `redone` without replaying) from interrupted ones (no successor after the
-   * stale threshold → release back to `undone` with CAS on `updatedAt`).
+   * Finalizes an in-flight claim only when a committed redo successor proves the outcome.
+   * A missing successor can also mean a slow command or an interrupted log write.
    */
   async recoverStrandedRedoClaim(
     id: string,
-    options?: {
-      staleAfterMs?: number
-      now?: Date
-      tenantId?: string | null
-      organizationId?: string | null
-    },
-  ): Promise<'completed' | 'released' | 'active' | 'not_stranded'> {
-    // Fork outside a transaction so recovery inspects committed database state directly.
-    const lookupEm = this.em.isInTransaction() ? this.em : (typeof this.em.fork === 'function' ? this.em.fork() : this.em)
-    const entry = await lookupEm.findOne(ActionLog, { id, deletedAt: null })
-    if (!entry || entry.executionState !== 'redoing') {
-      return 'not_stranded'
-    }
+    scope: { tenantId: string | null; organizationId: string | null },
+  ): Promise<'completed' | 'active' | 'not_stranded'> {
+    // Use a clean EntityManager so recovery sees the stored claim and any committed successor.
+    const lookupEm = this.em.isInTransaction() ? this.em : this.em.fork()
+    const entry = await lookupEm.findOne(ActionLog, { id, ...scope, executionState: 'redoing', deletedAt: null })
+    if (!entry) return 'not_stranded'
+    if (!(await this.hasCommittedRedoSuccessor(lookupEm, entry))) return 'active'
 
-    const scope = {
-      tenantId: options?.tenantId ?? entry.tenantId ?? null,
-      organizationId: options?.organizationId ?? entry.organizationId ?? null,
-    }
-    const committedSuccessor = await this.hasCommittedRedoSuccessor(entry, scope)
-    if (committedSuccessor) {
-      const settled = await this.completeRedoReplay(id)
-      return settled ? 'completed' : 'not_stranded'
-    }
-
-    const staleAfterMs = options?.staleAfterMs ?? 5 * 60 * 1000
-    const now = options?.now ?? new Date()
-    const claimUpdatedAt = entry.updatedAt instanceof Date ? entry.updatedAt : new Date(entry.updatedAt)
-    if (now.getTime() - claimUpdatedAt.getTime() < staleAfterMs) {
-      return 'active'
-    }
-
-    // Compare-and-set on `updatedAt` so a concurrent settlement or recovery cannot be clobbered.
-    const settlementEm = this.em.isInTransaction() ? this.em : (typeof this.em.fork === 'function' ? this.em.fork() : this.em)
-    const released = await settlementEm.nativeUpdate(
+    const settled = await lookupEm.nativeUpdate(
       ActionLog,
-      { id, executionState: 'redoing', updatedAt: claimUpdatedAt, deletedAt: null },
-      { executionState: 'undone', updatedAt: now },
+      { id, ...scope, executionState: 'redoing', updatedAt: entry.updatedAt, deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
     )
-    return released === 1 ? 'released' : 'not_stranded'
+    return settled === 1 ? 'completed' : 'not_stranded'
   }
 
-  private async hasCommittedRedoSuccessor(
-    source: Pick<ActionLog, 'id' | 'tenantId' | 'organizationId' | 'actorUserId' | 'updatedAt'>,
-    scope: { tenantId?: string | null; organizationId?: string | null },
-  ): Promise<boolean> {
-    if (typeof this.em.getKysely === 'function') {
-      try {
-        const db = this.em.getKysely<any>()
-        let query = db
-          .selectFrom('action_logs')
-          .select(['id'])
-          .where('deleted_at', 'is', null)
-          .where('id', '!=', source.id)
-          .where(sql`jsonb_typeof(context_json)`, '=', 'object')
-          .where(sql`context_json->>'historyAction'`, '=', 'redo')
-          .where(sql`context_json->>'sourceLogId'`, '=', source.id)
-        if (scope.tenantId) query = query.where('tenant_id', '=', scope.tenantId)
-        if (scope.organizationId) query = query.where('organization_id', '=', scope.organizationId)
-        const row = await query.limit(1).executeTakeFirst()
-        if (row?.id) return true
-      } catch {
-        // Fall through to ORM scan for encrypted-at-rest or mocked EMs.
-      }
+  private async hasCommittedRedoSuccessor(lookupEm: EntityManager, source: ActionLog): Promise<boolean> {
+    const where = {
+      id: { $ne: source.id },
+      tenantId: source.tenantId,
+      organizationId: source.organizationId,
+      commandId: source.commandId,
+      createdAt: { $gte: source.updatedAt },
+      deletedAt: null,
     }
+    const plaintextSuccessor = await lookupEm.findOne(ActionLog, {
+      ...where,
+      [raw(`"context_json" ->> 'historyAction'`)]: 'redo',
+      [raw(`"context_json" ->> 'sourceLogId'`)]: source.id,
+    }, { fields: ['id'] })
+    if (plaintextSuccessor) return true
+    if (!isEncryptedReadEnabled(this.tenantEncryptionService)) return false
 
-    // Encrypted-at-rest fallback: scan recent scoped rows and inspect decrypted contextJson.
-    const scanEm = this.em.isInTransaction() ? this.em : (typeof this.em.fork === 'function' ? this.em.fork() : this.em)
-    if (typeof scanEm.find !== 'function') return false
-    const where: Record<string, unknown> = { deletedAt: null }
-    if (scope.tenantId) where.tenantId = scope.tenantId
-    if (scope.organizationId) where.organizationId = scope.organizationId
-    if (source.actorUserId) where.actorUserId = source.actorUserId
     const batchSize = 100
     const maxScan = 500
     for (let offset = 0; offset < maxScan; offset += batchSize) {
-      const candidates = await scanEm.find(ActionLog, where as FilterQuery<ActionLog>, {
-        orderBy: { createdAt: 'DESC' },
+      const candidates = await lookupEm.find(ActionLog, where, {
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
         limit: batchSize,
         offset,
       })
-      if (!candidates.length) break
       for (const candidate of candidates) {
-        if (candidate.id === source.id) continue
-        const decrypted = await this.decryptDetachedEntry(candidate)
-        const ctx = decrypted.contextJson
-        if (
-          ctx
-          && typeof ctx === 'object'
-          && (ctx as Record<string, unknown>).historyAction === 'redo'
-          && (ctx as Record<string, unknown>).sourceLogId === source.id
-        ) {
-          return true
-        }
+        const { contextJson } = await this.decryptDetachedEntry(candidate)
+        if (contextJson?.historyAction === 'redo' && contextJson.sourceLogId === source.id) return true
       }
       if (candidates.length < batchSize) break
     }

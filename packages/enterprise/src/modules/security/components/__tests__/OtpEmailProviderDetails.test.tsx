@@ -25,3 +25,14 @@ test('Email OTP UI waits for the emailed code before confirming enrollment', asy
     body: JSON.stringify({ setupId: 'pending', payload: { code: '123456' } }),
   }))
 })
+
+test('Email OTP setup displays a localized error for a malformed response', async () => {
+  mutate.mockResolvedValueOnce({})
+  render(
+    <I18nProvider locale="en" dict={{ 'security.api.errors.mfaRequestFailed': 'Failed to process the MFA request.' }}>
+      <OtpEmailProviderDetails />
+    </I18nProvider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Enable email OTP' }))
+  expect(await screen.findByText('Failed to process the MFA request.')).toBeVisible()
+})

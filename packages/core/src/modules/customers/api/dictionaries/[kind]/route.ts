@@ -251,7 +251,8 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
         req,
         auth: { ...scope, userId: resolveDictionaryActorId(context.auth) },
         input: { resourceKind: 'customers.dictionary_entry', ...target, mutationPayload: payload },
-        legacyOperation: target.operation,
+        legacyOperation: 'create',
+        legacyValidationResourceId: '',
       })
 
     let target = await resolveTarget(body)

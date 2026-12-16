@@ -195,7 +195,7 @@ export default function PasskeyProviderDetails({
         className="flex items-center gap-0 space-x-2"
         onSubmit={(event) => {
           event.preventDefault()
-          if (loading) return
+          if (loading || saving) return
           void handleAddPasskey()
         }}
       >
