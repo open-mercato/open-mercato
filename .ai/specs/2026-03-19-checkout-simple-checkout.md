@@ -1852,6 +1852,13 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 
 ## 21) Changelog
 
+### 2026-12-16 — SA4a implemented: `salesDocumentLookupService` in `sales` (#12742)
+
+- §3.3, §14a row 6: the DI service `salesDocumentLookupService` ships `resolveOrderStatusEntryId`, `findOrderByExternalReference`, `findQuoteByExternalReference` and `findPaymentByOperationKey`, read-only and scoped by tenant and organization; a call without either throws. `findDocumentByCreationKey` follows with the creation-key ledger (SA4b) and returns the same document shape.
+- Clarification (`resolveOrderStatusEntryId`): `canceled` falls back to an entry with the value `cancelled` when the dictionary has no `canceled`, as `isCancelledOrderStatus` accepts both.
+- Clarification (document shape): `external_reference` is not unique, so a by-reference read returns the newest live document (`created_at desc, id desc`); soft-deleted documents are never returned. `totals` carries the document's own exact amount columns as decimal strings under the `SALES_DOCUMENT_AMOUNT_FIELDS` names (twelve for an order, six for a quote), and the shape adds the document's `currencyCode`. `lines` are the live lines in line order, with `cartLineId` null when a line has none.
+- Clarification (`findPaymentByOperationKey`): the key is trimmed as `paymentCreateSchema` trims it. `paymentId` is the ledger's `original_payment_id`, the payment recorded under the key; for `removed` that row no longer exists. `orderId` is the order the key was created on, so a payment later moved by `sales.payments.update` stays `live` there, as the create's own replay answer does. `400 payment_operation_key_currency_unresolved` is a create-only answer; the lookup returns null for a key that was never recorded.
+
 ### 2026-12-15 — SA2b review: a replay never re-validates the payment status
 
 - §7.2 "Payment operation key": a keyed `sales.payments.create` resolves its `statusEntryId` only after the ledger lookup, so a replay of a recorded key answers `duplicate: true` even when the status it was created with no longer resolves. A fresh keyed create and an unkeyed create still answer `400 statusInvalid` for an unresolvable status; the unkeyed validation order is unchanged.
