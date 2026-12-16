@@ -25,7 +25,7 @@ Installed shared om-auto-create-pr applies; .ai/skills/om-auto-create-pr/SKILL.m
 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims.
 
 ## Validation and risks
-Runner: local, subject to Docker probe. Fresh immutable install with lifecycle scripts disabled and current committed lock; no shared hardlinked dependencies. Node 24 / Corepack Yarn 4.17.1. Tests/types/lint scoped to changed surfaces. Any required package/app build uses outer cezar heavy lock. Managed disposable runtime through native mercato CLI with complete environment injection and exact spec filter. No developer database, existing DB reset or migration. Synthetic records are cleaned up. Live QA requires actual browser/API execution, screenshots and per-round reports; unit tests never count as live QA.
+Runner: local (no running Compose app containers). Fresh immutable install with lifecycle scripts disabled and current committed lock; no shared hardlinked dependencies. Node 24 / Corepack Yarn 4.17.1. Tests/types/lint scoped to changed surfaces. Any required package/app build uses outer cezar heavy lock. Managed disposable runtime through native mercato CLI with complete environment injection and exact spec filter. No developer database, existing DB reset or migration. Synthetic records are cleaned up. Live QA requires actual browser/API execution, screenshots and per-round reports; unit tests never count as live QA.
 Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda remains unchecked after org switch) and 11/15 (staff report history permission/scope test); logs inspected, no baseline waiver.
 
 ## Progress
@@ -41,3 +41,15 @@ Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda rema
 - [ ] 2.3 Review/autofix and live QA round 3: never-exposed text-only reply after organization switch.
 ### Phase 3: Handoff
 - [ ] 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims.
+
+## Duplicate blocker — 2026-12-16
+
+Fresh main already contains the production changes through merged PR [#12793](https://github.com/open-mercato/open-mercato/pull/12793), squash commit `4a86c584b348ac5ecc95cc97d702d6b5047c4f03`, merged 2026-12-16T19:21:17Z. This includes the pending-policy submission guard and bot coauthor credit. Comparing all three files against source head shows identical form groups, identical hook logic (dependency array ordering only), and one regression-coverage difference: main lacks the source's pending/ready test parameterization.
+
+The initial source cherry-pick conflicted because it would revert the pending-policy guard; it was aborted. Neither source commit was applied to this branch. No source changes remain. Draft [#12889](https://github.com/open-mercato/open-mercato/pull/12889) contains only this plan. No parent regression commits were carried.
+
+Scoped verification at plan-only head cfbc2fc31642bec67c6ce8af482807177a5eabf1: 31 tests passed across MessageComposer, AttachmentsSection, and AttachmentsSection.upload (3 suites). Immutable current-lock installation completed under Node24.22.3/CorepackYarn4.17.1 with lifecycle scripts disabled and worktree-local node_modules. Existing peer-dependency warnings remain; no lock changes.
+
+The duplicate-detection gate stopped implementation before review/QA. All three live QA rounds are NOT EXECUTED; no screenshots, browser/API evidence, or formal review approval is claimed. No runtime, disposable DB or synthetic records were created. No production code change means no additional build/type/lint run. Source CI failures remain unwaived.
+
+Parent must reconcile this source with merged #12793 and decide disposition of this plan-only draft. Source #12778 remains open and replacement remains draft. Own claims are released before handoff.
