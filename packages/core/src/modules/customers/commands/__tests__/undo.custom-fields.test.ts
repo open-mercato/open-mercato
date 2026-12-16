@@ -501,7 +501,12 @@ describe('customers commands undo custom fields', () => {
     expect(existingEntity.displayName).toBe('Before Co')
   })
 
-  it('deals.update undo restores custom fields', async () => {
+  it.each([
+    { scenario: 'authorized scope', denied: false, foreignTenant: false, foreignOrganization: false, canReopen: true },
+    { scenario: 'foreign tenant', denied: true, foreignTenant: true, foreignOrganization: false, canReopen: true },
+    { scenario: 'foreign organization', denied: true, foreignTenant: false, foreignOrganization: true, canReopen: true },
+    { scenario: 'missing reopen permission', denied: true, foreignTenant: false, foreignOrganization: false, canReopen: false },
+  ])('deals.update undo restores custom fields ($scenario)', async ({ denied, foreignTenant, foreignOrganization, canReopen }) => {
     const handler = commandRegistry.get('customers.deals.update') as CommandHandler
     expect(handler).toBeDefined()
     const tenantId = TEST_TENANT_ID
@@ -605,14 +610,28 @@ describe('customers commands undo custom fields', () => {
     ctx.auth.orgId = organizationId
     ctx.selectedOrganizationId = organizationId
 
+    if (foreignTenant) ctx.auth.tenantId = 'foreign-tenant'
+    if (foreignOrganization) {
+      ctx.auth.orgId = 'foreign-org'
+      ctx.selectedOrganizationId = 'foreign-org'
+    }
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => canReopen)
+    const emitEvent = jest.fn(async () => {})
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    ctx.container.resolve = ((token: string) => {
+      if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager }
+      if (token === 'eventBus') return { emitEvent }
+      return resolve(token)
+    }) as typeof ctx.container.resolve
+
     const logEntry = {
       commandPayload: {
         undo: {
           before: {
             deal: {
               id: 'deal-1',
-              organizationId: 'org-1',
-              tenantId: 'tenant-1',
+              organizationId,
+              tenantId,
               title: 'Before Deal',
               description: 'Initial deal',
               status: 'open',
@@ -632,8 +651,8 @@ describe('customers commands undo custom fields', () => {
           after: {
             deal: {
               id: 'deal-1',
-              organizationId: 'org-1',
-              tenantId: 'tenant-1',
+              organizationId,
+              tenantId,
               title: 'After Deal',
               description: null,
               status: 'won',
@@ -653,7 +672,37 @@ describe('customers commands undo custom fields', () => {
       },
     }
 
-    await handler.undo!({ input: undefined, logEntry, ctx })
+    const undo = () => handler.undo!({ input: undefined, logEntry, ctx })
+    if (denied) {
+      const unchangedDeal = { ...existingDeal }
+      await expect(undo()).rejects.toMatchObject({ status: 403 })
+      expect(existingDeal).toEqual(unchangedDeal)
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(setCustomFields).not.toHaveBeenCalled()
+      expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
+      expect(emitEvent).not.toHaveBeenCalled()
+      if (foreignTenant || foreignOrganization) {
+        expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+      } else {
+        expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+          em, ctx.auth.sub, ['customers.deals.manage', 'sales.reopen'], { tenantId, organizationId },
+        )
+        expect(em.rollback).toHaveBeenCalled()
+      }
+      return
+    }
+    await undo()
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+      em, ctx.auth.sub, ['customers.deals.manage', 'sales.reopen'], { tenantId, organizationId },
+    )
+    expect(em.findOne).toHaveBeenCalledWith(
+      CustomerDeal, { id: existingDeal.id, tenantId, organizationId },
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
 
     expect(setCustomFields).toHaveBeenCalledWith(
       expect.objectContaining({
