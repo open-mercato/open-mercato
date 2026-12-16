@@ -336,6 +336,22 @@ describe('buildCartResponseEnvelope', () => {
     expect(resolveLinePrice).not.toHaveBeenCalled()
   })
 
+  it('leaves nextTier null on a unitPriceOverride line and keeps the override out of the line view (§4.2, D-R5-19)', async () => {
+    seededCartLines = [makeLineFixture({
+      unitPriceOverride: { amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'net',
+    })]
+    const resolveLinePrice = jest.fn(async () =>
+      makeResolvedLinePrice({ nextTier: { minQuantity: 10, maxQuantity: null, amountNet: 8, amountGross: 9.6 } }),
+    )
+    const container = makeContainer({ resolveLinePrice })
+    const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(envelope.cart.lines[0].nextTier).toBeNull()
+    expect(envelope.cart.lines[0]).not.toHaveProperty('unitPriceOverride')
+    expect(envelope.cart.lines[0]).not.toHaveProperty('unitPriceOverrideBasis')
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+  })
+
   it('flattens a flagged line into a top-level warning and merges it with route-supplied warnings', async () => {
     seededCartLines = [makeLineFixture({ id: 'line-1', flagState: 'product_unavailable' })]
     const container = makeContainer()

@@ -10,8 +10,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
-import type { StorefrontResolutionError } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContext'
-
 import { getCartCommand } from '../commands/cart'
 import type { CartGetByTokenInput, CartSummary } from '../commands/cart'
 import { Cart } from '../data/entities'
@@ -19,6 +17,7 @@ import type { CartPriceChange } from './reprice'
 import { resolveCustomerSessionUserId } from './customerSession'
 import { isCartLineMutationLockTimeoutError } from './lineMutationLock'
 import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './routeContext'
+import { isStorefrontResolutionError } from './storefrontResolutionError'
 import type { ResolveCartRouteContextOptions, ResolvedCartRouteContext } from './routeContext'
 import { hashCartToken } from './token'
 
@@ -209,11 +208,6 @@ export function notFoundCartResponse(): NextResponse {
 }
 
 const logger = createLogger('cart').child({ component: 'api' })
-
-function isStorefrontResolutionError(error: unknown): error is StorefrontResolutionError {
-  return typeof error === 'object' && error !== null
-    && (error as Record<symbol, unknown>)[Symbol.for('@open-mercato/ecommerce/StorefrontResolutionError')] === true
-}
 
 /**
  * Standard catch-block mapping for every `/current/*` route: a thrown

@@ -31,6 +31,7 @@ import { dismissRecordConflict } from './conflicts/store'
 import { ProgressTopBar } from './progress/ProgressTopBar'
 import { PartialIndexBanner } from './indexes/PartialIndexBanner'
 import { OrganizationScopeBoundary } from './OrganizationScopeBoundary'
+import { ClientBulkOperationSwitchGuard } from './ClientBulkOperationSwitchGuard'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { slugifySidebarId } from '@open-mercato/shared/modules/navigation/sidebarPreferences'
 import type { BackendChromeBrand } from '@open-mercato/shared/modules/navigation/backendChrome'
@@ -1741,6 +1742,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
             <RecordConflictBanner />
           </div>
           <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
+          <ClientBulkOperationSwitchGuard />
         </div>
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
@@ -1754,7 +1756,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
             context={injectionContext}
           />
           <div id="om-top-banners" className="mb-3 space-y-2 empty:hidden" />
-          <OrganizationScopeBoundary active={isOnSettingsPath}>
+          <OrganizationScopeBoundary active>
             <BackendRecordInjectionContextProvider setCurrentRecordInjectionContext={setCurrentRecordInjectionContext}>
               {children}
             </BackendRecordInjectionContextProvider>

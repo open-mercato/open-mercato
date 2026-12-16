@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/app",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -73,6 +73,7 @@
     "@open-mercato/guided-tours": "workspace:*",
     "@open-mercato/gus-regon": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/ledger": "workspace:*",
     "@open-mercato/ocr-provider-openai": "workspace:*",
     "@open-mercato/onboarding": "workspace:*",
     "@open-mercato/promotions": "workspace:*",
@@ -125,7 +126,7 @@
     "react-is": "19.2.8",
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "tailwind-merge": "^3.6.0",
     "zod": "^4.6.6"
   },
