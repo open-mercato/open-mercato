@@ -33,27 +33,16 @@ Related contracts: .ai/specs/enterprise/2026-11-26-sso-verified-email-domains.md
 2.2 Complete three actual current-head independent review/autofix and live QA rounds.
 2.3 Record current-head CI and release claims, retaining a draft while verification remains blocked.
 
+### Phase 3: Stabilize reported CI
+
+3.1 Carry the independently reviewed calendar assertion correction while retaining target-organization label and old-event isolation checks.
+3.2 Validate this port and publish current-head CI evidence; keep registry401/429 failures and pending hosted gates unwaived.
+
 ## Risks and non-goals
 
+- CI follow-up: Calendar’s unchecked-view precondition can contradict URL-restored or retained Agenda state. The fix waits for actual target-organization data and then excludes the previous event. Docker registry401/429 failures are a separate unresolved prerequisite; no skip, retry, credential or workflow-policy change is included.
+
 The parent accepted managed ephemeral QA under the documented autonomous default. The independent continuation completed all requested automated rounds on its own exact-head production app and disposable PostgreSQL. This preparation introduces no dependency, migration, reset, public contract or source declaration changes. No base merge, history rewrite, branch deletion or personal human-QA waiver is authorized. Full repository tests/typecheck remain outside the operator lean scope; hosted checks and ordinary independent approval still govern merge.
-
-## Progress
-
-PR: #12854
-
-> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
-
-### Phase 1: Preserve both fixes
-
-- [x] 1.1 Publish this plan as a watchable draft PR. — 5179b15b56
-- [x] 1.2 Carry #12824 with original authorship and source reference. — 2ccb6c990a
-- [x] 1.3 Carry #12838 with original authorship and source reference. — e0eff9c710
-
-### Phase 2: Scoped verification and handoff
-
-- [x] 2.1 Run focused proxy/CSP/SSO tests, scoped typechecks and review the current-main diff. — evidence below
-- [x] 2.2 Complete three actual current-head independent review/autofix and live QA rounds. — f1e4a1e35cd56451643e807fa6bcffe94ca4ac91 (tested functional head; three PR evidence comments below)
-- [x] 2.3 Record current-head CI and release claims, retaining a draft while verification remains blocked. — parent finalization; automated verification complete, human QA and hosted checks retained
 
 ## Preparation evidence
 
@@ -93,3 +82,26 @@ Both strict affected-source checks now pass (exit 0): the monorepo + standalone 
 Commands: `timeout 180 node_modules/.bin/tsc --project /tmp/entrypoint-proxy-scoped-tsconfig.json` and `timeout 180 node_modules/.bin/tsc --project /tmp/entrypoint-sso-scoped-tsconfig.json`. Both output no diagnostics. This is affected-source validation; the earlier native package typecheck failures and whole-gate limits remain explicitly disclosed. No code change means the existing 96 passing tests still apply.
 
 This scoped improvement preceded the independent continuation above. The preparer did not start an environment; the authorized continuation subsequently completed the managed live rounds. No personal QA waiver or native approval was inferred.
+
+## Progress
+
+PR: #12854
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Preserve both fixes
+
+- [x] 1.1 Publish this plan as a watchable draft PR. — 5179b15b56
+- [x] 1.2 Carry #12824 with original authorship and source reference. — 2ccb6c990a
+- [x] 1.3 Carry #12838 with original authorship and source reference. — e0eff9c710
+
+### Phase 2: Scoped verification and handoff
+
+- [x] 2.1 Run focused proxy/CSP/SSO tests, scoped typechecks and review the current-main diff. — evidence below
+- [x] 2.2 Complete three actual current-head independent review/autofix and live QA rounds. — f1e4a1e35cd56451643e807fa6bcffe94ca4ac91 (tested functional head; three PR evidence comments below)
+- [x] 2.3 Record current-head CI and release claims, retaining a draft while verification remains blocked. — parent finalization; automated verification complete, human QA and hosted checks retained
+
+### Phase 3: Stabilize reported CI
+
+- [ ] 3.1 Correct calendar scope assertions without requiring a transient view reset.
+- [ ] 3.2 Validate and publish current-head CI evidence without waiving infrastructure failures.
