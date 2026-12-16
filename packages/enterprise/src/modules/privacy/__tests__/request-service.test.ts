@@ -2,6 +2,9 @@ import crypto from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { cookies } from 'next/headers'
+import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { User, UserRole, RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -89,10 +92,14 @@ function createInMemoryEm() {
     return true
   }
 
+  const connection = { execute: jest.fn(async (_sql: string, params: string[]) =>
+    (tables.get(Organization) ?? []).filter((row) => row.tenant === params[0] && row.deletedAt == null),
+  ) }
   const em: Record<string, unknown> = {
     tables,
     fork: () => em,
     execute: jest.fn(async () => []),
+    getConnection: () => connection,
     transactional: async <T>(fn: (tx: unknown) => Promise<T>) => fn(em),
     create: (EntityClass: new () => Record<string, unknown>, data: Record<string, unknown>) => {
       if (EntityClass === PrivacyRequestEvent && !data.requestId) {
@@ -279,7 +286,7 @@ describe('PrivacyRequestService', () => {
     const otherOrgReceipt = 'PRV-BBBB-1111-2222'
     const otherTenantReceipt = 'PRV-CCCC-1111-2222'
 
-    function setup(auth: NonNullable<AuthContext>, organizations: string[] | null = null) {
+    function setup(auth: NonNullable<AuthContext>, organizations: string[] | null = null, useRealRbac = false) {
       const { em, service, container } = makeHarness({ organizations, superAdmin: auth.isSuperAdmin === true })
       em.tables.set(Organization, [
         { id: orgId, tenant: tenantId, deletedAt: null },
@@ -301,13 +308,24 @@ describe('PrivacyRequestService', () => {
         createdAt: now,
         updatedAt: now,
       })))
+      const realRbac = new RbacService(em, undefined, { resolveAncestorIds: async () => [] })
+      if (useRealRbac) {
+        const roleId = '00000000-0000-4000-8000-000000000090'
+        em.tables.set(User, [{ id: staffUserId, tenantId, organizationId: orgId, deletedAt: null }])
+        em.tables.set(UserRole, [{ user: staffUserId, role: { id: roleId, tenantId, deletedAt: null }, deletedAt: null }])
+        em.tables.set(RoleAcl, [{
+          role: roleId, tenantId, deletedAt: null, isSuperAdmin: false,
+          featuresJson: ['privacy.requests.view', 'privacy.requests.intake'], organizationsJson: organizations,
+        }])
+      }
       const inboxContainer = {
-        resolve: (key: string) => key === 'privacyRequestService' ? service : container.resolve(key),
+        resolve: (key: string) => key === 'privacyRequestService' ? service
+          : key === 'rbacService' && useRealRbac ? realRbac : container.resolve(key),
       } as AwilixContainer
       jest.mocked(getRequestScopeContainer).mockReturnValue(inboxContainer)
       jest.mocked(getStaffAuthForServerRender).mockResolvedValue(auth)
       jest.mocked(getAuthFromRequest).mockResolvedValue(auth)
-      return { rbacService: container.resolve('rbacService') as ReturnType<typeof makeHarness>['rbacService'] }
+      return { em, rbacService: container.resolve('rbacService') as ReturnType<typeof makeHarness>['rbacService'] }
     }
 
     function selectOrganization(selection: string) {
@@ -412,6 +430,57 @@ describe('PrivacyRequestService', () => {
       expect(await response.json()).toMatchObject({ total: 1, items: [{ receipt: otherOrgReceipt }] })
       const foreign = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherTenantReceipt}`)
       expect(await foreign.json()).toMatchObject({ total: 0, items: [] })
+    })
+
+    it('lists every feature-authorized organization with real role RBAC and SQL candidates', async () => {
+      const { em } = setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId], true)
+      const selected = await list(otherOrgId, `receipt=${otherOrgReceipt}`)
+      expect(selected.status).toBe(200)
+      expect(await selected.json()).toMatchObject({ total: 1, items: [{ receipt: otherOrgReceipt }] })
+      const all = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherOrgReceipt}`)
+      expect(all.status).toBe(200)
+      expect(await all.json()).toMatchObject({ total: 1, items: [{ receipt: otherOrgReceipt }] })
+      expect(em.getConnection().execute).toHaveBeenCalledWith(
+        'select id, ancestor_ids as "ancestorIds" from organizations where tenant_id = ? and deleted_at is null',
+        [tenantId],
+      )
+      const home = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${first}`)
+      expect(await home.json()).toMatchObject({ total: 1, items: [{ receipt: first }] })
+      const foreign = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherTenantReceipt}`)
+      expect(await foreign.json()).toMatchObject({ total: 0, items: [] })
+      const explicit = await list(orgId, `organizationId=${otherOrgId}&receipt=${otherOrgReceipt}`)
+      expect(await explicit.json()).toMatchObject({ total: 1, items: [{ receipt: otherOrgReceipt }] })
+      setup({ sub: staffUserId, tenantId, orgId }, [orgId], true)
+      const denied = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherOrgReceipt}`)
+      expect(await denied.json()).toMatchObject({ total: 0, items: [] })
+      expect((await list(orgId, `organizationId=${otherOrgId}`)).status).toBe(403)
+    })
+
+    it('intersects organization visibility with real per-organization feature grants', async () => {
+      const { em } = setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId], true)
+      const [grant] = em.tables.get(RoleAcl)!
+      em.tables.set(RoleAcl, [
+        { ...grant, organizationsJson: [orgId] },
+        { ...grant, organizationsJson: [otherOrgId], featuresJson: ['directory.organizations.view'] },
+      ])
+      const home = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${first}`)
+      expect(await home.json()).toMatchObject({ total: 1, items: [{ receipt: first }] })
+      const denied = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherOrgReceipt}`)
+      expect(await denied.json()).toMatchObject({ total: 0, items: [] })
+      expect((await list(orgId, `organizationId=${otherOrgId}`)).status).toBe(403)
+    })
+
+    it('keeps real API-key organization limits despite an all-organizations cookie', async () => {
+      const keyId = '00000000-0000-4000-8000-000000000091'
+      const { em } = setup({ sub: `api_key:${keyId}`, tenantId, orgId, isApiKey: true }, [orgId, otherOrgId], true)
+      const [grant] = em.tables.get(RoleAcl)!
+      em.tables.set(ApiKey, [{ id: keyId, tenantId, organizationId: orgId, rolesJson: [grant.role], deletedAt: null }])
+      const home = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${first}`)
+      expect(home.status).toBe(200)
+      expect(await home.json()).toMatchObject({ total: 1, items: [{ receipt: first }] })
+      const other = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherOrgReceipt}`)
+      expect(await other.json()).toMatchObject({ total: 0, items: [] })
+      expect((await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `organizationId=${otherOrgId}`)).status).toBe(403)
     })
 
     it('does not query beyond a superadmin session without a tenant', async () => {
