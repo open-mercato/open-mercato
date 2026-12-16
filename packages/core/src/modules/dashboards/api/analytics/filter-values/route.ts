@@ -145,7 +145,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: err.message }, { status: 422 })
     }
     if (err instanceof WidgetDataEncryptionUnavailableError) {
-      return NextResponse.json({ error: err.message }, { status: 503 })
+      return await dashboardsErrorResponse('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.', 503)
     }
     reportDashboardsError(err, 'filter_values.failed')
     return await dashboardsErrorResponse('api.errors.internalMessage', 'An error occurred while processing your request', 500)
