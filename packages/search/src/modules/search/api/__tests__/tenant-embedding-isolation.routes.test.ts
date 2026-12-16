@@ -1,6 +1,3 @@
-jest.mock('@open-mercato/core/modules/configs/lib/module-config-service', () => ({
-  createModuleConfigService: (container: { resolve: (name: string) => unknown }) => container.resolve('moduleConfigService'),
-}))
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
   withAdvisoryXactLock: (
     em: { transactional: (callback: () => Promise<unknown>) => Promise<unknown> },

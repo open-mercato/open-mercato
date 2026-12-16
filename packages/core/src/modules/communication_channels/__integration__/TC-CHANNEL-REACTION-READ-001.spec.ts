@@ -18,6 +18,10 @@ import {
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['communication_channels', 'messages'],
+}
+
 test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read access and enrich readable public threads', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'admin')
   test.skip(!(await isChannelSeedingAvailable(request, adminToken)), 'Channel seeding is not enabled')
