@@ -10,6 +10,10 @@ import {
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = {
+  dependsOnModules: ['sales', 'audit_logs'],
+}
+
 type JsonMap = Record<string, unknown>
 
 /**
