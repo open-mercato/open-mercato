@@ -21,8 +21,8 @@
 | 1 | 1.3 | CartLine unit_price_override MoneyColumns and basis, migration and snapshot | inline | done | 219e585b30 |
 | 1 | 1.4 | cart.lines.add override pricing, update and undo keep it, bulkAdd refuses it | inline | done | 0557e8173b |
 | 1 | 1.5 | Re-price keeps the override, evaluated at execution time | inline | done | ecde7f8ce2 |
-| 2 | 2.1 | Real-PostgreSQL TRUST-01…05 suite on the CA0b harness | inline | done | (this commit) |
-| 2 | 2.2 | TRUST-02 HTTP half: public line bodies refuse unitPriceOverride | inline | todo | — |
+| 2 | 2.1 | Real-PostgreSQL TRUST-01…05 suite on the CA0b harness | inline | done | b2fa2110a8 |
+| 2 | 2.2 | TRUST-02 HTTP half: public line bodies refuse unitPriceOverride | inline | done | (this commit) |
 | 2 | 2.3 | Upgrade note and spec rev 10.12 | inline | todo | — |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session, and Steps 1.2–1.5 share one design (the identity table, the override shape and its pricing helper).
