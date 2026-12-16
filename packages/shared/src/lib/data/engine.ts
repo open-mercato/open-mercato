@@ -136,6 +136,8 @@ export interface DataEngine {
     // Forwarded to `setRecordCustomFields` — see its doc for when a caller must pass
     // true (a recordId that is not unique across organizations for this entityId).
     pinOrganizationId?: boolean
+    /** `values` patches an existing record: `required` is checked only for the keys it contains. */
+    partial?: boolean
   }): Promise<void>
 
   // Storage for user-defined entities (doc-based)
@@ -370,7 +372,10 @@ export class DefaultDataEngine implements DataEngine {
       tenantId,
       values,
     })
-    await this.validateCustomFieldValues(entityId, organizationId, tenantId, sanitizedValues as Record<string, unknown>, em)
+    await this.validateCustomFieldValues(entityId, organizationId, tenantId, sanitizedValues as Record<string, unknown>, {
+      em,
+      partial: opts.partial === true,
+    })
     let encryptionService: any = null
     try {
       encryptionService = this.container.resolve('tenantEncryptionService') as any
@@ -481,11 +486,14 @@ export class DefaultDataEngine implements DataEngine {
     tableExistsCache.set(cacheKey, true)
   }
 
-  private normalizeValuesForValidation(values: Record<string, unknown> | undefined | null): Record<string, unknown> {
+  private normalizeValuesForValidation(
+    values: Record<string, unknown> | undefined | null,
+    keepUndefined: boolean,
+  ): Record<string, unknown> {
     if (!values) return {}
     const out: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(values)) {
-      if (value === undefined) continue
+      if (value === undefined && !keepUndefined) continue
       if (key.startsWith('cf_') || key.startsWith('cf:')) {
         const normalized = key.slice(3)
         if (normalized) out[normalized] = value
@@ -501,15 +509,19 @@ export class DefaultDataEngine implements DataEngine {
     organizationId: string | null,
     tenantId: string | null,
     values: Record<string, unknown> | undefined | null,
-    em = this.em,
+    options: { em?: EntityManager; partial?: boolean } = {},
   ): Promise<void> {
-    const prepared = this.normalizeValuesForValidation(values)
+    const partial = options.partial === true
+    // Merging an explicit `undefined` over a stored document drops the field, so a patch has to
+    // keep that key visible to the `required` rule instead of passing it off as omitted.
+    const prepared = this.normalizeValuesForValidation(values, partial)
     if (!entityId || Object.keys(prepared).length === 0) return
-    const result = await validateCustomFieldValuesServer(em, {
+    const result = await validateCustomFieldValuesServer(options.em ?? this.em, {
       entityId,
       organizationId,
       tenantId,
       values: prepared,
+      partial,
     })
     if (!result.ok) {
       throw new CrudHttpError(400, { error: 'Validation failed', fields: result.fieldErrors })
@@ -668,7 +680,6 @@ export class DefaultDataEngine implements DataEngine {
       tenantId: opts.tenantId ?? null,
       values: opts.values || {},
     })
-    await this.validateCustomFieldValues(opts.entityId, opts.organizationId ?? null, opts.tenantId ?? null, sanitizedValues)
     const id = String(opts.recordId)
     const orgId = opts.organizationId ?? null
     const tenantId = opts.tenantId ?? null
@@ -692,6 +703,10 @@ export class DefaultDataEngine implements DataEngine {
       db.selectFrom('custom_entities_storage' as any).select(['doc' as any])
     ).executeTakeFirst()
     if (requireActive && !row) throw notFound()
+    // The values are merged over an existing document, so fields they omit keep their stored value.
+    // Without a row this call inserts the record and every required field has to be present.
+    const partial = Boolean(row)
+    await this.validateCustomFieldValues(opts.entityId, orgId, tenantId, sanitizedValues, { partial })
     const prevDoc: Record<string, unknown> = (row as any)?.doc || { id }
     const nextDoc = await encryptCustomEntityRecordDocument(this.em, {
       entityId: opts.entityId, organizationId: orgId, tenantId,
@@ -713,6 +728,7 @@ export class DefaultDataEngine implements DataEngine {
         // so `id` is unique only within this organization, not across organizations —
         // pin the reconciling delete/lookup to this organization (#6034 review).
         pinOrganizationId: true,
+        partial,
       })
     }
   }

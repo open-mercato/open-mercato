@@ -10,6 +10,7 @@ export async function validateCustomFieldValuesServer(
     tenantId?: string | null
     values: Record<string, any>
     rejectUndeclaredKeys?: boolean
+    partial?: boolean
   },
 ): Promise<{ ok: boolean; fieldErrors: Record<string, string> }> {
   const byKey = await loadScopedCustomFieldDefs(em, {
@@ -19,5 +20,6 @@ export async function validateCustomFieldValuesServer(
   })
   return validateValuesAgainstDefs(opts.values, Array.from(byKey.values()) as any, {
     rejectUndeclaredKeys: opts.rejectUndeclaredKeys === true,
+    partial: opts.partial === true,
   })
 }
