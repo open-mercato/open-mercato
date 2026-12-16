@@ -3713,6 +3713,140 @@ describe('CRUD Factory', () => {
     expect(commandBus.execute).toHaveBeenCalledWith('example.todo.delete', expect.anything())
   })
 
+  describe('command action routes carry after-interceptor response headers', () => {
+    const headerInterceptor = (methods: Array<'POST' | 'PUT' | 'DELETE'>) => registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.todo.command.header',
+            targetRoute: 'example/todos/command',
+            methods,
+            async after() {
+              return { headers: { 'x-correlation-id': 'c-1' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    it('POST create success response carries the header', async () => {
+      headerInterceptor(['POST'])
+      const commandRoute = makeCrudRoute({
+        metadata: { POST: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        actions: {
+          create: { commandId: 'example.todo.create', schema: createSchema, response: () => ({ ok: true }) },
+        },
+      })
+
+      const res = await commandRoute.POST(new Request('http://x/api/example/todos/command', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'A' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(201)
+      expect(res.headers.get('x-correlation-id')).toBe('c-1')
+    })
+
+    it('PUT update success response carries the header', async () => {
+      headerInterceptor(['PUT'])
+      const commandRoute = makeCrudRoute({
+        metadata: { PUT: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        actions: {
+          update: {
+            commandId: 'example.todo.update',
+            schema: z.object({ title: z.string() }),
+            mapInput: ({ parsed }: any) => ({ body: parsed }),
+            response: () => ({ ok: true }),
+          },
+        },
+      })
+
+      const res = await commandRoute.PUT(new Request('http://x/api/example/todos/command', {
+        method: 'PUT',
+        body: JSON.stringify({ title: 'B' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('x-correlation-id')).toBe('c-1')
+    })
+
+    it('DELETE success response carries the header', async () => {
+      headerInterceptor(['DELETE'])
+      const commandRoute = makeCrudRoute({
+        metadata: { DELETE: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        actions: {
+          delete: { commandId: 'example.todo.delete', schema: z.any(), response: () => ({ ok: true }) },
+        },
+      })
+
+      const res = await commandRoute.DELETE(new Request('http://x/api/example/todos/command', {
+        method: 'DELETE',
+        body: JSON.stringify({}),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('x-correlation-id')).toBe('c-1')
+    })
+  })
+
+  it('GET list success response carries after-interceptor headers', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.list-header',
+            targetRoute: 'example/todos',
+            methods: ['GET'],
+            async after() {
+              return { headers: { 'x-correlation-id': 'list-1' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const res = await route.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-correlation-id')).toBe('list-1')
+  })
+
+  it('legacy non-command create success response carries after-interceptor headers', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.create-header',
+            targetRoute: 'example/todos',
+            methods: ['POST'],
+            async after() {
+              return { headers: { 'x-correlation-id': 'create-1' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const res = await route.POST(new Request('http://x/api/example/todos', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Header item', is_done: false }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(res.status).toBe(201)
+    expect(res.headers.get('x-correlation-id')).toBe('create-1')
+  })
+
   it('keeps request admission at the dispatcher and runs only route hooks inside a real CRUD handler', async () => {
     const requestAdmission = jest.fn(async () => ({ ok: false, statusCode: 403 }))
     const routeAdmission = jest.fn(async () => ({ ok: true }))

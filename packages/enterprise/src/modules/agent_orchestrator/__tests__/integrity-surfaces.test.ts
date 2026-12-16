@@ -72,14 +72,25 @@ describe('client mappers', () => {
     const detail = mapRunDetail({
       run: { id: 'run-1', agent_id: 'claims.triage', status: 'completed' },
       guardrailChecks: [
-        { id: 'c1', kind: 'evidence_quote', result: 'warn', ruleId: 'quotes', evidence: { holdsAutoApproval: true, dropped: 1 } },
+        {
+          id: 'c1',
+          kind: 'evidence_quote',
+          result: 'warn',
+          ruleId: 'quotes',
+          holdsAutoApproval: true,
+          droppedCount: 1,
+          shadow: true,
+          evidence: { holdsAutoApproval: false, dropped: 9 },
+        },
+        { id: 'c2', kind: 'abstain_or_review', result: 'pass', rule_id: 'abstain', outcome: 'not_applicable', holds_auto_approval: false, repaired_count: 2 },
       ],
       integrity: { outcome: 'flagged', checks: [] },
       rawOutputKey: 'raw-1',
     })
     expect(detail?.integrityOutcome).toBe('flagged')
     expect(detail?.rawOutputKey).toBe('raw-1')
-    expect(detail?.guardrailChecks[0]).toMatchObject({ ruleId: 'quotes', holdsAutoApproval: true, dropped: 1 })
+    expect(detail?.guardrailChecks[0]).toMatchObject({ ruleId: 'quotes', holdsAutoApproval: true, dropped: 1, shadow: true })
+    expect(detail?.guardrailChecks[1]).toMatchObject({ ruleId: 'abstain', outcome: 'not_applicable', holdsAutoApproval: false, repaired: 2 })
     const bare = mapRunDetail({ run: { id: 'run-2', agent_id: 'a', status: 'completed' } })
     expect(bare?.integrityOutcome).toBeNull()
     expect(bare?.rawOutputKey).toBeNull()

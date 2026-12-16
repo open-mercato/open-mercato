@@ -553,7 +553,7 @@ async function runCase(
         const principalSelf = userId === EVAL_CLI_SENTINEL_OPERATOR ? resolvedRunAs : null
         const actingUserId = principalSelf?.agentUserId ?? userId
         const runAs = principalSelf
-          ? { agentUserId: principalSelf.agentUserId, onBehalfOfUserId: null }
+          ? { agentPrincipalId: principalSelf.agentPrincipalId, agentUserId: principalSelf.agentUserId, onBehalfOfUserId: null }
           : resolvedRunAs
         const callSettings = readEvalRunCallSettings(suiteRun?.callSettings)
         const invoke = () => runtime.run(agentDefinitionId, sourceInput(source), {

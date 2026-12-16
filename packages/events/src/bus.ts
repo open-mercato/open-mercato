@@ -5,6 +5,7 @@ import { QueueDriverError } from '@open-mercato/queue/driver'
 import { closeQueueProviders, isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
+import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -243,6 +244,8 @@ type EventJobData = {
   event: string
   payload: EventPayload
   options?: EmitOptions
+  /** Attests that this producer distinguishes database-inferred tenants from explicit routing scope. */
+  scopeProvenance: typeof eventScopeProvenanceVersion
   /**
    * Set by the producer when it already ran the persistent subscribers inline
    * (single-delivery reconciled off). The worker skips such jobs, so the app and
@@ -556,6 +559,7 @@ function createEventBusWithState(
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
               eventScope: readSubscriberEventScope(options),
+              ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
             }),
           )
         } catch (error) {
@@ -657,6 +661,7 @@ function createEventBusWithState(
             tenantId: options?.tenantId ?? null,
             organizationId: options?.organizationId ?? null,
             eventScope: readSubscriberEventScope(options),
+            ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
           }),
         ),
       ),
@@ -718,12 +723,14 @@ function createEventBusWithState(
   ): Promise<void> {
     const skipInlineDispatch = Boolean(options?.persistent) && options?.skipInlineDispatch === true
     const execution = await resolveCurrentDatabaseExecutionContext()
+    const inferTenant = execution?.kind === 'tenant' && options?.tenantId == null
     if (execution?.kind === 'tenant') {
       if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
         throw new Error('[internal] Event tenant conflicts with its database invocation')
       }
       options = { ...options, tenantId: execution.tenantId }
     }
+    const subscriberOptions = inferTenant ? { ...options, ...databaseTenantInferred } : options
     const validateInvocation = async (): Promise<void> => {
       if (!execution) return
       const current = await resolveCurrentDatabaseExecutionContext()
@@ -811,7 +818,7 @@ function createEventBusWithState(
       || (Boolean(options?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
-      const delivered = await deliver(event, payload, options, skipPersistentInline, validateInvocation)
+      const delivered = await deliver(event, payload, subscriberOptions, skipPersistentInline, validateInvocation)
       inlinePersistentFailed = delivered.persistentFailures > 0
     }
 
@@ -827,7 +834,8 @@ function createEventBusWithState(
       const jobData: EventJobData = {
         event,
         payload,
-        options,
+        options: subscriberOptions,
+        scopeProvenance: eventScopeProvenanceVersion,
         // Only record the inline run as complete when every persistent
         // subscriber actually succeeded. Inline delivery logs-and-continues, so a
         // handler that threw has no retry of its own; leaving the job unstamped

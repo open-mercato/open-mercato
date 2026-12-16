@@ -28,7 +28,7 @@ import { StorageDriverFactory } from '../lib/drivers'
 import { shouldUseLlmOcr } from '../lib/ocrService'
 import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
-import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../lib/storageReferences'
+import { lockAttachmentStorageForRemoval } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
 import { assertAttachmentScopeInvariant } from '../lib/access'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
@@ -841,8 +841,7 @@ async function deleteAttachment(req: Request) {
     if (!candidate) return throwAttachmentAccessError(404)
     const expectedCustomerKey = customerReferenceKey(attachmentCustomerReferences(candidate))
     await lockCustomerReferences(tx, attachmentCustomerReferences(candidate), { tenantId: candidate.tenantId!, organizationId: candidate.organizationId })
-    const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
-    const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
+    const removal = await lockAttachmentStorageForRemoval(tx, candidate)
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,

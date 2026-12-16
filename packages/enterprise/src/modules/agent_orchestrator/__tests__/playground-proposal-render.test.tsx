@@ -117,6 +117,7 @@ describe('ProposalCard (playground, read-only) — the empty state is honest', (
     expect(rendered).toEqual(['negotiation', 'hold'])
     expect(screen.getByText('Stage → Negotiation')).toBeTruthy()
     expect(screen.getByText('85% confidence')).toBeTruthy()
+    expect(screen.getByText(dict['agent_orchestrator.proposal.verdict.approve'])).toBeTruthy()
 
     // The heading count is the option count, not zero.
     const heading = screen.getByText(dict['agent_orchestrator.proposal.options.heading'])
@@ -142,6 +143,32 @@ describe('ProposalCard (playground, read-only) — the empty state is honest', (
     )
     expect(screen.getByText(NONE_PROPOSED_TITLE)).toBeTruthy()
     expect(container.querySelectorAll('[data-proposal-option]')).toHaveLength(0)
+  })
+})
+
+describe('ProposalCard verdict on persisted proposals', () => {
+  it.each([
+    { disposition: 'approved', confidence: 0.8, verdict: 'approve' },
+    { disposition: 'rejected', confidence: 0.79, verdict: 'ask' },
+    { disposition: 'edited', confidence: 0.8, verdict: 'approve' },
+    { disposition: 'auto_approved', confidence: 0.8, verdict: 'approve' },
+    { disposition: 'none_proposed', confidence: null, verdict: 'ask' },
+  ])('hides the verdict after disposition changes to $disposition', ({ disposition, confidence, verdict }) => {
+    const pending = mapProposal({
+      id: '11111111-1111-4111-8111-111111111111',
+      agent_id: 'deal_health_check',
+      run_id: '22222222-2222-4222-8222-222222222222',
+      payload: disposition === 'none_proposed' ? { options: [] } : RUN_PROPOSAL,
+      confidence,
+      disposition: 'pending',
+    })!
+    const verdictLabel = dict[`agent_orchestrator.proposal.verdict.${verdict}`]
+    const { rerender } = renderWithProviders(<ProposalCard proposal={pending} />, { dict })
+    expect(screen.getByText(verdictLabel)).toBeTruthy()
+
+    rerender(<ProposalCard proposal={{ ...pending, disposition }} />)
+
+    expect(screen.queryByText(verdictLabel)).toBeNull()
   })
 })
 

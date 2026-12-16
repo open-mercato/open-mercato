@@ -51,10 +51,8 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
   const { request, user, tenantId } = input
   const { customerSessionService, customerRbacService } = resolveServices(input)
 
-  const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
-    tenantId,
-    organizationId: user.organizationId,
-  })
+  const loginScope = { tenantId, organizationId: user.organizationId }
+  const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, loginScope)
 
   const ip = getClientIp(request, 0)
   const userAgent = request.headers.get('user-agent') || null
@@ -73,9 +71,8 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
     await emitCustomerAccountsEvent('customer_accounts.login.success', {
       id: user.id,
       email: presentedEmail,
-      tenantId,
-      organizationId: user.organizationId,
-    }).catch((error: unknown) => input.onEventError?.(error))
+      ...loginScope,
+    }, loginScope).catch((error: unknown) => input.onEventError?.(error))
   }
 
   const response = NextResponse.json({

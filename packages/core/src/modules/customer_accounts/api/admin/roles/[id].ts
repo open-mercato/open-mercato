@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -131,7 +132,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     id: role.id,
     name: updates.name as string || role.name,
     ...target.scope,
-  }).catch(() => undefined)
+  }, organizationEventScope(target.scope)).catch(() => undefined)
 
   return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
 }
@@ -201,7 +202,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     name: role.name,
     slug: role.slug,
     ...target.scope,
-  }).catch(() => undefined)
+  }, organizationEventScope(target.scope)).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
 }
