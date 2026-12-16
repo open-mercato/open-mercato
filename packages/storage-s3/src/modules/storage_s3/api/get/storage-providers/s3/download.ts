@@ -12,6 +12,7 @@ import {
 import { isS3KeyAddressableByScope } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
+import { buildTenantS3DriverConfig } from '../../../../lib/tenant-credentials'
 
 export const metadata = {
   path: '/storage-providers/s3/download',
@@ -25,7 +26,8 @@ async function resolveDriver(tenantId: string, orgId: string): Promise<S3Storage
   }
   const creds = await credentialsService.resolve('storage_s3', { tenantId, organizationId: orgId })
   if (!creds) return null
-  return new S3StorageDriver({ ...creds, organizationId: orgId, tenantId })
+  const config = buildTenantS3DriverConfig(creds, { organizationId: orgId, tenantId })
+  return config ? new S3StorageDriver(config) : null
 }
 
 export async function GET(req: Request) {

@@ -46,6 +46,7 @@ import {
   filterS3ObjectsToTenant,
   type S3TenantScope,
 } from './key-scope'
+import { tenantS3AuthenticationSchema } from '../data/validators'
 
 export type S3DriverConfig = {
   bucket: string
@@ -245,6 +246,12 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
     this.scope = cfg.organizationId && cfg.tenantId
       ? { organizationId: cfg.organizationId, tenantId: cfg.tenantId }
       : null
+
+    if (cfg.credentialSource === 'tenant_integration') {
+      if (cfg.credentialsEnvPrefix !== undefined || !tenantS3AuthenticationSchema.safeParse(cfg).success) {
+        throw new Error('[internal] Tenant S3 storage requires explicit access keys')
+      }
+    }
 
     const authMode = cfg.authMode
     const shouldUseAccessKeys =

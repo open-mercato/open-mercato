@@ -65,6 +65,7 @@ type S3Config = {
   pathPrefix?: string
   organizationId?: string | null
   tenantId?: string | null
+  credentialSource?: 'operator' | 'tenant_integration'
 }
 
 function sanitizeSegment(value: string): string {
