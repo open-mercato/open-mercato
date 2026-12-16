@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch';
 import { apiRequest, getAuthToken } from './api';
@@ -51,7 +52,7 @@ function sanitizeLabel(label: string): string {
 }
 
 function createUniqueSuffix(): string {
-  const random = Math.random().toString(36).slice(2, 8);
+  const random = randomBytes(4).toString('hex');
   return `${Date.now()}-${random}`;
 }
 
