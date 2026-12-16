@@ -11,7 +11,6 @@ export type ReinstallRedisResetResult =
   | { kind: 'prefix-cleared'; prefix: string; deletedKeys: number }
 
 const DEFAULT_RATE_LIMIT_KEY_PREFIX = 'rl'
-const DEFAULT_DOCUMENTS_COLLAB_REDIS_PREFIX = 'open-mercato:documents:collab'
 
 function reinstallRoots(
   env: Record<string, string | undefined>,
@@ -20,7 +19,6 @@ function reinstallRoots(
     'bull',
     'cache',
     'tag',
-    'om:maintenance',
   ])
 
   const rawRateLimitPrefix = env.RATE_LIMIT_KEY_PREFIX
@@ -31,21 +29,17 @@ function reinstallRoots(
     roots.add(rateLimitPrefix)
   }
 
-  const rawCollabPrefix = env.DOCUMENTS_COLLAB_REDIS_PREFIX?.trim().replace(/:+$/, '')
-  const collabPrefix = rawCollabPrefix && rawCollabPrefix.length > 0
-    ? rawCollabPrefix
-    : DEFAULT_DOCUMENTS_COLLAB_REDIS_PREFIX
-  roots.add(collabPrefix)
+  const collabPrefix = env.DOCUMENTS_COLLAB_REDIS_PREFIX?.trim().replace(/:+$/, '')
+  if (collabPrefix) roots.add(collabPrefix)
 
-  return Array.from(roots)
+  return Array.from(roots).filter((root) => !root.includes(':'))
 }
 
 /**
- * Reinstall reset for Redis. Without `REDIS_KEY_PREFIX` the whole database is flushed, as
- * before. With a prefix the Redis is assumed to be shared with other environments, so only
- * this deployment's owned subsystem key roots (`<prefix>:bull:*`, `<prefix>:cache:*`, etc.)
- * are removed, preserving nested deployment prefixes such as `<prefix>:preview:*`.
- * Keys containing another subsystem root are ambiguous and retained. On Redis
+ * Without REDIS_KEY_PREFIX the whole database is flushed. On shared Redis,
+ * only direct <prefix>:<root>:<leaf> keys are removed. A longer path could
+ * belong to a child deployment named <prefix>:<root> with an arbitrary
+ * subsystem root, even when it looks like a local queue key. On Redis
  * Cluster the SCAN covers the node the client is connected to only.
  */
 export async function resetRedisForReinstall(
@@ -57,12 +51,9 @@ export async function resetRedisForReinstall(
     await redis.flushall()
     return { kind: 'flushed' }
   }
-  const roots = reinstallRoots(env)
-  const nestedMarkers = [...new Set([...roots, ...reinstallRoots({})])].map((root) => `:${root}:`)
-
   const seenKeys = new Set<string>()
   let deletedKeys = 0
-  for (const root of roots) {
+  for (const root of reinstallRoots(env)) {
     const ownedPrefix = `${prefix}:${root}:`
     const pattern = `${ownedPrefix}*`
     let cursor = '0'
@@ -71,8 +62,7 @@ export async function resetRedisForReinstall(
       cursor = nextCursor
       const uniqueBatch = batch.filter((key) => {
         if (!key.startsWith(ownedPrefix) || seenKeys.has(key)) return false
-        const suffix = key.slice(prefix.length + 1)
-        if (nestedMarkers.some((marker) => suffix.includes(marker))) return false
+        if (key.includes(':', ownedPrefix.length)) return false
         seenKeys.add(key)
         return true
       })

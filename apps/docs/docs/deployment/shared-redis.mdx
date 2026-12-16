@@ -62,7 +62,7 @@ A worker started with a prefix logs a warning when the unprefixed `bull:<queue>:
 
 ## Reinstalling
 
-`mercato init --reinstall` (and greenfield setup) clears Redis. Without a prefix it runs `FLUSHALL`, which wipes **every** environment on a shared Redis — never run it unprefixed against a shared database. With `REDIS_KEY_PREFIX` set it deletes only the `<prefix>:*` keys and leaves everything else in place. On Redis Cluster that scan covers only the node the CLI connects to; clear the remaining masters yourself if needed.
+`mercato init --reinstall` (and greenfield setup) clears Redis. Without a prefix it runs `FLUSHALL`, which wipes **every** environment on a shared Redis — never run it unprefixed against a shared database. With `REDIS_KEY_PREFIX` set, the CLI deletes only direct keys such as `<prefix>:cache:item` under known single-segment subsystem roots. It retains deeper keys such as `<prefix>:bull:events:wait` because they could belong to a nested deployment. Verify ownership before manually clearing retained queue, maintenance, rate-limit or collaboration keys. On Redis Cluster that scan covers only the node the CLI connects to; clear the remaining masters yourself if needed.
 
 ## Queue dashboards and tools
 

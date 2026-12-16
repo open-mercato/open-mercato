@@ -45,21 +45,26 @@ describe('resetRedisForReinstall', () => {
     expect(await resetRedisForReinstall(redis, { REDIS_KEY_PREFIX: 'om-stg' })).toEqual({
       kind: 'prefix-cleared',
       prefix: 'om-stg',
-      deletedKeys: 6,
+      deletedKeys: 2,
     })
     expect(redis.flushed).toBe(false)
     expect([...redis.store].sort()).toEqual([
       'bull:events:id',
       'om-prod:bull:events:id',
+      'om-stg:bull:events:id',
+      'om-stg:om:maintenance:state',
+      'om-stg:open-mercato:documents:collab:doc-1',
       'om-stg:preview:bull:events:id',
       'om-stg:preview:cache:y',
       'om-stg:preview:rl:login:ip',
+      'om-stg:rl:login:ip',
     ])
   })
 
   it('supports colon-delimited nested REDIS_KEY_PREFIX values and custom rate-limit/collab prefixes', async () => {
     const redis = createFakeRedis([
       'om-stg:preview:bull:events:id',
+      'om-stg:preview:limits:login',
       'om-stg:preview:limits:auth:1',
       'om-stg:preview:custom:collab:doc-1',
       'om-stg:preview:rl:ignored',
@@ -74,16 +79,29 @@ describe('resetRedisForReinstall', () => {
     ).toEqual({
       kind: 'prefix-cleared',
       prefix: 'om-stg:preview',
-      deletedKeys: 3,
+      deletedKeys: 1,
     })
     expect([...redis.store].sort()).toEqual([
       'om-stg:bull:events:id',
+      'om-stg:preview:bull:events:id',
+      'om-stg:preview:custom:collab:doc-1',
+      'om-stg:preview:limits:auth:1',
       'om-stg:preview:rl:ignored',
     ])
   })
 
+  it('clears direct keys for a custom single-segment collaboration root', async () => {
+    const redis = createFakeRedis(['om-stg:docs:doc-1', 'om-stg:docs:other:doc-2'])
+    await resetRedisForReinstall(redis, {
+      REDIS_KEY_PREFIX: 'om-stg',
+      DOCUMENTS_COLLAB_REDIS_PREFIX: 'docs:',
+    })
+    expect([...redis.store]).toEqual(['om-stg:docs:other:doc-2'])
+  })
+
   it('retains ambiguous child namespaces even when their first segment is a subsystem root', async () => {
     const nested = [
+      'om-stg:bull:events:wait',
       'om-stg:bull:bull:events:wait',
       'om-stg:cache:cache:item',
       'om-stg:limits:rl:login',
@@ -91,14 +109,28 @@ describe('resetRedisForReinstall', () => {
       'om-stg:custom:collab:cache:item',
       'om-stg:custom:collab:custom:collab:doc',
     ]
-    const redis = createFakeRedis([...nested, 'om-stg:bull:events:wait', 'om-stg:limits:login'])
+    const redis = createFakeRedis([...nested, 'om-stg:limits:login'])
     const result = await resetRedisForReinstall(redis, {
       REDIS_KEY_PREFIX: 'om-stg',
       RATE_LIMIT_KEY_PREFIX: 'limits',
       DOCUMENTS_COLLAB_REDIS_PREFIX: 'custom:collab',
     })
-    expect(result).toMatchObject({ deletedKeys: 2 })
+    expect(result).toMatchObject({ deletedKeys: 1 })
     expect([...redis.store]).toEqual(nested)
+  })
+
+  it('retains child limiter and collaboration keys with roots unknown to the parent', async () => {
+    const childKeys = [
+      'om-stg:bull:limits:login:ip',
+      'om-stg:bull:custom:collab:doc',
+      'om-stg:cache:other:item',
+    ]
+    const redis = createFakeRedis([...childKeys, 'om-stg:cache:item', 'om-stg:tag:customers'])
+
+    const result = await resetRedisForReinstall(redis, { REDIS_KEY_PREFIX: 'om-stg' })
+
+    expect([...redis.store]).toEqual(childKeys)
+    expect(result).toMatchObject({ deletedKeys: 2 })
   })
 
   it('skips the rate-limit scan when RATE_LIMIT_KEY_PREFIX is explicitly empty and deduplicates repeated scan keys', async () => {
