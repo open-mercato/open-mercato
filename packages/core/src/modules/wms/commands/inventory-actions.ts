@@ -36,6 +36,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  onTransactionLifetimeComplete,
+  ownsTransactionLifetime,
+} from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { emitWmsEvent } from '../events'
 import { E } from '#generated/entities.ids.generated'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -77,6 +81,7 @@ import {
   buildMovementIdempotencyKey,
   buildReservationIdempotencyKey,
 } from '../lib/inventoryIdempotency'
+import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
   ensureOrganizationScope,
   ensureTenantScope,
@@ -1342,8 +1347,25 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
     const input = inventoryAdjustSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
-    const em = resolveEm(ctx)
-    const result = await runInTransaction(em, async (trx) => {
+    const ambientEm = ctx.transactionalEm && ownsTransactionLifetime(ctx.transactionalEm, ctx.transactionLifetime)
+      ? ctx.transactionalEm
+      : null
+    const importIdentity = (ctx as InventoryImportCommandContext)[inventoryImportIdentity]
+    if (importIdentity) {
+      if (!ambientEm) throw new Error('[internal] Inventory import requires its owned row transaction')
+      if (
+        input.tenantId.toLowerCase() !== importIdentity.tenantId.toLowerCase() ||
+        input.organizationId.toLowerCase() !== importIdentity.organizationId.toLowerCase()
+      ) {
+        throw new CrudHttpError(403, { error: 'import_scope_mismatch' })
+      }
+      input.referenceType = 'manual'
+      input.referenceId = importIdentity.referenceId
+      input.metadata = { ...input.metadata, ...importIdentity.metadata }
+    } else if (input.metadata) {
+      delete input.metadata.csvImportSubmittedRowFingerprint
+    }
+    const adjust = async (trx: EntityManager) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
@@ -1426,7 +1448,8 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         balanceAction: balanceWasNew ? ('created' as const) : ('updated' as const),
         idempotentReplay: false,
       }
-    })
+    }
+    const result = ambientEm ? await adjust(ambientEm) : await runInTransaction(resolveEm(ctx), adjust)
     if (!result.idempotentReplay) {
       await emitInventorySideEffects(ctx, {
         movements: [{ entity: result.movementEntity, action: 'created' }],
