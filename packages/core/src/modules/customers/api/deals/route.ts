@@ -1,6 +1,9 @@
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
@@ -27,6 +30,13 @@ import { fetchStuckDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
+
+const DEAL_LIST_CONTRADICTION_MESSAGES = {
+  deal_type_empty_with_tokens: {
+    key: 'customers.deals.filters.dealTypeEmptyWithTokens',
+    fallback: 'A deal type cannot be both unspecified and selected.',
+  },
+}
 
 const logger = createLogger('customers')
 
@@ -59,6 +69,8 @@ export const dealListQuerySchema = z
     id: z.string().uuid().optional(),
     search: z.string().optional(),
     status: stringOrStringArray.optional(),
+    dealType: stringOrStringArray.optional().describe('Exact, case-sensitive deal type. Repeat the parameter for multiple values. Commas are literal.'),
+    dealTypeEmpty: booleanQueryParam.describe('True selects untyped deals. False selects typed deals.'),
     pipelineStage: z.string().optional(),
     pipelineId: stringOrStringArray.optional(),
     pipelineStageId: z.union([z.string().uuid(), z.literal('__unassigned')]).optional(),
@@ -259,22 +271,145 @@ function normalizeUuidList(values: Array<unknown>): string[] {
   return Array.from(set)
 }
 
-export async function buildDealListFilters(query: DealListQuery, ctx?: import('@open-mercato/shared/lib/crud/factory').CrudCtx) {
+function invalidDealTypeFilter() {
+  return new CrudHttpError(400, { error: 'customers.deals.filters.invalidDealType' })
+}
+
+function readDealTypeTokens(value: unknown): string[] {
+  const parsed = parseDealTypeFilterValues(value)
+  if (!parsed.ok) throw invalidDealTypeFilter()
+  return parsed.tokens
+}
+
+function normalizeDealTypeRule(rule: FilterRule): FilterRule {
+  if (rule.operator === 'is_empty' || rule.operator === 'is_not_empty') return rule
+  const tokens = readDealTypeTokens(rule.value)
+  if (!tokens.length) throw invalidDealTypeFilter()
+
+  switch (rule.operator) {
+    case 'is':
+    case 'equals':
+    case 'is_not':
+    case 'not_equals':
+      if (tokens.length !== 1) throw invalidDealTypeFilter()
+      return { ...rule, operator: rule.operator === 'is' || rule.operator === 'equals' ? 'is' : 'is_not', value: tokens[0] }
+    case 'is_any_of':
+    case 'is_none_of':
+      return { ...rule, value: tokens }
+    default:
+      throw invalidDealTypeFilter()
+  }
+}
+
+function isDealTypeExclusion(node: FilterGroup | FilterRule): node is FilterRule {
+  return node.type === 'rule' && node.field === DEAL_TYPE_FILTER_FIELD && (node.operator === 'is_not' || node.operator === 'is_none_of')
+}
+
+function inlineNestedAndGroups(group: FilterGroup): FilterGroup['children'] {
+  if (group.combinator !== 'and') return group.children
+  return group.children.flatMap((child) =>
+    child.type === 'group' && child.children.length > 0 && (child.combinator === 'and' || child.children.length === 1)
+      ? inlineNestedAndGroups({ ...child, combinator: 'and' })
+      : [child],
+  )
+}
+
+function mergeAndedExclusions(group: FilterGroup): FilterGroup['children'] {
+  if (group.combinator !== 'and') return group.children
+  const exclusions = group.children.filter(isDealTypeExclusion)
+  if (exclusions.length < 2) return group.children
+  const excluded = new Set(exclusions.flatMap((rule) => (Array.isArray(rule.value) ? rule.value : [rule.value])))
+  const merged: FilterRule = { ...exclusions[0], operator: 'is_none_of', value: [...excluded] }
+  return group.children.flatMap<FilterGroup | FilterRule>((child) => {
+    if (child === exclusions[0]) return [merged]
+    return isDealTypeExclusion(child) ? [] : [child]
+  })
+}
+
+function containsDealTypeExclusion(node: FilterGroup | FilterRule): boolean {
+  return node.type === 'group' ? node.children.some(containsDealTypeExclusion) : isDealTypeExclusion(node)
+}
+
+function satisfyDealTypeExclusions(node: FilterGroup | FilterRule): FilterGroup | FilterRule | null {
+  if (node.type === 'rule') return isDealTypeExclusion(node) ? null : node
+  const children = node.children.map(satisfyDealTypeExclusions)
+  if (node.combinator === 'or' && children.includes(null)) return null
+  const remaining = children.filter((child): child is FilterGroup | FilterRule => child !== null)
+  if (node.combinator === 'and' && node.children.length > 0 && remaining.length === 0) return null
+  return { ...node, children: remaining }
+}
+
+function includeUntypedDealsInExclusions(root: FilterGroup): void {
+  const affected = root.children.filter(containsDealTypeExclusion)
+  if (!affected.length) return
+  const empty: FilterRule = { id: `${root.id}-empty`, type: 'rule', field: DEAL_TYPE_FILTER_FIELD, operator: 'is_empty', value: null }
+  const satisfied = affected.map(satisfyDealTypeExclusions)
+  if (root.combinator === 'or') {
+    const alternatives = satisfied.filter((child): child is FilterGroup | FilterRule => child !== null)
+    const untyped: FilterGroup | FilterRule = satisfied.includes(null)
+      ? empty
+      : {
+        id: `${root.id}-untyped`,
+        type: 'group',
+        combinator: 'and',
+        children: [empty, { id: `${root.id}-untyped-alternatives`, type: 'group', combinator: 'or', children: alternatives }],
+      }
+    root.children = [...root.children, untyped]
+    return
+  }
+  const remaining = satisfied.filter((child): child is FilterGroup | FilterRule => child !== null)
+  const untyped: FilterGroup | FilterRule = remaining.length
+    ? { id: `${root.id}-untyped`, type: 'group', combinator: 'and', children: [empty, ...remaining] }
+    : empty
+  const typed: FilterGroup | FilterRule = affected.length === 1
+    ? affected[0]
+    : { id: `${root.id}-typed`, type: 'group', combinator: 'and', children: affected }
+  const combined: FilterGroup = { id: `${typed.id}-including-empty`, type: 'group', combinator: 'or', children: [typed, untyped] }
+  root.children = root.children.flatMap<FilterGroup | FilterRule>((child) => {
+    if (child === affected[0]) return [combined]
+    return affected.includes(child) ? [] : [child]
+  })
+}
+
+export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+  const filters: Record<string, unknown> = {}
+  let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
+    key.startsWith('filter[') && key.endsWith('[field]')
+      && (Array.isArray(value) ? value.includes(DEAL_TYPE_FILTER_FIELD) : value === DEAL_TYPE_FILTER_FIELD),
+  ).length
+  const dealTypeTokens = query.dealType === undefined ? [] : readDealTypeTokens(query.dealType)
+  if (dealTypeTokens.length && query.dealTypeEmpty === true) {
+    const code = 'deal_type_empty_with_tokens'
+    const message = DEAL_LIST_CONTRADICTION_MESSAGES[code]
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, { error: translate(message.key, message.fallback), code })
+  }
+  if (dealTypeTokens.length) filters.deal_type = { $in: dealTypeTokens }
+  else if (query.dealTypeEmpty !== undefined) filters.deal_type = query.dealTypeEmpty ? { $eq: null } : { $ne: null }
+
+  const liftedDealTypeFilters: Record<string, unknown>[] = []
+  keepScalarDealTypeFilterValuesLiteral(query)
   const advancedFilterTree = consumeAdvancedFilterState(query)
   if (advancedFilterTree) {
     // Expand status aliases in the advanced-filter tree so List (tree path) and
     // Kanban (plain ?status=) share the same canonical vocabulary (#5107). Only
     // set-membership operators are rewritten — text/range operators on `status`
     // keep their pre-existing scalar semantics instead of being corrupted.
-    const walk = (node: FilterGroup | FilterRule): void => {
-      if (node.type === 'rule' && node.field === 'status' && STATUS_TREE_OPERATORS.has(node.operator)) {
+    const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
+      if (node.type === 'group') {
+        node.children = inlineNestedAndGroups(node).map(walk)
+        node.children = mergeAndedExclusions(node)
+      } else if (node.field === DEAL_TYPE_FILTER_FIELD) {
+        remainingDealTypeRules -= 1
+        return normalizeDealTypeRule(node)
+      } else if (node.field === 'status' && STATUS_TREE_OPERATORS.has(node.operator)) {
         const listOperators = new Set(['is_any_of', 'has_any_of', 'is_none_of', 'has_none_of'])
         const rawValues: string[] = Array.isArray(node.value)
           ? (node.value as unknown[]).filter((v): v is string => typeof v === 'string')
           : typeof node.value === 'string'
             ? [node.value]
             : []
-        if (rawValues.length === 0) return
+        if (rawValues.length === 0) return node
         const expanded = expandDealStatusAliases(rawValues)
         if (listOperators.has(node.operator)) {
           node.value = expanded
@@ -288,13 +423,22 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
             node.operator = 'is_none_of'
           }
         }
-      } else if (node.type === 'group') {
-        for (const child of node.children) walk(child)
       }
+      return node
     }
     walk(advancedFilterTree.root)
+    includeUntypedDealsInExclusions(advancedFilterTree.root)
+    if (query.dealType === undefined && query.dealTypeEmpty === undefined && advancedFilterTree.root.combinator === 'and') {
+      advancedFilterTree.root.children = advancedFilterTree.root.children.filter((node) => {
+        if (node.type !== 'rule' || node.field !== DEAL_TYPE_FILTER_FIELD) return true
+        if (node.operator === 'is_empty') liftedDealTypeFilters.push({ $eq: null })
+        else if (node.operator === 'is_not_empty') liftedDealTypeFilters.push({ $ne: null })
+        else liftedDealTypeFilters.push({ $in: node.operator === 'is' ? [node.value] : node.value })
+        return false
+      })
+    }
   }
-  const filters: Record<string, unknown> = {}
+  if (remainingDealTypeRules !== 0) throw invalidDealTypeFilter()
   let restrictedIds: string[] | null = null
 
   const intersectIds = (ids: string[]) => {
@@ -466,16 +610,21 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
     }
   }
 
-  if (ctx && advancedFilterTree) {
+  if (liftedDealTypeFilters.length === 1) {
+    filters.deal_type = liftedDealTypeFilters[0]
+  } else if (liftedDealTypeFilters.length > 1) {
+    const existing = Array.isArray(filters.$and) ? filters.$and : []
+    filters.$and = [...existing, ...liftedDealTypeFilters.map((predicate) => ({ deal_type: predicate }))]
+  }
+
+  if (ctx && advancedFilterTree?.root.children.length) {
     const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
     const matchedIds = await findMatchingEntityIdsWithQueryEngine({
       ctx,
       entityId: E.customers.customer_deal,
       filters: advancedFilters,
     })
-    if (matchedIds !== null) {
-      intersectIds(matchedIds)
-    }
+    intersectIds(matchedIds)
   }
 
   if (restrictedIds !== null) {
@@ -486,6 +635,37 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
+
+async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
+  const { translate } = await resolveTranslations()
+  try {
+    const input = parseScopedCommandInput(schema, raw ?? {}, ctx, translate, {
+      organizationForbiddenError: schema === dealUpdateSchema
+        ? () => notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+        : undefined,
+    })
+    return withExactAmounts(input, raw, DEAL_MONEY_FIELDS)
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error
+    if (!error.issues.some((issue) => issue.path[0] === 'dealType')) throw error
+    const details = error.issues.map((issue) => {
+      if (issue.path[0] === 'dealType') return { ...issue, message: translate(issue.message) }
+      const params = (issue as { params?: Record<string, unknown> }).params
+      if (typeof params?.i18nKey !== 'string') return issue
+      return { ...issue, message: translate(params.i18nKey, typeof params.i18nFallback === 'string' ? params.i18nFallback : issue.message) }
+    })
+    const fieldErrors: Record<string, string> = {}
+    for (const issue of details) {
+      const field = issue.path[0]
+      if (typeof field === 'string' && !(field in fieldErrors)) fieldErrors[field] = issue.message
+    }
+    throw new CrudHttpError(400, {
+      error: translate('errors.invalid_input', 'Invalid input'),
+      details,
+      fieldErrors,
+    })
+  }
+}
 
 const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   metadata: routeMetadata,
@@ -508,6 +688,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       'title',
       'description',
       'status',
+      'deal_type',
       'pipeline_stage',
       'pipeline_id',
       'pipeline_stage_id',
@@ -542,29 +723,15 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
     create: {
       commandId: 'customers.deals.create',
       schema: rawBodySchema,
-      mapInput: async ({ raw, ctx }) => {
-        const { translate } = await resolveTranslations()
-        return withExactAmounts(
-          parseScopedCommandInput(dealCreateSchema, raw ?? {}, ctx, translate),
-          raw,
-          DEAL_MONEY_FIELDS,
-        )
-      },
+      mapInput: ({ raw, ctx }) => mapDealWriteInput(dealCreateSchema, raw, ctx),
       response: ({ result }) => ({ id: result?.dealId ?? result?.id ?? null }),
       status: 201,
     },
     update: {
       commandId: 'customers.deals.update',
       schema: rawBodySchema,
-      mapInput: async ({ raw, ctx }) => {
-        const { translate } = await resolveTranslations()
-        return withExactAmounts(
-          parseScopedCommandInput(dealUpdateSchema, raw ?? {}, ctx, translate),
-          raw,
-          DEAL_MONEY_FIELDS,
-        )
-      },
-      response: () => ({ ok: true }),
+      mapInput: ({ raw, ctx }) => mapDealWriteInput(dealUpdateSchema, raw, ctx),
+      response: ({ input }) => withIgnoredFieldsReport({ ok: true }, input),
     },
     delete: {
       commandId: 'customers.deals.delete',
@@ -698,6 +865,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
             const organizationId = organizationIdRaw && organizationIdRaw.trim().length ? organizationIdRaw.trim() : null
             return {
               ...data,
+              deal_type: data.deal_type ?? null,
               personIds: people.map((entry) => entry.id),
               people,
               companyIds: companies.map((entry) => entry.id),
@@ -721,6 +889,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
           if (!item || typeof item !== 'object') return item
           return {
             ...(item as Record<string, unknown>),
+            deal_type: (item as Record<string, unknown>).deal_type ?? null,
             _associations: {
               ok: false,
               reason: err instanceof Error ? err.message : 'unknown',
@@ -748,6 +917,7 @@ const dealListItemSchema = z
     title: z.string().nullable(),
     description: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
+    deal_type: z.string().nullable().optional(),
     pipeline_stage: z.string().nullable().optional(),
     pipeline_id: z.string().uuid().nullable().optional(),
     pipeline_stage_id: z.string().uuid().nullable().optional(),
@@ -774,7 +944,7 @@ const dealCreateResponseSchema = z.object({
   id: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+const dealsCrudOpenApi = createCustomersCrudOpenApi({
   resourceName: 'Deal',
   querySchema: dealListQuerySchema,
   listResponseSchema: createPagedListResponseSchema(dealListItemSchema),
@@ -794,3 +964,32 @@ export const openApi = createCustomersCrudOpenApi({
     description: 'Deletes a deal by `id`. The identifier may be provided in the body or query parameters.',
   },
 })
+const dealListContradictionErrorSchema = z.object({
+  error: z.string(),
+  code: z.enum(['deal_type_empty_with_tokens']),
+})
+
+const dealListFilterErrorSchema = z.union([dealListContradictionErrorSchema, z.object({ error: z.string() })])
+
+export const openApi: OpenApiRouteDoc = {
+  ...dealsCrudOpenApi,
+  methods: {
+    ...dealsCrudOpenApi.methods,
+    ...(dealsCrudOpenApi.methods?.GET
+      ? {
+          GET: {
+            ...dealsCrudOpenApi.methods.GET,
+            errors: [
+              ...(dealsCrudOpenApi.methods.GET.errors ?? []),
+              {
+                status: 400,
+                description:
+                  'Contradictory or invalid deal-type filters. dealTypeEmpty=true conflicts with nonempty dealType tokens (these carry a code). An invalid dealType filter value or advanced deal_type rule returns an error without a code.',
+                schema: dealListFilterErrorSchema,
+              },
+            ],
+          },
+        }
+      : {}),
+  },
+}

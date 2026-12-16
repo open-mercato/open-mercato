@@ -36,6 +36,7 @@ export type DealCardData = {
   valueAmount: number | null
   valueCurrency: string | null
   probability: number | null
+  dealType?: string | null
   expectedCloseAt: string | null
   createdAt: string | null
   /** ISO timestamp of last update — drives the "Updated (newest/oldest)" client-side sort fallback. */
