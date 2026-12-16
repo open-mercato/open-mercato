@@ -355,6 +355,7 @@ describe('wms inventory cycle count command', () => {
       expect(emitWmsEvent).toHaveBeenCalledWith(
         'wms.inventory.reconciled',
         expect.objectContaining({ adjustmentDelta: '0' }),
+        { tenantId: TENANT, organizationId: ORG },
       )
     })
 
