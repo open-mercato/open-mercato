@@ -1,21 +1,21 @@
 # Text-only reply maintenance basket
 
 ## Goal
-Carry source PR #12778 onto current main as a separately credited draft, allowing text-only replies without attachment access while preserving attachment refresh failures after exposure.
+Preserve only source #12778 commit68ad's unique pending/ready text-only reply regression coverage on existing draft #12889. Production behavior already ships through #12793; no production replay is needed.
 
 ## Scope
-Only message composer hook, form groups, their tests, and this plan. No other maintenance sources, public contract changes, architecture, dependencies, pipeline code, source closure, ready promotion, or base merge.
+Only packages/ui/src/backend/messages/__tests__/MessageComposer.test.tsx and this existing plan. No other maintenance sources, public contract changes, architecture, dependencies, pipeline code, source closure, ready promotion, or base merge.
 
 ## Sources and ownership
 Source: https://github.com/open-mercato/open-mercato/pull/12778 at 68ad003056a376caef59194c61626c61b228ed36.
-Both original fix 5d411e41e3ea67b49053cdc4bcb23494e7c6e7ca and pending-policy correction 68ad003056a376caef59194c61626c61b228ed36 retain author/date and cherry-pick provenance.
+Runtime provenance: source5d411e41e3ea67b49053cdc4bcb23494e7c6e7ca and the pending-policy guard already ship in main squash4a86c584b348ac5ecc95cc97d702d6b5047c4f03 (#12793), including bot coauthor credit. Only the meaningful test hunk from68ad003056a376caef59194c61626c61b228ed36 is partially ported here, preserving its original bot author/email/date and explicit Source-Commit provenance. No empty credit commit or claim of full production replay.
 Base: origin/main 2228a0063bfdbdeb72d7ce8aec6aff610ec7b211, with no parent regression commits.
 Run: 226efe34-74cc-4373-96f8-278bbaeed825. Source atomic lock: 689d9ff1d8a55f31797d083833cfd8297d5b1015; actor pkarw. No foreign claim, assignee, or in-progress signal before acquisition. Source approval by Mllkmoha and current-head triage are provenance only.
 Installed shared om-auto-create-pr applies; .ai/skills/om-auto-create-pr/SKILL.md is absent in this checkout and origin/main. Explicit task instructions control draft-only delivery and scoped validation.
 
 ## Implementation Plan
 ### Phase 1: Narrow carry-forward
-1.1 Preserve both source patches and adapt only to current callers.
+1.1 Preserve only the unique pending/ready source test hunk; runtime is already on main.
 1.2 Run scoped composer and attachment tests, scoped type checking/lint.
 ### Phase 2: Review and live QA
 2.1 Review/autofix and live QA round 1: denied/allowed attachment grants and pending policy.
@@ -33,7 +33,7 @@ Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda rema
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Narrow carry-forward
-- [ ] 1.1 Preserve both source patches and adapt only to current callers.
+- [ ] 1.1 Preserve only the unique pending/ready source test hunk; runtime is already on main.
 - [ ] 1.2 Run scoped composer and attachment tests, scoped type checking/lint.
 ### Phase 2: Review and live QA
 - [ ] 2.1 Review/autofix and live QA round 1: denied/allowed attachment grants and pending policy.
@@ -42,7 +42,7 @@ Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda rema
 ### Phase 3: Handoff
 - [ ] 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims.
 
-## Duplicate blocker — 2026-12-16
+## Previous attempt — superseded duplicate classification, 2026-12-16
 
 Fresh main already contains the production changes through merged PR [#12793](https://github.com/open-mercato/open-mercato/pull/12793), squash commit `4a86c584b348ac5ecc95cc97d702d6b5047c4f03`, merged 2026-12-16T19:21:17Z. This includes the pending-policy submission guard and bot coauthor credit. Comparing all three files against source head shows identical form groups, identical hook logic (dependency array ordering only), and one regression-coverage difference: main lacks the source's pending/ready test parameterization.
 
@@ -53,3 +53,11 @@ Scoped verification at plan-only head cfbc2fc31642bec67c6ce8af482807177a5eabf1: 
 The duplicate-detection gate stopped implementation before review/QA. All three live QA rounds are NOT EXECUTED; no screenshots, browser/API evidence, or formal review approval is claimed. No runtime, disposable DB or synthetic records were created. No production code change means no additional build/type/lint run. Source CI failures remain unwaived.
 
 Parent must reconcile this source with merged #12793 and decide disposition of this plan-only draft. Source #12778 remains open and replacement remains draft. Own claims are released before handoff.
+
+## Residual continuation — 2026-12-16
+
+Parent explicitly classified this as partial overlap: main lacks the meaningful pending/ready parameterization. Resume from exact draft head6e6ee17a0e3be7af31ad89130487991a6b196e1c, never the parent regression tip or previous local autosave. Source and main exact blobs confirm that the only intended code delta is the source68ad test hunk. Production files remain byte-identical to this draft's base; dependency array ordering is untouched.
+
+Owner run d344cd66-dad4-454f-8995-a165e65b6a05, actor pkarw, claim ref refs/om-locks/pr-12889 at a25c71c529ed9d8a96fd9ac7c7f86a4e42f7ec74. Fresh remote head6e6ee17 verified; no foreign claim/assignee/in-progress or reset. Previous source/replacement claims are released. Source stays open and replacement stays draft for parent acceptance.
+
+Three source-review/autofix and real live browser/API QA rounds remain required. No test rerun, collection or static source comparison counts as live QA. Only observed in-scope defects may be fixed. No CI waiver or human-QA substitution.
