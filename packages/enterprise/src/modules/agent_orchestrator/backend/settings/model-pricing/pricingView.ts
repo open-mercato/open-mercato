@@ -24,6 +24,7 @@ export type ProviderStatusView = { provider: string; modelCount: number; error: 
 
 export type CatalogResponse = {
   items?: CatalogItemView[]
+  canWriteOverrides?: boolean
   total?: number
   page?: number
   pageSize?: number
