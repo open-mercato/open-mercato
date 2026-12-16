@@ -97,6 +97,7 @@
         "@open-mercato/cart",
         "@open-mercato/customer-groups",
         "@open-mercato/ecommerce",
+        "@open-mercato/ledger",
         "@open-mercato/promotions"
       ],
       "modules": {

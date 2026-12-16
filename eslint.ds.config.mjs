@@ -67,7 +67,7 @@ export default [
   {
     files: [
       'packages/core/src/modules/**/backend/**/*.{ts,tsx}',
-      'packages/{assisted-selling,availability,cart,customer-groups,ecommerce,promotions}/src/modules/**/backend/**/*.{ts,tsx}',
+      'packages/{assisted-selling,availability,cart,customer-groups,ecommerce,ledger,promotions}/src/modules/**/backend/**/*.{ts,tsx}',
       'packages/enterprise/src/modules/**/backend/**/*.{ts,tsx}',
       'packages/ui/src/backend/**/*.{ts,tsx}',
     ],
@@ -87,6 +87,14 @@ export default [
     languageOptions,
     plugins,
     rules: { 'om-ds/no-legacy-alert-variant': 'warn' },
+  },
+  {
+    files: ['apps/mercato/src/modules/finance_previews/**/*.{ts,tsx}'],
+    ignores: ['**/__tests__/**', '**/__integration__/**'],
+    linterOptions,
+    languageOptions,
+    plugins,
+    rules: Object.fromEntries(Object.keys(omDs.configs.recommended.rules).map((rule) => [rule, 'error'])),
   },
   // Spacing standard (.ai/specs/2026-11-25-component-spacing-standard.md):
   // primitives and blocks carry no half-step or arbitrary spacing. Structural

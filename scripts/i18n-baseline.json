@@ -1014,17 +1014,6 @@
         ],
         "empty": []
       },
-      "ledger": {
-        "count": 3,
-        "identical": [
-          "ledger.fiscal_periods.list.columns.status",
-          "ledger.fiscal_periods.list.filters.status"
-        ],
-        "short": [
-          "ledger.journal_entries.list.columns.sequenceNumber"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 6,
         "identical": [
@@ -1622,6 +1611,17 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "ledger/ledger": {
+        "count": 3,
+        "identical": [
+          "ledger.fiscal_periods.list.columns.status",
+          "ledger.fiscal_periods.list.filters.status"
+        ],
+        "short": [
+          "ledger.journal_entries.list.columns.sequenceNumber"
         ],
         "empty": []
       },
@@ -3812,17 +3812,6 @@
         ],
         "empty": []
       },
-      "ledger": {
-        "count": 3,
-        "identical": [
-          "ledger.journal_entries.detail.lines.total",
-          "ledger.journal_entries.type.normal"
-        ],
-        "short": [
-          "ledger.journal_entries.list.columns.sequenceNumber"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 5,
         "identical": [
@@ -4630,6 +4619,17 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "ledger/ledger": {
+        "count": 3,
+        "identical": [
+          "ledger.journal_entries.detail.lines.total",
+          "ledger.journal_entries.type.normal"
+        ],
+        "short": [
+          "ledger.journal_entries.list.columns.sequenceNumber"
         ],
         "empty": []
       },
@@ -8284,23 +8284,6 @@
         ],
         "empty": []
       },
-      "ledger": {
-        "count": 9,
-        "identical": [
-          "ledger.account_types.form.group.details",
-          "ledger.accounts.form.group.details",
-          "ledger.fiscal_periods.form.group.details",
-          "ledger.fiscal_periods.list.columns.status",
-          "ledger.fiscal_periods.list.filters.status",
-          "ledger.journal_entries.type.normal"
-        ],
-        "short": [
-          "ledger.account_types.form.field.name",
-          "ledger.account_types.list.columns.name",
-          "ledger.journal_entries.list.columns.sequenceNumber"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 8,
         "identical": [
@@ -9444,6 +9427,23 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "ledger/ledger": {
+        "count": 9,
+        "identical": [
+          "ledger.account_types.form.group.details",
+          "ledger.accounts.form.group.details",
+          "ledger.fiscal_periods.form.group.details",
+          "ledger.fiscal_periods.list.columns.status",
+          "ledger.fiscal_periods.list.filters.status",
+          "ledger.journal_entries.type.normal"
+        ],
+        "short": [
+          "ledger.account_types.form.field.name",
+          "ledger.account_types.list.columns.name",
+          "ledger.journal_entries.list.columns.sequenceNumber"
         ],
         "empty": []
       },
@@ -11644,14 +11644,6 @@
         ],
         "empty": []
       },
-      "ledger": {
-        "count": 1,
-        "identical": [],
-        "short": [
-          "ledger.journal_entries.list.columns.sequenceNumber"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 3,
         "identical": [
@@ -13103,6 +13095,14 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "ledger/ledger": {
+        "count": 1,
+        "identical": [],
+        "short": [
+          "ledger.journal_entries.list.columns.sequenceNumber"
         ],
         "empty": []
       },

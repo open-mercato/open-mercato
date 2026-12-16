@@ -324,6 +324,48 @@
     },
     "./modules/assisted_selling/i18n/*.json": "./src/compat/locales/assisted_selling/*.json",
     "./modules/assisted_selling/migrations/*.json": "./src/compat/migration-snapshots/assisted_selling/*.json",
+    "./modules/ledger": {
+      "types": "./src/compat/modules/ledger/index.ts",
+      "default": "./dist/compat/modules/ledger/index.js"
+    },
+    "./modules/ledger/*.ts": {
+      "types": "./src/compat/modules/ledger/*.ts",
+      "default": "./dist/compat/modules/ledger/*.js"
+    },
+    "./modules/ledger/*.tsx": {
+      "types": "./src/compat/modules/ledger/*.tsx",
+      "default": "./dist/compat/modules/ledger/*.js"
+    },
+    "./modules/ledger/*": {
+      "types": [
+        "./src/compat/modules/ledger/*.ts",
+        "./src/compat/modules/ledger/*.tsx"
+      ],
+      "default": "./dist/compat/modules/ledger/*.js"
+    },
+    "./modules/ledger/i18n/*.json": "./src/compat/locales/ledger/*.json",
+    "./modules/ledger/migrations/*.json": "./src/compat/migration-snapshots/ledger/*.json",
+    "./modules/sales_invoices_gl_posting": {
+      "types": "./src/compat/modules/sales_invoices_gl_posting/index.ts",
+      "default": "./dist/compat/modules/sales_invoices_gl_posting/index.js"
+    },
+    "./modules/sales_invoices_gl_posting/*.ts": {
+      "types": "./src/compat/modules/sales_invoices_gl_posting/*.ts",
+      "default": "./dist/compat/modules/sales_invoices_gl_posting/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*.tsx": {
+      "types": "./src/compat/modules/sales_invoices_gl_posting/*.tsx",
+      "default": "./dist/compat/modules/sales_invoices_gl_posting/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*": {
+      "types": [
+        "./src/compat/modules/sales_invoices_gl_posting/*.ts",
+        "./src/compat/modules/sales_invoices_gl_posting/*.tsx"
+      ],
+      "default": "./dist/compat/modules/sales_invoices_gl_posting/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/i18n/*.json": "./src/compat/locales/sales_invoices_gl_posting/*.json",
+    "./modules/sales_invoices_gl_posting/migrations/*.json": "./src/compat/migration-snapshots/sales_invoices_gl_posting/*.json",
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"
@@ -453,6 +495,7 @@
     "@open-mercato/cart": "workspace:*",
     "@open-mercato/customer-groups": "workspace:*",
     "@open-mercato/ecommerce": "workspace:*",
+    "@open-mercato/ledger": "workspace:*",
     "@open-mercato/promotions": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@open-mercato/ui": "workspace:*",
@@ -473,6 +516,9 @@
       "optional": true
     },
     "@open-mercato/ecommerce": {
+      "optional": true
+    },
+    "@open-mercato/ledger": {
       "optional": true
     },
     "@open-mercato/promotions": {
