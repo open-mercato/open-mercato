@@ -89,6 +89,21 @@ export const dataExit: DataExitModuleDeclaration = {
           'updated_at',
         ],
       },
+      'phone_calls:phone_call_transcript_version': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'phone_call_id',
+          'version',
+          'source',
+          'provider_key',
+          'language',
+          'segment_count',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
     },
     externalObjects: [
       {

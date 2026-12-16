@@ -123,13 +123,18 @@ describe('phone_calls data-exit GDPR return declaration', () => {
         handler: 'phoneCallsPrivacyHandler',
         capabilities: ['export', 'erase'],
       }),
+      expect.objectContaining({
+        id: 'phone_calls.transcripts',
+        handler: 'phoneCallsTranscriptPrivacyHandler',
+        capabilities: ['export'],
+      }),
     ])
   })
 
   it('covers 100% of phone_calls ORM entities and migration snapshot tables with safe columns', () => {
     const { entities, snapshotTables } = loadPhoneCallsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(2)
+    expect(entities).toHaveLength(3)
 
     const declaredEntities = phoneCallsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual(entities.map((entry) => entry.entityId).sort())
