@@ -231,6 +231,17 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     })
   })
 
+  it('publishes the committed completion even if the proposal status refresh fails', async () => {
+    mockRecalculateProposalStatus.mockRejectedValueOnce(new Error('[internal] Proposal status refresh failed'))
+
+    const response = await PATCH(makeRequest())
+
+    expect(response.status).toBe(500)
+    expect(store.action.status).toBe('executed')
+    expect(mockLog).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+  })
+
   it('returns 409 for an action that is already executed', async () => {
     store.action = { ...buildAction('executed'), createdEntityId: OTHER_ORDER_ID, createdEntityType: 'sales_order' }
 

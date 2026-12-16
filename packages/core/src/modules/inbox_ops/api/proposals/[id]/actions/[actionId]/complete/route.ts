@@ -98,20 +98,22 @@ export async function PATCH(req: Request) {
       )
     }
 
-    await recalculateProposalStatus(em, proposal.id, ctx.scope)
-
     try {
-      await ctx.eventBus?.emit(eventId, {
-        actionId: action.id,
-        proposalId: proposal.id,
-        actionType: action.actionType,
-        createdEntityId,
-        createdEntityType,
-        executedByUserId: ctx.userId,
-        ...ctx.scope,
-      }, { ...organizationEventScope(ctx), persistent: true })
-    } catch (error) {
-      reportError(error, { module: 'inbox_ops', code: 'inbox_ops.action_executed_emit_failed' })
+      await recalculateProposalStatus(em, proposal.id, ctx.scope)
+    } finally {
+      try {
+        await ctx.eventBus?.emit(eventId, {
+          actionId: action.id,
+          proposalId: proposal.id,
+          actionType: action.actionType,
+          createdEntityId,
+          createdEntityType,
+          executedByUserId: ctx.userId,
+          ...ctx.scope,
+        }, { ...organizationEventScope(ctx), persistent: true })
+      } catch (error) {
+        reportError(error, { module: 'inbox_ops', code: 'inbox_ops.action_executed_emit_failed' })
+      }
     }
 
     const freshProposal = await findOneWithDecryption(
