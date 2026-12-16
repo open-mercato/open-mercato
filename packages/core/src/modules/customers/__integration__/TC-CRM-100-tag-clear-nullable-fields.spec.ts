@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
  * TC-CRM-100: a customer tag's nullable `color` and `description` accept `null` on create and
@@ -35,7 +35,7 @@ test.describe('TC-CRM-100: customer tag nullable fields accept null', () => {
         token,
         data: { slug: `qa-tc-crm-100-${stamp}`, label, color: 'blue', description: 'To be cleared' },
       })
-      expect(createResponse.ok()).toBeTruthy()
+      expect(createResponse.status()).toBe(201)
       tagId = expectId((await readJsonSafe<{ id?: unknown }>(createResponse))?.id, 'Expected created tag id')
 
       const keepResponse = await apiRequest(request, 'PUT', '/api/customers/tags', {
@@ -67,9 +67,7 @@ test.describe('TC-CRM-100: customer tag nullable fields accept null', () => {
       expect(roundTripped?.color).toBeNull()
       expect(roundTripped?.description).toBeNull()
     } finally {
-      if (token && tagId) {
-        await apiRequest(request, 'DELETE', `/api/customers/tags?id=${encodeURIComponent(tagId)}`, { token }).catch(() => undefined)
-      }
+      await deleteGeneralEntityIfExists(request, token, '/api/customers/tags', tagId)
     }
   })
 
@@ -94,9 +92,7 @@ test.describe('TC-CRM-100: customer tag nullable fields accept null', () => {
       expect(created?.color).toBeNull()
       expect(created?.description).toBeNull()
     } finally {
-      if (token && tagId) {
-        await apiRequest(request, 'DELETE', `/api/customers/tags?id=${encodeURIComponent(tagId)}`, { token }).catch(() => undefined)
-      }
+      await deleteGeneralEntityIfExists(request, token, '/api/customers/tags', tagId)
     }
   })
 })
