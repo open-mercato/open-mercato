@@ -41,7 +41,7 @@ const agentItemSchema = z.object({
   // the agent declared no narrowing (it may propose anything in the catalogue);
   // an empty array means nothing survived the intersection.
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['in-process', 'native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'opencode', 'external']),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
   // of the runtime it executes on — file agents run natively by default.
   source: z.enum(['code', 'file']),

@@ -9,9 +9,9 @@
   },
   "derived": {
     "ownerCount": 35,
-    "recordCount": 182,
-    "sourceRequiredCount": 156,
-    "renderedLinkCount": 158,
+    "recordCount": 183,
+    "sourceRequiredCount": 157,
+    "renderedLinkCount": 159,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -1647,6 +1647,38 @@
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../src/providers/event-transport.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/fulltext.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/fulltext.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/fulltext.ts",
+      "targetAuthoringPath": "template/src/providers/fulltext.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/fulltext.ts",
       "renderedLinkCount": 1,
       "presets": [
         "classic",

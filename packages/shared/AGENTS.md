@@ -37,10 +37,10 @@ yarn workspace @open-mercato/shared build
 |-----------|-------------|-------------|
 | `api/` | When building scoped API payloads | `@open-mercato/shared/lib/api/scoped` |
 | `auth/` | When you need wildcard-aware feature matching or shared auth helpers | `@open-mercato/shared/lib/auth/featureMatch` |
-| `auth/organizationScope` | When an organization-scoped API route must resolve the caller's organization — falls back to `actorOrgId` for an "all organizations" selection, but only while the effective tenant is still the actor's tenant. On `null` for an authenticated caller answer with `organizationScopeRequiredResponse()` (400, code `organization_scope_required`) — never 401 | `@open-mercato/shared/lib/auth/organizationScope` — `resolveActiveOrganizationId(auth)`, `organizationScopeRequiredResponse()` |
+| `auth/organizationScope` | Only superadmins follow the switcher via `resolveActiveOrganizationId(auth)`. Use core’s `resolveAuthorizedOrganizationIdForRequest` or `resolveOrganizationScopeForRequest`. Missing scope → 400, never 401. | `@open-mercato/shared/lib/auth/organizationScope` |
 | `boolean/` | When parsing boolean strings from env/query params | `@open-mercato/shared/lib/boolean` |
 | `browser/` | When persisting client UI state to `localStorage` — use the safe wrappers and the versioned-envelope helper instead of raw `localStorage` reads/writes | `@open-mercato/shared/lib/browser/safeLocalStorage`, `@open-mercato/shared/lib/browser/versionedPreference` |
-| `catalog-visibility/` | When combining buyer-facing catalog assortment grants (group-level, channel-level) into one effective visibility check — `AssortmentScope`/`EffectiveAssortmentScope` types plus the pure `matchesOne`/`matchesScope`/`unionScopes`/`intersectScopes` algebra, plus `canonicalizeEffectiveScope`/`hashEffectiveScope` (16-hex digest for cache keys; the hash uses `node:crypto`, server-only). Imports nothing from `catalog`, `customer_groups`, `ecommerce`, or `cart` by construction; `customer_groups`'s `resolveAssortmentScope()` and `ecommerce`'s `BuyerContext.assortmentScope` composition build on top of it | `@open-mercato/shared/lib/catalog-visibility` |
+| `catalog-visibility/` | Buyer-facing catalog assortment grants (`AssortmentScope`/`EffectiveAssortmentScope`, `matchesOne`/`matchesScope`/`unionScopes`/`intersectScopes`, `canonicalizeEffectiveScope`/`hashEffectiveScope` server-only 16-hex digest). Zero domain imports; used by `customer_groups` and `ecommerce` | `@open-mercato/shared/lib/catalog-visibility` |
 | `commands/` | Undo/redo command bus; emits `command <id>` spans and `om.command.duration` (`s`) post-resolution | `@open-mercato/shared/lib/commands` |
 | `commands/flush` | When a command mutates entities across multiple phases (scalar + relation syncs) — wraps phases in a single atomic flush | `@open-mercato/shared/lib/commands/flush` — `withAtomicFlush(em, phases, { transaction? })` |
 | `commands/runCrudCommandWrite` | When a command writes an entity + custom fields + CRUD/index side effects in one logical operation — composes fork → atomic flush → custom-field write → side-effect queue in the only correct order. **Prefer this over composing the primitives by hand for new commands.** | `@open-mercato/shared/lib/commands/runCrudCommandWrite` — `runCrudCommandWrite({ ctx, entityId, action, scope, phases, customFields?, events?, indexer?, sideEffect })` |
@@ -61,6 +61,7 @@ yarn workspace @open-mercato/shared build
 | `openapi/` | When generating CRUD OpenAPI specs | `@open-mercato/shared/lib/openapi/crud` |
 | `profiler/` | When profiling with `OM_PROFILE` env flag | `@open-mercato/shared/lib/profiler` |
 | `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
+| `scope/` | Selection cookies (`om_selected_org`, `om_selected_tenant`, `__all__`) & parsers (blank = no selection; `readScopeCookieRaw` when blank/absent differ) | `@open-mercato/shared/lib/scope/cookies` |
 | `string.ts` | When parsing comma-separated lists from CLI args/query params, or coercing a string to `undefined` when blank | `@open-mercato/shared/lib/string` |
 | `testing/` | When bootstrapping tests — register only what the test needs | `@open-mercato/shared/lib/testing/bootstrap` |
 
@@ -345,11 +346,14 @@ MUST rules:
 Query engines support optional extension hooks via `QueryOptions.extensions`:
 
 ```typescript
-import type { QueryExtensionsConfig } from '@open-mercato/shared/lib/query/types'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 
+const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container: diContainer, auth, request })
+if (!organizationId) return organizationScopeRequiredResponse()
 const result = await queryEngine.query('customers:person', {
   tenantId: auth.tenantId,
-  organizationId: auth.orgId,
+  organizationId,
   extensions: {
     userId: auth.userId,
     container: diContainer,

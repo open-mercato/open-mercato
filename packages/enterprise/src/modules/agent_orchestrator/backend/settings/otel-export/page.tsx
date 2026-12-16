@@ -28,7 +28,7 @@ import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -177,7 +177,7 @@ export default function OtelExportSettingsPage() {
         context: { retryLastMutation },
         mutationPayload: result.settings,
         operation: () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+          withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(updatedAt), () =>
             readApiResultOrThrow<unknown>(SETTINGS_URL, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },

@@ -40,6 +40,12 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
       <button data-testid="search-trigger" onClick={() => props.onSearchChange?.('USD')}>
         trigger-search
       </button>
+      <button data-testid="filter-base-false" onClick={() => props.onFiltersApply?.({ isBase: false })}>
+        filter-base-false
+      </button>
+      <button data-testid="filter-base-true" onClick={() => props.onFiltersApply?.({ isBase: true })}>
+        filter-base-true
+      </button>
       <div data-testid="row-actions-non-base">
         {props.rowActions?.({
           id: 'cur-1',
@@ -265,5 +271,18 @@ describe('CurrenciesPage', () => {
     expect(conflictArg.code).toBe('optimistic_lock_conflict')
     // When the conflict surface owns the resolution, the generic delete-error flash is suppressed.
     expect(flash).not.toHaveBeenCalledWith('currencies.flash.deleteError', 'error')
+  })
+
+  it('passes both isBase=false and isBase=true to the currencies API (#12622)', async () => {
+    render(<CurrenciesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('filter-base-false'))
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(2))
+    expect((apiCall as jest.Mock).mock.calls[1][0]).toContain('isBase=false')
+
+    fireEvent.click(screen.getByTestId('filter-base-true'))
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(3))
+    expect((apiCall as jest.Mock).mock.calls[2][0]).toContain('isBase=true')
   })
 })

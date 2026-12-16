@@ -1,4 +1,5 @@
 import { LockMode, type FilterQuery } from '@mikro-orm/core'
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
@@ -37,6 +38,7 @@ import { readAttachmentMetadata, type AttachmentAssignment } from './metadata'
 import { resolveDefaultPartitionCode } from './partitions'
 import {
   listAttachmentStorageReferences,
+  lockAttachmentStorageForRemoval,
   lockAttachmentStorageReferences,
   removeAttachmentRecord,
   resolveAttachmentStorageRelease,
@@ -733,7 +735,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments
@@ -778,6 +780,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitionsByCode = indexAttachmentPartitions(partitions)
 
     const accessContext = this.resolveAccessContext?.()
+    if (accessContext?.parentFeatureCache) {
+      await primeAttachmentParentFeatures(accessContext.container, attachments, accessContext.parentFeatureCache, 'view', this.em)
+    }
     const described: DescribedScopedAttachment[] = []
     for (const item of input.items) {
       const attachment = attachmentsById.get(item.attachmentId)
@@ -829,7 +834,7 @@ export class DefaultAttachmentService implements AttachmentService {
     for (const action of actions) {
       const access = await evaluateAttachmentAccess({
         auth: input.auth, attachment, partition, action,
-        context: accessContext, requireAuthForPublic: true,
+        context: accessContext, requireAuthForPublic: true, requireParentEntityAccess: Boolean(accessContext),
       })
       if (!access.ok) await throwAttachmentAccessError(access.status)
     }
@@ -1007,10 +1012,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
-      const referenceIds = deferredOutsideTransaction
-        ? await listAttachmentStorageReferences(em, attachment)
-        : await lockAttachmentStorageReferences(em, attachment)
-      const removal = resolveAttachmentStorageRelease(referenceIds, attachment.id)
+      const removal = deferredOutsideTransaction
+        ? resolveAttachmentStorageRelease(await listAttachmentStorageReferences(em, attachment), attachment.id)
+        : await lockAttachmentStorageForRemoval(em, attachment)
       if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
       const purge = await purgeDocumentStructure(
         em,
@@ -1195,8 +1199,7 @@ export class DefaultAttachmentService implements AttachmentService {
         const row = rowsById.get(id)
         if (row) {
           const retained = await this.em.fork().transactional(async (tx) => {
-            const referenceIds = await lockAttachmentStorageReferences(tx, row)
-            const removal = resolveAttachmentStorageRelease(referenceIds, id)
+            const removal = await lockAttachmentStorageForRemoval(tx, row)
             if (!removal.removed) return false
             const locked = await findOneWithDecryption<Attachment>(
               tx, Attachment, { ...scopeWhere, id }, { refresh: true }, decryptScope,

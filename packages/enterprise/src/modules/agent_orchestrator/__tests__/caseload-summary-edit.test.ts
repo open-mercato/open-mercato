@@ -11,17 +11,18 @@ import {
 
 /**
  * Spec 4 Phase 4 (content correctness): proposal summaries come from the
- * canonical `{actions}` payload — never rationale prose — and edits target
+ * canonical `{ options[] }` payload — never rationale prose — and edits target
  * `actions[n].payload` fields (raw hatch scoped to the actions array), with
  * confidence/rationale preserved verbatim as agent testimony.
  */
 
+const canonicalActions = [
+  { type: 'set_stage', payload: { stage: 'negotiation', dealId: 'D-1', amount: 4200, urgent: true } },
+  { type: 'notify_owner', payload: { channel: 'email' } },
+]
+
 const canonicalPayload = {
-  actions: [
-    { type: 'set_stage', payload: { stage: 'negotiation', dealId: 'D-1', amount: 4200, urgent: true } },
-    { type: 'notify_owner', payload: { channel: 'email' } },
-  ],
-  confidence: 0.85,
+  options: [{ id: 'primary', label: 'Proposal', actions: canonicalActions, confidence: 0.85 }],
   rationale: 'Engagement recency and stage age put this deal in the nurture band.',
 }
 
@@ -38,6 +39,7 @@ describe('summarizeProposalActions', () => {
     expect(summarizeProposalActions('text')).toBeNull()
     expect(summarizeProposalActions({ actions: [] })).toBeNull()
     expect(summarizeProposalActions({ actions: [{ payload: {} }] })).toBeNull()
+    expect(summarizeProposalActions({ actions: [{ type: 'set_stage', payload: {} }] })).toBeNull()
   })
 
   it('summarizes an encrypted payload delivered as a decrypted JSON string', () => {
@@ -52,20 +54,25 @@ describe('summarizeProposalActions', () => {
   })
 
   it('humanizes snake_case and camelCase types, non-Latin-safe', () => {
-    expect(summarizeProposalActions({ actions: [{ type: 'ustaw_etap', payload: {} }] })?.typeLabel).toBe('Ustaw etap')
-    expect(summarizeProposalActions({ actions: [{ type: 'setStage', payload: {} }] })?.typeLabel).toBe('Set Stage')
+    const envelope = (type: string) => ({ options: [{ id: 'primary', actions: [{ type, payload: {} }] }] })
+    expect(summarizeProposalActions(envelope('ustaw_etap'))?.typeLabel).toBe('Ustaw etap')
+    expect(summarizeProposalActions(envelope('setStage'))?.typeLabel).toBe('Set Stage')
   })
 
   it('keeps the exported shaped summary for the facts path', () => {
-    expect(summarizeProposalShaped(canonicalPayload)).toBe('set_stage · 85%')
+    expect(summarizeProposalShaped({ actions: canonicalActions, confidence: 0.85 })).toBe('set_stage · 85%')
   })
 })
 
 describe('deriveActionEdits', () => {
   it('derives typed editable fields per action and preserves non-primitive entries', () => {
     const payload = {
-      actions: [
-        { type: 'set_stage', payload: { stage: 'won', amount: 10, nested: { keep: true }, tags: ['a'] } },
+      options: [
+        {
+          id: 'primary',
+          label: 'Proposal',
+          actions: [{ type: 'set_stage', payload: { stage: 'won', amount: 10, nested: { keep: true }, tags: ['a'] } }],
+        },
       ],
       rationale: 'r',
     }
@@ -79,9 +86,9 @@ describe('deriveActionEdits', () => {
     expect(edits![0].preserved).toEqual({ nested: { keep: true }, tags: ['a'] })
   })
 
-  it('returns null for non-canonical payloads (legacy editing path)', () => {
+  it('returns null when the payload carries no option', () => {
     expect(deriveActionEdits({ decision: 'approve' })).toBeNull()
-    expect(deriveActionEdits({ actions: [] })).toBeNull()
+    expect(deriveActionEdits({ actions: [{ type: 'set_stage', payload: { stage: 'won' } }] })).toBeNull()
     expect(deriveActionEdits(null)).toBeNull()
   })
 })
@@ -106,7 +113,7 @@ describe('reassembly', () => {
     expect(actions[0].payload.stage).toBe('won')
     expect(actions[0].payload.amount).toBe(4200)
     expect(actions[0].payload.urgent).toBe(true)
-    expect(actions[1]).toEqual(canonicalPayload.actions[1])
+    expect(actions[1]).toEqual(canonicalActions[1])
   })
 
   it('coerces number and boolean field edits back to their types', () => {
@@ -124,8 +131,8 @@ describe('reassembly', () => {
 
 describe('parseRawActions (escape hatch, actions array only)', () => {
   it('accepts a valid actions array and rejects JSON/shape errors', () => {
-    const valid = parseRawActions(stringifyActions(canonicalPayload.actions))
-    expect(valid).toEqual({ ok: true, actions: canonicalPayload.actions })
+    const valid = parseRawActions(stringifyActions(canonicalActions))
+    expect(valid).toEqual({ ok: true, actions: canonicalActions })
     expect(parseRawActions('{not json')).toEqual({ ok: false, error: 'json' })
     expect(parseRawActions('{"actions": []}')).toEqual({ ok: false, error: 'shape' })
     expect(parseRawActions('[{"payload": {}}]')).toEqual({ ok: false, error: 'shape' })

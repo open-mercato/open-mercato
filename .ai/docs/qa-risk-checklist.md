@@ -19,11 +19,14 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - A stale second tab shows its conflict only after the tab regains focus.
 - A form that saves other records must use each record's own version, or it raises a false conflict.
 - A record changed by the app itself, such as adding lines, must not raise a conflict for the same user.
+- On embedded `CrudForm` hosts (such as Staff team member Details), edit a field while a slow save is in flight: the form must stay on the same route with the newer edit retained and save cleanly on a second submit without losing the URL or raising a self-409.
 
 ## Permissions, tenants, sessions
 
 - Every new route: from tenant B, request tenant A's ids and expect 404.
 - Check "All organizations" on reads and on writes. The symptom can be an endless reload, not an error.
+- Test organization scope as a non-superadmin admin with two organizations. A superadmin hides home-versus-selected bugs, because only its session follows the top-bar switcher.
+- Switch organization in the top bar without reloading: lists, calendars and detail views must refetch. Then create a record with the non-home organization selected and check that it lands there.
 - On a fresh login, start editing while the organization switcher is loading. An edit survives initialization of the same scope, and switching scopes rechecks the form policy.
 - Seeded `employee` is not a no-permission role for sales. Build a narrow role.
 - A role that cannot use an action must not see it, and direct URLs must be refused too.
@@ -83,6 +86,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - On URL-backed lists, change page-specific filters after typing a search and verify that both filters and the search survive reload.
 - Check late injected columns, saved views and default-hidden columns.
 - Check narrow widths: columns and row actions must stay reachable.
+- On URL-backed lists, open an out-of-range `?page=999` URL and verify it clamps to the last valid page rather than rendering an empty table with an inverted counter; when testing boolean `No`/`false` filters (such as Currencies "Show base currency only"), confirm the list query actually narrows instead of only displaying an active chip.
 
 ## Background work
 

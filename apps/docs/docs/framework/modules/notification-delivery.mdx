@@ -173,10 +173,10 @@ Groups marked *(enterprise)* are declared in `packages/enterprise` and are not p
 
 | Type | Severity | Declared channels | Flags |
 |---|---|---|---|
-| `auth.account.locked` | warning | `in_app`, `email` | non-opt-out |
-| `auth.login.new_device` | info | `in_app`, `email` | non-opt-out |
-| `auth.password_reset.completed` | success | `in_app`, `email` | — |
-| `auth.password_reset.requested` | info | `in_app`, `email` | — |
+| `auth.account.locked` | warning | `in_app`, `email` | non-opt-out, hidden from settings |
+| `auth.login.new_device` | info | `in_app`, `email` | non-opt-out, hidden from settings |
+| `auth.password_reset.completed` | success | `in_app` | — |
+| `auth.password_reset.requested` | info | `in_app` | — |
 | `auth.role.assigned` | success | `in_app`, `email` | — |
 | `auth.role.revoked` | warning | `in_app`, `email` | — |
 

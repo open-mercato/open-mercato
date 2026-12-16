@@ -1,6 +1,7 @@
 import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   createRoleFixture,
   createUserFixture,
@@ -156,7 +157,34 @@ function makeLayoutItems(widgetIds: string[]): DashboardLayoutItem[] {
   }))
 }
 
-test.describe('TC-DASH-001..008: Dashboard API integration coverage', () => {
+test.describe('TC-DASH-001..008: Dashboard integration coverage', () => {
+  test('lands staff without dashboard access on the backend home without a layout request', async ({ page, request, baseURL }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    const actor = await createActorWithFeatures(request, {
+      superadminToken,
+      scope: getTokenScope(adminToken),
+      prefix: 'backend-home-12446',
+      features: ['customers.people.view'],
+    })
+
+    try {
+      const layout = await apiRequest(request, 'GET', API.layout, { token: actor.token })
+      expect(layout.status()).toBe(403)
+
+      await setAuthSessionCookies(page, actor.token, { baseUrl: baseURL, locale: 'en' })
+      const layoutRequests: string[] = []
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === API.layout) layoutRequests.push(request.url())
+      })
+      await page.goto('/backend')
+      await expect(page.getByText('No widgets are available for your account yet.')).toBeVisible()
+      await expect(page.getByText('Unable to load dashboard data.', { exact: false })).toHaveCount(0)
+      expect(layoutRequests).toEqual([])
+    } finally {
+      await cleanupActor(request, superadminToken, actor)
+    }
+  })
   test('TC-DASH-001: GET /api/dashboards/layout initializes and returns the current user dashboard state', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')

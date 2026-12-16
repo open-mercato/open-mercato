@@ -2,6 +2,8 @@ export {}
 
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 
 const registerCommand = jest.fn()
 
@@ -124,7 +126,7 @@ function makeOtherConstraintError(): UniqueConstraintViolationException {
 
 function buildEm(flushError?: unknown) {
   const variantRecord = { ...FAKE_VARIANT }
-  const em: Record<string, unknown> = {
+  const em = {
     findOne: jest.fn().mockImplementation(async (_entity: unknown, filter: Record<string, unknown>) => {
       if (filter?.id === FAKE_VARIANT.id) return variantRecord
       return null
@@ -149,8 +151,10 @@ function buildEm(flushError?: unknown) {
     begin: jest.fn().mockResolvedValue(undefined),
     commit: jest.fn().mockResolvedValue(undefined),
     rollback: jest.fn().mockResolvedValue(undefined),
+    fork: jest.fn(),
+    getKysely: jest.fn(),
   }
-  ;(em as Record<string, unknown>).fork = jest.fn().mockReturnValue(em)
+  em.fork.mockReturnValue(em)
   return em
 }
 
@@ -215,6 +219,68 @@ const UPDATE_INPUT = {
   tenantId: FAKE_PRODUCT.tenantId,
   sku: '123',
 }
+
+describe('updateVariantCommand — product media copies', () => {
+  it.each([true, false])('uses a still-locked source before copying to the product (source survives: %s)', async (survives) => {
+    const source = {
+      id: 'attachment-source',
+      partitionCode: 'productsMedia',
+      storagePath: 'fixture/photo.png',
+      tenantId: FAKE_VARIANT.tenantId,
+      organizationId: FAKE_VARIANT.organizationId,
+      fileName: 'photo.png',
+    } as Attachment
+    const em = buildEm()
+    const sourceFilter = {
+      entityId: 'catalog:catalog_product_variant',
+      recordId: FAKE_VARIANT.id,
+      tenantId: FAKE_VARIANT.tenantId,
+      organizationId: FAKE_VARIANT.organizationId,
+    }
+    em.find.mockResolvedValueOnce([source])
+    const lockQuery = {
+      select: jest.fn(() => lockQuery),
+      where: jest.fn(() => lockQuery),
+      orderBy: jest.fn(() => lockQuery),
+      forUpdate: jest.fn(() => lockQuery),
+      execute: jest.fn().mockResolvedValue(survives ? [{ id: source.id }] : []),
+    }
+    em.getKysely.mockReturnValue({ selectFrom: () => lockQuery })
+    const decryptFind = jest.mocked(findWithDecryption)
+    decryptFind.mockImplementation(async (_em, entity) => entity === Attachment ? [source] : [])
+    try {
+      await updateCommand.execute(UPDATE_INPUT, buildCtx(em))
+    } finally {
+      decryptFind.mockResolvedValue([])
+    }
+
+    expect(em.find).toHaveBeenNthCalledWith(1, Attachment, sourceFilter, {
+      fields: ['id', 'partitionCode', 'storagePath'],
+    })
+    expect(lockQuery.where).toHaveBeenCalledWith('partition_code', '=', source.partitionCode)
+    expect(lockQuery.where).toHaveBeenCalledWith('storage_path', '=', source.storagePath)
+    expect(lockQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(lockQuery.execute.mock.invocationCallOrder[0]).toBeGreaterThan(em.begin.mock.invocationCallOrder[0])
+    if (survives) {
+      expect(decryptFind).toHaveBeenCalledWith(em, Attachment, {
+        $and: [sourceFilter, { id: { $in: [source.id] } }],
+      }, { refresh: true }, expect.objectContaining({ tenantId: source.tenantId, organizationId: source.organizationId }))
+      expect(em.create).toHaveBeenCalledWith(Attachment, expect.objectContaining({
+        entityId: 'catalog:catalog_product',
+        recordId: FAKE_PRODUCT.id,
+        tenantId: source.tenantId,
+        organizationId: source.organizationId,
+        partitionCode: source.partitionCode,
+        storagePath: source.storagePath,
+      }))
+      expect(em.persist.mock.invocationCallOrder[0]).toBeGreaterThan(lockQuery.execute.mock.invocationCallOrder[0])
+      expect(em.commit.mock.invocationCallOrder[0]).toBeGreaterThan(em.flush.mock.invocationCallOrder.at(-1)!)
+    } else {
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+    }
+  })
+})
 
 // ---------------------------------------------------------------------------
 // createVariantCommand — SKU uniqueness

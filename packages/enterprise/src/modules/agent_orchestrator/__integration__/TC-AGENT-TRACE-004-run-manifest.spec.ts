@@ -17,9 +17,10 @@ import {
  *
  * Runs a registered agent through `POST /api/agent_orchestrator/agents/:id/run`
  * after saving a tenant prompt override for it, then asserts the trace carries
- * exactly one `run.manifest` span with the definition hash, the override
- * reference, and a user invoker; the run row stamps a short `sha256:` agent
- * version; and the trace page renders the Versions & identity card. When the
+ * exactly one `run.manifest` span with the override reference and none of the
+ * run-level facts; the run row stamps the definition hash, a user invoker and a
+ * short `sha256:` agent version; and the trace page renders the Versions &
+ * identity card. When the
  * agent is unknown to the prompt-override API, the override is asserted absent.
  * The override fixture is reverted to its previous sections in `finally`. There is
  * no DELETE route, so cleanup posts the previous sections as a new override
@@ -33,15 +34,30 @@ const englishMessages = JSON.parse(
 
 const MANIFEST_TITLE_KEY = 'agent_orchestrator.traces.detail.manifest.title'
 const OVERRIDE_SECTIONS = { responseStyle: 'Keep every answer short and factual.' }
+const RUN_ROW_MANIFEST_KEYS = [
+  'om.agent.definition_hash',
+  'om.invoker',
+  'om.entry_point',
+  'om.channel',
+  'om.correlation_id',
+  'om.principal',
+  'om.integrity.raw_output_key',
+]
 
 type AgentListItem = { id?: string; sampleInput?: unknown }
 type PromptOverrideState = { override?: { sections?: Record<string, string> } | null }
 type PromptOverrideSaved = { version?: number }
 type RunResponse = { runId?: string | null }
-type ManifestInvoker = { kind?: string }
 type SpanRow = { name?: string; kind?: string; attributes?: Record<string, unknown> | null }
 type RunDetail = {
-  run?: { agentVersion?: string | null; agent_version?: string | null }
+  run?: {
+    agentVersion?: string | null
+    agent_version?: string | null
+    definitionHash?: string | null
+    definition_hash?: string | null
+    invokerKind?: string | null
+    invoker_kind?: string | null
+  }
   spans?: SpanRow[]
 }
 
@@ -117,12 +133,18 @@ test.describe('TC-AGENT-TRACE-004: run manifest span', () => {
       expect(manifestSpans, 'exactly one run.manifest span is written per run').toHaveLength(1)
       const attributes = manifestSpans[0].attributes ?? {}
 
-      const definitionHash = attributes['om.agent.definition_hash']
+      for (const key of RUN_ROW_MANIFEST_KEYS) {
+        expect(Object.prototype.hasOwnProperty.call(attributes, key), `${key} lives on the run row`).toBe(false)
+      }
+      const capture = attributes['om.capture'] as Record<string, unknown> | undefined
+      if (capture) expect(Object.prototype.hasOwnProperty.call(capture, 'level')).toBe(false)
+
+      const definitionHash = detail?.run?.definitionHash ?? detail?.run?.definition_hash ?? null
       expect(typeof definitionHash).toBe('string')
       expect(String(definitionHash)).toMatch(/^sha256:/)
 
-      const invoker = attributes['om.invoker'] as ManifestInvoker | undefined
-      expect(invoker?.kind).toBe('user')
+      const invokerKind = detail?.run?.invokerKind ?? detail?.run?.invoker_kind ?? null
+      expect(invokerKind).toBe('user')
 
       const override = attributes['om.prompt.override'] as { id?: string; version?: number } | undefined
       if (overrideVersion === null) {
