@@ -658,10 +658,10 @@ export type TraceManifestIngest = z.infer<typeof traceManifestIngestSchema>
 
 /** One execution-trace span. `externalSpanId` links children regardless of arrival order. */
 export const traceSpanIngestSchema = z.object({
-  externalSpanId: z.string().min(1),
+  externalSpanId: z.string().min(1).max(200),
   parentExternalSpanId: z.string().nullable().optional(),
   sequence: z.number().int().nonnegative(),
-  name: z.string().min(1),
+  name: z.string().min(1).max(200),
   kind: z.enum(['llm', 'tool', 'system']),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().nullable().optional(),
