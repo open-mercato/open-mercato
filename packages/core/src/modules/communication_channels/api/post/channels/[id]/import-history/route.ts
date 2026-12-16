@@ -1,6 +1,5 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -167,7 +166,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     // response carries progressJobId for the ProgressTopBar (progress module contract).
     return NextResponse.json({ ok: true, ...result }, { status: 202 })
   } catch (err) {
-    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     const candidate = err as CrudFormError
     if (typeof candidate?.status === 'number') {
       if (candidate.status >= 500) {
