@@ -508,6 +508,10 @@ export function CalendarEventEditor({
     () => ({ recordId: isEdit ? item?.id : null, registerAfterSave }),
     [isEdit, item?.id, registerAfterSave],
   )
+  const showEditorWidgets = open && (selectedDefinition.behavior.baseKind === 'meeting' || selectedDefinition.behavior.baseKind === 'event')
+  const editorSpotId = extensionPoints.hosts.calendarEditor.spotId
+  const editorWidgets = useInjectionWidgets(showEditorWidgets ? editorSpotId : null, { context: editorWidgetContext, triggerOnLoad: true })
+  const editorWidgetsLoading = showEditorWidgets && editorWidgets.loading
   const canCreateType = isSelectableEventType(catalog.items, selectedTypeKey)
   // Mount the form only once everything that shapes its fields has loaded, so
   // the dialog does not paint a short form and then grow when the selected
@@ -523,7 +527,7 @@ export function CalendarEventEditor({
   const handleSubmit = React.useCallback(
     async (values: Record<string, unknown>) => {
       const form = formStateOfValues(values)
-      if (catalogStatus !== 'ready' || customFields.status !== 'ready' || injectionWidgets.loading || injectionWidgets.error) {
+      if (catalogStatus !== 'ready' || customFields.status !== 'ready' || injectionWidgets.loading || injectionWidgets.error || editorWidgetsLoading) {
         throw createCrudFormError(t('customers.calendar.editor.catalogLoadFailed'))
       }
       const definition = selectedEventType(catalogItems, form.category ?? form.kind)
@@ -671,7 +675,7 @@ export function CalendarEventEditor({
         setSaving(false)
       }
     },
-    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, initialValues.allDay, initialValues.timezone, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
+    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, editorWidgetsLoading, confirm, initialTypeKey, initialValues.allDay, initialValues.timezone, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -700,15 +704,15 @@ export function CalendarEventEditor({
               onRetryCatalog={retryFailedReads}
               onSelectedTypeChange={setSelectedTypeKey}
             />
-            {(selectedDefinition.behavior.baseKind === 'meeting' || selectedDefinition.behavior.baseKind === 'event') ? (
-              <InjectionSpot spotId={extensionPoints.hosts.calendarEditor.spotId} context={editorWidgetContext} disabled={saving} />
+            {showEditorWidgets ? (
+              <InjectionSpot spotId={editorSpotId} context={editorWidgetContext} disabled={saving} widgetsOverride={editorWidgets.widgets} />
             ) : null}
           </>
         ),
       },
       ...(customFields.fields.length ? [{ id: 'customFields', title: t('entities.customFields.title'), fields: customFields.fields.map((field) => field.id) }] : []),
     ],
-    [open, isEdit, item, conflictScope, currentUserId, resourcesEnabled, staffEnabled, saving, catalogItems, catalogStatus, customFieldsFailed, retryFailedReads, customFields.fields, selectedDefinition.behavior.baseKind, editorWidgetContext, t],
+    [open, isEdit, item, conflictScope, currentUserId, resourcesEnabled, staffEnabled, saving, catalogItems, catalogStatus, customFieldsFailed, retryFailedReads, customFields.fields, showEditorWidgets, editorSpotId, editorWidgetContext, editorWidgets.widgets, t],
   )
 
   const handleKeyDown = useDialogKeyHandler({
@@ -807,7 +811,7 @@ export function CalendarEventEditor({
           <Button
             type="submit"
             form={FORM_ID}
-            disabled={saving || customFields.status !== 'ready' || injectionWidgets.loading || !!injectionWidgets.error || catalog.status !== 'ready' || (mode === 'create' && !canCreateType)}
+            disabled={saving || customFields.status !== 'ready' || injectionWidgets.loading || !!injectionWidgets.error || editorWidgetsLoading || catalog.status !== 'ready' || (mode === 'create' && !canCreateType)}
           >
             {saving ? t('customers.calendar.editor.saving', 'Saving…') : t('customers.calendar.editor.save', 'Save event')}
           </Button>

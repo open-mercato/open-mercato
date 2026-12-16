@@ -1,5 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { calendarDayEndInstant, calendarInstantToWallTime, isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -84,8 +85,13 @@ function buildOutboundPayload(
   const start = row.scheduledAt
     ? new Date(String(row.scheduledAt))
     : new Date()
+  const allDay = Boolean(row.allDay)
+  const timezone = isCalendarTimezone(row.timezone) ? row.timezone : null
+  const dateZone = timezone ?? 'UTC'
+  const dayEnd = allDay ? calendarDayEndInstant(calendarInstantToWallTime(start, dateZone).date, dateZone) : null
   const durationMinutes = Math.max(1, Number(row.durationMinutes ?? 30))
-  const end = new Date(start.getTime() + durationMinutes * 60_000)
+  const durationEndMs = start.getTime() + durationMinutes * 60_000
+  const end = new Date(dayEnd ? Math.max(dayEnd.getTime() + 1, durationEndMs) : durationEndMs)
 
   const attendees = (Array.isArray(row.participants) ? row.participants : [])
     .filter((p) => typeof p.email === 'string' && p.email.trim().length > 0)
@@ -111,8 +117,8 @@ function buildOutboundPayload(
     location: row.location ?? null,
     start: start.toISOString(),
     end: end.toISOString(),
-    allDay: Boolean(row.allDay),
-    timezone: row.timezone ?? null,
+    allDay,
+    timezone: allDay ? timezone : row.timezone ?? null,
     recurrence: row.recurrenceRule ? [row.recurrenceRule] : null,
     organizer: null,
     attendees,
@@ -213,7 +219,6 @@ export async function runOutboundSync(
     return { action: 'detached_missing' }
   }
 
-  // Defense-in-depth baseKind check for non-delete writes
   if (row && !row.deletedAt && deps.describeInteraction) {
     const described = await deps.describeInteraction({
       interactionId,
@@ -221,7 +226,8 @@ export async function runOutboundSync(
       tenantId: conn.tenantId,
       organizationId,
     })
-    if (described.baseKind && described.baseKind !== 'meeting' && described.baseKind !== 'event') {
+    if (!described.visible) return { action: 'noop' }
+    if (described.baseKind !== 'meeting' && described.baseKind !== 'event') {
       return { action: 'skipped_non_syncable_kind' }
     }
   }

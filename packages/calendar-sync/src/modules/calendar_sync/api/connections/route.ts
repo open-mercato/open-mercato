@@ -30,6 +30,7 @@ export const metadata = {
 const listQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  scope: z.literal('organization').optional(),
 })
 
 export async function GET(req: Request) {
@@ -45,7 +46,13 @@ export async function GET(req: Request) {
     if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
       throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
     }
-    const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const filter = resolveOrganizationScopeFilter(scope, auth)
+    const rbacOrganizationId = filter.rbacOrganizationId
+    let organizationIds = filter.organizationIds
+    if (query.scope === 'organization') {
+      const currentOrganizationId = calendarOrganizationId(scope, auth)
+      organizationIds = currentOrganizationId ? [currentOrganizationId] : []
+    }
     const em = (container.resolve('em') as EntityManager).fork()
 
     const where: Record<string, unknown> = {

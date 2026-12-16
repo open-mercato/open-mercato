@@ -13,7 +13,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { CALENDAR_HUB_RETURN_URL } from '../../../lib/provider/connect-widget'
-import { requestConnectionSync } from '../../../lib/request-connection-sync'
+import { CURRENT_ORGANIZATION_CONNECTIONS_URL, requestConnectionSync } from '../../../lib/request-connection-sync'
 
 type HeaderConnection = {
   id: string
@@ -34,7 +34,7 @@ export default function CalendarHeaderConnectWidget(
 
   React.useEffect(() => {
     const controller = new AbortController()
-    void apiCall<{ items: HeaderConnection[] }>('/api/calendar_sync/connections', { signal: controller.signal })
+    void apiCall<{ items: HeaderConnection[] }>(CURRENT_ORGANIZATION_CONNECTIONS_URL, { signal: controller.signal })
       .then(({ ok, result: response }) => {
         if (controller.signal.aborted) return
         const connection = response?.items?.find((item) => item.status === 'active' && item.providerAvailable !== false)

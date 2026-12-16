@@ -1,11 +1,12 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import CalendarHeaderConnectWidget from '../calendar-header-connect/widget.client'
 import calendarHeaderConnectModule from '../calendar-header-connect/widget'
 import CommunicationChannelsHubLinkWidget from '../communication-channels-hub-link/widget.client'
 import communicationChannelsHubLinkModule from '../communication-channels-hub-link/widget'
+import CalendarSyncEditorField from '../editor-sync/widget.client'
 
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 const mockApiCall = jest.fn()
@@ -50,12 +51,65 @@ describe('Calendar Hub UMES entry-point widgets', () => {
     })
     render(<CalendarHeaderConnectWidget context={{ view: 'week' }} data={{}} />)
     expect(await screen.findByRole('link', { name: 'calendar_sync.hub.status.calendarConnected' })).toBeTruthy()
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/calendar_sync/connections?scope=organization',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Sync now' }))
     await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledWith(
       '/api/calendar_sync/connections/run',
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ id: 'active-calendar', mode: 'incremental' }) }),
       { inheritScopedHeaders: false },
     ))
+  })
+
+  it('uses the calendar defaults if the CRM save completes while they are loading', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mockApiCall.mockReturnValue(pending.promise)
+    const registerAfterSave = jest.fn()
+    render(<CalendarSyncEditorField context={{ registerAfterSave }} />)
+    const save = registerAfterSave.mock.calls[0]?.[0] as (id: string) => Promise<void>
+    const saved = save('new-event')
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+
+    await act(async () => {
+      pending.resolve({
+        ok: true,
+        result: {
+          items: [{
+            id: 'active-calendar',
+            providerKey: 'test',
+            providerLabelKey: 'test.calendar',
+            status: 'active',
+            pushDefaultEnabled: true,
+            notifyAttendeesDefault: false,
+          }],
+        },
+      })
+      await saved
+    })
+
+    expect(mockApiCallOrThrow).toHaveBeenCalledWith(
+      '/api/calendar_sync/interactions/new-event/link',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({
+          interactionId: 'new-event',
+          connectionId: 'active-calendar',
+          pushEnabled: true,
+          conferenceRequested: false,
+          notifyAttendees: false,
+        }),
+      }),
+      { inheritScopedHeaders: false },
+    )
+  })
+
+  it('shows a loading failure separately from an empty calendar connection list', async () => {
+    mockApiCall.mockRejectedValue(new Error('[internal] test connection load failure'))
+    render(<CalendarSyncEditorField />)
+    expect(await screen.findByText('calendar_sync.errors.loadConnectionsFailed')).toBeTruthy()
+    expect(screen.queryByText(/Connect a calendar in Profile/)).toBeNull()
   })
 
   it('renders single Calendar Hub notice and link on Communication Channels gated by calendar_sync.connect', () => {

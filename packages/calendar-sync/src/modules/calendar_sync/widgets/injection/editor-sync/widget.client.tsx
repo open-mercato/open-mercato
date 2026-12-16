@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   apiCall,
@@ -17,6 +18,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Switch } from '@open-mercato/ui/primitives/switch'
+import { CURRENT_ORGANIZATION_CONNECTIONS_URL } from '../../../lib/request-connection-sync'
 
 type LinkConnectionOption = {
   id: string
@@ -48,7 +50,60 @@ type LinkPayload = {
   } | null
 }
 
+type ActiveConnection = {
+  id: string
+  providerKey: string
+  providerLabelKey: string
+  status: string
+  providerAvailable?: boolean
+  pushDefaultEnabled: boolean
+  notifyAttendeesDefault: boolean
+}
+
+async function readLinkOptions(interactionId: string | null, signal: AbortSignal): Promise<LinkPayload | null> {
+  if (interactionId) {
+    const response = await apiCall<LinkPayload>(
+      `/api/calendar_sync/interactions/${encodeURIComponent(interactionId)}/link`,
+      { signal },
+    )
+    return response.ok ? response.result : null
+  }
+
+  const response = await apiCall<{ items: ActiveConnection[] }>(CURRENT_ORGANIZATION_CONNECTIONS_URL, { signal })
+  if (!response.ok || !response.result) return null
+  const connections = response.result.items.filter((item) => item.status === 'active' && item.providerAvailable !== false)
+  const first = connections[0]
+  return {
+    connections: connections.map(({ id, providerKey, providerLabelKey }) => ({
+      id,
+      providerKey,
+      providerLabelKey,
+      conference: providerKey === 'google_calendar'
+        ? { key: 'google_meet', labelKey: 'calendar_sync.conference.fakeMeet' }
+        : null,
+    })),
+    link: null,
+    defaults: first
+      ? {
+          connectionId: first.id,
+          pushDefaultEnabled: first.pushDefaultEnabled,
+          notifyAttendeesDefault: first.notifyAttendeesDefault,
+        }
+      : null,
+  }
+}
+
+function initialLinkIntent(data: LinkPayload) {
+  return {
+    connectionId: data.link?.connectionId ?? data.defaults?.connectionId ?? data.connections[0]?.id ?? '',
+    pushEnabled: data.link?.pushEnabled ?? data.defaults?.pushDefaultEnabled ?? false,
+    conferenceRequested: data.link?.conferenceRequested ?? false,
+    notifyAttendees: data.link?.notifyAttendees ?? data.defaults?.notifyAttendeesDefault ?? true,
+  }
+}
+
 export type CalendarSyncEditorFieldProps = {
+  disabled?: boolean
   context?: {
     recordId?: string | null
     values?: Record<string, unknown>
@@ -56,7 +111,7 @@ export type CalendarSyncEditorFieldProps = {
   }
 }
 
-export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProps) {
+export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEditorFieldProps) {
   const t = useT()
   const { runMutation, retryLastMutation } = useGuardedMutation({
     contextId: 'calendar-sync-event-link',
@@ -64,8 +119,15 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
   })
   const interactionId = context?.recordId ?? (typeof context?.values?.id === 'string' ? context.values.id : null)
   const [open, setOpen] = React.useState(true)
-  const [loading, setLoading] = React.useState(false)
-  const [data, setData] = React.useState<LinkPayload | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+  const [loaded, setLoaded] = React.useState<{
+    interactionId: string | null
+    scopeVersion: number
+    data: LinkPayload | null
+  }>()
+  const current = loaded?.interactionId === interactionId && loaded.scopeVersion === scopeVersion ? loaded : undefined
+  const data = current?.data ?? null
+  const pendingLoad = React.useRef<Promise<LinkPayload | null> | null>(null)
   const [connectionId, setConnectionId] = React.useState<string>('')
   const [pushEnabled, setPushEnabled] = React.useState(false)
   const [conferenceRequested, setConferenceRequested] = React.useState(false)
@@ -73,80 +135,45 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
   const [dirty, setDirty] = React.useState(false)
 
   React.useEffect(() => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 10_000)
     let active = true
-    setLoading(true)
-    void (async () => {
-      try {
-        if (interactionId) {
-          const res = await apiCall<LinkPayload>(
-            `/api/calendar_sync/interactions/${encodeURIComponent(interactionId)}/link`,
-          )
-          if (!active) return
-          if (res.ok && res.result) {
-            setData(res.result)
-            const link = res.result.link
-            const def = res.result.defaults
-            setConnectionId(link?.connectionId ?? def?.connectionId ?? res.result.connections[0]?.id ?? '')
-            setPushEnabled(link ? link.pushEnabled : Boolean(def?.pushDefaultEnabled))
-            setConferenceRequested(link ? link.conferenceRequested : false)
-            setNotifyAttendees(link ? link.notifyAttendees : Boolean(def?.notifyAttendeesDefault ?? true))
-            setDirty(false)
-          }
-        } else {
-          // New interaction: read caller's active connections for defaults
-          const res = await apiCall<{
-            items?: Array<{
-              id: string
-              providerKey: string
-              providerLabelKey: string
-              status: string
-              pushDefaultEnabled: boolean
-              notifyAttendeesDefault: boolean
-            }>
-          }>('/api/calendar_sync/connections')
-          if (!active || !res.ok || !res.result) return
-          const activeConns = (res.result.items ?? []).filter((c) => c.status === 'active')
-          const first = activeConns[0]
-          setData({
-            connections: activeConns.map((c) => ({
-              id: c.id,
-              providerKey: c.providerKey,
-              providerLabelKey: c.providerLabelKey,
-              conference: c.providerKey === 'google_calendar'
-                ? { key: 'google_meet', labelKey: 'calendar_sync.conference.fakeMeet' }
-                : null,
-            })),
-            link: null,
-            defaults: first
-              ? {
-                  connectionId: first.id,
-                  pushDefaultEnabled: first.pushDefaultEnabled,
-                  notifyAttendeesDefault: first.notifyAttendeesDefault,
-                }
-              : null,
-          })
-          if (first) {
-            setConnectionId(first.id)
-            setPushEnabled(first.pushDefaultEnabled)
-            setNotifyAttendees(first.notifyAttendeesDefault)
-          }
-        }
-      } finally {
-        if (active) setLoading(false)
-      }
-    })()
+    const request = readLinkOptions(interactionId, controller.signal).catch(() => null)
+    pendingLoad.current = request
+    void request.then((result) => {
+      clearTimeout(timeout)
+      if (!active) return
+      setLoaded({ interactionId, scopeVersion, data: result })
+      if (!result) return
+      const defaults = initialLinkIntent(result)
+      setConnectionId(defaults.connectionId)
+      setPushEnabled(defaults.pushEnabled)
+      setConferenceRequested(defaults.conferenceRequested)
+      setNotifyAttendees(defaults.notifyAttendees)
+      setDirty(false)
+    })
     return () => {
       active = false
+      clearTimeout(timeout)
+      controller.abort()
     }
-  }, [interactionId])
+  }, [interactionId, scopeVersion])
 
   const saveLinkIntent = React.useCallback(
     async (savedId: string) => {
-      if (!connectionId || (!dirty && (data?.link || !pushEnabled))) return
+      const options = data ?? await pendingLoad.current
+      if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
+      if (!options) {
+        flash(t('calendar_sync.errors.loadConnectionsFailed'), 'error')
+        return
+      }
+      const intent = data && dirty
+        ? { connectionId, pushEnabled, conferenceRequested, notifyAttendees }
+        : initialLinkIntent(options)
+      if (!intent.connectionId || (!dirty && (options.link || !intent.pushEnabled))) return
       try {
-        const headers = data?.link?.updatedAt ? buildOptimisticLockHeader(data.link.updatedAt) : {}
-        const mutationPayload = { interactionId: savedId, connectionId, pushEnabled, conferenceRequested, notifyAttendees }
-        const scopeVersion = getCurrentOrganizationScopeVersion()
+        const headers = options.link?.updatedAt ? buildOptimisticLockHeader(options.link.updatedAt) : {}
+        const mutationPayload = { interactionId: savedId, ...intent }
         await runMutation({
           isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
           context: {
@@ -170,7 +197,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
         flash(t('calendar_sync.editor.saveFailed', 'Could not update calendar sync preferences'), 'error')
       }
     },
-    [conferenceRequested, connectionId, data?.link, dirty, notifyAttendees, pushEnabled, retryLastMutation, runMutation, t],
+    [conferenceRequested, connectionId, data, dirty, notifyAttendees, pushEnabled, retryLastMutation, runMutation, scopeVersion, t],
   )
 
   React.useEffect(() => {
@@ -207,12 +234,16 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
 
       {open ? (
         <div className="space-y-3 border-t border-border px-4 py-3 text-sm">
-          {loading ? (
+          {!current ? (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Spinner className="size-3.5" />
               <span>{t('calendar_sync.connections.loading', 'Loading calendar connections…')}</span>
             </div>
-          ) : !data || data.connections.length === 0 ? (
+          ) : !data ? (
+            <Alert status="error">
+              <AlertDescription>{t('calendar_sync.errors.loadConnectionsFailed')}</AlertDescription>
+            </Alert>
+          ) : data.connections.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {t(
                 'calendar_sync.editor.noConnection',
@@ -259,7 +290,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                   {t('calendar_sync.editor.syncToCalendar', 'Sync to connected calendar')}
                 </span>
                 <Switch
-                  disabled={isReadOnlyAttendee}
+                  disabled={disabled || isReadOnlyAttendee}
                   checked={pushEnabled}
                   onCheckedChange={(checked) => {
                     setPushEnabled(checked)
@@ -276,7 +307,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                         {t('calendar_sync.editor.connectionLabel', 'Calendar connection')}
                       </span>
                       <select
-                        disabled={isReadOnlyAttendee || Boolean(data.link)}
+                        disabled={disabled || isReadOnlyAttendee || Boolean(data.link)}
                         value={connectionId}
                         onChange={(e) => {
                           setConnectionId(e.target.value)
@@ -298,7 +329,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                       {t('calendar_sync.editor.notifyAttendees', 'Send calendar invites to attendees')}
                     </span>
                     <Switch
-                      disabled={isReadOnlyAttendee}
+                      disabled={disabled || isReadOnlyAttendee}
                       checked={notifyAttendees}
                       onCheckedChange={(checked) => {
                         setNotifyAttendees(checked)
@@ -313,7 +344,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                         {t('calendar_sync.editor.createConference', 'Create video meeting link')}
                       </span>
                       <Switch
-                        disabled={isReadOnlyAttendee}
+                        disabled={disabled || isReadOnlyAttendee}
                         checked={conferenceRequested}
                         onCheckedChange={(checked) => {
                           setConferenceRequested(checked)

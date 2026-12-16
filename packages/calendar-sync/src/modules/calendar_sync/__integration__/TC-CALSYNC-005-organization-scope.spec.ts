@@ -16,8 +16,7 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
   const admin = await getAuthToken(request, 'superadmin')
   const { tenantId } = getTokenContext(admin)
   const stamp = randomUUID()
-  const connectionId = randomUUID()
-  const foreignId = randomUUID()
+  const connections: string[] = []
   const password = 'Qa-' + randomUUID() + '!8'
   const organizations: string[] = []
   const users: string[] = []
@@ -28,7 +27,7 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
     }
     const [home, other] = organizations
     roleId = await createRoleFixture(request, admin, { tenantId, name: `calendar-${stamp}` })
-    for (const allowed of [[], [home]]) {
+    for (const allowed of [[], [home], [home, other]]) {
       const email = `calendar-${stamp}-${allowed.length}@example.test`
       const userId = await createUserFixture(request, admin, { email, password, organizationId: home, roles: [roleId] })
       users.push(userId)
@@ -41,9 +40,14 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
         continue
       }
       expect(homeSettings.status()).toBe(200)
-      const rejected = await apiRequest(request, 'GET', settings, { token, headers: { Cookie: `om_selected_org=${other}` } })
-      expect([400, 403, 422]).toContain(rejected.status())
+      if (allowed.length === 1) {
+        const rejected = await apiRequest(request, 'GET', settings, { token, headers: { Cookie: `om_selected_org=${other}` } })
+        expect([400, 403, 422]).toContain(rejected.status())
+      }
 
+      const connectionId = randomUUID()
+      const foreignId = randomUUID()
+      connections.push(connectionId, foreignId)
       await withClient(async client => {
         for (const [id, organizationId] of [[connectionId, home], [foreignId, other]]) {
           await client.query(
@@ -62,19 +66,27 @@ test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and 
           [connectionId, home, tenantId],
         )
       })
-      const list = await apiRequest(request, 'GET', '/api/calendar_sync/connections', { token })
+      const headers = { Cookie: 'om_selected_org=__all__' }
+      const path = '/api/calendar_sync/connections'
+      const list = await apiRequest(request, 'GET', path, { token, headers })
       expect(list.status()).toBe(200)
-      const body = await readJsonSafe<{ items: unknown[] }>(list)
-      expect(body?.items).toEqual([expect.objectContaining({ id: connectionId, inboundFailuresSinceFullSync: 1 })])
+      const body = await readJsonSafe<{ items: { id: string }[] }>(list)
+      expect(body?.items.map(({ id }) => id).sort()).toEqual(
+        (allowed.length === 1 ? [connectionId] : [connectionId, foreignId]).sort(),
+      )
+      const scoped = await apiRequest(request, 'GET', `${path}?scope=organization`, { token, headers })
+      expect(scoped.status()).toBe(200)
+      const scopedBody = await readJsonSafe<{ items: unknown[] }>(scoped)
+      expect(scopedBody?.items).toEqual([expect.objectContaining({ id: connectionId, inboundFailuresSinceFullSync: 1 })])
       const update = await apiRequest(request, 'PUT', '/api/calendar_sync/connections', {
-        token, data: { id: foreignId, shareEventDetails: false },
+        token, headers, data: { id: foreignId, shareEventDetails: false },
       })
       expect(update.status()).toBe(404)
     }
   } finally {
     await withClient(async client => {
-      await client.query('delete from integration_logs where scope_entity_id = $1 and tenant_id = $2', [connectionId, tenantId])
-      await client.query('delete from calendar_sync_connections where id in ($1, $2) and tenant_id = $3', [connectionId, foreignId, tenantId])
+      await client.query('delete from integration_logs where scope_entity_id::text = any($1::text[]) and tenant_id = $2', [connections, tenantId])
+      await client.query('delete from calendar_sync_connections where id = any($1::uuid[]) and tenant_id = $2', [connections, tenantId])
     })
     for (const userId of users) {
       await deleteUserAclInDb(userId)

@@ -1,3 +1,4 @@
+import { calendarInstantToWallTime, isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import {
   buildInstanceKey,
   type CalendarMeetingDetails,
@@ -303,15 +304,16 @@ export function buildGoogleEventBody(
 ): Record<string, unknown> {
   const startDate = new Date(event.start)
   const endDate = new Date(event.end)
+  const dateZone = isCalendarTimezone(event.timezone) ? event.timezone : 'UTC'
 
   const start = event.allDay
-    ? { date: startDate.toISOString().slice(0, 10) }
+    ? { date: calendarInstantToWallTime(startDate, dateZone).date }
     : {
         dateTime: startDate.toISOString(),
         ...(event.timezone ? { timeZone: event.timezone } : {}),
       }
   const end = event.allDay
-    ? { date: endDate.toISOString().slice(0, 10) }
+    ? { date: calendarInstantToWallTime(endDate, dateZone).date }
     : {
         dateTime: endDate.toISOString(),
         ...(event.timezone ? { timeZone: event.timezone } : {}),

@@ -270,7 +270,8 @@ describe('runOutboundSync', () => {
     }
 
     const providerError = new CalendarProviderUnavailableError()
-    jest.spyOn(fake, 'insertEvent').mockRejectedValueOnce(providerError)
+    const insertEvent = jest.spyOn(fake, 'insertEvent').mockRejectedValueOnce(providerError)
+    const patchEvent = jest.spyOn(fake, 'patchEvent')
     await expect(runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })).rejects.toBe(providerError)
     expect(link.lastError).toBe('outbound_provider_unavailable')
 
@@ -282,12 +283,31 @@ describe('runOutboundSync', () => {
     )
     expect(link.externalEventId).toBeTruthy()
     expect(link.lastError).toBeNull()
+    expect(insertEvent).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      event: expect.objectContaining({
+        allDay: false,
+        start: '2026-12-20T14:00:00.000Z',
+        end: '2026-12-20T14:45:00.000Z',
+      }),
+    }))
     expect(commandCalls.some((c) => c.cmd === 'customers.interactions.update' && Boolean(c.input.meetingUrl))).toBe(true)
 
     // 2. Patch
     interactionRow.title = 'Demo with Acme (Updated)'
+    interactionRow.scheduledAt = '2026-03-28T23:00:00.000Z'
+    interactionRow.durationMinutes = null
+    interactionRow.timezone = 'Europe/Warsaw'
+    interactionRow.allDay = true
     const r2 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r2.action).toBe('patched_provider')
+    expect(patchEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: expect.objectContaining({
+        allDay: true,
+        start: '2026-03-28T23:00:00.000Z',
+        end: '2026-03-29T22:00:00.000Z',
+        timezone: 'Europe/Warsaw',
+      }),
+    }))
 
     // 3. Cancel
     interactionRow.status = 'canceled'
@@ -304,7 +324,11 @@ describe('runOutboundSync', () => {
     expect(link.unlinkReason).toBe('crm_delete')
   })
 
-  it('skips non-syncable interaction baseKind (defense in depth)', async () => {
+  it.each([
+    { visible: false, baseKind: null, action: 'noop' },
+    { visible: true, baseKind: null, action: 'skipped_non_syncable_kind' },
+    { visible: true, baseKind: 'email', action: 'skipped_non_syncable_kind' },
+  ])('does not push an interaction with visibility $visible and base kind $baseKind', async ({ visible, baseKind, action }) => {
     const conn = Object.assign(new CalendarConnection(), {
       id: randomUUID(),
       tenantId: TENANT_ID,
@@ -327,11 +351,13 @@ describe('runOutboundSync', () => {
       pushEnabled: true,
     })
     const { em } = createMockDb(conn, [link])
+    const adapter = new FakeCalendarProviderAdapter()
+    const insertEvent = jest.spyOn(adapter, 'insertEvent')
     const res = await runOutboundSync(
       {
         em,
-        getAdapter: () => new FakeCalendarProviderAdapter(),
-        describeInteraction: async () => ({ visible: true, baseKind: 'email' }),
+        getAdapter: () => adapter,
+        describeInteraction: async () => ({ visible, baseKind }),
         applyDeps: {
           em,
           commands: { execute: jest.fn() },
@@ -345,7 +371,8 @@ describe('runOutboundSync', () => {
       },
       { linkId: link.id, tenantId: TENANT_ID },
     )
-    expect(res.action).toBe('skipped_non_syncable_kind')
+    expect(res.action).toBe(action)
+    expect(insertEvent).not.toHaveBeenCalled()
   })
 })
 

@@ -10,7 +10,7 @@ import { createGoogleCalendarProviderAdapter } from '../calendar-adapter'
 import { createGoogleCalendarChannelAdapter } from '../channel-adapter'
 import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from '../config'
 import { GoogleCalendarApiError, mapGoogleHttpError } from '../google-calendar-client'
-import { normalizeGoogleEvent, type GoogleCalendarRawEvent } from '../normalize'
+import { buildGoogleEventBody, normalizeGoogleEvent, type GoogleCalendarRawEvent } from '../normalize'
 import { ensureGoogleCalendarAdaptersRegistered } from '../../setup'
 
 // Enable enterprise gate for conformance & unit tests (explicitly tested disabled below)
@@ -288,6 +288,27 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
       deadline: Date.now() + deadlineMsFromNow,
     }
   }
+
+  it('serializes an all-day event as local dates with an exclusive end across a DST change', () => {
+    const body = buildGoogleEventBody({
+      icalUid: null,
+      status: 'confirmed',
+      title: 'All-day meeting',
+      description: null,
+      location: null,
+      start: '2026-03-28T23:00:00.000Z',
+      end: '2026-03-29T22:00:00.000Z',
+      allDay: true,
+      timezone: 'Europe/Warsaw',
+      recurrence: null,
+      organizer: null,
+      attendees: [],
+      conference: null,
+      crmInteractionId: null,
+    })
+    expect(body.start).toEqual({ date: '2026-03-29' })
+    expect(body.end).toEqual({ date: '2026-03-30' })
+  })
 
   it('maps 403 rateLimitExceeded -> CalendarRateLimitError, insufficientPermissions -> CalendarAuthError, accessNotConfigured -> GoogleCalendarApiError', async () => {
     const rateLimitAdapter = createGoogleCalendarProviderAdapter({

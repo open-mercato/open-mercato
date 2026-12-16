@@ -2,11 +2,13 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { expandOccurrences } from '../../lib/calendar/recurrence'
 import { getFetchWindow } from '../../lib/calendar/range'
 import { mapInteractionToCalendarItem } from '../../lib/calendar/mapItem'
 import { fetchExternalCalendarItems, type CalendarItemSource } from '../../lib/calendar/externalItems'
 import { fetchCalendarCandidates, MAX_WINDOW_ITEMS } from '@open-mercato/core/helpers/calendar/interactionCandidates'
+import { calendarDayStartInstant } from '@open-mercato/core/helpers/calendar/timezone'
 import type { CalendarInteractionPayload, CalendarItem, CalendarRange } from './types'
 
 export {
@@ -42,10 +44,22 @@ export type UseCalendarItemsResult = {
 
 const EMPTY_EXTERNAL_SOURCES: readonly CalendarItemSource[] = []
 
+function projectDateOnlyExternalItem(item: CalendarItem, timeZone: string): CalendarItem {
+  if (!item.allDay) return item
+  const startIso = item.start.toISOString()
+  const endIso = item.end.toISOString()
+  if (!startIso.endsWith('T00:00:00.000Z') || !endIso.endsWith('T00:00:00.000Z')) return item
+
+  const start = calendarDayStartInstant(startIso.slice(0, 10), timeZone)
+  const end = calendarDayStartInstant(endIso.slice(0, 10), timeZone)
+  return start && end && end > start ? { ...item, start, end } : item
+}
+
 export function useCalendarItems(
   range: CalendarRange,
   { maxItems = MAX_WINDOW_ITEMS, externalSources = EMPTY_EXTERNAL_SOURCES }: UseCalendarItemsOptions = {},
 ): UseCalendarItemsResult {
+  const timeZone = useDisplayTimeZone()
   const [payloads, setPayloads] = React.useState<CalendarInteractionPayload[]>([])
   const [externalItems, setExternalItems] = React.useState<CalendarItem[]>([])
   const [externalTruncated, setExternalTruncated] = React.useState(false)
@@ -144,11 +158,9 @@ export function useCalendarItems(
       if (!item) continue
       mapped.push(...expandOccurrences(item, expansionWindow))
     }
-    if (externalItems.length > 0) {
-      mapped.push(...externalItems)
-    }
+    mapped.push(...externalItems.map((item) => projectDateOnlyExternalItem(item, timeZone)))
     return mapped
-  }, [payloads, externalItems, typeColors, fromTime, toTime])
+  }, [payloads, externalItems, typeColors, fromTime, toTime, timeZone])
 
   const refetch = React.useCallback(() => {
     setReloadToken((token) => token + 1)
