@@ -1,3 +1,4 @@
+import { FulltextProviderError, setFulltextProviderManifestLoader, type FulltextProviderRegistration } from '../search/fulltext-provider'
 import { asValue } from 'awilix'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
@@ -1420,6 +1421,47 @@ export async function prepareSearchTokenProviderFromAppRoot(
   return prepareSearchTokenProvider()
 }
 
+const FULLTEXT_PROVIDERS_GENERATED_FILE = 'fulltext-providers.generated.ts'
+
+/** Load the generated full-text provider manifest from an app checkout. */
+export async function loadFulltextProviderManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<readonly FulltextProviderRegistration[]> {
+  const manifestPath = path.join(generatedDir, FULLTEXT_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return []
+  const outFile = path.join(
+    generatedDir,
+    `fulltext-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    let loaded: Record<string, unknown>
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile) as Record<string, unknown>
+    } else {
+      loaded = await compileAndImport(manifestPath, {
+        appRoot: appDir,
+        outFile,
+        allowRecovery: false,
+        silent: true,
+      })
+    }
+    if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.fulltextProviders)) {
+      throw new FulltextProviderError('contract_mismatch', { retryable: false })
+    }
+    return loaded.fulltextProviders as FulltextProviderRegistration[]
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'shared',
+      code: 'shared.fulltext_provider_manifest_load_failed',
+    })
+    throw new FulltextProviderError('contract_mismatch', { retryable: false })
+  }
+}
+
 const RATE_LIMIT_ADMISSION_PROVIDERS_GENERATED_FILE = 'rate-limit-admission-providers.generated.ts'
 
 async function readNodeRateLimitAdmissionProviderManifest(
@@ -1700,6 +1742,11 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,
     })
+    const fulltextSelected = Boolean(process.env.FULLTEXT_DRIVER?.trim() || process.env.MEILISEARCH_HOST?.trim())
+    const fulltextRegistrations = fulltextSelected
+      ? await loadFulltextProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+      : []
+    setFulltextProviderManifestLoader(async () => ({ fulltextProviders: fulltextRegistrations }))
     if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
       await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
         generatedDir: resolved.generatedDir,

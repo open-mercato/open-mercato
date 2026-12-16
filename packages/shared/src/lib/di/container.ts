@@ -18,6 +18,7 @@ import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestSc
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
+import { isFulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
 import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
 import { isRateLimitProviderError } from '../ratelimit/provider'
@@ -55,6 +56,7 @@ const BOOTSTRAP_CACHE_KEYS = [
   'rateLimiterService',
   'searchModuleConfigs',
   'searchIndexer',
+  'activeFulltextProvider',
 ] as const
 
 type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & { eventBus?: Resolver<unknown> }
@@ -729,6 +731,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         if (
           isCacheProviderError(error)
           || isKmsDriverError(error)
+          || isFulltextProviderError(error)
           || isRateLimitProviderError(error)
           || isRateLimitAdmissionProviderError(error)
         ) {
