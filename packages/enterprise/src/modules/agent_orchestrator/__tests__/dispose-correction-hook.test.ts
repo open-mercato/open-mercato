@@ -15,11 +15,6 @@ jest.mock('../events', () => ({
 jest.mock('../lib/disposition/resume', () => ({
   resumeWorkflowForProposal: jest.fn(async () => {}),
 }))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => {}),
-}))
-
 import { disposeProposalCommand } from '../commands/dispose'
 import { createCorrectionCommand } from '../commands/corrections'
 
@@ -111,7 +106,8 @@ function seedProposalAndRun(storeFor: (entity: unknown) => Array<Record<string, 
     workflowInstanceId: null,
     stepId: null,
     disposition: 'pending',
-    dispositionBy: null,
+    dispositionByUserId: null,
+    dispositionRule: null,
     dispositionReason: null,
     payload: ORIGINAL_PAYLOAD,
     updatedAt: new Date('2026-06-24T00:00:00.000Z'),
@@ -269,7 +265,7 @@ describe('dispose command — correction flywheel hook (step 8b)', () => {
         organizationId: ORG,
         userId: null,
         disposition: 'auto_approved',
-        dispositionBy: 'rule:threshold',
+        dispositionRule: 'threshold',
         skipResume: true,
       },
       makeCtx(em),

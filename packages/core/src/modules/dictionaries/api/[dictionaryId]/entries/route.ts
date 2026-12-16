@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
@@ -9,10 +10,7 @@ import {
   DICTIONARY_ENTRIES_MAX_LIMIT,
 } from '@open-mercato/core/modules/dictionaries/data/validators'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -189,7 +187,8 @@ export async function GET(req: Request, ctx: { params?: { dictionaryId?: string 
       return NextResponse.json(err.body, { status: err.status })
     }
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Invalid input', details: err.issues }, { status: 400 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input'), details: err.issues }, { status: 400 })
     }
     logger.error('Failed to load dictionary entries', { err })
     return NextResponse.json({ error: 'Failed to load dictionary entries' }, { status: 500 })
@@ -203,22 +202,30 @@ export async function POST(req: Request, ctx: { params?: { dictionaryId?: string
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const { dictionaryId } = paramsSchema.parse({ dictionaryId: ctx.params?.dictionaryId })
-    const payload = createDictionaryEntrySchema.parse(await req.json().catch(() => ({})))
+    let payload = createDictionaryEntrySchema.parse(await req.json().catch(() => ({})))
     await loadDictionary(context, dictionaryId)
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: DICTIONARY_ENTRY_RESOURCE,
-      resourceId: dictionaryId,
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: payload,
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: DICTIONARY_ENTRY_RESOURCE,
+        resourceId: dictionaryId,
+        operation: 'create',
+        mutationPayload: payload,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      payload = createDictionaryEntrySchema.parse(guardResult.modifiedPayload)
     }
     // These nested routes do not use makeCrudRoute, so we invoke the command bus directly.
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
@@ -231,19 +238,7 @@ export async function POST(req: Request, ctx: { params?: { dictionaryId?: string
     if (!createdEntryId) {
       throw new CrudHttpError(500, { error: context.translate('dictionaries.errors.entry_create_failed', 'Failed to create dictionary entry') })
     }
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: DICTIONARY_ENTRY_RESOURCE,
-        resourceId: createdEntryId,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(createdEntryId)
     const entry = await findOneWithDecryption(
       context.em.fork(),
       DictionaryEntry,
@@ -289,7 +284,8 @@ export async function POST(req: Request, ctx: { params?: { dictionaryId?: string
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Invalid input', details: err.issues }, { status: 400 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input'), details: err.issues }, { status: 400 })
     }
     logger.error('Failed to create dictionary entry', { err })
     return NextResponse.json({ error: 'Failed to create dictionary entry' }, { status: 500 })

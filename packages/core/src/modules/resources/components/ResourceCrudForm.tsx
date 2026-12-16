@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { DictionarySelectControl } from '@open-mercato/core/modules/dictionaries/components/DictionarySelectControl'
 import { AppearanceSelector } from '@open-mercato/core/modules/dictionaries/components/AppearanceSelector'
 import { AttachmentsSection, TagsSection, type TagOption, type TagsSectionLabels } from '@open-mercato/ui/backend/detail'
@@ -23,6 +24,7 @@ import Link from 'next/link'
 import { Plus, Settings } from 'lucide-react'
 
 const DEFAULT_PAGE_SIZE = 100
+const DICTIONARIES_MODULE_ID = 'dictionaries'
 
 type ResourceTypeRow = {
   id: string
@@ -61,6 +63,7 @@ export function useResourcesResourceFormConfig(options: {
   const [resourceTypes, setResourceTypes] = React.useState<ResourceTypeRow[]>([])
   const [resourceTypesLoaded, setResourceTypesLoaded] = React.useState(false)
   const [capacityUnitDictionaryId, setCapacityUnitDictionaryId] = React.useState<string | null>(null)
+  const dictionariesEnabled = useModuleEnabled(DICTIONARIES_MODULE_ID)
 
   React.useEffect(() => {
     let cancelled = false
@@ -114,6 +117,10 @@ export function useResourcesResourceFormConfig(options: {
   }, [resourceTypes, selectedResourceTypeId])
 
   React.useEffect(() => {
+    if (dictionariesEnabled !== true) {
+      setCapacityUnitDictionaryId(null)
+      return
+    }
     let cancelled = false
     async function loadCapacityUnitDictionary() {
       try {
@@ -128,7 +135,7 @@ export function useResourcesResourceFormConfig(options: {
     }
     loadCapacityUnitDictionary()
     return () => { cancelled = true }
-  }, [scopeVersion])
+  }, [dictionariesEnabled, scopeVersion])
 
   const resourceFieldsetByTypeId = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -243,11 +250,12 @@ export function useResourcesResourceFormConfig(options: {
         ),
         type: 'number',
       },
-      {
+      ...(dictionariesEnabled === false ? [] : [{
         id: 'capacityUnitValue',
         label: t('resources.resources.form.fields.capacityUnit', 'Capacity unit'),
         type: 'custom',
         component: ({ value, setValue }) => {
+          if (dictionariesEnabled !== true) return null
           if (!capacityUnitDictionaryId) {
             return (
               <p className="text-xs text-muted-foreground">
@@ -265,7 +273,7 @@ export function useResourcesResourceFormConfig(options: {
             />
           )
         },
-      },
+      } satisfies CrudField]),
       {
         id: 'appearance',
         label: t('resources.resources.form.appearance.label', 'Appearance'),
@@ -298,6 +306,7 @@ export function useResourcesResourceFormConfig(options: {
   }, [
     appearanceLabels,
     capacityUnitDictionaryId,
+    dictionariesEnabled,
     resolveFieldsetCode,
     resourceTypes,
     selectedCapacityUnit,
@@ -314,7 +323,7 @@ export function useResourcesResourceFormConfig(options: {
           'description',
           'resourceTypeId',
           'capacity',
-          'capacityUnitValue',
+          ...(dictionariesEnabled === false ? [] : ['capacityUnitValue']),
           'appearance',
           'isActive',
         ],
@@ -347,7 +356,7 @@ export function useResourcesResourceFormConfig(options: {
     }
 
     return baseGroups
-  }, [tagsSection, t])
+  }, [dictionariesEnabled, tagsSection, t])
 
   return { fields, groups, resolveFieldsetCode, resourceTypesLoaded }
 }

@@ -19,7 +19,8 @@ import { deleteAgentRunsByIds, insertAgentRunFixtures } from './helpers/agentPer
  *
  * Seeds 120 runs across two throwaway agent ids (more than the old
  * pageSize=100 sample could ever see) and asserts GET /metrics/agents reports
- * the exact per-agent totals and error rates; the overview `traces` block is
+ * the exact per-agent totals, error rates and per-currency cost totals (no
+ * cross-currency sum for a mixed-currency agent); the overview `traces` block is
  * present; a role without `agents.view` gets 403; >50 ids gets 400.
  */
 
@@ -37,6 +38,17 @@ test.describe('TC-AGENT-HONESTY-003: server-side per-agent aggregates', () => {
     expect(organizationId).toBeTruthy()
 
     const now = Date.now()
+    // Agent A bills in USD and EUR (one lowercase code), so its costs must stay
+    // split per currency with no cross-currency total; agent B bills in EUR only.
+    const agentACosts: Record<number, { costMinor: number; currency: string }> = {
+      20: { costMinor: 100, currency: 'USD' },
+      21: { costMinor: 150, currency: 'usd' },
+      22: { costMinor: 300, currency: 'EUR' },
+    }
+    const agentBCosts: Record<number, { costMinor: number; currency: string }> = {
+      0: { costMinor: 200, currency: 'EUR' },
+      1: { costMinor: 200, currency: 'EUR' },
+    }
     const seeds = [
       // Agent A: 80 runs, 20 errors.
       ...Array.from({ length: 80 }, (_, index) => ({
@@ -45,6 +57,7 @@ test.describe('TC-AGENT-HONESTY-003: server-side per-agent aggregates', () => {
         agentId: AGENT_A,
         status: (index < 20 ? 'error' : 'ok') as 'error' | 'ok',
         createdAt: new Date(now - (index + 1) * 60_000),
+        ...agentACosts[index],
       })),
       // Agent B: 40 runs, all ok.
       ...Array.from({ length: 40 }, (_, index) => ({
@@ -53,6 +66,7 @@ test.describe('TC-AGENT-HONESTY-003: server-side per-agent aggregates', () => {
         agentId: AGENT_B,
         status: 'ok' as const,
         createdAt: new Date(now - (index + 1) * 60_000),
+        ...agentBCosts[index],
       })),
     ]
 
@@ -80,6 +94,14 @@ test.describe('TC-AGENT-HONESTY-003: server-side per-agent aggregates', () => {
       expect(itemB.runsTotal).toBe(40)
       expect(itemB.errorRate as number).toBeCloseTo(0, 5)
       expect(['rollup', 'live']).toContain(itemA.source)
+
+      // Costs are aggregated per currency in SQL and never summed across currencies.
+      expect(itemA.costMinorByCurrency).toEqual({ USD: 250, EUR: 300 })
+      expect(itemA.costMinorTotal).toBeNull()
+      expect(itemA.currency).toBeNull()
+      expect(itemB.costMinorByCurrency).toEqual({ EUR: 400 })
+      expect(itemB.costMinorTotal).toBe(400)
+      expect(itemB.currency).toBe('EUR')
 
       // The overview response carries the additive traces block + corrections.
       const overview = await apiRequest(request, 'GET', '/api/agent_orchestrator/metrics/overview?window=7d', {

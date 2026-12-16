@@ -6,6 +6,7 @@ import { runTelemetryInit } from '../telemetry-init'
 
 const TEMPLATE_DIR = path.join(__dirname, '../../../../../packages/create-app/template')
 const TEMPLATE_DISPATCHER = path.join(TEMPLATE_DIR, 'src/app/api/[...slug]/route.ts')
+const PRE_TELEMETRY_DISPATCHER_FIXTURE = path.join(__dirname, 'fixtures/pre-telemetry-dispatcher.ts.fixture')
 const TEMPLATE_NEXT_CONFIG = path.join(TEMPLATE_DIR, 'next.config.ts')
 const TEMPLATE_INSTRUMENTATION = path.join(TEMPLATE_DIR, 'src/instrumentation.ts')
 const TEMPLATE_LAYOUT = path.join(TEMPLATE_DIR, 'src/app/(backend)/backend/layout.tsx')
@@ -30,21 +31,6 @@ function assertParses(code: string, label: string, extension: '.ts' | '.tsx' = '
   const diagnostics = (sf as unknown as { parseDiagnostics?: ts.Diagnostic[] }).parseDiagnostics ?? []
   const messages = diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
   expect({ label, messages }).toEqual({ label, messages: [] })
-}
-
-/** Turn the live wired template dispatcher back into a pre-telemetry one. */
-function stripTelemetry(src: string): string {
-  return src
-    .replace(/\n[ \t]*getTelemetryRuntime\(\)\?\.reportError\(error, \{[\s\S]*?\n[ \t]*\}\)/, '')
-    .split('\n')
-    .filter(
-      (line) =>
-        !line.includes("from '@open-mercato/telemetry'") &&
-        !line.includes("from '@open-mercato/telemetry/nextjs'") &&
-        !line.includes("from '@open-mercato/shared/lib/telemetry/runtime'") &&
-        !line.includes('recordHttpDuration('),
-    )
-    .join('\n')
 }
 
 /** Turn the live wired template layout back into one from before browser RUM shipped. */
@@ -190,13 +176,12 @@ describe('mercato telemetry init', () => {
     JSON.parse(read('package.json')) // valid JSON
   })
 
-  it('reproduces the live template dispatcher wiring (round-trip)', async () => {
+  it('reproduces the pre-telemetry scaffold dispatcher wiring (round-trip)', async () => {
     baseFixture(tmpDir)
-    const wired = fs.readFileSync(TEMPLATE_DISPATCHER, 'utf8')
-    const preTelemetry = stripTelemetry(wired)
-    // sanity: the derived pre-telemetry file no longer imports telemetry but still parses
+    const preTelemetry = fs.readFileSync(PRE_TELEMETRY_DISPATCHER_FIXTURE, 'utf8')
+    // sanity: the checked-in pre-telemetry fixture has no telemetry imports and parses cleanly
     expect(preTelemetry).not.toContain('@open-mercato/telemetry')
-    assertParses(preTelemetry, 'stripped-template')
+    assertParses(preTelemetry, 'pre-telemetry-dispatcher-fixture')
     fs.writeFileSync(path.join(tmpDir, dispatcherPath), preTelemetry)
 
     await runTelemetryInit([])

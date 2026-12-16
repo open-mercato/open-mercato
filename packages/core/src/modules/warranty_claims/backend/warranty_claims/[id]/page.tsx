@@ -9,8 +9,9 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { formatDateTime, formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -996,7 +997,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         setAttachmentCount(Array.isArray(call.result?.items) ? call.result.items.length : 0)
       })
       .catch((error) => {
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'warranty_claims',
           code: 'warranty_claims.attachment_count_failed',
         })
@@ -1209,7 +1210,11 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         operation: async () => {
           const response = await withScopedApiRequestHeaders(
             buildOptimisticLockHeader(claim.updatedAt),
-            () => apiCall<{ replacementOrderId?: string; skippedLineIds?: string[] }>('/api/warranty_claims/replacement-order', {
+            () => apiCall<{
+              replacementOrderId?: string
+              skippedLineIds?: string[]
+              unavailableServiceLines?: Array<{ id: string; lineNo: number }>
+            }>('/api/warranty_claims/replacement-order', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify(payload),
@@ -1222,10 +1227,18 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         mutationPayload: payload,
       })
       flash(t('warranty_claims.detail.createReplacementOrderSuccess'), 'success')
-      const skippedCount = call?.result?.skippedLineIds?.length ?? 0
-      if (skippedCount > 0) {
-        flash(t('warranty_claims.detail.createReplacementOrderSkipped', undefined, { count: skippedCount }), 'info')
+      const unavailableServiceLines = call?.result?.unavailableServiceLines ?? []
+      const otherSkippedCount = (call?.result?.skippedLineIds?.length ?? 0) - unavailableServiceLines.length
+      const skippedMessages: string[] = []
+      if (otherSkippedCount > 0) {
+        skippedMessages.push(t('warranty_claims.detail.createReplacementOrderSkipped', undefined, { count: otherSkippedCount }))
       }
+      if (unavailableServiceLines.length > 0) {
+        skippedMessages.push(t('warranty_claims.detail.createReplacementOrderServiceUnavailable', undefined, {
+          lines: unavailableServiceLines.map((line) => line.lineNo).join(', '),
+        }))
+      }
+      if (skippedMessages.length > 0) flash(skippedMessages.join(' '), 'info')
       await loadData()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: loadData })) return
@@ -1471,7 +1484,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       await loadData()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: loadData })) return
-      getTelemetryRuntime()?.reportError(err, {
+      reportTelemetryError(err, {
         module: 'warranty_claims',
         code: 'warranty_claims.line_delete_failed',
         attributes: { claimId: claim.id, lineId: line.id },
@@ -2035,7 +2048,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">{t('warranty_claims.detail.opened')}</p>
-                <p className="mt-1 text-sm font-medium text-foreground" title={formatDateTime(claim.createdAt) ?? undefined}>
+                <p className="mt-1 text-sm font-medium text-foreground" title={formatDisplayDateTime(claim.createdAt) ?? undefined}>
                   {formatRelativeTime(claim.createdAt, { locale }) ?? noValue}
                 </p>
               </div>
@@ -2250,7 +2263,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                                 ? t('warranty_claims.detail.visibility.customer')
                                 : t('warranty_claims.detail.visibility.internal')}
                             </StatusBadge>
-                            <span className="text-xs text-muted-foreground">{formatDateTime(event.createdAt) ?? noValue}</span>
+                            <span className="text-xs text-muted-foreground">{formatDisplayDateTime(event.createdAt) ?? noValue}</span>
                           </div>
                           {body ? <p className="text-sm">{body}</p> : null}
                         </div>

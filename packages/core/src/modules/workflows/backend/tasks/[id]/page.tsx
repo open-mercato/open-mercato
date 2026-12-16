@@ -31,6 +31,7 @@
  *   offers the remedy — reassignment.
  */
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -46,7 +47,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { MobileTaskForm } from '../../../components/mobile/MobileTaskForm'
 import { StatusChip } from '../../../components/work-inbox/StatusChip'
 import { TaskActionNotice } from '../../../components/work-inbox/TaskActionNotice'
@@ -55,6 +56,8 @@ import {
   type ReassignTaskTarget,
 } from '../../../components/work-inbox/ReassignTaskDialog'
 import { TaskFormFields } from '../../../components/work-inbox/TaskFormFields'
+import { HostCompletionNotice } from '../../../components/work-inbox/HostCompletionNotice'
+import { readTaskCompletion } from '../../../lib/task-completion'
 import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
 import type { UserTaskDecision, UserTaskResponse, UserTaskStatus } from '../../../data/types'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -78,6 +81,7 @@ import { normalizeWorkInboxPriority } from '../../../lib/work-inbox/provider'
 import { flattenTaskText } from '../../../lib/task-resolution'
 import { readRecordedDecision } from '../../../lib/task-decisions'
 import { normalizeTaskFormSchema } from '../../../lib/task-form-schema'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 const logger = createLogger('workflows')
 
@@ -98,6 +102,7 @@ function decisionButtonVariant(style: UserTaskDecision['style']): 'default' | 'o
 export default function UserTaskDetailPage({ params }: { params: { id: string } }) {
   const router = useRouter()
   const t = useT()
+  const locale = useLocale()
   const queryClient = useQueryClient()
   const isMobile = useIsMobile()
   const [formData, setFormData] = React.useState<Record<string, string | number | boolean>>({})
@@ -455,6 +460,13 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
   const blockDescriptor = canComplete
     ? null
     : describeTaskActionBlockWithGuard(task.actBlockedReason ?? 'not-workable', task.completionGuard)
+  // Issue #7179: a host module's own flow owns completion, so the generic form
+  // and Complete/decision buttons are never offered — the notice links there.
+  // `canComplete` stays the server's answer about the CALLER; this is about the
+  // SURFACE, and the two compose.
+  const hostCompletion = readTaskCompletion(task.completion)
+  const showHostCompletion = hostCompletion !== null && isCompletable
+  const offerCoreCompletion = canComplete && hostCompletion === null
   /*
    * A host completion guard vetoes FINISHING the task, not handing it on: the
    * server still answers `canReassign: true` under a veto, so the control stays.
@@ -493,12 +505,22 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
               />
             ) : null}
             {reassignControl}
+            {/*
+              Same spot as the desktop column: a host task without an `href`
+              is completed in the UI a host mounts here, so a viewport without
+              the spot would leave it with no completion path at all.
+            */}
+            <InjectionSpot spotId={TASK_DETAIL_INJECTION_SPOT_ID} context={taskInjectionContext} />
+            {showHostCompletion && hostCompletion ? (
+              <HostCompletionNotice completion={hostCompletion} />
+            ) : null}
             <MobileTaskForm
               task={task}
               formData={formData}
               comments={comments}
               submitting={submitting}
               isCompletable={canComplete}
+              offerCompletion={hostCompletion === null}
               isOverdue={isOverdue}
               onFieldChange={handleFieldChange}
               onCommentsChange={setComments}
@@ -583,6 +605,10 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
               */}
               <InjectionSpot spotId={TASK_DETAIL_INJECTION_SPOT_ID} context={taskInjectionContext} />
 
+              {showHostCompletion && hostCompletion ? (
+                <HostCompletionNotice completion={hostCompletion} />
+              ) : null}
+
               {canClaim ? (
                 <div className="rounded-lg border border-border bg-muted/50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-sm text-muted-foreground">
@@ -632,7 +658,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
               */}
               {reassignControl}
 
-              {canComplete ? (
+              {offerCoreCompletion ? (
                 <form onSubmit={handleSubmit} className="space-y-6">
                   <TaskFormFields
                     formSchema={task.formSchema}
@@ -687,7 +713,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                     </div>
                   ) : (
                     <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center">
-                      <Button type="submit" data-testid="task-complete" disabled={submitting} className="w-full sm:w-auto">
+                      <Button type="submit" data-testid="task-complete" disabled={submitting} className="w-full sm:w-auto" {...tourAnchorProps('workflows.tasks.complete-button')}>
                         {submitting
                           ? t('workflows.tasks.detail.submitting')
                           : t('workflows.tasks.detail.completeTask')}
@@ -778,7 +804,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                 <div className="space-y-1 text-sm">
                   <div>
                     <span className="text-muted-foreground">{t('workflows.tasks.fields.createdAt')}:</span>
-                    <span className="ml-2 text-foreground">{new Date(task.createdAt).toLocaleString()}</span>
+                    <span className="ml-2 text-foreground">{formatDisplayDateTime(task.createdAt, locale)}</span>
                   </div>
                   {task.dueDate ? (
                     <div>
@@ -786,7 +812,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                       <span
                         className={`ml-2 ${isOverdue ? `${WORK_INBOX_OVERDUE_TONE.text} font-medium` : 'text-foreground'}`}
                       >
-                        {new Date(task.dueDate).toLocaleString()}
+                        {formatDisplayDateTime(task.dueDate, locale)}
                       </span>
                     </div>
                   ) : null}

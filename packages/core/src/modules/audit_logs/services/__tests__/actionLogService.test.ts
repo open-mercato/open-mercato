@@ -63,14 +63,15 @@ function buildServiceForQueryInspection(): {
   const fakeEm = { getKysely: () => fakeKysely }
   const service = new ActionLogService(fakeEm as unknown as ConstructorParameters<typeof ActionLogService>[0])
   const serviceWithPrivate = service as unknown as {
-    buildListQuery: (parsed: Record<string, unknown>) => FakeQueryBuilder
+    buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => FakeQueryBuilder
     parseListQuery: (query: Record<string, unknown>) => Record<string, unknown>
+    scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
   }
   return {
     service,
     build: (query) => {
       const parsed = serviceWithPrivate.parseListQuery(query)
-      const builder = serviceWithPrivate.buildListQuery(parsed)
+      const builder = serviceWithPrivate.buildListQuery(serviceWithPrivate.scopeFromListQuery(parsed), parsed)
       let orGroup: OrGroup | null = null
       const ebMock = ((..._args: unknown[]) => ({ __leaf: true })) as ExpressionBuilderMock
       ebMock.and = (children: unknown[]) => ({ __group: 'and', children })
@@ -869,6 +870,7 @@ describe('ActionLogService.list pagination', () => {
     const service = new ActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const serviceWithPrivate = service as unknown as {
       parseListQuery: (query: Record<string, unknown>) => Record<string, unknown>
+    scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
       resolvePagination: (parsed: Record<string, unknown>) => { limit: number; offset: number }
     }
     const window = serviceWithPrivate.resolvePagination(serviceWithPrivate.parseListQuery(query))
@@ -1198,10 +1200,11 @@ describe('ActionLogService correlation key filter', () => {
     const fakeEm = { getKysely: () => ({ selectFrom: () => builder }) }
     const service = new ActionLogService(fakeEm as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const internals = service as unknown as {
-      buildListQuery: (parsed: Record<string, unknown>) => unknown
+      buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => unknown
       parseListQuery: (input: Record<string, unknown>) => Record<string, unknown>
+      scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
     }
-    internals.buildListQuery(internals.parseListQuery(query))
+    internals.buildListQuery(internals.scopeFromListQuery(internals.parseListQuery(query)), internals.parseListQuery(query))
     return wheres
   }
 
@@ -1228,16 +1231,57 @@ describe('ActionLogService correlation key filter', () => {
 
   function buildServiceWithListSpy() {
     const service = new ActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
-    const list = jest.spyOn(service, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 })
-    return { service, list }
+    const emptyPage = { items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }
+    const list = jest.spyOn(service as unknown as { listWithScope: () => Promise<typeof emptyPage> }, 'listWithScope')
+      .mockResolvedValue(emptyPage)
+    const deprecatedList = jest.spyOn(ActionLogService.prototype, 'list')
+    return { service, list, deprecatedList }
   }
 
-  it('lists by correlation keys within the tenant and organization scope', async () => {
-    const { service, list } = buildServiceWithListSpy()
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('lists by correlation keys within the tenant and organization scope, without going through list', async () => {
+    const { service, list, deprecatedList } = buildServiceWithListSpy()
 
     await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey, ' ', proposalKey], page: 2, pageSize: 25 })
 
-    expect(list).toHaveBeenCalledWith({ tenantId, organizationId, correlationKeys: [runKey, proposalKey], page: 2, pageSize: 25 })
+    expect(list).toHaveBeenCalledWith(
+      { kind: 'tenant', tenantId, organizations: { kind: 'some', ids: [organizationId] } },
+      expect.objectContaining({ correlationKeys: [runKey, proposalKey], page: 2, pageSize: 25 }),
+    )
+    expect(deprecatedList).not.toHaveBeenCalled()
+  })
+
+  it('keeps calling a subclass list override for correlation history', async () => {
+    const emptyPage = { items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }
+    const override = jest.fn(async () => emptyPage)
+    class MaskingActionLogService extends ActionLogService {
+      override async list(query: Parameters<ActionLogService['list']>[0]) {
+        return override(query) as ReturnType<ActionLogService['list']>
+      }
+    }
+    const service = new MaskingActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
+
+    await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey], page: 2, pageSize: 25 })
+
+    expect(override).toHaveBeenCalledWith({ tenantId, organizationId, correlationKeys: [runKey], page: 2, pageSize: 25 })
+  })
+
+  it('routes correlation history through list so a subclass count override still sets the total', async () => {
+    class CountingActionLogService extends ActionLogService {
+      override async count() {
+        return 77
+      }
+    }
+    const service = new CountingActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
+    jest.spyOn(service as unknown as { loadEntries: () => Promise<unknown[]> }, 'loadEntries').mockResolvedValue([])
+
+    const result = await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey], pageSize: 10 })
+
+    expect(result.total).toBe(77)
+    expect(result.totalPages).toBe(8)
   })
 
   it('caps the page size at 100', async () => {
@@ -1245,7 +1289,7 @@ describe('ActionLogService correlation key filter', () => {
 
     await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey], pageSize: 500 })
 
-    expect(list).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 100, page: 1 }))
+    expect(list).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pageSize: 100, page: 1 }))
   })
 
   it('returns an empty page without querying when the scope or keys are missing', async () => {
@@ -1276,10 +1320,11 @@ describe('ActionLogService id filter', () => {
     const fakeEm = { getKysely: () => ({ selectFrom: () => builder }) }
     const service = new ActionLogService(fakeEm as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const internals = service as unknown as {
-      buildListQuery: (parsed: Record<string, unknown>) => unknown
+      buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => unknown
       parseListQuery: (input: Record<string, unknown>) => Record<string, unknown>
+      scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
     }
-    internals.buildListQuery(internals.parseListQuery(query))
+    internals.buildListQuery(internals.scopeFromListQuery(internals.parseListQuery(query)), internals.parseListQuery(query))
     return wheres
   }
 

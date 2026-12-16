@@ -29,12 +29,23 @@ type AttachmentLike = {
 }
 
 function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'persist' | 'flush', jest.Mock>> = {}) {
+  const lockQuery = {
+    select: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    forUpdate: jest.fn().mockReturnThis(),
+    execute: jest.fn(async () => ['att-1', 'att-2', 'att-global', 'att-bad'].map((id) => ({ id }))),
+  }
   return {
     find: overrides.find ?? jest.fn(),
     findOne: overrides.findOne ?? jest.fn(),
     create: overrides.create ?? jest.fn((_entity, payload) => payload),
     persist: overrides.persist ?? jest.fn(),
     flush: overrides.flush ?? jest.fn(async () => {}),
+    isInTransaction: jest.fn(() => true),
+    transactional: jest.fn(),
+    getKysely: () => ({ selectFrom: () => lockQuery }),
+    lockQuery,
   }
 }
 
@@ -86,6 +97,7 @@ describe('messages attachments helpers', () => {
         tenantId: 'tenant-1',
         $or: [{ organizationId: 'org-1' }, { organizationId: null }],
       }),
+      expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
     )
     expect(attachments[0].entityId).toBe('messages:message')
     expect(attachments[0].recordId).toBe('message-1')
@@ -167,6 +179,7 @@ describe('messages attachments helpers', () => {
         tenantId: 'tenant-1',
         $or: [{ organizationId: 'org-1' }, { organizationId: null }],
       }),
+      expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
     )
     expect(attachments[0].entityId).toBe('messages:message')
     expect(attachments[0].recordId).toBe('message-1')
@@ -190,7 +203,7 @@ describe('messages attachments helpers', () => {
 
     const em = createEm({
       find: jest.fn(async (_entity, where) => {
-        const ids = where.recordId?.$in as string[] | undefined
+        const ids = (where.$and?.[0] ?? where).recordId?.$in as string[] | undefined
         if (ids?.includes('source-msg')) {
           return [sourceAttachment]
         }
@@ -218,6 +231,32 @@ describe('messages attachments helpers', () => {
     )
     expect(em.persist).toHaveBeenCalledTimes(1)
     expect(em.flush).toHaveBeenCalledTimes(1)
+    const sourceFilter = { entityId: 'messages:message', recordId: { $in: ['source-msg'] }, tenantId: 'tenant-1' }
+    expect(em.find).toHaveBeenNthCalledWith(2, Attachment, {
+      $and: [sourceFilter, { id: { $in: ['att-1'] } }],
+    }, { refresh: true })
+    expect(em.lockQuery.where).toHaveBeenCalledWith('storage_path', '=', sourceAttachment.storagePath)
+    expect(em.lockQuery.execute.mock.invocationCallOrder[0]).toBeLessThan(em.find.mock.invocationCallOrder[1])
+    expect(em.find.mock.invocationCallOrder[1]).toBeLessThan(em.persist.mock.invocationCallOrder[0])
+    expect(em.transactional).not.toHaveBeenCalled()
+  })
+
+  it('skips a deleted source within the transaction it starts for a standalone forward', async () => {
+    const source = { id: 'att-1', partitionCode: 'messages', storagePath: 'fixture/notes.txt' }
+    const tx = createEm({ find: jest.fn().mockResolvedValue([source]) })
+    tx.lockQuery.execute.mockResolvedValue([])
+    const em = createEm()
+    em.isInTransaction.mockReturnValue(false)
+    em.transactional.mockImplementation(async (run) => run(tx))
+
+    await expect(copyAttachmentsForForward(em as never, 'source-msg', 'target-msg', 'tenant-1')).resolves.toBe(0)
+
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(tx.lockQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(tx.find).toHaveBeenCalledTimes(1)
+    expect(tx.persist).not.toHaveBeenCalled()
+    expect(tx.flush).not.toHaveBeenCalled()
   })
 
   it('inherits the source attachment scope pair rather than a caller-supplied org', async () => {
@@ -315,7 +354,7 @@ describe('messages attachments helpers', () => {
 
     const em = createEm({
       find: jest.fn(async (_entity, where) => {
-        const ids = where.recordId?.$in as string[] | undefined
+        const ids = (where.$and?.[0] ?? where).recordId?.$in as string[] | undefined
         if (!ids?.includes('source-1') || !ids?.includes('source-2')) return []
         return [firstAttachment, duplicateOfFirst, secondAttachment]
       }),
@@ -329,15 +368,101 @@ describe('messages attachments helpers', () => {
     )
 
     expect(copiedCount).toBe(2)
-    expect(em.find).toHaveBeenCalledWith(
+    expect(em.find).toHaveBeenNthCalledWith(
+      1,
       Attachment,
       expect.objectContaining({
         entityId: 'messages:message',
         recordId: { $in: ['source-1', 'source-2'] },
         tenantId: 'tenant-1',
       }),
+      { fields: ['id', 'partitionCode', 'storagePath'] },
     )
+    expect(em.lockQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(em.lockQuery.execute).toHaveBeenCalledTimes(1)
+    expect(em.lockQuery.orderBy.mock.calls).toEqual([['partition_code'], ['storage_path'], ['id']])
+    expect(em.persist.mock.calls.map(([copy]) => copy.storagePath)).toEqual([firstAttachment.storagePath, secondAttachment.storagePath])
     expect(em.persist).toHaveBeenCalledTimes(2)
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('rewrites source messages:message assignments to the forwarded target message while preserving other metadata', async () => {
+    const sourceAttachment = {
+      id: 'att-1',
+      recordId: 'source-msg',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      fileName: 'contract.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 12,
+      storageDriver: 'local',
+      storagePath: '/tmp/contract.pdf',
+      storageMetadata: {
+        tags: ['confidential'],
+        assignments: [
+          { type: 'messages:message', id: 'source-msg', label: 'Original' },
+          { type: 'customers:customer_company', id: 'company-1' },
+        ],
+      },
+      url: '/f/contract.pdf',
+      partitionCode: 'privateAttachments',
+    }
+
+    const em = createEm({
+      find: jest.fn(async () => [sourceAttachment]),
+    })
+
+    const copiedCount = await copyAttachmentsForForward(
+      em as never,
+      'source-msg',
+      'target-msg',
+      'tenant-1',
+    )
+
+    expect(copiedCount).toBe(1)
+    expect(em.create).toHaveBeenCalledWith(
+      Attachment,
+      expect.objectContaining({
+        entityId: 'messages:message',
+        recordId: 'target-msg',
+        storageMetadata: {
+          tags: ['confidential'],
+          assignments: [
+            { type: 'messages:message', id: 'target-msg', label: 'Original' },
+            { type: 'customers:customer_company', id: 'company-1' },
+          ],
+        },
+      }),
+    )
+    // Source attachment metadata must not be mutated in place
+    expect(sourceAttachment.storageMetadata.assignments[0].id).toBe('source-msg')
+  })
+
+  it('rewrites a stale messages:message assignment when moving an attachment between messages', async () => {
+    const attachments: AttachmentLike[] = [
+      {
+        id: 'att-1',
+        entityId: 'messages:message',
+        recordId: 'old-message',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        fileName: 'a.txt',
+        fileSize: 4,
+        mimeType: 'text/plain',
+        url: '/api/attachments/file/att-1',
+        storageMetadata: {
+          assignments: [{ type: 'messages:message', id: 'old-message' }],
+        },
+      },
+    ]
+    const em = createEm({ find: jest.fn(async () => attachments) })
+
+    await linkAttachmentsToMessage(em as never, 'new-message', ['att-1'], 'org-1', 'tenant-1')
+
+    expect(attachments[0].entityId).toBe('messages:message')
+    expect(attachments[0].recordId).toBe('new-message')
+    expect(attachments[0].storageMetadata).toEqual({
+      assignments: [{ type: 'messages:message', id: 'new-message' }],
+    })
   })
 })

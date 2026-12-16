@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -21,7 +22,8 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { formatDateTime, formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Plus } from 'lucide-react'
 import type { TroubleshootingNode } from '../../../lib/troubleshooting'
 import { CLAIM_TYPES } from '../../../data/validators'
@@ -73,7 +75,7 @@ export default function WarrantyTroubleshootingGuidesPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [tabCounts, setTabCounts] = React.useState<Partial<Record<GuideSegment, number>>>({})
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [loading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -363,7 +365,7 @@ export default function WarrantyTroubleshootingGuidesPage() {
       accessorKey: 'updatedAt',
       header: t('warranty_claims.troubleshootingGuides.list.column.updated', 'Updated'),
       cell: ({ row }) => (
-        <span className="text-sm text-muted-foreground" title={formatDateTime(row.original.updatedAt) ?? undefined}>
+        <span className="text-sm text-muted-foreground" title={formatDisplayDateTime(row.original.updatedAt) ?? undefined}>
           {formatRelativeTime(row.original.updatedAt, { locale }) ?? t('warranty_claims.common.noValue', 'Not set')}
         </span>
       ),

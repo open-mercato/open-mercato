@@ -1,20 +1,24 @@
 'use client'
 import * as React from 'react'
-import { Phone, Mail, Users, StickyNote, Clock, AlertCircle, CalendarClock, Check, MoreHorizontal, Plus } from 'lucide-react'
+import { Phone, Mail, Users, StickyNote, ListTodo, Clock, AlertCircle, CalendarClock, Check, MoreHorizontal, Plus } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { ActivityBodyPreview } from './ActivityBodyPreview'
 import type { InteractionSummary } from './types'
-import { isSameDay } from '../../lib/localDay'
+import { isSameDay, toLocalZonedDate } from '../../lib/localDay'
+import { formatZonedDateParts } from '../../lib/displayDate'
 
 const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   call: Phone,
   email: Mail,
   meeting: Users,
   note: StickyNote,
+  task: ListTodo,
 }
 
 interface PlannedActivitiesSectionProps {
@@ -82,6 +86,7 @@ function PlannedRowMenu({
 
 export function PlannedActivitiesSection({ activities, onComplete, onSchedule, onEdit, onCancel, loadFailed = false, onRetryLoad }: PlannedActivitiesSectionProps) {
   const t = useT()
+  const locale = useLocale()
 
   const loadFailure = loadFailed ? (
     <ErrorMessage
@@ -94,7 +99,7 @@ export function PlannedActivitiesSection({ activities, onComplete, onSchedule, o
     />
   ) : null
 
-  if (activities.length === 0) return loadFailure
+  if (activities.length === 0 && !onSchedule) return loadFailure
 
   const now = new Date()
 
@@ -112,7 +117,7 @@ export function PlannedActivitiesSection({ activities, onComplete, onSchedule, o
       {loadFailure}
       <div className="rounded-lg border bg-card">
         {/* Header */}
-        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
+        <div className={cn('flex flex-wrap items-center gap-2 px-4 py-3', activities.length > 0 && 'border-b')}>
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
             <CalendarClock className="size-4 text-muted-foreground" />
             {t('customers.timeline.planned.title', 'Planned activities')}
@@ -145,15 +150,17 @@ export function PlannedActivitiesSection({ activities, onComplete, onSchedule, o
                 onClick={onEdit ? () => onEdit(activity) : undefined}
                 role={onEdit ? 'button' : undefined}
                 tabIndex={onEdit ? 0 : undefined}
-                onKeyDown={onEdit ? (e) => { if (e.key === 'Enter') onEdit(activity) } : undefined}
+                onKeyDown={onEdit ? (event) => {
+                  if (event.target === event.currentTarget && event.key === 'Enter') onEdit(activity)
+                } : undefined}
               >
                 <div className="flex items-center justify-center size-8 rounded-full bg-destructive/10 shrink-0">
                   {TypeIcon ? <TypeIcon className="size-4 text-destructive" /> : <AlertCircle className="size-4 text-destructive" />}
                 </div>
                 <div className="min-w-32 flex-1">
-                  <span className="text-sm font-medium block truncate">
-                    {activity.title ?? activity.body ?? activity.interactionType}
-                  </span>
+                  <div className="text-sm font-medium truncate">
+                    {activity.title ?? (activity.body != null ? <ActivityBodyPreview activity={activity} /> : activity.interactionType)}
+                  </div>
                   <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1 font-medium text-destructive">
                       {t('customers.timeline.planned.overdue', 'Overdue')}
@@ -199,17 +206,19 @@ export function PlannedActivitiesSection({ activities, onComplete, onSchedule, o
                 onClick={onEdit ? () => onEdit(activity) : undefined}
                 role={onEdit ? 'button' : undefined}
                 tabIndex={onEdit ? 0 : undefined}
-                onKeyDown={onEdit ? (e) => { if (e.key === 'Enter') onEdit(activity) } : undefined}
+                onKeyDown={onEdit ? (event) => {
+                  if (event.target === event.currentTarget && event.key === 'Enter') onEdit(activity)
+                } : undefined}
               >
                 <div className="flex items-center justify-center size-8 rounded-full bg-muted shrink-0">
                   {TypeIcon ? <TypeIcon className="size-4 text-muted-foreground" /> : <Clock className="size-4 text-muted-foreground" />}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <span className="text-sm font-medium block truncate">
-                    {activity.title ?? activity.body ?? activity.interactionType}
-                  </span>
+                  <div className="text-sm font-medium truncate">
+                    {activity.title ?? (activity.body != null ? <ActivityBodyPreview activity={activity} /> : activity.interactionType)}
+                  </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>{activity.scheduledAt ? formatScheduledDate(activity.scheduledAt, t) : ''}</span>
+                    <span>{activity.scheduledAt ? formatScheduledDate(activity.scheduledAt, t, locale) : ''}</span>
                     {activity.authorName && (
                       <span>{activity.authorName}</span>
                     )}
@@ -239,17 +248,17 @@ function formatRelativeOverdue(isoString: string, t: TranslateFn): string {
   }
 }
 
-function formatScheduledDate(isoString: string, t: TranslateFn): string {
+function formatScheduledDate(isoString: string, t: TranslateFn, locale: string): string {
   try {
     const date = new Date(isoString)
-    const tomorrow = new Date()
+    const tomorrow = toLocalZonedDate(new Date())
     tomorrow.setDate(tomorrow.getDate() + 1)
 
-    const dayName = date.toLocaleDateString(undefined, { weekday: 'short' })
-    const dateStr = date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
-    const timeStr = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    const dayName = formatZonedDateParts(date, { weekday: 'short' }, locale)
+    const dateStr = formatZonedDateParts(date, { day: 'numeric', month: 'short' }, locale)
+    const timeStr = formatDisplayTime(date, locale) ?? ''
 
-    if (isSameDay(date, tomorrow)) {
+    if (isSameDay(toLocalZonedDate(date), tomorrow)) {
       return t('customers.timeline.planned.tomorrow', 'Tomorrow {{time}}', { time: timeStr })
     }
     return `${dayName}, ${dateStr}, ${timeStr}`

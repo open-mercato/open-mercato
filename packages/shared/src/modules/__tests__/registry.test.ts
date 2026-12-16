@@ -2,6 +2,7 @@ import type { Module, FrontendRouteManifestEntry, ApiRouteManifestEntry } from '
 import {
   createLazyModuleSubscriber,
   createLazyModuleWorker,
+  createLazyModuleWorkerConcurrencyResolver,
   registerCliModules,
   getCliModules,
   getDefaultEncryptionMaps,
@@ -499,6 +500,39 @@ describe('Lazy module handlers', () => {
 
     expect(loadModule).toHaveBeenCalledTimes(1)
     expect(handler).toHaveBeenCalledTimes(2)
+  })
+
+  it('resolves positive finite worker metadata concurrency lazily and caches the module', async () => {
+    const loadModule = jest.fn(async () => ({ metadata: { queue: 'invoke-agent', concurrency: 5 } }))
+    const resolveConcurrency = createLazyModuleWorkerConcurrencyResolver(loadModule)
+
+    expect(await resolveConcurrency()).toBe(5)
+    expect(await resolveConcurrency()).toBe(5)
+    expect(loadModule).toHaveBeenCalledTimes(1)
+  })
+
+  it('floors fractional positive concurrency and returns undefined for non-positive or non-finite values', async () => {
+    expect(
+      await createLazyModuleWorkerConcurrencyResolver(async () => ({ metadata: { concurrency: 3.9 } }))(),
+    ).toBe(3)
+    for (const invalid of [0, -2, 0.5, Number.NaN, Number.POSITIVE_INFINITY, '5', undefined, null]) {
+      expect(
+        await createLazyModuleWorkerConcurrencyResolver(async () => ({ metadata: { concurrency: invalid } }))(),
+      ).toBeUndefined()
+    }
+    expect(await createLazyModuleWorkerConcurrencyResolver(async () => ({}))()).toBeUndefined()
+  })
+
+  it('clears the cached promise if loading fails so a later call can retry', async () => {
+    const loadModule = jest
+      .fn<Promise<unknown>, []>()
+      .mockRejectedValueOnce(new Error('transient import error'))
+      .mockResolvedValueOnce({ metadata: { concurrency: 4 } })
+    const resolveConcurrency = createLazyModuleWorkerConcurrencyResolver(loadModule)
+
+    await expect(resolveConcurrency()).rejects.toThrow('transient import error')
+    expect(await resolveConcurrency()).toBe(4)
+    expect(loadModule).toHaveBeenCalledTimes(2)
   })
 })
 

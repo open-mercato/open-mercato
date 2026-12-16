@@ -10,7 +10,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Bot, ExternalLink } from 'lucide-react'
 import { ProposedFields, ReasoningList } from '../../../components/ProposalFacts'
-import { formatConfidence } from '../../../components/types'
+import { extractRationale, formatConfidence } from '../../../components/types'
 
 /**
  * The proposal draft card on a disposition task (spec §7.6).
@@ -135,11 +135,7 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
 
       <ProposedFields payload={proposal.payload} />
       <ReasoningList
-        rationale={
-          proposal.payload && typeof proposal.payload === 'object'
-            ? ((proposal.payload as { rationale?: string | null }).rationale ?? null)
-            : null
-        }
+        rationale={extractRationale(proposal.payload)}
         input={null}
         guardResults={[]}
       />

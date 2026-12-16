@@ -1,0 +1,1504 @@
+<!doctype html>
+<html lang="en" data-prototype-id="work-inbox-bounded-pagination">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Work Inbox Bounded Pagination — interactive backend prototype</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="components.css" />
+<link rel="stylesheet" href="screens.css" />
+<link rel="stylesheet" href="prototype.css" />
+<style>
+  /* Prototype-local layout helpers. Structure only — DS tokens only, no hardcoded colors. */
+  .matrix td, .matrix th { vertical-align: top; }
+  .item-title { font-weight: 500; font-size: 0.875rem; color: var(--foreground); }
+  .item-desc { font-size: 0.75rem; color: var(--muted-foreground); max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item-bind { font-size: 0.75rem; color: var(--muted-foreground); }
+  .item-overdue { margin-top: 0.25rem; }
+  .overdue-date { color: var(--status-error-text); font-weight: 500; }
+  .meta-strip {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+    padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: color-mix(in oklab, var(--muted) 35%, transparent);
+    font-size: 0.75rem; color: var(--muted-foreground);
+  }
+  .meta-strip strong { color: var(--foreground); font-weight: 600; }
+  .pop-anchor { position: relative; }
+  .row-menu-float {
+    position: absolute; right: 1rem; top: 2.25rem; z-index: 10;
+    min-width: 12.5rem;
+  }
+  .menu-stage { min-height: 17.5rem; padding-bottom: 3rem; overflow: visible; }
+  .search-inline { width: 12rem; min-height: 2rem; height: 2rem; font-size: 0.75rem; }
+  .flash-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+    padding: 0.625rem 0.875rem; border-radius: var(--radius-md);
+    border: 1px solid var(--status-error-border);
+    background: var(--status-error-bg); color: var(--status-error-text);
+    font-size: 0.8125rem; font-weight: 500;
+  }
+  .flash-banner svg { width: 1rem; height: 1rem; flex: none; }
+  .flash-info {
+    border-color: var(--status-info-border);
+    background: var(--status-info-bg); color: var(--status-info-text);
+  }
+  .empty-box { padding: 1.5rem; }
+  .empty h3 { margin: 0; font-size: 0.9375rem; font-weight: 600; color: var(--foreground); }
+  .empty p { margin: 0; max-width: 52ch; font-size: 0.8125rem; color: var(--muted-foreground); }
+  .err-panel {
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    gap: 0.75rem; padding: 2.5rem 1.5rem; margin: 1rem;
+    border: 1px solid var(--status-error-border); border-radius: var(--radius-lg);
+    background: var(--status-error-bg); color: var(--status-error-text);
+  }
+  .err-panel svg { width: 1.5rem; height: 1.5rem; }
+  .err-panel h3 { margin: 0; font-size: 0.9375rem; font-weight: 600; }
+  .err-panel p { margin: 0; font-size: 0.8125rem; max-width: 52ch; }
+  .code-pill {
+    font-family: var(--font-geist-mono); font-size: 0.6875rem;
+    padding: 0.125rem 0.375rem; border-radius: var(--radius-sm);
+    background: var(--muted); color: var(--foreground); border: 1px solid var(--border);
+  }
+  .pager .dots { padding: 0 0.25rem; color: var(--muted-foreground); font-size: 0.875rem; }
+  .frame-rel { position: relative; }
+  .modal-sm { width: 30rem; top: 5rem; }
+  .split-frames { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 1100px) { .split-frames { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .app-compact { grid-template-columns: 1fr; min-height: 24rem; }
+</style>
+</head>
+<body>
+
+<!-- Lucide icon sprite. Include only the paths this prototype uses. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="ic-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></symbol>
+<symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="ic-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="ic-chevron-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="ic-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="ic-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+<symbol id="ic-more" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></symbol>
+<symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></symbol>
+<symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="ic-check-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="ic-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="ic-x-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></symbol>
+<symbol id="ic-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+<symbol id="ic-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="ic-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+<symbol id="ic-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+<symbol id="ic-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="ic-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></symbol>
+<symbol id="ic-flame" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></symbol>
+<symbol id="ic-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+<symbol id="ic-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></symbol>
+<symbol id="ic-arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+<symbol id="ic-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+<symbol id="ic-loader" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></symbol>
+<symbol id="ic-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+<symbol id="ic-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></symbol>
+<symbol id="ic-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></symbol>
+<symbol id="ic-workflow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></symbol>
+<symbol id="ic-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+<symbol id="ic-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></symbol>
+</defs></svg>
+
+<div class="doc-toolbar">
+  <strong style="font-size:0.875rem">Work Inbox Bounded Pagination — prototype</strong>
+  <nav class="screen-nav" aria-label="Screens">
+    <a href="#s1">1 Decisions</a>
+    <a href="#s2">2 Page 1</a>
+    <a href="#s3">3 Deep Page</a>
+    <a href="#s4">4 Actions &amp; Claim</a>
+    <a href="#s5">5 Partial Degraded</a>
+    <a href="#s6">6 All Degraded</a>
+    <a href="#s7">7 Hidden Banner</a>
+    <a href="#s8">8 All-Hidden Page</a>
+    <a href="#s9">9 Employee Empty</a>
+    <a href="#s10">10 Errors &amp; Ceiling</a>
+  </nav>
+  <!-- prototype.js injects the review-mode controls. -->
+  <button class="btn btn-outline btn-sm" id="theme-toggle" type="button">
+    <svg><use href="#ic-sun"/></svg> Theme
+  </button>
+</div>
+
+<div class="doc">
+
+<header class="doc-head">
+  <h1>Work Inbox Bounded Pagination (#8165) — screen inventory</h1>
+  <p class="muted" style="max-width:74ch;margin:0">
+    Interactive backend screens derived from <code class="t-mono">.ai/prototypes/work-inbox-bounded-pagination/REQUIREMENTS.md</code>
+    and <code class="t-mono">.ai/specs/2026-11-22-bounded-work-inbox-pagination.md</code>.
+    The shell, DataTable, Alert, EmptyState, and ConfirmDialog anatomy mirror
+    <code class="t-mono">packages/core/src/modules/workflows/backend/work-inbox/page.tsx</code> and
+    <code class="t-mono">packages/ui/src/backend/</code>; colors and spacing come from
+    <code class="t-mono">globals.css</code>. All sample records are fictional. Every Phase 0 decision
+    (<code class="t-mono">Q1–Q4</code>) remains an unapproved design proposal — nothing here is implemented.
+  </p>
+</header>
+
+<!-- ═══ SCREEN 1: DECISION MATRIX ═══════════════════════════════════ -->
+<section class="screen" id="s1">
+  <div class="screen-meta">
+    <h2>1. Decision Matrix — Q1–Q4 &amp; Work Inbox State Map</h2>
+    <p>Read-first overview of the four unapproved Phase 0 decisions in PR #10300 and how each maps to observable Work Inbox states.</p>
+    <div class="screen-refs">
+      <span class="ref">Q1–Q4</span>
+      <span class="ref">A1–A10</span>
+      <span class="ref">§UI/UX</span>
+      <span class="ref">§API Contracts</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">PR #10300 · Phase 0 Decision Matrix (Q1–Q4) &amp; Work Inbox State Map</span>
+    </div>
+    <div style="padding:1rem">
+    <div class="card">
+      <div class="card-head">
+        <span class="t-card-title">Phase 0 Decisions &amp; Observable Backoffice States (PR #10300 — Design Review Only)</span>
+        <span class="badge badge-warning"><svg><use href="#ic-warn"/></svg> Needs Human Confirmation</span>
+      </div>
+      <div class="card-body stack-4">
+        <div class="alert alert-info">
+          <svg><use href="#ic-info"/></svg>
+          <div>
+            <div class="alert-title">No silent UI expansion in this backend design</div>
+            <div>These screens preserve the current <code class="t-mono">WorkInboxPage</code> layout and copy verbatim so reviewers can inspect how bounded key pagination, legacy-source exclusion, page-scoped diagnostics, and canonical ordering surface in the existing UI.</div>
+          </div>
+        </div>
+
+        <div class="scroll-x">
+          <table class="table matrix">
+            <thead>
+              <tr>
+                <th>Decision / Case</th>
+                <th>Proposed Behavior</th>
+                <th>Observable UI State</th>
+                <th>Approval Gate</th>
+                <th class="right">Screen</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="code-pill">Q1</span> + <span class="code-pill">Q4</span></td>
+                <td>Virtual SQL key union across admitted providers (<code class="t-mono">user_task</code> + <code class="t-mono">agent_disposition</code>); hydrate ≤ L rows in canonical order (priority → due ASC NULLS LAST → created ASC → id → module → kind).</td>
+                <td>Interleaved rows on Page 1 &amp; Page 2,001 (<code class="t-mono">offset=100,000</code>); exact candidate totals; fixed <code class="t-mono">NaN</code> tie-break.</td>
+                <td><span class="badge badge-warning"><svg><use href="#ic-warn"/></svg> Architecture &amp; Order</span></td>
+                <td class="right">
+                  <div class="row" style="justify-content:flex-end">
+                    <button class="btn btn-outline btn-xs" type="button" data-goto="s2">2 Page 1</button>
+                    <button class="btn btn-outline btn-xs" type="button" data-goto="s3">3 Deep Page</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><span class="code-pill">A9</span> + <span class="code-pill">A10</span></td>
+                <td>Keep frozen <code class="t-mono">workflows.tasks.list</code> perspective &amp; injected enterprise <code class="t-mono">Review proposal</code> action; <code class="t-mono">POST /next</code> consumes the same canonical page before CAS claim.</td>
+                <td>Row menu actions, claim confirmation dialog, and <code class="t-mono">Claim Next</code> button unchanged.</td>
+                <td><span class="badge badge-info"><svg><use href="#ic-shield"/></svg> Contract Preserved</span></td>
+                <td class="right"><button class="btn btn-outline btn-xs" type="button" data-goto="s4">4 Actions</button></td>
+              </tr>
+              <tr>
+                <td><span class="code-pill">Q2</span></td>
+                <td>Never invoke legacy prefix-only <code class="t-mono">list</code> from the bounded coordinator. Exclude unsupported or failing sources into <code class="t-mono">meta.degradedKinds</code> + <code class="t-mono">meta.sourceIssues</code>.</td>
+                <td>Error flash toast + exact surviving-source page; if all sources degrade, <code class="t-mono">degraded</code> empty state wins.</td>
+                <td><span class="badge badge-error"><svg><use href="#ic-warn"/></svg> Compatibility Transition</span></td>
+                <td class="right">
+                  <div class="row" style="justify-content:flex-end">
+                    <button class="btn btn-outline btn-xs" type="button" data-goto="s5">5 Partial</button>
+                    <button class="btn btn-outline btn-xs" type="button" data-goto="s6">6 All Degraded</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><span class="code-pill">Q3</span></td>
+                <td>Keep candidate-inclusive <code class="t-mono">pagination.total</code>; emit <code class="t-mono">diagnostics</code> for the requested page only (<code class="t-mono">scope: 'page'</code>, <code class="t-mono">candidateCount ≤ L</code>); compute <code class="t-mono">hasMore</code> from consumed keys.</td>
+                <td>Admin sees count-only Info alert on partial-hidden pages, or <code class="t-mono">entity-hidden</code> empty state with active Next button on all-hidden pages.</td>
+                <td><span class="badge badge-warning"><svg><use href="#ic-warn"/></svg> Diagnostic Scope &amp; Copy</span></td>
+                <td class="right">
+                  <div class="row" style="justify-content:flex-end">
+                    <button class="btn btn-outline btn-xs" type="button" data-goto="s7">7 Banner</button>
+                    <button class="btn btn-outline btn-xs" type="button" data-goto="s8">8 All-Hidden</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><span class="code-pill">A4</span> + <span class="code-pill">A5</span></td>
+                <td>Non-admin callers stay SQL-filtered with zero diagnostics emitted; <code class="t-mono">no-relationship</code> vs <code class="t-mono">filtered</code> empty states stay unchanged.</td>
+                <td>Standard employee sees <code class="t-mono">Nothing is assigned to you</code> or <code class="t-mono">FilteredEmptyResults</code> with Clear filters.</td>
+                <td><span class="badge badge-info"><svg><use href="#ic-shield"/></svg> Fail-Closed Scoping</span></td>
+                <td class="right"><button class="btn btn-outline btn-xs" type="button" data-goto="s9">9 Employee Empty</button></td>
+              </tr>
+              <tr>
+                <td><span class="code-pill">A6</span> + <span class="code-pill">A9</span></td>
+                <td>Shared DB/transaction failure returns HTTP 500 (never healthy empty); <code class="t-mono">offset &gt; 100,000</code> returns HTTP 400 before provider execution.</td>
+                <td>DataTable load error state (<code class="t-mono">Failed to load the work inbox</code>) and ceiling refusal state.</td>
+                <td><span class="badge badge-info"><svg><use href="#ic-database"/></svg> Failure Boundaries</span></td>
+                <td class="right"><button class="btn btn-outline btn-xs" type="button" data-goto="s10">10 Errors</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>Use the toolbar <strong>Comment</strong> button to anchor feedback directly onto any screen element, badge, alert banner, or pagination bar; export replaces <code class="t-mono">comments.js</code> for PR review.</span></div>
+    <div class="note"><b>2</b><span>Implementation remains blocked (<code class="t-mono">Readiness: no-go</code>) until maintainers approve Q1–Q4 and the installed-ORM composition/savepoint spike completes.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 2: PAGE 1 CANONICAL INTERLEAVED QUEUE ════════════════ -->
+<section class="screen" id="s2">
+  <div class="screen-meta">
+    <h2>2. Work Inbox — Page 1 (Canonical Interleaved Queue)</h2>
+    <p>Default view (<code class="t-mono">My Work</code>, <code class="t-mono">pageSize = 50</code>) interleaving workflow tasks and enterprise agent proposals in canonical priority → due date → oldest-created order.</p>
+    <div class="screen-refs">
+      <span class="ref">Q1</span><span class="ref">Q4</span><span class="ref">A1</span><span class="ref">A2</span><span class="ref">US-A1</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">/backend/workflows/work-inbox?myWork=true&amp;limit=50&amp;offset=0</span>
+    </div>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav">
+          <div class="nav-group"><span>Workflows</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-inbox"/></svg> Work Inbox <span class="count num">148</span></span>
+            <a class="nav-item" href="#s1" data-goto="s1"><svg><use href="#ic-workflow"/></svg> Decision Matrix</a>
+            <a class="nav-item" href="#s7" data-goto="s7"><svg><use href="#ic-eye-off"/></svg> Admin All Work</a>
+            <a class="nav-item" href="#s5" data-goto="s5"><svg><use href="#ic-warn"/></svg> Degraded Source</a>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Workflows</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Work Inbox</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <input class="input search-inline" type="search" aria-label="Search work items" placeholder="Search work items…" />
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg><use href="#ic-bell"/></svg><span class="badge-count">3</span></button>
+            <span class="avatar" title="Klara Novak">KN</span>
+          </div>
+        </header>
+
+        <main class="page">
+          <div class="dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Work Inbox</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-primary" type="button" data-goto="s4">
+                    <svg><use href="#ic-play"/></svg> Claim Next
+                  </button>
+                </div>
+              </div>
+              <div class="dt-toolbar">
+                <div class="dt-toolbar-row">
+                  <button class="btn btn-outline btn-sm" type="button" data-goto="s7">
+                    <svg><use href="#ic-filter"/></svg> Filters <span class="filter-count">1</span>
+                  </button>
+                  <button class="chip chip-active" type="button" data-goto="s7">View: My Work</button>
+                  <button class="chip" type="button" data-goto="s5">Source: All (2)</button>
+                  <button class="chip" type="button" data-goto="s9">Status: All</button>
+                  <button class="chip" type="button" data-goto="s3">Priority: All</button>
+                  <div class="dt-toolbar-right">
+                    <div class="view-switch" role="group" aria-label="Table perspective">
+                      <button type="button" aria-pressed="true">workflows.tasks.list</button>
+                      <span class="div"></span>
+                      <button type="button" aria-label="Refresh" data-goto="s2"><svg><use href="#ic-refresh"/></svg></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="scroll-x">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Work Item</th>
+                    <th>Source</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Assignment</th>
+                    <th>Due Date</th>
+                    <th>Created At</th>
+                    <th class="right"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div class="item-title">Verify high-value wire release — Northwind Supply Co.</div>
+                      <div class="item-desc">Dual-control approval required for order exceeding $50,000 threshold.</div>
+                      <div class="item-bind">Sales Order ORD-2026-4810</div>
+                      <div class="item-overdue">
+                        <span class="badge badge-error"><svg><use href="#ic-warn"/></svg> Overdue</span>
+                      </div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-error"><svg><use href="#ic-flame"/></svg> Extreme</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: finance-approver</td>
+                    <td class="overdue-date num">2026-12-01 09:00</td>
+                    <td class="muted num">2026-11-29 14:12</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Approve Q4 Vendor Onboarding — Baltic Logistics Sp. z o.o.</div>
+                      <div class="item-desc">Confirm tax residency certificate and payment terms before activation.</div>
+                      <div class="item-bind">Vendor VEN-2026-0912</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-arrow-up"/></svg> High</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: procurement</td>
+                    <td class="num">2026-12-03 16:00</td>
+                    <td class="muted num">2026-11-30 08:25</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Review RMA credit note draft — Alpine Retail Group</div>
+                      <div class="item-desc">Draft return authorization &amp; partial restocking fee adjustment.</div>
+                      <div class="item-bind">Workflow Instance wf_9a41c2</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-minus"/></svg> Medium</span></td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-loader"/></svg> In Progress</span></td>
+                    <td>Claimed By: Klara Novak</td>
+                    <td class="num">2026-12-04 12:00</td>
+                    <td class="muted num">2026-11-30 10:05</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Auto-triage invoice variance — PO-2026-1924 (94% confidence)</div>
+                      <div class="item-desc">Agent proposal: reconcile 1.8% freight delta against carrier tariff.</div>
+                      <div class="item-bind">Agent: ap-reconciler · Run run_71f0e8</div>
+                    </td>
+                    <td class="muted">Agent proposal</td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-minus"/></svg> Medium</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">-</td>
+                    <td class="muted">-</td>
+                    <td class="muted num">2026-11-28 11:40</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Reassign backorder shipment window — Harbor Hardware</div>
+                      <div class="item-desc">Customer requested split delivery across warehouse zones B and C.</div>
+                      <div class="item-bind">Sales Order ORD-2026-4835</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td class="muted">Unset</td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td>Klara Novak</td>
+                    <td class="muted">-</td>
+                    <td class="muted num">2026-11-29 09:15</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Archive expired promotional catalog draft — Winter Clearance</div>
+                      <div class="item-desc">Low-priority housekeeping task scheduled after campaign end date.</div>
+                      <div class="item-bind">Catalog CAT-2026-118</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-neutral"><svg><use href="#ic-arrow-down"/></svg> Low</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: merchandising</td>
+                    <td class="num">2026-12-10 18:00</td>
+                    <td class="muted num">2026-12-01 07:30</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="dt-foot">
+              <span class="t-hint num">Showing 1 to 50 of 148 results</span>
+              <div class="pager" role="navigation" aria-label="Pagination">
+                <button class="nav" type="button" disabled aria-label="Previous page"><svg><use href="#ic-chevron-left"/></svg></button>
+                <button type="button" aria-current="page">1</button>
+                <button type="button" data-goto="s3">2</button>
+                <button type="button" data-goto="s3">3</button>
+                <button class="nav" type="button" data-goto="s3" aria-label="Next page"><svg><use href="#ic-chevron-right"/></svg></button>
+              </div>
+              <div class="row">
+                <span class="t-hint">Per page</span>
+                <span class="code-pill num">50</span>
+              </div>
+            </div>
+          </div>
+        </main>
+        <footer class="app-foot">
+          <span>Open Mercato</span>
+          <nav class="row-3"><span>Terms</span><span>Privacy</span></nav>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Canonical ordering (Q4):</strong> Row 4 (<code class="t-mono">Agent proposal</code>, priority rank 2, <code class="t-mono">dueDate = null</code>, created <code class="t-mono">2026-11-28</code>) sorts <em>after</em> dated Medium Row 3 (<code class="t-mono">NULLS LAST</code>) and <em>before</em> undated Unset Row 5 (rank 2, created <code class="t-mono">2026-11-29</code>) because <code class="t-mono">createdAt ASC</code> replaces the enterprise source's prior <code class="t-mono">DESC</code> prefix order.</span></div>
+    <div class="note"><b>2</b><span><strong>Status is never color-only:</strong> Every Priority and Status chip pairs a semantic DS status token with its own Lucide icon and label matching <code class="t-mono">lib/work-inbox/presentation.ts</code>.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 3: DEEP PAGE (OFFSET 100,000) ════════════════════════ -->
+<section class="screen" id="s3">
+  <div class="screen-meta">
+    <h2>3. Work Inbox — Deep Page (Page 2,001 / Offset 100,000)</h2>
+    <p>Accepted offset ceiling (<code class="t-mono">offset = 100,000</code>, <code class="t-mono">limit = 50</code>): bounded SQL key union hydrates at most 50 full records instead of 100,050 per source.</p>
+    <div class="screen-refs">
+      <span class="ref">Q1</span><span class="ref">Q4</span><span class="ref">A1</span><span class="ref">A2</span><span class="ref">A7</span><span class="ref">US-A2</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">/backend/workflows/work-inbox?myWork=false&amp;limit=50&amp;offset=100000</span>
+    </div>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav">
+          <div class="nav-group"><span>Workflows</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-inbox"/></svg> Work Inbox</span>
+            <a class="nav-item" href="#s2" data-goto="s2"><svg><use href="#ic-chevron-left"/></svg> Back to Page 1</a>
+            <a class="nav-item" href="#s10" data-goto="s10"><svg><use href="#ic-warn"/></svg> Ceiling Refusal</a>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Workflows</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Work Inbox</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg><use href="#ic-bell"/></svg></button>
+            <span class="avatar" title="Tomasz Zielinski">TZ</span>
+          </div>
+        </header>
+
+        <main class="page">
+          <div class="meta-strip">
+            <span class="badge badge-info"><svg><use href="#ic-info"/></svg> Spec telemetry (not rendered in production UI)</span>
+            <span>Hydrated full records: <strong class="num">50 / 50</strong> (vs <strong class="num">200,100</strong> pre-fix)</span>
+            <span>·</span>
+            <span>Snapshot: <code class="t-mono">READ ONLY REPEATABLE READ</code></span>
+            <span>·</span>
+            <span>Tie-break: <code class="t-mono">COLLATE "C" (id, moduleId, kind)</code></span>
+          </div>
+
+          <div class="dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Work Inbox</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-primary" type="button" data-goto="s4">
+                    <svg><use href="#ic-play"/></svg> Claim Next
+                  </button>
+                </div>
+              </div>
+              <div class="dt-toolbar">
+                <div class="dt-toolbar-row">
+                  <button class="btn btn-outline btn-sm" type="button"><svg><use href="#ic-filter"/></svg> Filters</button>
+                  <button class="chip" type="button" data-goto="s2">View: All Work</button>
+                  <button class="chip" type="button">Source: All (2)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="scroll-x">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Work Item</th>
+                    <th>Source</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Assignment</th>
+                    <th>Due Date</th>
+                    <th>Created At</th>
+                    <th class="right"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div class="item-title">Verify archived customs manifest — Lot 88401</div>
+                      <div class="item-desc">Identical priority &amp; millisecond timestamp; broken deterministically by id ASC.</div>
+                      <div class="item-bind t-mono">id: 019a0100-…-00a1 · kind: user_task</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-neutral"><svg><use href="#ic-arrow-down"/></svg> Low</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: compliance</td>
+                    <td class="muted">-</td>
+                    <td class="muted num">2026-10-14 10:00:00.250</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Reconcile historical supplier rebate — Lot 88401</div>
+                      <div class="item-desc">Coincident id across kinds retained distinctly via (moduleId, kind, id).</div>
+                      <div class="item-bind t-mono">id: 019a0100-…-00a1 · kind: agent_disposition</div>
+                    </td>
+                    <td class="muted">Agent proposal</td>
+                    <td><span class="badge badge-neutral"><svg><use href="#ic-arrow-down"/></svg> Low</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">-</td>
+                    <td class="muted">-</td>
+                    <td class="muted num">2026-10-14 10:00:00.250</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Audit legacy SKU attribute sync — Lot 88402</div>
+                      <div class="item-desc">Follows deterministically even when both due dates are absent (no NaN drift).</div>
+                      <div class="item-bind t-mono">id: 019a0100-…-00a2 · kind: user_task</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-neutral"><svg><use href="#ic-arrow-down"/></svg> Low</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: catalog-ops</td>
+                    <td class="muted">-</td>
+                    <td class="muted num">2026-10-14 10:00:00.250</td>
+                    <td class="right"><button class="icon-btn" type="button" aria-label="Row actions" data-goto="s4"><svg><use href="#ic-more"/></svg></button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="dt-foot">
+              <span class="t-hint num">Showing 100,001 to 100,050 of 100,412 results</span>
+              <div class="pager" role="navigation" aria-label="Pagination">
+                <button class="nav" type="button" data-goto="s2" aria-label="Previous page"><svg><use href="#ic-chevron-left"/></svg></button>
+                <button type="button" data-goto="s2">1</button>
+                <span class="dots">…</span>
+                <button type="button" data-goto="s2">2000</button>
+                <button type="button" aria-current="page">2001</button>
+                <button type="button" data-goto="s10" title="Exceeds offset 100,000 ceiling → HTTP 400">2002</button>
+                <button class="nav" type="button" data-goto="s10" aria-label="Next page"><svg><use href="#ic-chevron-right"/></svg></button>
+              </div>
+              <div class="row">
+                <span class="t-hint">Per page</span>
+                <span class="code-pill num">50</span>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span>The muted telemetry bar above the DataTable is an <strong>illustrative review callout</strong> only — the production UI does not render SQL snapshot or hydration counters.</span></div>
+    <div class="note"><b>2</b><span><strong>Coincident IDs &amp; absent due dates (A2):</strong> Rows 1–2 share the exact same UUID across <code class="t-mono">user_task</code> and <code class="t-mono">agent_disposition</code>; <code class="t-mono">UNION ALL</code> + coordinator-injected <code class="t-mono">(moduleId, kind)</code> keeps both rows distinct and ordered independently of registry registration order.</span></div>
+    <div class="note"><b>3</b><span>Clicking page <code class="t-mono">2002</code> (<code class="t-mono">offset = 100,050</code>) crosses the existing #7534 ceiling and jumps to <a href="#s10" data-goto="s10">Screen 10</a> (HTTP 400 without executing reads).</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 4: ROW ACTIONS & CLAIM CONFIRMATION ══════════════════ -->
+<section class="screen" id="s4">
+  <div class="screen-meta">
+    <h2>4. Row Actions &amp; Claim Confirmation Dialog</h2>
+    <p>Verifies that existing row actions, the frozen <code class="t-mono">workflows.tasks.list</code> enterprise injection spot (<code class="t-mono">Review proposal</code>), and <code class="t-mono">Claim Next</code> / confirm flows remain untouched.</p>
+    <div class="screen-refs">
+      <span class="ref">A9</span><span class="ref">A10</span><span class="ref">US-A3</span><span class="ref">BC §6</span>
+    </div>
+  </div>
+
+  <div class="split-frames">
+    <!-- Left: Row actions & frozen enterprise injection spot -->
+    <div class="frame">
+      <div class="frame-bar">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">/backend/workflows/work-inbox · RowActions (workflows.tasks.list)</span>
+      </div>
+      <div class="app app-compact">
+        <div class="main">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="crumbs"><svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg><span class="here">Work Inbox</span></div>
+            </div>
+            <div class="topbar-right"><span class="avatar">KN</span></div>
+          </header>
+          <main class="page">
+            <div class="dt">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Work Inbox</h2>
+                  <button class="btn btn-primary btn-sm" type="button" data-goto="s2"><svg><use href="#ic-play"/></svg> Claim Next</button>
+                </div>
+              </div>
+              <div class="menu-stage">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>Work Item</th>
+                      <th>Source</th>
+                      <th class="right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <div class="item-title">Auto-triage invoice variance — PO-2026-1924</div>
+                        <div class="item-bind">proposalId: prop_44b2a · 94% confidence</div>
+                      </td>
+                      <td class="muted">Agent proposal</td>
+                      <td class="right">
+                        <span class="chip chip-brand"><svg><use href="#ic-sparkles"/></svg> Review proposal</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <div class="item-title">Review RMA credit note draft</div>
+                        <div class="item-bind">Claimed By: Klara Novak · In Progress</div>
+                      </td>
+                      <td class="muted">Workflow task</td>
+                      <td class="right">
+                        <span class="chip"><svg><use href="#ic-undo"/></svg> Release Task</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <div class="item-title">Approve Q4 Vendor Onboarding</div>
+                        <div class="item-bind">Roles: procurement · Pending</div>
+                      </td>
+                      <td class="muted">Workflow task</td>
+                      <td class="right pop-anchor">
+                        <button class="icon-btn" type="button" aria-label="Workflow task actions"><svg><use href="#ic-more"/></svg></button>
+                        <div class="popover row-menu-float" role="menu" aria-label="Workflow task actions">
+                          <div class="menu-item" role="menuitem" data-goto="s2"><svg><use href="#ic-eye"/></svg> View Details</div>
+                          <div class="menu-item" role="menuitem" data-goto="s2"><svg><use href="#ic-play"/></svg> Claim Task</div>
+                          <div class="menu-item" role="menuitem" data-goto="s2"><svg><use href="#ic-check-circle"/></svg> Complete Task</div>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Claim confirmation dialog -->
+    <div class="frame frame-rel">
+      <div class="frame-bar">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">ConfirmDialog · POST /api/workflows/tasks/:id/claim</span>
+      </div>
+      <div class="app app-compact modal-scrim" style="min-height:26rem">
+        <div class="main">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="crumbs"><svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg><span class="here">Work Inbox</span></div>
+            </div>
+            <div class="topbar-right"><span class="avatar">KN</span></div>
+          </header>
+          <main class="page">
+            <div class="dt">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Work Inbox</h2>
+                  <button class="btn btn-primary btn-sm" type="button"><svg><use href="#ic-play"/></svg> Claim Next</button>
+                </div>
+              </div>
+              <table class="table">
+                <tbody>
+                  <tr>
+                    <td><div class="item-title">Approve Q4 Vendor Onboarding — Baltic Logistics Sp. z o.o.</div></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                  </tr>
+                  <tr>
+                    <td><div class="item-title">Auto-triage invoice variance — PO-2026-1924</div></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+
+      <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="claim-dlg-title">
+        <div class="modal-head">
+          <h3 class="t-section" id="claim-dlg-title">Claim Task</h3>
+        </div>
+        <div class="modal-body">
+          <p style="margin:0">Are you sure you want to claim task 'Approve Q4 Vendor Onboarding — Baltic Logistics Sp. z o.o.'?</p>
+          <p class="t-hint" style="margin:0">Executes <code class="t-mono">POST /api/workflows/tasks/:id/claim</code> outside the read-only pagination transaction; CAS conflict handling stays unchanged.</p>
+        </div>
+        <div class="modal-foot">
+          <span class="t-hint"><span class="kbd">Esc</span> to cancel</span>
+          <div class="row">
+            <button class="btn btn-outline btn-sm" type="button" data-goto="s2">Cancel</button>
+            <button class="btn btn-primary btn-sm" type="button" data-goto="s2">Confirm Claim</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Frozen widget spot (BC §6):</strong> <code class="t-mono">perspective.tableId</code> remains <code class="t-mono">workflows.tasks.list</code> so enterprise <code class="t-mono">agent_orchestrator</code> keeps injecting <em>Review proposal</em> onto <code class="t-mono">agent_disposition</code> rows without core importing enterprise.</span></div>
+    <div class="note"><b>2</b><span><strong>Claim Next (<code class="t-mono">POST /api/workflows/work-inbox/next</code>):</strong> Reads the first page from the bounded coordinator under canonical order, then runs the existing guarded CAS claim outside the read-only transaction. If nothing is claimable, flashes info <em>"No claimable work available"</em>; on CAS conflict, flashes error <em>"Failed to claim task"</em>.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 5: PARTIAL DEGRADATION (Q2) ══════════════════════════ -->
+<section class="screen" id="s5">
+  <div class="screen-meta">
+    <h2>5. Partial Degradation — Unsupported Legacy / Failed Source (Q2)</h2>
+    <p>When an admitted legacy provider lacks the <code class="t-mono">bounded</code> capability (<code class="t-mono">bounded-pagination-unsupported</code>) or throws (<code class="t-mono">source-failed</code>), it is excluded without invoking prefix <code class="t-mono">list</code> while healthy bounded sources serve an exact recalculated page.</p>
+    <div class="screen-refs">
+      <span class="ref">Q2</span><span class="ref">A6</span><span class="ref">A8</span><span class="ref">A10</span><span class="ref">US-B1</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">/backend/workflows/work-inbox (HTTP 200 · meta.degradedKinds: ["legacy_approvals"])</span>
+    </div>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav">
+          <div class="nav-group"><span>Workflows</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-inbox"/></svg> Work Inbox</span>
+            <a class="nav-item" href="#s6" data-goto="s6"><svg><use href="#ic-warn"/></svg> All Sources Degraded</a>
+            <a class="nav-item" href="#s2" data-goto="s2"><svg><use href="#ic-check-circle"/></svg> Healthy Queue</a>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Workflows</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Work Inbox</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <span class="avatar">KN</span>
+          </div>
+        </header>
+
+        <main class="page">
+          <!-- Mirrors flash(t('workflows.workInbox.messages.degraded'), 'error') in page.tsx:114 -->
+          <div class="flash-banner" role="alert">
+            <div class="row">
+              <svg><use href="#ic-warn"/></svg>
+              <span>Some work sources are unavailable; this list may be incomplete</span>
+            </div>
+            <button class="btn btn-outline btn-xs" type="button" data-goto="s2">Dismiss</button>
+          </div>
+
+          <div class="meta-strip">
+            <span class="badge badge-warning"><svg><use href="#ic-warn"/></svg> Proposed API metadata (Q2)</span>
+            <span><code class="t-mono">meta.kinds: ["user_task"]</code></span>
+            <span>·</span>
+            <span><code class="t-mono">meta.degradedKinds: ["legacy_approvals"]</code></span>
+            <span>·</span>
+            <span><code class="t-mono">meta.sourceIssues: [{moduleId:"custom_ext", kind:"legacy_approvals", code:"bounded-pagination-unsupported"}]</code></span>
+          </div>
+
+          <div class="dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Work Inbox</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-primary" type="button" data-goto="s4">
+                    <svg><use href="#ic-play"/></svg> Claim Next
+                  </button>
+                </div>
+              </div>
+              <div class="dt-toolbar">
+                <div class="dt-toolbar-row">
+                  <button class="btn btn-outline btn-sm" type="button"><svg><use href="#ic-filter"/></svg> Filters <span class="filter-count">1</span></button>
+                  <button class="chip chip-active" type="button">View: My Work</button>
+                  <button class="chip" type="button" title="Only healthy sources appear in meta.kinds">Source: Workflow task (1 healthy)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="scroll-x">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Work Item</th>
+                    <th>Source</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Assignment</th>
+                    <th>Due Date</th>
+                    <th>Created At</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div class="item-title">Verify high-value wire release — Northwind Supply Co.</div>
+                      <div class="item-bind">Sales Order ORD-2026-4810</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-error"><svg><use href="#ic-flame"/></svg> Extreme</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: finance-approver</td>
+                    <td class="overdue-date num">2026-12-01 09:00</td>
+                    <td class="muted num">2026-11-29 14:12</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Approve Q4 Vendor Onboarding — Baltic Logistics Sp. z o.o.</div>
+                      <div class="item-bind">Vendor VEN-2026-0912</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-arrow-up"/></svg> High</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td class="muted">Roles: procurement</td>
+                    <td class="num">2026-12-03 16:00</td>
+                    <td class="muted num">2026-11-30 08:25</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Review RMA credit note draft — Alpine Retail Group</div>
+                      <div class="item-bind">Workflow Instance wf_9a41c2</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-minus"/></svg> Medium</span></td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-loader"/></svg> In Progress</span></td>
+                    <td>Claimed By: Klara Novak</td>
+                    <td class="num">2026-12-04 12:00</td>
+                    <td class="muted num">2026-11-30 10:05</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="dt-foot">
+              <span class="t-hint num">Showing 1 to 50 of 112 results</span>
+              <div class="pager" role="navigation" aria-label="Pagination">
+                <button class="nav" type="button" disabled aria-label="Previous page"><svg><use href="#ic-chevron-left"/></svg></button>
+                <button type="button" aria-current="page">1</button>
+                <button type="button" data-goto="s3">2</button>
+                <button type="button" data-goto="s3">3</button>
+                <button class="nav" type="button" data-goto="s3" aria-label="Next page"><svg><use href="#ic-chevron-right"/></svg></button>
+              </div>
+              <div class="row">
+                <span class="t-hint">Per page</span>
+                <span class="code-pill num">50</span>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Q2 compatibility gate:</strong> Retaining <code class="t-mono">list()</code> on legacy providers does not keep them in merged HTTP pages. If a provider fails during hydration, the coordinator rolls back only its savepoint, excludes it once, and reselects the exact page from surviving sources (≤ S+1 rounds) so there are no mid-page holes.</span></div>
+    <div class="note"><b>2</b><span><strong>Copy check:</strong> The current flash banner is transient and identical for both <code class="t-mono">source-failed</code> and <code class="t-mono">bounded-pagination-unsupported</code>; reviewers can comment here if a persistent notice is desired in a separate UI follow-up.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 6: ALL SOURCES DEGRADED — EMPTY STATE ════════════════ -->
+<section class="screen" id="s6">
+  <div class="screen-meta">
+    <h2>6. All Sources Degraded — Empty State (Q2 / A6)</h2>
+    <p>When every admitted source fails or lacks bounded pagination support, the <code class="t-mono">degraded</code> empty state takes highest precedence and avoids claiming "Nothing is assigned to you".</p>
+    <div class="screen-refs">
+      <span class="ref">Q2</span><span class="ref">A6</span><span class="ref">A10</span><span class="ref">US-B2</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">/backend/workflows/work-inbox (data: [] · meta.degradedKinds: ["user_task", "agent_disposition"])</span>
+    </div>
+    <div class="app app-narrow">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav">
+          <div class="nav-group"><span>Workflows</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-inbox"/></svg> Work Inbox</span>
+            <a class="nav-item" href="#s5" data-goto="s5"><svg><use href="#ic-chevron-left"/></svg> Partial Degradation</a>
+            <a class="nav-item" href="#s2" data-goto="s2"><svg><use href="#ic-refresh"/></svg> Healthy Queue</a>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Workflows</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Work Inbox</span>
+            </div>
+          </div>
+          <div class="topbar-right"><span class="avatar">KN</span></div>
+        </header>
+
+        <main class="page">
+          <div class="flash-banner" role="alert">
+            <div class="row">
+              <svg><use href="#ic-warn"/></svg>
+              <span>Some work sources are unavailable; this list may be incomplete</span>
+            </div>
+            <button class="btn btn-outline btn-xs" type="button" data-goto="s2">Reload</button>
+          </div>
+
+          <div class="dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Work Inbox</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-primary" type="button" data-goto="s4">
+                    <svg><use href="#ic-play"/></svg> Claim Next
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="empty-box">
+              <div class="empty" data-testid="work-inbox-empty-degraded">
+                <div class="empty-icon"><svg><use href="#ic-warn"/></svg></div>
+                <h3>This list may be incomplete</h3>
+                <p>A work source did not respond, so items may be missing from this view. Reload in a moment — there may be work waiting that could not be loaded.</p>
+                <button class="btn btn-outline btn-sm" type="button" data-goto="s2"><svg><use href="#ic-refresh"/></svg> Reload queue</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Precedence (<code class="t-mono">resolveWorkInboxEmptyState</code>):</strong> <code class="t-mono">degraded</code> outranks <code class="t-mono">entity-hidden</code>, <code class="t-mono">filtered</code>, and <code class="t-mono">no-relationship</code>, and deliberately names no source kind so unentitled module identities are never disclosed.</span></div>
+    <div class="note"><b>2</b><span><strong>Copy nuance for Q2:</strong> Existing copy says <em>"A work source did not respond"</em> even when the cause is <code class="t-mono">bounded-pagination-unsupported</code>. Comment if maintainers want a distinct operator-facing message after Phase 0.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 7: PAGE-SCOPED ENTITY-HIDDEN BANNER (Q3) ═════════════ -->
+<section class="screen" id="s7">
+  <div class="screen-meta">
+    <h2>7. Page-Scoped Entity-Hidden Banner — Admin View (Q3 / A4)</h2>
+    <p>An administrator (<code class="t-mono">workflows.tasks.view_all</code>) on <code class="t-mono">All Work</code> sees a count-only info alert when 4 of 50 candidates on Page 1 are refused by the entity gate.</p>
+    <div class="screen-refs">
+      <span class="ref">Q3</span><span class="ref">A4</span><span class="ref">A10</span><span class="ref">US-C1</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">/backend/workflows/work-inbox?myWork=false&amp;limit=50&amp;offset=0 (diagnostics.scope: "page")</span>
+    </div>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav">
+          <div class="nav-group"><span>Workflows</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-inbox"/></svg> Work Inbox</span>
+            <a class="nav-item" href="#s8" data-goto="s8"><svg><use href="#ic-eye-off"/></svg> All-Hidden Page</a>
+            <a class="nav-item" href="#s9" data-goto="s9"><svg><use href="#ic-shield"/></svg> Non-Admin View</a>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Workflows</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Work Inbox</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <span class="badge badge-neutral">Role: Admin (view_all)</span>
+            <span class="avatar" title="Marek Kowalski">MK</span>
+          </div>
+        </header>
+
+        <main class="page">
+          <!-- Mirrors Alert status="information" in page.tsx:468 -->
+          <div class="alert alert-info" role="status">
+            <svg><use href="#ic-info"/></svg>
+            <div>
+              <div>4 item(s) in this queue are hidden because you cannot view the records they are about. Reassign or request access to the record type to see them.</div>
+            </div>
+          </div>
+
+          <div class="meta-strip">
+            <span class="badge badge-warning"><svg><use href="#ic-warn"/></svg> Q3 Review Point — Page-Scoped Diagnostics</span>
+            <span><code class="t-mono">diagnostics: { entityHiddenCount: 4, scope: "page", candidateCount: 50 }</code></span>
+            <span>·</span>
+            <span>Visible rows: <strong class="num">46</strong></span>
+            <span>·</span>
+            <span>Candidate total: <strong class="num">214</strong></span>
+          </div>
+
+          <div class="dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Work Inbox</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-primary" type="button" data-goto="s4">
+                    <svg><use href="#ic-play"/></svg> Claim Next
+                  </button>
+                </div>
+              </div>
+              <div class="dt-toolbar">
+                <div class="dt-toolbar-row">
+                  <button class="btn btn-outline btn-sm" type="button"><svg><use href="#ic-filter"/></svg> Filters</button>
+                  <button class="chip chip-active" type="button" data-goto="s2">View: All Work</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="scroll-x">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Work Item</th>
+                    <th>Source</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Assignment</th>
+                    <th>Due Date</th>
+                    <th>Created At</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div class="item-title">Sign annual SLA renewal — Meridian MedTech</div>
+                      <div class="item-bind">Contract CON-2026-0318</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-arrow-up"/></svg> High</span></td>
+                    <td><span class="badge badge-warning"><svg><use href="#ic-clock"/></svg> Pending</span></td>
+                    <td>Anna Nowak</td>
+                    <td class="num">2026-12-03 10:00</td>
+                    <td class="muted num">2026-11-30 09:10</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Verify customer credit limit override — Cedar Wholesale</div>
+                      <div class="item-bind">Customer CUST-2026-4410</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-minus"/></svg> Medium</span></td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-loader"/></svg> In Progress</span></td>
+                    <td>Claimed By: Marek Kowalski</td>
+                    <td class="num">2026-12-05 17:00</td>
+                    <td class="muted num">2026-12-01 11:22</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div class="item-title">Escalate overdue customs clearance — Shipment SHP-9041</div>
+                      <div class="item-bind">Shipment SHP-2026-9041</div>
+                    </td>
+                    <td class="muted">Workflow task</td>
+                    <td><span class="badge badge-info"><svg><use href="#ic-minus"/></svg> Medium</span></td>
+                    <td><span class="badge badge-error"><svg><use href="#ic-warn"/></svg> Escalated</span></td>
+                    <td class="muted">Roles: logistics-lead</td>
+                    <td class="overdue-date num">2026-12-01 15:00</td>
+                    <td class="muted num">2026-11-28 16:04</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="dt-foot">
+              <span class="t-hint num">Showing 1 to 50 of 214 results (46 visible on this page)</span>
+              <div class="pager" role="navigation" aria-label="Pagination">
+                <button class="nav" type="button" disabled aria-label="Previous page"><svg><use href="#ic-chevron-left"/></svg></button>
+                <button type="button" aria-current="page">1</button>
+                <button type="button" data-goto="s8">2</button>
+                <button type="button" data-goto="s8">3</button>
+                <button class="nav" type="button" data-goto="s8" aria-label="Next page"><svg><use href="#ic-chevron-right"/></svg></button>
+              </div>
+              <div class="row">
+                <span class="t-hint">Per page</span>
+                <span class="code-pill num">50</span>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Q3 copy question for reviewers:</strong> Existing i18n text reads <em>"4 item(s) <u>in this queue</u> are hidden…"</em>. Under Q3, <code class="t-mono">entityHiddenCount</code> counts only the <strong>current 50-candidate page</strong> (<code class="t-mono">scope: 'page'</code>), not the whole 214-item queue. Decide whether to update the locale copy to <em>"on this page"</em> during Phase 2 or document it in release notes only.</span></div>
+    <div class="note"><b>2</b><span><strong>Zero content leakage (A4):</strong> Neither the banner nor the API markers expose restricted task titles, record IDs, or entity contents; non-admin callers never receive <code class="t-mono">diagnostics</code> at all (<a href="#s9" data-goto="s9">Screen 9</a>).</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 8: ALL-HIDDEN PAGE WITH hasMore: true (Q3 / A3) ══════ -->
+<section class="screen" id="s8">
+  <div class="screen-meta">
+    <h2>8. All-Hidden Candidate Page with <code class="t-mono">hasMore: true</code> (Q3 / A3)</h2>
+    <p>Every candidate selected for Page 3 is refused by the entity gate (<code class="t-mono">data: []</code>, <code class="t-mono">entityHiddenCount: 50</code>), while later pages still contain visible work.</p>
+    <div class="screen-refs">
+      <span class="ref">Q3</span><span class="ref">A3</span><span class="ref">A4</span><span class="ref">US-C2</span>
+    </div>
+  </div>
+
+  <div class="frame">
+    <div class="frame-bar">
+      <div class="frame-dots"><i></i><i></i><i></i></div>
+      <span class="frame-url">/backend/workflows/work-inbox?myWork=false&amp;limit=50&amp;offset=100 (hasMore: true)</span>
+    </div>
+    <div class="app app-narrow">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav">
+          <div class="nav-group"><span>Workflows</span><svg><use href="#ic-chevron-down"/></svg></div>
+          <div class="nav-items">
+            <span class="nav-item active"><svg><use href="#ic-inbox"/></svg> Work Inbox</span>
+            <a class="nav-item" href="#s7" data-goto="s7"><svg><use href="#ic-chevron-left"/></svg> Partial-Hidden Page</a>
+            <a class="nav-item" href="#s2" data-goto="s2"><svg><use href="#ic-chevron-right"/></svg> Page 4 (Visible)</a>
+          </div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="crumbs">
+              <svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg>
+              <span>Workflows</span><svg><use href="#ic-chevron-right"/></svg>
+              <span class="here">Work Inbox</span>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <span class="badge badge-neutral">Role: Admin (view_all)</span>
+            <span class="avatar">MK</span>
+          </div>
+        </header>
+
+        <main class="page">
+          <div class="meta-strip">
+            <span class="badge badge-info"><svg><use href="#ic-info"/></svg> Top Alert suppressed (rows.length === 0)</span>
+            <span><code class="t-mono">offset(100) + candidateCount(50) &lt; total(214)</code> → <code class="t-mono">hasMore: true</code></span>
+          </div>
+
+          <div class="dt">
+            <div class="dt-head">
+              <div class="dt-head-row">
+                <h2 class="t-table-title">Work Inbox</h2>
+                <div class="dt-head-actions">
+                  <button class="btn btn-primary" type="button" data-goto="s4">
+                    <svg><use href="#ic-play"/></svg> Claim Next
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="empty-box">
+              <div class="empty" data-testid="work-inbox-empty-entity-hidden">
+                <div class="empty-icon"><svg><use href="#ic-eye-off"/></svg></div>
+                <h3>Some work is hidden from this account</h3>
+                <p>50 item(s) match this view but are attached to records this account cannot open, so they are not listed. Ask an administrator for access to those records, or have the work reassigned.</p>
+                <button class="btn btn-outline btn-sm" type="button" data-goto="s2">Continue to Page 4 <svg><use href="#ic-chevron-right"/></svg></button>
+              </div>
+            </div>
+
+            <div class="dt-foot">
+              <span class="t-hint num">Showing 101 to 150 of 214 results (0 visible on this page)</span>
+              <div class="pager" role="navigation" aria-label="Pagination">
+                <button class="nav" type="button" data-goto="s7" aria-label="Previous page"><svg><use href="#ic-chevron-left"/></svg></button>
+                <button type="button" data-goto="s7">1</button>
+                <button type="button" data-goto="s7">2</button>
+                <button type="button" aria-current="page">3</button>
+                <button type="button" data-goto="s2">4</button>
+                <button type="button" data-goto="s2">5</button>
+                <button class="nav" type="button" data-goto="s2" aria-label="Next page"><svg><use href="#ic-chevron-right"/></svg></button>
+              </div>
+              <div class="row">
+                <span class="t-hint">Per page</span>
+                <span class="code-pill num">50</span>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Why <code class="t-mono">hasMore</code> uses consumed candidate keys (A3):</strong> Previously <code class="t-mono">hasMore</code> checked visible row count, which would falsely terminate pagination on an all-hidden page. Using <code class="t-mono">offset + selectedCandidateKeyCount &lt; total</code> lets the admin step cleanly to Page 4 without an unbounded backfill loop.</span></div>
+    <div class="note"><b>2</b><span><strong>No duplicate notice (<code class="t-mono">page.tsx:467</code>):</strong> Because <code class="t-mono">rows.length === 0</code>, the top <code class="t-mono">Alert</code> is omitted and only the <code class="t-mono">WorkInboxEmptyState</code> explains the hidden items.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 9: STANDARD EMPLOYEE & FILTERED EMPTY STATES ═════════ -->
+<section class="screen" id="s9">
+  <div class="screen-meta">
+    <h2>9. Role &amp; Filter Empty States — Standard Employee (A4 / A5)</h2>
+    <p>Non-administrative callers receive zero diagnostics (entity refusals stay filtered in SQL) and see distinct empty states for an unassigned personal queue vs narrowed filters.</p>
+    <div class="screen-refs">
+      <span class="ref">A4</span><span class="ref">A5</span><span class="ref">A10</span><span class="ref">US-C3</span>
+    </div>
+  </div>
+
+  <div class="split-frames">
+    <!-- Left: no-relationship -->
+    <div class="frame">
+      <div class="frame-bar">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">Standard employee · myWork=true (no diagnostics)</span>
+      </div>
+      <div class="app app-compact">
+        <div class="main">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="crumbs"><svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg><span class="here">Work Inbox</span></div>
+            </div>
+            <div class="topbar-right">
+              <span class="badge badge-neutral">Standard User</span>
+              <span class="avatar" title="Ewa Lis">EL</span>
+            </div>
+          </header>
+          <main class="page">
+            <div class="dt">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Work Inbox</h2>
+                  <button class="btn btn-primary btn-sm" type="button" data-goto="s4"><svg><use href="#ic-play"/></svg> Claim Next</button>
+                </div>
+                <div class="dt-toolbar">
+                  <div class="dt-toolbar-row">
+                    <span class="chip chip-active">View: My Work</span>
+                  </div>
+                </div>
+              </div>
+              <div class="empty-box">
+                <div class="empty" data-testid="work-inbox-empty-no-relationship">
+                  <div class="empty-icon"><svg><use href="#ic-inbox"/></svg></div>
+                  <h3>Nothing is assigned to you</h3>
+                  <p>This inbox shows work assigned to you or waiting in a queue for one of your roles. It no longer lists every task in the organisation. Ask a colleague to assign you a task, or ask an administrator for permission to view all workflow tasks if you need to see other people’s work.</p>
+                </div>
+              </div>
+              <div class="dt-foot">
+                <span class="t-hint num">Showing 0 of 0 results</span>
+                <span class="code-pill">diagnostics: absent</span>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: filtered empty -->
+    <div class="frame">
+      <div class="frame-bar">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">Filtered view · status=ESCALATED (FilteredEmptyResults)</span>
+      </div>
+      <div class="app app-compact">
+        <div class="main">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="crumbs"><svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg><span class="here">Work Inbox</span></div>
+            </div>
+            <div class="topbar-right">
+              <span class="badge badge-neutral">Standard User</span>
+              <span class="avatar">EL</span>
+            </div>
+          </header>
+          <main class="page">
+            <div class="dt">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Work Inbox</h2>
+                  <button class="btn btn-primary btn-sm" type="button" data-goto="s4"><svg><use href="#ic-play"/></svg> Claim Next</button>
+                </div>
+                <div class="dt-toolbar">
+                  <div class="dt-toolbar-row">
+                    <span class="chip chip-active">View: My Work</span>
+                    <span class="chip chip-active">Status: Escalated</span>
+                  </div>
+                </div>
+              </div>
+              <div class="empty-box">
+                <div class="empty">
+                  <div class="empty-icon"><svg><use href="#ic-filter"/></svg></div>
+                  <h3>No matching work items</h3>
+                  <p>No work items match the current filters. Clear active filters to return to your default My Work view.</p>
+                  <button class="btn btn-outline btn-sm" type="button" data-goto="s2"><svg><use href="#ic-x"/></svg> Clear filters</button>
+                </div>
+              </div>
+              <div class="dt-foot">
+                <span class="t-hint num">Showing 0 of 0 results</span>
+                <span class="code-pill">hasMore: false</span>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Fail-closed isolation (A5):</strong> With <code class="t-mono">organizationIds: []</code> or non-entitled entity types, provider SQL predicates exclude rows before key projection so neither counts nor markers can disclose restricted records.</span></div>
+    <div class="note"><b>2</b><span><strong>Default filter preservation:</strong> <code class="t-mono">myWork=true</code> is deliberately excluded from narrowing filters so an empty personal inbox answers <em>Nothing is assigned to you</em> rather than <em>No matching work items</em>; clearing filters resets to <code class="t-mono">{ myWork: 'true' }</code>.</span></div>
+  </div>
+</section>
+
+<!-- ═══ SCREEN 10: SYSTEM READ FAILURE & OFFSET CEILING REFUSAL ═════ -->
+<section class="screen" id="s10">
+  <div class="screen-meta">
+    <h2>10. System Read Failure &amp; Offset Ceiling Refusal (A6 / A9)</h2>
+    <p>Shared PostgreSQL/transaction failures surface as a load error (never HTTP 200 empty success), and offsets beyond <code class="t-mono">100,000</code> fail fast with HTTP 400 before querying providers.</p>
+    <div class="screen-refs">
+      <span class="ref">A6</span><span class="ref">A9</span><span class="ref">US-A2</span><span class="ref">US-B3</span>
+    </div>
+  </div>
+
+  <div class="split-frames">
+    <!-- Left: HTTP 500 shared DB failure -->
+    <div class="frame">
+      <div class="frame-bar">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">GET /api/workflows/work-inbox → HTTP 500 (shared DB failure)</span>
+      </div>
+      <div class="app app-compact">
+        <div class="main">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="crumbs"><svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg><span class="here">Work Inbox</span></div>
+            </div>
+            <div class="topbar-right"><span class="avatar">KN</span></div>
+          </header>
+          <main class="page">
+            <div class="dt">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Work Inbox</h2>
+                  <button class="btn btn-primary btn-sm" type="button" disabled><svg><use href="#ic-play"/></svg> Claim Next</button>
+                </div>
+              </div>
+              <div class="err-panel" role="alert">
+                <svg><use href="#ic-database"/></svg>
+                <h3>Failed to load the work inbox</h3>
+                <p>The shared read transaction could not be completed. No partial or empty success response is shown so you are not misled into thinking the queue is clear.</p>
+                <button class="btn btn-outline btn-sm" type="button" data-goto="s2"><svg><use href="#ic-refresh"/></svg> Retry</button>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: HTTP 400 offset ceiling -->
+    <div class="frame">
+      <div class="frame-bar">
+        <div class="frame-dots"><i></i><i></i><i></i></div>
+        <span class="frame-url">GET /api/workflows/work-inbox?offset=100050&amp;limit=50 → HTTP 400</span>
+      </div>
+      <div class="app app-compact">
+        <div class="main">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="crumbs"><svg><use href="#ic-home"/></svg><svg><use href="#ic-chevron-right"/></svg><span class="here">Work Inbox</span></div>
+            </div>
+            <div class="topbar-right"><span class="avatar">TZ</span></div>
+          </header>
+          <main class="page">
+            <div class="dt">
+              <div class="dt-head">
+                <div class="dt-head-row">
+                  <h2 class="t-table-title">Work Inbox</h2>
+                  <span class="badge badge-error"><svg><use href="#ic-x-circle"/></svg> HTTP 400 · Offset ceiling exceeded</span>
+                </div>
+              </div>
+              <div class="err-panel" role="alert">
+                <svg><use href="#ic-warn"/></svg>
+                <h3>Failed to load the work inbox</h3>
+                <p>Requested offset <code class="t-mono">100,050</code> exceeds the maximum supported offset (<code class="t-mono">100,000</code>). Rejected at query validation before executing provider reads or claims.</p>
+                <div class="row">
+                  <button class="btn btn-outline btn-sm" type="button" data-goto="s3">Return to Page 2,001</button>
+                  <button class="btn btn-primary btn-sm" type="button" data-goto="s2">Back to Page 1</button>
+                </div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>1</b><span><strong>Shared failure vs source failure (A6):</strong> A single provider failure rolls back its savepoint and degrades only that kind (<a href="#s5" data-goto="s5">Screen 5</a>). A shared connection, transaction, or unattributable union error fails the request cleanly and logs via <code class="t-mono">reportError</code>.</span></div>
+    <div class="note"><b>2</b><span><strong>Offset ceiling (#7534 / A9):</strong> Offsets above <code class="t-mono">100,000</code> remain rejected at schema validation with zero provider queries or claim attempts.</span></div>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function () {
+  var btn = document.getElementById('theme-toggle');
+  btn.addEventListener('click', function () {
+    document.documentElement.classList.toggle('dark');
+  });
+})();
+</script>
+<script src="comments.js"></script>
+<script src="prototype.js"></script>
+</body>
+</html>

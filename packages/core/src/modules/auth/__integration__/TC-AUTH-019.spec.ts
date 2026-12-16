@@ -2,6 +2,8 @@ import { test, expect, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, postForm, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { optionalModules: ['security'] }
+
 async function isSecurityModuleActive(request: APIRequestContext): Promise<boolean> {
   const probe = await request.get('/api/security/mfa').catch(() => null)
   return probe !== null && probe.status() !== 404
@@ -102,7 +104,7 @@ test.describe('TC-AUTH-019: Self-service password change requires current passwo
         }
       })
       expect(changeResponse.status).toBe(200)
-      expect(changeResponse.body).toEqual({ ok: true, email: nextEmail })
+      expect(changeResponse.body).toEqual({ ok: true, email: nextEmail, updatedAt: expect.any(String) })
       expect(changeResponse.cookies).toEqual(expect.arrayContaining([
         expect.objectContaining({ value: expect.stringMatching(/^auth_token=;.*Max-Age=0/i) }),
         expect.objectContaining({ value: expect.stringMatching(/^session_token=;.*Max-Age=0/i) }),

@@ -137,9 +137,13 @@ describe('disconnectChannelCommand behaviour', () => {
     expect(channel.lastError).toBe('user-disconnected')
   })
 
-  it('undo() restores the snapshot fields', async () => {
+  it.each([true, false])('undo() restores credentials only when verified (%s)', async (verified) => {
     const channel = {
       id: validInput.channelId,
+      tenantId: validInput.scope.tenantId,
+      organizationId: validInput.scope.organizationId,
+      userId: validInput.userId,
+      providerKey: 'gmail',
       status: 'disconnected',
       isActive: false,
       isPrimary: false,
@@ -150,9 +154,10 @@ describe('disconnectChannelCommand behaviour', () => {
       findOne: jest.fn(async () => channel),
       flush: jest.fn(async () => undefined),
     }
+    const hasInstance = jest.fn().mockResolvedValue(verified)
     const ctx = {
       container: {
-        resolve: ((name: string) => (name === 'em' ? { fork: () => em } : null)) as <T>(name: string) => T,
+        resolve: ((name: string) => (name === 'em' ? { fork: () => em } : { hasInstance })) as <T>(name: string) => T,
       },
     } as never
     // The canonical CommandHandler.undo signature is `undo({ input, ctx, logEntry })`.
@@ -176,10 +181,16 @@ describe('disconnectChannelCommand behaviour', () => {
       } as never,
     })
     expect(em.flush).toHaveBeenCalledTimes(1)
-    expect(channel.status).toBe('connected')
-    expect(channel.isActive).toBe(true)
-    expect(channel.isPrimary).toBe(true)
-    expect(channel.credentialsRef).toBe('cred-1')
+    expect(hasInstance).toHaveBeenCalledWith('cred-1', 'channel_gmail', channel.id, {
+      tenantId: channel.tenantId,
+      organizationId: channel.organizationId ?? channel.tenantId,
+      userId: channel.userId,
+    })
+    expect(channel.status).toBe(verified ? 'connected' : 'requires_reauth')
+    expect(channel.isActive).toBe(verified)
+    expect(channel.isPrimary).toBe(verified)
+    expect(channel.credentialsRef).toBe(verified ? 'cred-1' : null)
+    expect(channel.lastError).toBe(verified ? null : 'credentials_shared_reconnect_required')
   })
 
   // Regression guard: buildLog must persist the undo snapshot under payload.undo,

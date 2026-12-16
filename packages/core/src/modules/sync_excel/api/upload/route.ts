@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -9,14 +8,11 @@ import { syncExcelUploadResponseSchema, syncExcelEntityTypeSchema } from '../../
 import { SyncExcelUpload } from '../../data/entities'
 import { buildSuggestedMapping } from '../../lib/mapping'
 import { parseCsvPreview } from '../../lib/parser'
-import { createSyncExcelUploadAttachment } from '../../lib/upload-storage'
+import { SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../../lib/upload-storage'
 import { resolveSyncExcelConcreteScope } from '../../lib/scope'
-import {
-  isMultipartRequestWithinUploadLimit,
-  isMultipartUploadLimitError,
-  parseMultipartFormDataWithinUploadLimit,
-  resolveDefaultAttachmentMaxUploadBytes,
-} from '../../../attachments/lib/upload-limits'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveDefaultAttachmentMaxUploadBytes } from '../../../attachments/lib/upload-limits'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['sync_excel.run'] },
@@ -47,6 +43,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 413, description: 'CSV upload exceeds the maximum upload size', schema: errorSchema },
         { status: 422, description: 'Unsupported entity type, file type, or upload blocked by a mutation guard', schema: errorSchema },
+        { status: 503, description: 'The configured private storage driver is unavailable', schema: errorSchema },
       ],
     },
   },
@@ -69,15 +66,13 @@ export async function POST(request: Request) {
   if (!contentType.toLowerCase().includes('multipart/form-data')) {
     return NextResponse.json({ error: 'Expected multipart/form-data' }, { status: 400 })
   }
-  if (!isMultipartRequestWithinUploadLimit(request.headers.get('content-length'))) {
-    return NextResponse.json({ error: 'CSV upload exceeds the maximum upload size.' }, { status: 413 })
-  }
-
+  const attachmentService = container.resolve<AttachmentService>('attachmentService')
   let formData: FormData
   try {
-    formData = await parseMultipartFormDataWithinUploadLimit(request)
+    if (!attachmentService.readUploadForm) throw new Error('[internal] Attachment service cannot read upload forms')
+    formData = await attachmentService.readUploadForm(request)
   } catch (error) {
-    if (isMultipartUploadLimitError(error)) {
+    if (isCrudHttpError(error) && error.status === 413) {
       return NextResponse.json({ error: 'CSV upload exceeds the maximum upload size.' }, { status: 413 })
     }
     throw error
@@ -140,20 +135,7 @@ export async function POST(request: Request) {
   const preview = parseCsvPreview(fileBuffer, { maxRows: 5 })
   const suggestedMapping = buildSuggestedMapping(entityType, preview.headers)
 
-  const em = container.resolve('em') as EntityManager
-  const attachment = await createSyncExcelUploadAttachment({
-    em,
-    uploadId,
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    fileName: file.name,
-    mimeType: file.type || 'text/csv',
-    buffer: fileBuffer,
-  })
-
-  const upload = em.create(SyncExcelUpload, {
-    id: uploadId,
-    attachmentId: attachment.id,
+  const upload = {
     filename: file.name,
     mimeType: file.type || 'text/csv',
     fileSize: fileBuffer.length,
@@ -163,18 +145,27 @@ export async function POST(request: Request) {
     headers: preview.headers,
     sampleRows: preview.sampleRows,
     totalRows: preview.totalRows,
-    status: 'uploaded',
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
+    ...scope,
+  }
+  await attachmentService.createScoped({
+    entityId: SYNC_EXCEL_UPLOAD_OWNER,
+    recordId: uploadId,
+    partitionCode: SYNC_EXCEL_UPLOAD_PARTITION,
+    requireConfiguredDriver: true,
+    skipTextExtraction: true,
+    ...scope,
+    fileName: file.name,
+    declaredMimeType: upload.mimeType,
+    buffer: fileBuffer,
+    persistLink(tx, attachmentId) {
+      tx.persist(tx.create(SyncExcelUpload, { id: uploadId, attachmentId, status: 'uploaded', ...upload }))
+    },
   })
-
-  em.persist(upload)
-  await em.flush()
 
   await guarded.runAfterSuccess()
 
   return NextResponse.json(syncExcelUploadResponseSchema.parse({
-    uploadId: upload.id,
+    uploadId,
     filename: upload.filename,
     mimeType: upload.mimeType,
     fileSize: upload.fileSize,

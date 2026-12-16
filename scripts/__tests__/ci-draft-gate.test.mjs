@@ -15,7 +15,7 @@ const mutationDraftStep = mutation.jobs.scope.steps.find((step) => step.id === '
 const draftGate = "needs.audit-scope.outputs.draft != 'true'"
 const liveEventDraft = "${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}"
 
-function detectDraft(step, { eventDraft, apiDraft, apiFails = false }) {
+function detectDraft(step, { eventDraft, apiDraft, apiFails = false, stabilizationPr = false }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-draft-'))
   try {
     const output = path.join(directory, 'output')
@@ -28,6 +28,7 @@ function detectDraft(step, { eventDraft, apiDraft, apiFails = false }) {
         GITHUB_OUTPUT: output,
         GITHUB_STEP_SUMMARY: summary,
         EVENT_DRAFT: String(eventDraft),
+        STABILIZATION_PR: String(stabilizationPr),
         PR_NUMBER: '42',
         REPOSITORY: 'open-mercato/open-mercato',
       },
@@ -75,6 +76,89 @@ test('audit-scope is the ungated draft detector and reads the draft state live',
   assert.equal(job.steps[0].id, 'draft')
   assert.equal(job.permissions['pull-requests'], 'read')
   assert.equal(ciDraftStep.env.EVENT_DRAFT, liveEventDraft)
+})
+
+test('only same-repository stabilization PRs bypass the CI draft gate', () => {
+  const expression = ciDraftStep.env.STABILIZATION_PR.slice(3, -2)
+  for (const [eventName, headRepo, headRef, expected] of [
+    ['pull_request', 'open-mercato/open-mercato', 'stabilize/main-2026-11-29', true],
+    ['pull_request', 'open-mercato/open-mercato', 'stabilize/qa-2026-11-29', true],
+    ['pull_request', 'contributor/open-mercato', 'stabilize/main-2026-11-29', false],
+    ['pull_request', 'open-mercato/open-mercato', 'fix/ordinary', false],
+    ['push', 'open-mercato/open-mercato', 'stabilize/main-2026-11-29', false],
+  ]) {
+    const github = {
+      event_name: eventName,
+      event: { pull_request: { head: { repo: { full_name: headRepo } } } },
+      repository: 'open-mercato/open-mercato',
+      head_ref: headRef,
+    }
+    const stabilizationPr = vm.runInNewContext(expression, {
+      github,
+      startsWith: (value, prefix) => value.startsWith(prefix),
+    }, { timeout: 1000 })
+    assert.equal(stabilizationPr, expected, `${eventName} ${headRepo} ${headRef}`)
+    assert.equal(detectDraft(ciDraftStep, { eventDraft: true, apiDraft: true, stabilizationPr }).draft, `draft=${!expected}`)
+  }
+})
+
+test('QA batch PRs audit the exact head without a baseline even when dependency files are unchanged', () => {
+  const scope = ci.jobs['audit-scope']
+  const detect = scope.steps.find((step) => step.id === 'dependency-files')
+  const audit = ci.jobs.audit
+  const checkout = audit.steps.find((step) => step.uses?.startsWith('actions/checkout@'))
+  const baseline = audit.steps.find((step) => step.id === 'audit-baseline')
+  const headSha = 'a'.repeat(40)
+  const repository = 'open-mercato/open-mercato'
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-audit-scope-'))
+  const output = path.join(directory, 'output')
+
+  try {
+    assert.equal(scope.outputs.qa_batch, '${{ steps.dependency-files.outputs.qa_batch }}')
+    for (const [headRepo, headRef, files, qaBatch, shouldRun] of [
+      [repository, 'stabilize/qa-2026-12-10', '.ai/runs/batch.md', true, true],
+      ['contributor/open-mercato', 'stabilize/qa-2026-12-10', '.ai/runs/batch.md', false, false],
+      [repository, 'stabilize/main-2026-12-10', 'README.md', false, false],
+      [repository, 'fix/update-dependency', 'yarn.lock', false, true],
+    ]) {
+      const github = {
+        event_name: 'pull_request',
+        event: { pull_request: { head: { repo: { full_name: headRepo }, sha: headSha } } },
+        repository,
+        head_ref: headRef,
+      }
+      const startsWith = (value, prefix) => value.startsWith(prefix)
+      const detectedBatch = vm.runInNewContext(detect.env.QA_BATCH_PR.slice(3, -2), { github, startsWith }, { timeout: 1000 })
+      assert.equal(detectedBatch, qaBatch, headRef)
+
+      fs.writeFileSync(output, '')
+      const scopeScript = detect.run.replaceAll('${{ github.event_name }}', github.event_name)
+      const result = spawnSync('bash', ['-c', 'git() { printf "%s\\n" "$CHANGED_FILES"; }\n' + scopeScript], {
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: output,
+          CHANGED_FILES: files,
+          QA_BATCH_PR: String(detectedBatch),
+        },
+        encoding: 'utf8',
+        timeout: 5000,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')))
+      assert.equal(outputs.qa_batch, String(qaBatch), headRef)
+      const needs = { 'audit-scope': { outputs } }
+      const evaluate = (expression) => vm.runInNewContext(
+        expression.replaceAll('needs.audit-scope', 'needs["audit-scope"]'),
+        { github, needs },
+        { timeout: 1000 },
+      )
+      assert.equal(evaluate(audit.if), shouldRun, headRef)
+      assert.equal(evaluate(checkout.with.ref.slice(3, -2)), qaBatch ? headSha : '', headRef)
+      assert.equal(evaluate(baseline.if), !qaBatch, headRef)
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 test('every root job except audit-scope skips on a draft PR', () => {
@@ -192,7 +276,7 @@ test('mutation-tests.yml re-runs on ready_for_review and does no work on a live 
   assert.equal(scope.permissions['pull-requests'], 'read')
   assert.equal(scope.steps[0].id, 'draft')
   assert.equal(mutationDraftStep.env.EVENT_DRAFT, liveEventDraft)
-  assert.equal(mutationDraftStep.run, ciDraftStep.run.replace('CI skipped. Mark it ready for review to run the checks.', 'mutation testing skipped. Mark it ready for review to run it.'))
+  assert.equal(detectDraft(mutationDraftStep, { eventDraft: true, apiDraft: true, stabilizationPr: true }).draft, 'draft=true')
   for (const step of scope.steps.slice(1)) {
     assert.equal(step.if, "steps.draft.outputs.draft != 'true'", `${step.name} must skip on a draft PR`)
   }

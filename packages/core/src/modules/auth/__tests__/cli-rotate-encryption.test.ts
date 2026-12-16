@@ -18,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/encryption/aes', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek,
+    getWriteDek: getDek,
     encryptEntityPayload,
   })),
 }))
@@ -310,6 +310,37 @@ describe('auth rotate-encryption-key CLI', () => {
     } finally {
       log.mockRestore()
       warn.mockRestore()
+    }
+  })
+
+  it('builds its service with strictProvider (D41)', async () => {
+    const { TenantDataEncryptionService } = jest.requireMock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService') as { TenantDataEncryptionService: jest.Mock }
+    execute.mockResolvedValueOnce([])
+    await rotate.run(['--tenant', 'tenant-1', '--org', 'org-1'])
+    expect(TenantDataEncryptionService).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ strictProvider: true }))
+  })
+
+  it('aborts without overwriting a sealed row when the key is lost mid-run under plaintext (D41)', async () => {
+    const previousPolicy = process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const log = jest.spyOn(console, 'log').mockImplementation()
+    const warn = jest.spyOn(console, 'warn').mockImplementation()
+    try {
+      execute.mockResolvedValueOnce([{ id: 'user-1', email: encryptedValue, email_hash: 'old-hash' }])
+      jest.mocked(decryptWithAesGcm).mockImplementation((_value, key) => (key === 'new-key' ? null : 'user@example.com'))
+      encryptEntityPayload.mockRejectedValueOnce(Object.assign(new Error('[internal] encryption unavailable'), { status: 503 }))
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'old-secret'
+
+      await expect(rotate.run(['--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toBeDefined()
+
+      expect(encryptEntityPayload).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(execute.mock.calls.some(([sql]) => /^\s*UPDATE/i.test(String(sql)))).toBe(false)
+    } finally {
+      log.mockRestore()
+      warn.mockRestore()
+      if (previousPolicy === undefined) delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      else process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = previousPolicy
     }
   })
 

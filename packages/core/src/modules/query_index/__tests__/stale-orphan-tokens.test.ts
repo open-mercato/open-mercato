@@ -16,8 +16,10 @@ import {
   PostgresQueryCompiler,
   type CompiledQuery,
 } from 'kysely'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { purgeOrphans } from '../lib/stale'
+import { setSearchTokenStorageModeForTests, type SearchTokenStorageMode } from '@open-mercato/shared/lib/search/storageMode'
+import { purgeOrphans, retireScopedCatalogueRows } from '../lib/stale'
 
 jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
   recordIndexerError: jest.fn(async () => undefined),
@@ -33,7 +35,14 @@ type Recorder = {
   transactions: string[]
 }
 
-function makeDb(options?: { failOn?: RegExp; tokensTableMissing?: boolean }): Recorder {
+function makeDb(options?: {
+  failOn?: RegExp
+  tokensTableMissing?: boolean
+  storageMode?: SearchTokenStorageMode
+  responder?: (compiled: CompiledQuery) => Array<Record<string, unknown>> | undefined
+}): Recorder {
+  clearSearchTokenDictionaryCache()
+  setSearchTokenStorageModeForTests(options?.storageMode ?? 'legacy_v1')
   const statements: CompiledQuery[] = []
   const transactions: string[] = []
 
@@ -43,13 +52,17 @@ function makeDb(options?: { failOn?: RegExp; tokensTableMissing?: boolean }): Re
       createDriver: () => ({
         init: async () => undefined,
         acquireConnection: async () => ({
-          executeQuery: async (compiled: CompiledQuery) => {
+          executeQuery: async <R>(compiled: CompiledQuery) => {
             statements.push(compiled)
             if (options?.failOn?.test(compiled.sql)) throw new Error('[internal] token delete failed')
-            if (compiled.sql.includes('information_schema')) {
-              return { rows: options?.tokensTableMissing ? [] : [{ one: 1 }], numAffectedRows: BigInt(0) }
+            const customRows = options?.responder?.(compiled)
+            if (customRows !== undefined) {
+              return { rows: customRows as R[], numAffectedRows: BigInt(0) }
             }
-            return { rows: [], numAffectedRows: BigInt(0) }
+            if (compiled.sql.includes('information_schema')) {
+              return { rows: (options?.tokensTableMissing ? [] : [{ one: 1 }]) as R[], numAffectedRows: BigInt(0) }
+            }
+            return { rows: [] as R[], numAffectedRows: BigInt(0) }
           },
           streamQuery: async function* () { /* not used */ },
         }),
@@ -113,9 +126,9 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     const sql = tokenDelete(statements)!.sql
     expect(sql).toContain('not exists')
     expect(sql).toContain('from entity_indexes')
-    expect(sql).toContain('surviving.entity_id = search_tokens.entity_id')
-    expect(sql).toContain('surviving.tenant_id is not distinct from search_tokens.tenant_id')
-    expect(sql).toContain('surviving.organization_id is not distinct from search_tokens.organization_id')
+    expect(sql).toContain('surviving.entity_id = "search_tokens"."entity_id"')
+    expect(sql).toContain('surviving.tenant_id is not distinct from "search_tokens"."tenant_id"')
+    expect(sql).toContain('surviving.organization_id is not distinct from "search_tokens"."organization_id"')
   })
 
   it('still bounds the sweep to tokens written before the run started', async () => {
@@ -152,8 +165,8 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     await purgeOrphans(db, { ...BASE, tenantId: 't1', organizationId: 'o1' })
 
     const sql = tokenDelete(statements)!.sql
-    expect(sql).toContain('surviving.tenant_id is not distinct from search_tokens.tenant_id')
-    expect(sql).toContain('surviving.organization_id is not distinct from search_tokens.organization_id')
+    expect(sql).toContain('surviving.tenant_id is not distinct from "search_tokens"."tenant_id"')
+    expect(sql).toContain('surviving.organization_id is not distinct from "search_tokens"."organization_id"')
   })
 
   // An explicit `null` scope means "the global/unscoped rows"; an omitted scope means "every
@@ -180,7 +193,7 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     await purgeOrphans(db, { ...BASE, tenantId: 't1', partitionIndex: 3, partitionCount: 5 })
 
     const token = tokenDelete(statements)!
-    expect(token.sql).toMatch(/mod\(abs\(hashtext\(entity_id::text\)\), \$\d+\) = \$\d+/)
+    expect(token.sql).toMatch(/mod\(abs\(hashtext\(entity_id::text\)::bigint\), \$\d+\) = \$\d+/)
     expect(token.parameters).toEqual(expect.arrayContaining([5, 3]))
   })
 
@@ -255,5 +268,133 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     expect(projectionDelete(statements)).toBeDefined()
     expect(tokenDelete(statements)).toBeUndefined()
     expect(mockRecordIndexerError).toHaveBeenCalledTimes(1)
+  })
+
+  it('serializes search_tokens_v2 orphan deletes in legacy_v1_with_shadow with sorted advisory locks inside a transaction', async () => {
+    const idHigh = '00000000-0000-4000-8000-00000000000b'
+    const idLow = '00000000-0000-4000-8000-00000000000a'
+    const { db, statements, transactions } = makeDb({
+      storageMode: 'legacy_v1_with_shadow',
+      responder: (compiled) => {
+        if (compiled.sql.includes('from "search_token_entity_types"')) {
+          return [{ id: 12, name: 'example:todo' }]
+        }
+        if (compiled.sql.startsWith('select distinct "entity_id" from "search_tokens_v2"')) {
+          return [{ entity_id: idHigh }, { entity_id: idLow }]
+        }
+        return undefined
+      },
+    })
+
+    await purgeOrphans(db, { ...BASE, tenantId: 't1', organizationId: 'o1' })
+
+    expect(transactions).toEqual(['begin', 'commit'])
+    const lockStatements = statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
+    expect(lockStatements).toHaveLength(1)
+    expect(lockStatements[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(lockStatements[0]!.parameters[0]).toEqual([
+      `om:st:example:todo:${idLow}`,
+      `om:st:example:todo:${idHigh}`,
+    ])
+    const shadowDelete = statements.find((entry) => entry.sql.startsWith('delete from "search_tokens_v2"'))
+    expect(shadowDelete).toBeDefined()
+    expect(statements.indexOf(lockStatements[0]!)).toBeLessThan(statements.indexOf(shadowDelete!))
+  })
+
+  it('serializes search_tokens_v2 scoped-catalogue retirement deletes in legacy_v1_with_shadow with sorted advisory locks inside a transaction', async () => {
+    const idHigh = '00000000-0000-4000-8000-000000000022'
+    const idLow = '00000000-0000-4000-8000-000000000011'
+    const { db, statements, transactions } = makeDb({
+      storageMode: 'legacy_v1_with_shadow',
+      responder: (compiled) => {
+        if (compiled.sql.includes('from "search_token_entity_types"')) {
+          return [{ id: 19, name: 'feature_toggles:feature_toggle' }]
+        }
+        if (compiled.sql.startsWith('select distinct "entity_id" from "search_tokens_v2"')) {
+          return [{ entity_id: idHigh }, { entity_id: idLow }]
+        }
+        return undefined
+      },
+    })
+
+    await retireScopedCatalogueRows(db, {
+      entityType: 'feature_toggles:feature_toggle',
+      partitionIndex: null,
+      partitionCount: null,
+    })
+
+    expect(transactions).toEqual(['begin', 'commit'])
+    const lockStatements = statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
+    expect(lockStatements).toHaveLength(1)
+    expect(lockStatements[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(lockStatements[0]!.parameters[0]).toEqual([
+      `om:st:feature_toggles:feature_toggle:${idLow}`,
+      `om:st:feature_toggles:feature_toggle:${idHigh}`,
+    ])
+    const shadowDelete = statements.find((entry) => entry.sql.startsWith('delete from "search_tokens_v2"'))
+    expect(shadowDelete).toBeDefined()
+    expect(statements.indexOf(lockStatements[0]!)).toBeLessThan(statements.indexOf(shadowDelete!))
+  })
+
+  it('serializes compact_v2 orphan and scoped-catalogue deletes on search_tokens with canonical lowercase advisory locks', async () => {
+    const idHigh = '00000000-0000-4000-8000-0000000000bb'
+    const idLow = '00000000-0000-4000-8000-0000000000aa'
+    const orphanRun = makeDb({
+      storageMode: 'compact_v2',
+      responder: (compiled) => {
+        if (compiled.sql.includes('from "search_token_entity_types"')) {
+          return [{ id: 21, name: 'example:todo' }]
+        }
+        if (compiled.sql.startsWith('select distinct "entity_id" from "search_tokens"')) {
+          return [{ entity_id: idHigh.toUpperCase() }, { entity_id: idLow }]
+        }
+        return undefined
+      },
+    })
+
+    await purgeOrphans(orphanRun.db, { ...BASE, tenantId: 't1', organizationId: 'o1' })
+
+    expect(orphanRun.transactions).toEqual(['begin', 'commit'])
+    const orphanLocks = orphanRun.statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
+    expect(orphanLocks).toHaveLength(1)
+    expect(orphanLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(orphanLocks[0]!.parameters[0]).toEqual([
+      `om:st:example:todo:${idLow}`,
+      `om:st:example:todo:${idHigh}`,
+    ])
+    const orphanDelete = orphanRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
+    expect(orphanDelete).toBeDefined()
+    expect(orphanRun.statements.indexOf(orphanLocks[0]!)).toBeLessThan(orphanRun.statements.indexOf(orphanDelete!))
+
+    const retireRun = makeDb({
+      storageMode: 'compact_v2',
+      responder: (compiled) => {
+        if (compiled.sql.includes('from "search_token_entity_types"')) {
+          return [{ id: 22, name: 'feature_toggles:feature_toggle' }]
+        }
+        if (compiled.sql.startsWith('select distinct "entity_id" from "search_tokens"')) {
+          return [{ entity_id: idHigh.toUpperCase() }, { entity_id: idLow }]
+        }
+        return undefined
+      },
+    })
+
+    await retireScopedCatalogueRows(retireRun.db, {
+      entityType: 'feature_toggles:feature_toggle',
+      partitionIndex: null,
+      partitionCount: null,
+    })
+
+    expect(retireRun.transactions).toEqual(['begin', 'commit'])
+    const retireLocks = retireRun.statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
+    expect(retireLocks).toHaveLength(1)
+    expect(retireLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(retireLocks[0]!.parameters[0]).toEqual([
+      `om:st:feature_toggles:feature_toggle:${idLow}`,
+      `om:st:feature_toggles:feature_toggle:${idHigh}`,
+    ])
+    const retireDelete = retireRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
+    expect(retireDelete).toBeDefined()
+    expect(retireRun.statements.indexOf(retireLocks[0]!)).toBeLessThan(retireRun.statements.indexOf(retireDelete!))
   })
 })

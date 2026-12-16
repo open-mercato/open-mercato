@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteAttachmentIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures'
 import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
@@ -400,7 +400,19 @@ test.describe('TC-WC-005: warranty claims customer portal API', () => {
     }
   })
 
-  test('titles the portal claim detail header with the dictionary label, prefers a seeded translation over an injected label, falls back on an unknown code or unavailable options, recovers, and wraps at 390px', async ({ browser, request }, testInfo) => {
+})
+
+type PortalHeader = {
+  code: string
+  label: string
+  trackerPath: string
+  detailPath: string
+}
+
+const optionsPath = '/api/warranty_claims/portal/options'
+
+const headerTest = test.extend<{ portalHeader: PortalHeader }>({
+  portalHeader: [async ({ request, page, baseURL }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(adminToken)
     const stamp = uniqueLabel('tc-wc-005-reason-header')
@@ -491,77 +503,17 @@ test.describe('TC-WC-005: warranty claims customer portal API', () => {
       claimId = (await readJsonSafe<{ claimId?: string }>(createClaim))?.claimId ?? null
       expect(claimId).toBeTruthy()
 
-      const baseURL = testInfo.project.use.baseURL!
-      const detailPath = `/api/warranty_claims/portal/claims/${claimId}`
-      const optionsPath = '/api/warranty_claims/portal/options'
-      const trackerPath = `/${orgSlug}/portal/claims/${claimId}`
-      const context = await browser.newContext({ baseURL, locale: 'en-US' })
-      try {
-        await context.addCookies([
-          { name: 'customer_auth_token', value: session.authToken, url: baseURL, sameSite: 'Lax' },
-          { name: 'customer_session_token', value: session.sessionToken, url: baseURL, sameSite: 'Lax' },
-          { name: 'locale', value: 'en', url: baseURL, sameSite: 'Lax' },
-        ])
-        const page = await context.newPage()
-        const heading = page.getByRole('heading', { level: 1 })
-
-        await page.goto(trackerPath, { waitUntil: 'domcontentloaded' })
-        await expect(heading).toHaveText(`${label}, Warranty claim`)
-        await page.screenshot({ path: testInfo.outputPath('custom-label-desktop.png'), fullPage: true })
-
-        await page.setViewportSize({ width: 390, height: 844 })
-        await expect(heading).toHaveText(`${label}, Warranty claim`)
-        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-        await page.screenshot({ path: testInfo.outputPath('custom-label-mobile.png'), fullPage: true })
-        await page.setViewportSize({ width: 1280, height: 800 })
-
-        await page.route(`**${optionsPath}`, async (route) => {
-          const response = await route.fetch()
-          const body = (await response.json()) as { result?: { reasons?: Array<{ value: string; label: string }>; faultCodes?: unknown } }
-          const reasons = [
-            ...(body.result?.reasons ?? []).filter((reason) => reason.value !== 'warranty-defect'),
-            { value: 'warranty-defect', label: 'Injected override label' },
-          ]
-          await route.fulfill({ response, json: { ...body, result: { ...body.result, reasons } } })
-        })
-        await page.route(`**${detailPath}`, async (route) => {
-          const response = await route.fetch()
-          const body = (await response.json()) as { item: Record<string, unknown> }
-          await route.fulfill({ response, json: { item: { ...body.item, reasonCode: 'warranty-defect' } } })
-        })
-        const optionsReloaded = page.waitForResponse((response) => response.url().includes(optionsPath))
-        await page.reload({ waitUntil: 'domcontentloaded' })
-        await optionsReloaded
-        await expect(heading).toHaveText('Warranty defect, Warranty claim')
-        expect(await heading.textContent()).not.toContain('Injected override label')
-        await page.screenshot({ path: testInfo.outputPath('seeded-translation-precedence.png'), fullPage: true })
-        await page.unroute(`**${optionsPath}`)
-        await page.unroute(`**${detailPath}`)
-
-        const unknownCode = `unmapped-${stamp}`
-        await page.route(`**${detailPath}`, async (route) => {
-          const response = await route.fetch()
-          const body = (await response.json()) as { item: Record<string, unknown> }
-          await route.fulfill({ response, json: { item: { ...body.item, reasonCode: unknownCode } } })
-        })
-        await page.reload({ waitUntil: 'domcontentloaded' })
-        await expect(heading).toHaveText(`${unknownCode}, Warranty claim`)
-        await page.screenshot({ path: testInfo.outputPath('unknown-code-fallback.png'), fullPage: true })
-        await page.unroute(`**${detailPath}`)
-
-        await page.route(`**${optionsPath}`, async (route) => {
-          await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'options unavailable' }) })
-        })
-        await page.reload({ waitUntil: 'domcontentloaded' })
-        await expect(heading).toHaveText(`${code}, Warranty claim`)
-        await page.screenshot({ path: testInfo.outputPath('options-unavailable-fallback.png'), fullPage: true })
-        await page.unroute(`**${optionsPath}`)
-        await page.reload({ waitUntil: 'domcontentloaded' })
-        await expect(heading).toHaveText(`${label}, Warranty claim`)
-        await page.screenshot({ path: testInfo.outputPath('options-recovered.png'), fullPage: true })
-      } finally {
-        await context.close()
-      }
+      await page.context().addCookies([
+        { name: 'customer_auth_token', value: session.authToken, url: baseURL!, sameSite: 'Lax' },
+        { name: 'customer_session_token', value: session.sessionToken, url: baseURL!, sameSite: 'Lax' },
+        { name: 'locale', value: 'en', url: baseURL!, sameSite: 'Lax' },
+      ])
+      await provideFixture({
+        code,
+        label,
+        trackerPath: `/${orgSlug}/portal/claims/${claimId}`,
+        detailPath: `/api/warranty_claims/portal/claims/${claimId}`,
+      })
     } finally {
       const cleanupErrors: unknown[] = []
       const runCleanupStep = async (step: () => Promise<void>) => {
@@ -601,5 +553,78 @@ test.describe('TC-WC-005: warranty claims customer portal API', () => {
 
       if (cleanupErrors.length > 0) throw cleanupErrors[0]
     }
+  }, { timeout: 20_000 }],
+})
+
+async function overrideReasonCode(page: Page, detailPath: string, reasonCode: string) {
+  const response = await page.request.get(detailPath)
+  expect(response.status()).toBe(200)
+  const detail = await readJsonSafe<PortalClaimDetail>(response)
+  if (!detail?.item?.id) throw new Error('Expected the portal claim detail fixture')
+  await page.route(`**${detailPath}`, (route) =>
+    route.fulfill({ json: { ...detail, item: { ...detail.item, reasonCode } } }))
+}
+
+headerTest.describe('TC-WC-005: portal claim detail header', () => {
+  headerTest('shows the dictionary label on desktop and at 390px', async ({ page, portalHeader }, testInfo) => {
+    const { trackerPath, label } = portalHeader
+    const heading = page.getByRole('heading', { level: 1 })
+    await page.goto(trackerPath, { waitUntil: 'domcontentloaded' })
+    await expect(heading).toHaveText(`${label}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('custom-label-desktop.png'), fullPage: true })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(heading).toHaveText(`${label}, Warranty claim`)
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), {
+        message: 'portal claim detail should not overflow horizontally at 390px',
+      })
+      .toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('custom-label-mobile.png'), fullPage: true })
+  })
+
+  headerTest('prefers the seeded translation over the dictionary label', async ({ page, portalHeader }, testInfo) => {
+    await overrideReasonCode(page, portalHeader.detailPath, 'warranty-defect')
+    const options = await page.request.get(optionsPath)
+    expect(options.status()).toBe(200)
+    const body = await readJsonSafe<PortalOptions>(options)
+    if (!body?.result?.reasons) throw new Error('Expected the portal reason options fixture')
+    const reasons = [
+      ...body.result.reasons.filter((reason) => reason.value !== 'warranty-defect'),
+      { value: 'warranty-defect', label: 'Injected override label' },
+    ]
+    await page.route(`**${optionsPath}`, (route) =>
+      route.fulfill({ json: { ...body, result: { ...body.result, reasons } } }))
+    const optionsLoaded = page.waitForResponse((response) => response.url().includes(optionsPath))
+    await page.goto(portalHeader.trackerPath, { waitUntil: 'domcontentloaded' })
+    await optionsLoaded
+    const heading = page.getByRole('heading', { level: 1 })
+    await expect(heading).toHaveText('Warranty defect, Warranty claim')
+    expect(await heading.textContent()).not.toContain('Injected override label')
+    await page.screenshot({ path: testInfo.outputPath('seeded-translation-precedence.png'), fullPage: true })
+  })
+
+  headerTest('falls back to the unknown reason code', async ({ page, portalHeader }, testInfo) => {
+    const unknownCode = `unmapped-${portalHeader.code}`
+    await overrideReasonCode(page, portalHeader.detailPath, unknownCode)
+    await page.goto(portalHeader.trackerPath, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`${unknownCode}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('unknown-code-fallback.png'), fullPage: true })
+  })
+
+  headerTest('falls back while options are unavailable and recovers on reload', async ({ page, portalHeader }, testInfo) => {
+    const { trackerPath, code, label } = portalHeader
+    const heading = page.getByRole('heading', { level: 1 })
+    await page.route(`**${optionsPath}`, (route) =>
+      route.fulfill({ status: 500, json: { ok: false, error: 'options unavailable' } }))
+    const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === optionsPath)
+    await page.goto(trackerPath, { waitUntil: 'domcontentloaded' })
+    expect((await unavailable).status()).toBe(500)
+    await expect(heading).toHaveText(`${code}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('options-unavailable-fallback.png'), fullPage: true })
+    await page.unroute(`**${optionsPath}`)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(heading).toHaveText(`${label}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('options-recovered.png'), fullPage: true })
   })
 })

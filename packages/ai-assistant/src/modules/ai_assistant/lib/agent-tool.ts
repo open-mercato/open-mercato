@@ -97,19 +97,30 @@ async function withTimeout<TValue>(
   toolName: string,
   timeoutMs: number,
   run: (signal: AbortSignal) => Promise<TValue>,
+  callerSignal?: AbortSignal,
 ): Promise<TValue> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_resolve, reject) => {
+  let onCallerAbort: (() => void) | undefined
+  const stopped = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       controller.abort()
       reject(new Error(`[internal] Agent tool "${toolName}" timed out after ${timeoutMs}ms`))
     }, timeoutMs)
+    if (!callerSignal) return
+    onCallerAbort = () => {
+      controller.abort(callerSignal.reason)
+      reject(new Error(`[internal] Agent tool "${toolName}" was cancelled by the caller`))
+    }
+    if (callerSignal.aborted) onCallerAbort()
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
   })
   try {
-    return await Promise.race([run(controller.signal), timeout])
+    if (controller.signal.aborted) return await stopped
+    return await Promise.race([run(controller.signal), stopped])
   } finally {
     if (timer) clearTimeout(timer)
+    if (callerSignal && onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort)
   }
 }
 
@@ -171,6 +182,7 @@ async function runThroughDispatcher<TInput>(
         timeoutMs,
         signal,
       }),
+      context.abortSignal,
     )
     return {
       result: validateAgainst(spec.outputSchema, dispatched.result, spec.name),
@@ -204,6 +216,9 @@ async function runThroughAiAssistant<TInput>(
     throw new AgentToolError('AGENT_POLICY_DENIED', spec.agentId, 'agent_principal_missing')
   }
   const prompt = spec.toPrompt ? spec.toPrompt(input) : defaultToPrompt(input)
+  if (context.channel === 'external-runtime') {
+    throw new AgentToolError('AGENT_POLICY_DENIED', spec.agentId, 'execution_mode_not_supported')
+  }
   const channel = context.channel ?? 'agent'
   try {
     const outcome = await withTimeout(spec.name, timeoutMs, async (signal) => {
@@ -214,6 +229,8 @@ async function runThroughAiAssistant<TInput>(
           tenantId: context.tenantId,
           organizationId: context.organizationId,
           userId,
+          ...(context.principalApiKeyId ? { principalApiKeyId: context.principalApiKeyId } : {}),
+          ...(context.principalApiKeyId && context.apiKeyUserId ? { apiKeyUserId: context.apiKeyUserId } : {}),
           features: context.userFeatures,
           isSuperAdmin: context.isSuperAdmin,
         },
@@ -231,7 +248,7 @@ async function runThroughAiAssistant<TInput>(
         return { object: run.object, runId: run.runId, pendingActionIds: run.pendingActionIds }
       }
       return { object: await run.object, runId: run.runId, pendingActionIds: undefined }
-    })
+    }, context.abortSignal)
     const agentValidated = validateAgainst(agent.output?.schema, outcome.object, spec.name)
     const pendingActionIds = outcome.pendingActionIds ?? []
     return {

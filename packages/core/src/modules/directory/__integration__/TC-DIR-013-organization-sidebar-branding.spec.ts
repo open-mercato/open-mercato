@@ -15,6 +15,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['attachments'] };
+
 type BrandingBody = {
   organizationId?: string;
   organizationName?: string;

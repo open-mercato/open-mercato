@@ -5,6 +5,8 @@ import { withClient } from '@open-mercato/core/modules/core/__integration__/help
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { hashSearchToken, resolveSearchTokenWriteKeySet } from '@open-mercato/shared/lib/search/tokenKey'
 
 function decodeScope(token: string): { tenantId: string; organizationId: string } {
   const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as {
@@ -40,13 +42,32 @@ test.describe('TC-INBOX-010: Proposal token search', () => {
            values ($1, $2, $3, '[]'::jsonb, 0.95, 'pending', false, true, $4, $5, now(), now())`,
           [proposalId, emailId, summary, scope.organizationId, scope.tenantId],
         )
-        const { hashes } = tokenizeText(query, resolveSearchConfig())
-        for (const hash of hashes) {
+        const { tokens } = tokenizeText(query, resolveSearchConfig())
+        const writeKeySet = await resolveSearchTokenWriteKeySet({ tenantId: scope.tenantId })
+        const summaryWriteKey = isTenantDataEncryptionEnabled() ? writeKeySet.encrypted : writeKeySet.plaintext
+        await client.query(
+          `insert into search_token_entity_types (name) values ('inbox_ops:inbox_proposal') on conflict (name) do nothing`,
+        )
+        await client.query(
+          `insert into search_token_fields (name) values ('summary') on conflict (name) do nothing`,
+        )
+        const entityTypeId = (
+          await client.query<{ id: number }>(
+            `select id from search_token_entity_types where name = 'inbox_ops:inbox_proposal'`,
+          )
+        ).rows[0].id
+        const fieldId = (
+          await client.query<{ id: number }>(
+            `select id from search_token_fields where name = 'summary'`,
+          )
+        ).rows[0].id
+        for (const tok of tokens) {
+          const { hash, keyVersion } = hashSearchToken(tok, summaryWriteKey)
           await client.query(
             `insert into search_tokens
-               (id, entity_type, entity_id, organization_id, tenant_id, field, token_hash, created_at)
-             values (gen_random_uuid(), 'inbox_ops:inbox_proposal', $1, $2, $3, 'summary', $4, now())`,
-            [proposalId, scope.organizationId, scope.tenantId, hash],
+               (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)
+             values ($1::bigint, now(), $2::uuid, $3::uuid, $4::uuid, $5::smallint, $6::integer, $7::smallint)`,
+            [hash, scope.tenantId, scope.organizationId, proposalId, entityTypeId, fieldId, keyVersion],
           )
         }
       })
@@ -62,7 +83,7 @@ test.describe('TC-INBOX-010: Proposal token search', () => {
       expect(body?.items?.some((item) => item.id === proposalId)).toBeTruthy()
     } finally {
       await withClient(async (client) => {
-        await client.query('delete from search_tokens where entity_id = $1', [proposalId])
+        await client.query('delete from search_tokens where entity_id = $1::uuid', [proposalId])
         await client.query('delete from inbox_proposals where id = $1', [proposalId])
         await client.query('delete from inbox_emails where id = $1', [emailId])
       })

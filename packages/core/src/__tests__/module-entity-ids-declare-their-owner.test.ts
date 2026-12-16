@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { coreAndMovedModuleRoots, movedCoreModuleRoots } from './support/moduleSourceDirs'
 
 /**
  * A module reading `E.<other>.<entity>` must declare `<other>` in `requires`.
@@ -23,7 +24,7 @@ import { join } from 'node:path'
  *  - read through optional chaining (`E.catalog?.catalog_product`) and handle its absence, which is what
  *    `attachments/lib/assignmentDetails.ts` does one directory away from the module that did not.
  */
-const MODULES_ROOT = join(__dirname, '..', 'modules')
+const MODULES_ROOTS = coreAndMovedModuleRoots()
 
 /** `E.<module>.` where the module is not the one doing the reading. */
 const ENTITY_READ = /\bE\.([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)/g
@@ -39,8 +40,8 @@ function sourceFiles(dir: string): string[] {
   })
 }
 
-function declaredRequires(moduleDir: string): Set<string> {
-  const indexPath = join(MODULES_ROOT, moduleDir, 'index.ts')
+function declaredRequires(modulePath: string): Set<string> {
+  const indexPath = join(modulePath, 'index.ts')
   let source = ''
   try {
     source = readFileSync(indexPath, 'utf8')
@@ -52,21 +53,27 @@ function declaredRequires(moduleDir: string): Set<string> {
   return new Set([...match[1].matchAll(/'([a-z_]+)'/g)].map((entry) => entry[1]))
 }
 
-const moduleDirs = readdirSync(MODULES_ROOT).filter((entry) =>
-  statSync(join(MODULES_ROOT, entry)).isDirectory(),
+const modules = MODULES_ROOTS.flatMap((root) =>
+  readdirSync(root)
+    .filter((entry) => statSync(join(root, entry)).isDirectory())
+    .map((entry) => ({ id: entry, path: join(root, entry) })),
 )
+const moduleDirs = modules.map((entry) => entry.id)
 
 describe('cross-module entity-id reads', () => {
   it('finds the modules it is meant to be checking', () => {
     // A restructure that empties this would turn the rule into a silent pass.
     expect(moduleDirs.length).toBeGreaterThan(10)
+    for (const root of movedCoreModuleRoots()) {
+      expect(modules.some((entry) => entry.path.startsWith(root))).toBe(true)
+    }
   })
 
   const offenders: string[] = []
 
-  for (const moduleDir of moduleDirs) {
-    const requires = declaredRequires(moduleDir)
-    for (const path of sourceFiles(join(MODULES_ROOT, moduleDir))) {
+  for (const { id: moduleDir, path: modulePath } of modules) {
+    const requires = declaredRequires(modulePath)
+    for (const path of sourceFiles(modulePath)) {
       const source = readFileSync(path, 'utf8')
       const guarded = new Set([...source.matchAll(GUARDED_READ)].map((entry) => entry[1]))
       for (const match of source.matchAll(ENTITY_READ)) {

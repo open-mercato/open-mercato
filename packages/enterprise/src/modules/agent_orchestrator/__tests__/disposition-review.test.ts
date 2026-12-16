@@ -14,7 +14,11 @@
  *    already produced.
  */
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, beforeAll, afterAll } from '@jest/globals'
+import {
+  clearWorkflowSafeCommandsForTests,
+  registerWorkflowSafeCommands,
+} from '@open-mercato/shared/modules/workflows/safe-commands'
 import { DispositionServiceImpl } from '../lib/disposition/dispositionService'
 import type { AgentProposal } from '../data/entities'
 
@@ -58,7 +62,7 @@ function makeProposal(overrides: Partial<AgentProposal> = {}): AgentProposal {
   } as AgentProposal
 }
 
-type GuardrailRow = { agentRunId: string; result: 'pass' | 'warn' | 'block'; evidence?: unknown }
+type GuardrailRow = { agentRunId: string; result: 'pass' | 'warn' | 'block'; holdsAutoApproval?: boolean; evidence?: unknown }
 
 function makeService(
   execute = jest.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -76,15 +80,17 @@ function makeService(
         return {
           fork: () => ({
             nativeUpdate,
-            find: async (entity: unknown, where?: { agentRunId?: string; result?: string }) => {
-              if (((entity as { name?: string })?.name ?? '') !== 'AgentGuardrailCheck') return []
-              return guardrailRows
-                .filter((row) => row.agentRunId === where?.agentRunId && row.result === where?.result)
-                .map((row, index) => ({ id: `check-${index}`, evidence: row.evidence ?? null }))
-            },
-            count: async (entity: unknown, where?: { agentRunId?: string; result?: string; kind?: { $in?: string[] } }) => {
+            count: async (
+              entity: unknown,
+              where?: { agentRunId?: string; result?: string; holdsAutoApproval?: boolean; kind?: { $in?: string[] } },
+            ) => {
               if (((entity as { name?: string })?.name ?? '') === 'AgentGuardrailCheck') {
-                return guardrailRows.filter((row) => row.agentRunId === where?.agentRunId && row.result === where?.result).length
+                return guardrailRows.filter(
+                  (row) =>
+                    row.agentRunId === where?.agentRunId &&
+                    row.result === where?.result &&
+                    (where?.holdsAutoApproval === undefined || (row.holdsAutoApproval ?? false) === where.holdsAutoApproval),
+                ).length
               }
               if (spanKinds === null) return 1
               const allowed = where?.kind?.$in
@@ -99,6 +105,14 @@ function makeService(
   }
   return { service: new DispositionServiceImpl(container as never), execute, nativeUpdate }
 }
+
+beforeAll(() => {
+  registerWorkflowSafeCommands([{ commandId: 'set_stage', requiredFeatures: ['customers.deals.manage'], risk: 'low' }])
+})
+
+afterAll(() => {
+  clearWorkflowSafeCommandsForTests()
+})
 
 const ctx = {
   tenantId: TENANT_ID,
@@ -128,7 +142,7 @@ describe('DispositionService — the auto-approve boundary is unchanged', () => 
       expect.objectContaining({
         input: expect.objectContaining({
           disposition: 'auto_approved',
-          dispositionBy: 'rule:threshold',
+          dispositionRule: 'threshold',
           selectedOptionId: 'primary',
         }),
       }),
@@ -272,7 +286,7 @@ describe('DispositionService — integrity warns that request it hold auto-appro
 
   test('a warn row of this run with holdsAutoApproval routes to a human with the guardrail block', async () => {
     const { service, execute, nativeUpdate } = makeService(undefined, null, [
-      { agentRunId: 'run-1', result: 'warn', evidence: { ruleId: 'abstain', outcome: 'needs_review', holdsAutoApproval: true } },
+      { agentRunId: 'run-1', result: 'warn', holdsAutoApproval: true, evidence: { items: 0, violations: [] } },
     ])
 
     const outcome = await service.dispose(makeProposal({ confidence: 1 }), { autoApproveThreshold: 0.8 }, ctx)
@@ -286,11 +300,11 @@ describe('DispositionService — integrity warns that request it hold auto-appro
     )
   })
 
-  test('legacy grounding and injection warns without the flag do not hold', async () => {
+  test('grounding and injection warns without the column flag do not hold, whatever their evidence says', async () => {
     const { service, execute } = makeService(undefined, null, [
       { agentRunId: 'run-1', result: 'warn', evidence: { detector: 'grounding', score: 0.4 } },
       { agentRunId: 'run-1', result: 'warn', evidence: null },
-      { agentRunId: 'run-1', result: 'warn', evidence: { holdsAutoApproval: 'true' } },
+      { agentRunId: 'run-1', result: 'warn', evidence: { holdsAutoApproval: true } },
     ])
 
     const outcome = await service.dispose(makeProposal({ confidence: 1 }), { autoApproveThreshold: 0.8 }, ctx)
@@ -301,7 +315,7 @@ describe('DispositionService — integrity warns that request it hold auto-appro
 
   test('a shadow-mode warn, persisted without the flag, does not hold', async () => {
     const { service } = makeService(undefined, null, [
-      { agentRunId: 'run-1', result: 'warn', evidence: { ruleId: 'abstain', outcome: 'needs_review', route: 'review' } },
+      { agentRunId: 'run-1', result: 'warn', holdsAutoApproval: false, evidence: { wouldBlock: false } },
     ])
 
     const outcome = await service.dispose(makeProposal({ confidence: 1 }), { autoApproveThreshold: 0.8 }, ctx)
@@ -311,7 +325,7 @@ describe('DispositionService — integrity warns that request it hold auto-appro
 
   test('a held warn on another run does not hold this proposal', async () => {
     const { service } = makeService(undefined, null, [
-      { agentRunId: 'run-2', result: 'warn', evidence: { holdsAutoApproval: true } },
+      { agentRunId: 'run-2', result: 'warn', holdsAutoApproval: true },
     ])
 
     const outcome = await service.dispose(makeProposal({ confidence: 1 }), { autoApproveThreshold: 0.8 }, ctx)

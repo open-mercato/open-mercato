@@ -6,6 +6,8 @@ import { withClient, type IntegrationDbClient } from '@open-mercato/core/helpers
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, skipIfUndoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type Fixture = { personId: string; companyIds: string[]; linkIds: string[] }
 type LinkState = { companyId: string; isPrimary: boolean }
 

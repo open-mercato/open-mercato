@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/currencies/extension-points'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -12,7 +13,8 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Plus, Star } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -46,13 +48,14 @@ type ResponsePayload = {
 
 export default function CurrenciesPage() {
   const t = useT()
+  const locale = useLocale()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<CurrencyRow[]>([])
   const [page, setPage] = React.useState(1)
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -78,6 +81,7 @@ export default function CurrenciesPage() {
         params.set('pageSize', '50')
         if (search) params.set('search', search)
         if (filters.isBase === true) params.set('isBase', 'true')
+        if (filters.isBase === false) params.set('isBase', 'false')
         if (filters.isActive === 'true') params.set('isActive', 'true')
         if (filters.isActive === 'false') params.set('isActive', 'false')
 
@@ -241,7 +245,7 @@ export default function CurrenciesPage() {
         header: t('currencies.list.columns.createdAt'),
         cell: ({ row }) => {
           const date = row.original.createdAt
-          return date ? new Date(date).toLocaleString() : '—'
+          return formatDisplayDateTime(date, locale) ?? '—'
         },
       },
       {
@@ -249,11 +253,11 @@ export default function CurrenciesPage() {
         header: t('currencies.list.columns.updatedAt'),
         cell: ({ row }) => {
           const date = row.original.updatedAt
-          return date ? new Date(date).toLocaleString() : '—'
+          return formatDisplayDateTime(date, locale) ?? '—'
         },
       },
     ],
-    [t]
+    [locale, t]
   )
 
   const filterDefs = React.useMemo<FilterDef[]>(
