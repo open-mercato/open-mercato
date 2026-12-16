@@ -1,10 +1,12 @@
 # Text-only reply maintenance basket
 
+Status: complete for the residual test basket; the parent 31-source consolidation remains in progress.
+
 ## Goal
 Preserve only source #12778 commit68ad's unique pending/ready text-only reply regression coverage on existing draft #12889. Production behavior already ships through #12793; no production replay is needed.
 
 ## Scope
-Only packages/ui/src/backend/messages/__tests__/MessageComposer.test.tsx and this existing plan. No other maintenance sources, public contract changes, architecture, dependencies, pipeline code, source closure, ready promotion, or base merge.
+Only packages/ui/src/backend/messages/__tests__/MessageComposer.test.tsx and this existing plan. No other maintenance sources, public contract changes, architecture, dependencies, pipeline code or base merge. Parent acceptance owns the authorized ready/source-supersession transitions after verification.
 
 ## Sources and ownership
 Source: https://github.com/open-mercato/open-mercato/pull/12778 at 68ad003056a376caef59194c61626c61b228ed36.
@@ -29,6 +31,7 @@ Runner: local (no running Compose app containers). Fresh immutable install with 
 Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda remains unchecked after org switch) and 11/15 (staff report history permission/scope test); logs inspected, no baseline waiver.
 
 ## Progress
+PR: #12889
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -40,7 +43,7 @@ Source hosted workflow 49844080793 has failing shards 5/15 (calendar Agenda rema
 - [x] 2.2 Review/autofix and live QA round 2: exposed attachments, staged IDs, refresh failure.
 - [x] 2.3 Review/autofix and live QA round 3: never-exposed text-only reply after organization switch.
 ### Phase 3: Handoff
-- [ ] 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims.
+- [x] 3.1 Record exact heads, credits, hosted failures, round evidence, limitations and cleanup; retain draft and release owned claims. — dbf7666839f6b6ddde4d0b2833d8e1293bfb7a6b verified; parent acceptance below resolves the draft hold
 
 ## Previous attempt — superseded duplicate classification, 2026-12-16
 
@@ -73,3 +76,22 @@ Three substantive local source-review/autofix assessments found no in-scope defe
 All browser/API fixtures were created and deleted through native APIs in the task-owned ephemeral production app43451. No developer database or BASE_URL-only integration suite. Headless provider Playwright1.62.1; browser snapshots/screenshots and HTTP request evidence are retained in task assets. Initial driver probes corrected the heading accessible-name matcher (priority is included) and direct API bearer authentication; those probes are not QA rounds. Fixture cleanup API events emitted unrelated query-index delete-scope handler errors; no residual test/runtime change is inferred from those logs.
 
 The own runtime has been stopped before this documentation checkpoint. A final exact-head native runtime verification follows this plan-only commit; its source tree is unchanged. Final per-round links, exact head mapping and cleanup are saved as parent asset text-reply-residual-coverage.md. Source12778 remains open, replacement12889 remains draft; parent owns acceptance, formal review/triage, CI and finalization. Step3.1 remains a parent-handoff checkpoint rather than a ready/closure claim.
+
+
+## Parent acceptance and finalization
+
+The preparation hold above is historical. Parent accepts the complete residual test after independent validation at dbf7666839f6b6ddde4d0b2833d8e1293bfb7a6b. It repeated all32 scoped composer/attachment tests and strict source/test TypeScript: both pass. It checked the source test blob, original author/email/date/coauthors and Source-Commit equality, runtime12793 bot credit, both-file scope, whitespace and merge compatibility. Only this plan changes after that tested head.
+
+Exact-head triage was applied for the operator-authorized auto-create pre-completion draft chain. Parent then completed three formal source-review/autofix passes, no in-scope findings or fixes, after reviewing the child three local assessments. These author-account COMMENT records are not native independent approvals:
+- Source pass 1: https://github.com/open-mercato/open-mercato/pull/12889#pullrequestreview-6380014170
+- Source pass 2: https://github.com/open-mercato/open-mercato/pull/12889#pullrequestreview-6380014443
+- Source pass 3: https://github.com/open-mercato/open-mercato/pull/12889#pullrequestreview-6380014735
+
+All three exact-head real browser/API rounds pass; source tests or static checks are not substituted for them:
+- Round1 denied/allowed controls,403/201 and held new-scope nav-policy reply: https://github.com/open-mercato/open-mercato/pull/12889#issuecomment-7784740296
+- Round2 real staged attachment UUID, then exposed permission-revocation403 with no reply: https://github.com/open-mercato/open-mercato/pull/12889#issuecomment-7784746536
+- Round3 narrow tenant actor, actual topbar organization switch and selected-scope long375px reply201: https://github.com/open-mercato/open-mercato/pull/12889#issuecomment-7784753075
+
+Parent inspected all result JSONs, seven screenshot references and representative pending/error/mobile images. The pending browser case holds a real new-scope policy response while prior chrome remains visible; it does not fabricate grants. The organization-switch case navigates to a selected-scope detail and does not claim an unsaved composer survives switching. All fixtures deleted, owned runtimes/workers/browser contexts dead, both disposable containers removed and ports closed. QueryIndexScopeError during fixture deletion is disclosed without a changed-line cause. Native production build/cold/warm readiness and immutable current-lock assets are verified; no full-repository test/typecheck gate is claimed.
+
+Ready promotion is for maintainer review. Hosted checks were draft-gated; fresh reported checks and native independent approval remain unwaived. No QA sign-off, old-approval transfer or base merge is supplied. Parent closes source12778 only as superseded: its runtime is already merged12793 and the unique test remains credited here. Original branch and issue provenance stay intact. Parent releases only its own acceptance claims. The other31-source baskets and unanswered ownership/compatibility decisions remain outside this checklist.
