@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { MailboxComposeTransaction } from '@open-mercato/shared/modules/messages/compose-payload'
+import type { ComposeTransactionGuard } from '@open-mercato/shared/modules/messages/compose-payload'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
 import { resolveCommunicationChannelsSystemUserId } from '@open-mercato/core/modules/communication_channels/lib/system-user'
@@ -237,13 +237,11 @@ async function draftAndRoute(args: {
     tier === 'easy' && !draft.requiresHuman && draft.confidence >= AUTO_SEND_MIN_CONFIDENCE
   const commandBus = resolveFromCtx<CommandBus>(ctx, 'commandBus')
   const lockKey = `channel_discord:auto-reply:${scope.tenantId}:${scope.organizationId ?? '-'}:${message.id}`.toLowerCase()
-  const composeTransaction: MailboxComposeTransaction = {
-    persistMailboxDelivery: async (txEm, { messageId }) => {
-      // Compose calls this before committing and emitting events. Use its own
-      // transaction so the lock covers the write without borrowing a connection.
+  const composeTransaction: ComposeTransactionGuard = {
+    composeTransactionGuard: async (txEm) => {
       await txEm.execute("set local lock_timeout = '5s'")
       await txEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
-      if (await wasAlreadyHandled({ em: txEm, ...outcome, excludeMessageId: messageId })) {
+      if (await wasAlreadyHandled({ em: txEm, ...outcome })) {
         throw outcomeAlreadyCommitted
       }
     },
@@ -329,13 +327,11 @@ async function wasAlreadyHandled(params: {
   scope: { tenantId: string; organizationId: string | null }
   inboundMessageId: string
   autoReplyKey: string
-  excludeMessageId?: string
 }): Promise<boolean> {
-  const { em, scope, inboundMessageId, autoReplyKey, excludeMessageId } = params
+  const { em, scope, inboundMessageId, autoReplyKey } = params
   const existing = await em.count(Message, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-    ...(excludeMessageId ? { id: { $ne: excludeMessageId } } : {}),
     $or: [
       { idempotencyKey: autoReplyKey },
       {

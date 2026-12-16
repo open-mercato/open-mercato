@@ -207,14 +207,14 @@ export async function createRegisteredMutationFixture(request: APIRequestContext
     function registerTool(suffix = '', selectedAttachmentId = attachmentId) {
       runtime.tools.unregisterMcpTool(toolName)
       const inputSchema = makeSchema(suffix, selectedAttachmentId)
-      const tool: AiToolDefinition = {
+      const tool: AiToolDefinition<EffectiveInput> = {
+        approvalInput: 'parsed',
         name: toolName,
         description: 'Updates the disposable product after approval',
         inputSchema,
         isMutation: true,
         requiredFeatures: [toolsFeature],
-        loadBeforeRecord: async (input: unknown) => {
-          const effective = inputSchema.parse(input)
+        loadBeforeRecord: async (effective) => {
           previews.push(effective)
           const before = await product()
           return {
@@ -225,13 +225,12 @@ export async function createRegisteredMutationFixture(request: APIRequestContext
             after: { title: effective.title },
           }
         },
-        handler: async (input: unknown, context: McpToolContext) => {
+        handler: async (effective, context: McpToolContext) => {
           expect(context).toMatchObject({
             userId: scope.userId,
             tenantId: scope.tenantId,
             organizationId: scope.organizationId,
           })
-          const effective = inputSchema.parse(input)
           writes.push(effective)
           const version = context.expectedRecordVersions?.[productId]
           if (!version) throw new Error('[internal] Missing approved product version')

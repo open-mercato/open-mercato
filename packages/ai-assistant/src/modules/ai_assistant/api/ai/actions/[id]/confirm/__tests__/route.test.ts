@@ -92,7 +92,7 @@ import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import enTranslations from '../../../../../../i18n/en.json'
 import plTranslations from '../../../../../../i18n/pl.json'
 import { prepareMutation } from '../../../../../../lib/prepare-mutation'
-import { getToolRegistry, registerMcpTool } from '../../../../../../lib/tool-registry'
+import { getToolRegistry, registerMcpTool, unregisterMcpTool } from '../../../../../../lib/tool-registry'
 import type { AiToolDefinition } from '../../../../../../lib/types'
 import { POST } from '../route'
 
@@ -332,7 +332,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
     ])
   })
 
-  it('writes the values shown by prepareMutation for a registered callback that parses its arguments', async () => {
+  it.each([undefined, 'parsed'] as const)('writes the previewed values with approvalInput %s', async (approvalInput) => {
     const inputSchema = z.object({
       productId: z.string(),
       patch: z.object({
@@ -342,13 +342,14 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
       }),
     })
     const write = jest.fn()
-    const tool: AiToolDefinition = {
+    const tool: AiToolDefinition<z.output<typeof inputSchema>> = {
+      approvalInput,
       name: 'catalog.update_product',
       description: 'Update product',
       isMutation: true,
       inputSchema,
       loadBeforeRecord: async (input) => {
-        const parsed = inputSchema.parse(input)
+        const parsed = approvalInput === 'parsed' ? input : inputSchema.parse(input)
         return {
           recordId: parsed.productId,
           entityType: 'product',
@@ -358,7 +359,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
         }
       },
       handler: async (input) => {
-        write(inputSchema.parse(input).patch)
+        write((approvalInput === 'parsed' ? input : inputSchema.parse(input)).patch)
         return { recordId: 'p-1' }
       },
     }
@@ -397,7 +398,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
       expect(write).toHaveBeenCalledTimes(1)
       expect(write).toHaveBeenCalledWith({ title: 'New!', weight: 12, unit: 'g' })
     } finally {
-      getToolRegistry().unregisterTool(tool.name)
+      unregisterMcpTool(tool.name)
     }
   })
 

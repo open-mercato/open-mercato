@@ -24,6 +24,7 @@
  *     foreign definition is invisible rather than merely forbidden.
  */
 
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -93,6 +94,13 @@ function hasTransitionCondition(transition: WorkflowDefinitionData['transitions'
   return transition?.condition != null ||
     (transition?.preConditions?.length ?? 0) > 0 ||
     (transition?.postConditions?.length ?? 0) > 0
+}
+
+function previewVersion(definition: WorkflowDefinition, draft?: WorkflowDefinitionDraft | null) {
+  return createHash('sha256').update(JSON.stringify({
+    definition: [definition.id, definition.version, definition.updatedAt, definition.definition, definition.metadata],
+    draft: draft ? [draft.id, draft.updatedAt, draft.definition, draft.metadata] : null,
+  })).digest('hex')
 }
 
 function summarizeDefinition(definition: WorkflowDefinitionData) {
@@ -573,7 +581,7 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
     return {
       recordId: definition.id,
       entityType: DEFINITION_ENTITY_TYPE,
-      recordVersion: null,
+      recordVersion: previewVersion(definition, draft),
       before: summarizeDefinition(baseline),
       after: {
         ...summarizeDefinition(proposedDefinition),
@@ -712,7 +720,7 @@ const startTestRunTool: WorkflowsAiToolDefinition<z.infer<typeof startTestRunInp
     return {
       recordId: definition.id,
       entityType: DEFINITION_ENTITY_TYPE,
-      recordVersion: null,
+      recordVersion: previewVersion(definition),
       before: {},
       after: {
         workflowId: definition.workflowId,

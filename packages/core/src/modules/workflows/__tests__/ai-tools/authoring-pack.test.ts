@@ -112,7 +112,7 @@ function makeEm(seed: { definitions?: Row[]; drafts?: Row[] } = {}) {
       const row = { id: `generated-${persisted.length + 1}`, ...data, __entity: entity }
       return row
     }),
-    persist: jest.fn((row: Row) => {
+    persist: jest.fn((row: Row): object => {
       persisted.push(row)
       const entity = row.__entity
       tables.get(entity)?.push(row)
@@ -497,6 +497,33 @@ describe('workflows.update_definition', () => {
     expect(ctx.em.flush).not.toHaveBeenCalled()
   })
 
+  it('binds a draft preview to both the draft and the saved definition, even when the diff is unchanged', async () => {
+    const definition = { ...definitionRow }
+    const draft = {
+      id: 'draft-1',
+      definitionId: definition.id,
+      userId: 'user-1',
+      tenantId: definition.tenantId,
+      organizationId: definition.organizationId,
+      definition: validDefinition,
+      metadata: { editor: { note: 'First edit' } },
+      updatedAt: definitionUpdatedAt,
+    }
+    const ctx = makeCtx({ em: makeEm({ definitions: [definition], drafts: [draft] }) })
+    const preview = await tool.loadBeforeRecord!(input, ctx)
+    expect(preview?.recordVersion).toEqual(expect.any(String))
+    await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toEqual(preview)
+
+    draft.metadata.editor.note = 'Second edit'
+    const revised = await tool.loadBeforeRecord!(input, ctx)
+    expect(revised?.after).toEqual(preview?.after)
+    expect(revised?.recordVersion).not.toEqual(preview?.recordVersion)
+
+    definition.updatedAt = new Date('2026-01-02T00:00:00.000Z')
+    const rebased = await tool.loadBeforeRecord!(input, ctx)
+    expect(rebased?.recordVersion).not.toEqual(revised?.recordVersion)
+  })
+
   it('compares with the saved definition when a draft belongs to another user or organization', async () => {
     const matchingDraft = {
       definitionId: definitionRow.id,
@@ -628,7 +655,7 @@ describe('workflows.start_test_run', () => {
     expect(preview).toEqual({
       recordId: 'def-2',
       entityType: 'workflows:workflow_definition',
-      recordVersion: null,
+      recordVersion: expect.any(String),
       before: {},
       after: {
         workflowId: 'agent.authored',
@@ -642,6 +669,22 @@ describe('workflows.start_test_run', () => {
     expect(ctx.workflowExecutor.startWorkflow).not.toHaveBeenCalled()
     expect(ctx.workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
     expect(ctx.em.persist).not.toHaveBeenCalled()
+  })
+
+  it('detects changes to the dry-run graph even for code definitions with a fixed timestamp', async () => {
+    const definition = { ...definitionRow, updatedAt: new Date(0) }
+    const ctx = makeCtx({ em: makeEm({ definitions: [definition] }) })
+    const input = { workflowId: definition.workflowId }
+    const preview = await tool.loadBeforeRecord!(input, ctx)
+    await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toEqual(preview)
+
+    definition.definition = {
+      ...validDefinition,
+      steps: validDefinition.steps.map((step) => ({ ...step, stepName: step.stepName + ' revised' })),
+    }
+    const revised = await tool.loadBeforeRecord!(input, ctx)
+    expect(revised?.after).toEqual(preview?.after)
+    expect(revised?.recordVersion).not.toEqual(preview?.recordVersion)
   })
 
   it('omits the dry-run preview for an out-of-scope target or missing feature', async () => {

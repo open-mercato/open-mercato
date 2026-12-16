@@ -238,6 +238,16 @@ describe('pending-action-recheck guards', () => {
   })
 
   describe('checkRecordVersion (single-record)', () => {
+    it('rejects a stored preview if its resolver disappeared', async () => {
+      const result = await checkRecordVersion(makeAction(), makeTool({ loadBeforeRecord: undefined }), makeCtx())
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
+    })
+
+    it('requires a new preview when a previously unversioned record becomes versioned', async () => {
+      const result = await checkRecordVersion(makeAction({ recordVersion: null }), makeTool(), makeCtx())
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+    })
+
     it('passes when stored version matches current', async () => {
       const result = await checkRecordVersion(makeAction(), makeTool(), makeCtx())
       expect(result.ok).toBe(true)

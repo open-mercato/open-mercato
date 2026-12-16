@@ -478,7 +478,7 @@ export function restorePendingActionHandlerInput(
   toolInput: unknown,
   failedRecords: AiPendingActionFailedRecord[] | null | undefined,
 ): typeof plan | null {
-  if (isRawToolPendingAction(action)) return plan
+  if (isRawToolPendingAction(action) || tool.approvalInput === 'parsed') return plan
 
   const storedInput = action.normalizedInput ?? {}
   if (plan.input === toolInput) return { ...plan, input: storedInput }
@@ -526,14 +526,14 @@ async function checkConfirmationRecords(
 ): Promise<PendingActionConfirmationRecheckResult> {
   const handlerContext = { ...toHandlerContext(ctx), tool }
   const verifyPreviewValues = !isRawToolPendingAction(action)
-  const resolverInput = verifyPreviewValues ? action.normalizedInput ?? {} : toolInput
+  const resolverInput = verifyPreviewValues && tool.approvalInput !== 'parsed'
+    ? action.normalizedInput ?? {}
+    : toolInput
 
   const records = Array.isArray(action.records) ? action.records : null
   if (records && records.length > 0) {
     if (!tool.loadBeforeRecords) {
-      const plan = planPendingActionExecution(action, tool, null, toolInput)
-      if (plan.kind === 'refuse') return refusePlan(plan.staleRecordIds)
-      return { ok: true, executionPlan: plan }
+      return refusePlan(records.map((record) => record.recordId))
     }
     const currentRows = await tool.loadBeforeRecords(resolverInput as never, handlerContext)
     const currentById = new Map((currentRows ?? []).map((row) => [row.recordId, row]))
@@ -590,13 +590,16 @@ async function checkConfirmationRecords(
   if (plan.kind === 'refuse') return refusePlan(plan.staleRecordIds)
 
   if (!tool.loadBeforeRecord) {
+    if (action.targetRecordId != null || action.recordVersion != null || action.fieldDiff?.length) {
+      return refuseChangedPreview()
+    }
     return { ok: true, executionPlan: plan }
   }
   const before = await tool.loadBeforeRecord(resolverInput as never, handlerContext)
   const targetRecordId = action.targetRecordId
   const captured = action.recordVersion ?? null
   const identityChanged = targetRecordId && before?.recordId !== targetRecordId
-  const versionChanged = captured !== null && before?.recordVersion !== captured
+  const versionChanged = (captured !== null || targetRecordId != null) && (before?.recordVersion ?? null) !== captured
   if (identityChanged || versionChanged) {
     return {
       ok: false,

@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -5,12 +6,14 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
   type DisconnectChannelInput,
   type DisconnectChannelResult,
 } from '../../../../../commands/disconnect-channel'
+import { CommunicationChannel } from '../../../../../data/entities'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -40,6 +43,16 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
 
   const organizationId = auth.orgId ?? null
   const container = await createRequestContainer()
+  const scope = { tenantId: auth.tenantId, organizationId }
+  const channel = await findOneWithDecryption(
+    container.resolve<EntityManager>('em').fork(),
+    CommunicationChannel,
+    { id, ...scope, userId: auth.sub, deletedAt: null },
+    { fields: ['id'] },
+    scope,
+  )
+  if (!channel) return channelNotFound()
+
   const guard = await validateRouteMutationGuard({
     container,
     req,
@@ -59,7 +72,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     const executed = await commandBus.execute<DisconnectChannelInput, DisconnectChannelResult>(
       COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
       {
-        input: { channelId: id, userId: auth.sub, scope: { tenantId: auth.tenantId, organizationId } },
+        input: { channelId: id, userId: auth.sub, scope },
         ctx: {
           container,
           auth,
@@ -88,6 +101,10 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   if (result.status === 'noop' && result.reason === 'channel is already disconnected') {
     return new NextResponse(null, { status: 204 })
   }
+  return channelNotFound()
+}
+
+async function channelNotFound() {
   const { translate } = await resolveTranslations()
   return NextResponse.json({ error: translate('communication_channels.detail.notFound', 'Channel not found') }, { status: 404 })
 }

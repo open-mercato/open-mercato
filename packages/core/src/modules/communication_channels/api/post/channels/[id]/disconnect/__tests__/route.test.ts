@@ -1,3 +1,4 @@
+import { CommunicationChannel } from '../../../../../../data/entities'
 import { POST } from '../route'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -7,13 +8,21 @@ const channelId = '44444444-4444-4444-8444-444444444444'
 const execute = jest.fn()
 const afterSuccess = jest.fn()
 const guard = jest.fn()
+const findChannel = jest.fn()
+const em = {}
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => ({ execute }) }),
+  createRequestContainer: async () => ({
+    resolve: (name: string) => name === 'em' ? { fork: () => em } : { execute },
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findChannel(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -34,7 +43,23 @@ function disconnect() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  findChannel.mockResolvedValue({ id: channelId })
   guard.mockResolvedValue({ afterSuccess })
+})
+
+it('hides unavailable channels from mutation guards and the command bus', async () => {
+  findChannel.mockResolvedValueOnce(null)
+
+  expect((await disconnect()).status).toBe(404)
+  expect(findChannel).toHaveBeenCalledWith(
+    em,
+    CommunicationChannel,
+    { id: channelId, tenantId, organizationId, userId, deletedAt: null },
+    { fields: ['id'] },
+    { tenantId, organizationId },
+  )
+  expect(guard).not.toHaveBeenCalled()
+  expect(execute).not.toHaveBeenCalled()
 })
 
 it('runs the disconnect command in the signed-in owner’s scope', async () => {

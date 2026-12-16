@@ -117,7 +117,7 @@ describe('checkRecordVersion — batch input that cannot be narrowed', () => {
         { recordId: 'm-2', title: 'b' },
       ],
     })
-    action.records![0].fieldDiff = [{ field: 'title', after: 'a' }]
+    action.records![0].fieldDiff = [{ field: 'title', before: undefined, after: 'a' }]
     const result = await checkRecordVersion(
       action,
       makeTool({ 'm-1': 'v-1', 'm-2': 'v-2' }),
@@ -161,9 +161,9 @@ describe('checkRecordVersion — batch input that cannot be narrowed', () => {
     expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
   })
 
-  it('keeps answering ok without a preview resolver when the input matches the previewed rows', async () => {
+  it('rejects matching rows when the batch resolver disappeared', async () => {
     const tool = { ...makeTool({}), loadBeforeRecords: undefined } as AiToolDefinition
     const result = await checkRecordVersion(makeAction({ records: [{ recordId: 'm-1', title: 'a' }] }), tool, makeCtx())
-    expect(result).toEqual({ ok: true })
+    expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
   })
 })

@@ -492,7 +492,7 @@ export async function prepareMutation(
   } = await buildMutationPreview(tool, previewInput, {
     ...toolHandlerContext(ctx),
     apiKeyId: input.apiKeyId,
-  }, normalizedInput)
+  }, tool.approvalInput === 'parsed' ? previewInput : normalizedInput)
 
   const conversationId = input.conversationId ?? null
   const idempotencyKey = computeMutationIdempotencyKey({
