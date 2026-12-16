@@ -13,7 +13,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | salesDocumentLookupService: status entry ids, documents by external reference, payment by operation key, DI key and unit tests | inline | todo | — |
+| 1 | 1.1 | salesDocumentLookupService: status entry ids, documents by external reference, payment by operation key, DI key and unit tests | inline | done | 01b24ddfb5 |
 | 1 | 1.2 | Real-Postgres proof of the lookup against the real command bus | inline | todo | — |
 | 1 | 1.3 | Upgrade note fragment and spec changelog entry | inline | todo | — |
 
