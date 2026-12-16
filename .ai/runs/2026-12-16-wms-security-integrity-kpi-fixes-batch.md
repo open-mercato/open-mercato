@@ -55,6 +55,8 @@ Run the full `validation.commands` gate, run `om-auto-review-pr --autofix` and `
 
 ## Progress
 
+PR: #12771
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Security & Permission Hardening
@@ -75,5 +77,5 @@ Run the full `validation.commands` gate, run `om-auto-review-pr --autofix` and `
 
 ### Phase 4: Validation, Review, QA & CI
 
-- [ ] 4.1 Run full validation gate and WMS integration tests
-- [ ] 4.2 Run om-auto-review-pr and om-auto-qa-pr rounds with autofix and resolve CI
+- [x] 4.1 Run full validation gate and WMS integration tests — 3a67ecc560
+- [x] 4.2 Run om-auto-review-pr and om-auto-qa-pr rounds with autofix and resolve CI — 3a67ecc560
