@@ -183,6 +183,44 @@ export type SharedDriverOptions = {
   lock_timeout: number | undefined
   options: string | undefined
   ssl: { rejectUnauthorized: boolean } | undefined
+<<<<<<< HEAD
+=======
+}
+
+const READ_ONLY_SESSION_OPTION = '-c default_transaction_read_only=on'
+
+/**
+ * The pg pool/session settings every ORM connection uses. MikroORM replaces a
+ * replica's `driverOptions` wholesale instead of merging them with the primary's,
+ * so both kinds are built here to keep timeouts, TLS and session options in step.
+ * Replica sessions are additionally forced read-only (defense in depth).
+ */
+export function buildDriverOptions(
+  kind: DriverOptionsKind,
+  poolConfig: ResolvedPoolConfig,
+  connectionUrl?: string,
+): SharedDriverOptions {
+  const sessionOptions = [
+    poolConfig.idleSessionTimeoutMs && poolConfig.idleSessionTimeoutMs > 0
+      ? `-c idle_session_timeout=${poolConfig.idleSessionTimeoutMs}`
+      : undefined,
+    kind === 'replica' ? READ_ONLY_SESSION_OPTION : undefined,
+  ].filter((value): value is string => Boolean(value))
+  return {
+    connectionTimeoutMillis: poolConfig.poolAcquireTimeout,
+    idle_in_transaction_session_timeout: poolConfig.idleInTransactionTimeoutMs,
+    statement_timeout: poolConfig.statementTimeoutMs,
+    lock_timeout: poolConfig.lockTimeoutMs,
+    options: sessionOptions.length > 0 ? sessionOptions.join(' ') : undefined,
+    ssl: kind === 'replica' && connectionUrl ? getSslConfig(connectionUrl) : getSslConfig(),
+  }
+}
+
+type PoolEventSource = {
+  on(event: 'error', listener: (err: unknown) => void): unknown
+  on(event: 'connect', listener: (client: { on(event: 'error', listener: (err: unknown) => void): unknown }) => void): unknown
+  options?: Record<string, unknown>
+>>>>>>> 0a6ac01fd6 (feat(db): optional database read replicas, global and per module (#11935))
 }
 
 const READ_ONLY_SESSION_OPTION = '-c default_transaction_read_only=on'
@@ -282,6 +320,117 @@ function attachPrimaryPoolClientRecovery(pool: PrimaryPool): void {
       }
     })
   })
+}
+
+type ReplicaPoolEntry = {
+  pool?: object
+  lifecycle?: DatabasePoolLifecycle
+}
+
+type ReplicaPoolRegistry = {
+  readonly entries: ReplicaPoolEntry[]
+  register(index: number, pool: object): void
+  dispose(): void
+}
+
+type ReplicaPlan = Readonly<{ url: string; module: string | undefined; poolId: string }>
+
+/**
+ * One entry per replica pool, in the order MikroORM receives them: the shared
+ * `DATABASE_READ_URL` replicas first, then each module's own replicas.
+ */
+function planReplicas(config: ReadReplicaConfig | null): ReplicaPlan[] {
+  if (!config) return []
+  const plans: ReplicaPlan[] = config.urls.map((url, index) => ({ url, module: undefined, poolId: replicaPoolId(undefined, index) }))
+  for (const [module, urls] of config.moduleUrls) {
+    urls.forEach((url, index) => plans.push({ url, module, poolId: replicaPoolId(module, index) }))
+  }
+  return plans
+}
+
+function createReplicaPoolRegistry(
+  plans: readonly ReplicaPlan[],
+  metadata: () => readonly DatabaseTableMetadata[] | undefined,
+): ReplicaPoolRegistry {
+  const entries: ReplicaPoolEntry[] = plans.map(() => ({}))
+  const descriptor = (index: number) => ({
+    id: plans[index].poolId,
+    purpose: 'runtime' as const,
+    tables: 'primary' as const,
+    metadata,
+  })
+  return {
+    entries,
+    register(index, pool) {
+      const entry = entries[index]
+      entry.lifecycle?.dispose()
+      entry.pool = pool
+      entry.lifecycle = configureDatabasePool(pool, descriptor(index))
+    },
+    dispose() {
+      for (const entry of entries) {
+        entry.lifecycle?.dispose()
+        entry.lifecycle = undefined
+      }
+    },
+  }
+}
+
+/**
+ * Replica readiness at boot. An unreachable replica never fails boot: it starts
+ * out of rotation and its runtime-adapter readiness is re-checked by the
+ * recovery probe before it serves. A replica that is reachable but fails
+ * readiness for any other reason (e.g. a tenant-boundary role or policy check)
+ * fails boot, because a replica that fails tenant isolation must never serve.
+ */
+async function verifyReplicaReadiness(orm: AppMikroORM, registry: ReplicaPoolRegistry): Promise<void> {
+  const driver = orm.driver
+  if (!(driver instanceof ReplicaAwarePostgreSqlDriver)) return
+  const replicas = driver.readReplicas()
+  await Promise.all(replicas.map(async (replica, index) => {
+    const reverify = async () => {
+      await replica.recycle()
+      const lifecycle = registry.entries[index]?.lifecycle
+      if (!lifecycle) throw new Error('[internal] Read replica pool was not registered')
+      await lifecycle.ready()
+    }
+    try {
+      replica.getClient()
+    } catch (error) {
+      logger.warn('Read replica pool could not be created', { replica: replica.health.id, err: error })
+    }
+    const lifecycle = registry.entries[index]?.lifecycle
+    if (!lifecycle) {
+      replica.health.reportFailure('connection', new Error(`[internal] Read replica ${replica.health.id} did not open its pool`))
+      replica.health.requireVerification(reverify)
+      return
+    }
+    try {
+      await lifecycle.ready()
+    } catch (error) {
+      if (classifyReplicaReadFailure(error) !== 'connection') throw error
+      replica.health.reportFailure('connection', error)
+      replica.health.requireVerification(reverify)
+    }
+  }))
+}
+
+function resolveRuntimeReadReplicas(purpose: OrmPurpose, poolMax: number): ReadReplicaConfig | null {
+  if (purpose !== 'runtime') return null
+  const config = resolveReadReplicaConfig(process.env, poolMax)
+  if (!config) return null
+  if (config.droppedPrimaryDuplicate) {
+    logger.warn('Ignoring a read-replica URL that equals DATABASE_URL')
+  }
+  if (config.urls.length === 0 && [...config.moduleUrls.values()].every((urls) => urls.length === 0)) return null
+  logger.info('Read replicas enabled', {
+    replicas: config.urls.map(redactDatabaseUrl),
+    moduleReplicas: Object.fromEntries([...config.moduleUrls].map(([module, urls]) => [module, urls.map(redactDatabaseUrl)])),
+    sources: [...config.sources],
+    poolMax: config.poolMax,
+    maxLagMs: config.maxLagMs,
+  })
+  return config
 }
 
 type ReplicaPoolEntry = {

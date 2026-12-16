@@ -392,3 +392,25 @@ describe('widget data read-replica routing', () => {
     expect(new Set(routedModules)).toEqual(new Set(['dashboards']))
   })
 })
+
+describe('widget data read-replica routing', () => {
+  afterEach(() => {
+    registerReadReplicaRouter(undefined)
+  })
+
+  test('aggregates inside a replica-eligible api scope', async () => {
+    jest.clearAllMocks()
+    analyticsRegistry.getRequiredFeatures.mockReturnValue(null)
+    const routedModules: Array<string | undefined> = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
+    let eligible: boolean | undefined
+    fetchWidgetData.mockImplementation(async () => {
+      eligible = isReadReplicaEligible()
+      return { value: 1, data: [], metadata: { fetchedAt: '2026-12-08T00:00:00.000Z', recordCount: 1 } }
+    })
+    const response = await POST(buildRequest())
+    expect(response.status).toBe(200)
+    expect(eligible).toBe(true)
+    expect(new Set(routedModules)).toEqual(new Set(['dashboards']))
+  })
+})
