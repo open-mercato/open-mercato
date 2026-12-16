@@ -16,9 +16,28 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
     // ── process_definitions: the authoring mode is a column, not a workflow-id string match ──
     this.addSql(`alter table "process_definitions" add column "workflow_mode" varchar(20) not null default 'workflow';`)
     this.addSql(`update "process_definitions" set "workflow_mode" = 'single_agent' where "workflow_id" = 'process_' || replace("id"::text, '-', '');`)
+
+    // ── process_instances: status flags leave the display-only subject_facets jsonb ──
+    this.addSql(`alter table "process_instances" add column "docs_requested" boolean not null default false, add column "question_open" boolean not null default false;`)
+    this.addSql(`
+      update "process_instances" set
+        "docs_requested" = coalesce("subject_facets"->'docsRequested' = 'true'::jsonb, false),
+        "question_open" = coalesce("subject_facets"->'questionOpen' = 'true'::jsonb, false),
+        "subject_facets" = nullif("subject_facets" - 'docsRequested' - 'questionOpen', '{}'::jsonb)
+      where jsonb_typeof("subject_facets") = 'object';
+    `)
   }
 
   override down(): void {
+    this.addSql(`
+      update "process_instances" set "subject_facets" = coalesce("subject_facets", '{}'::jsonb)
+        || jsonb_strip_nulls(jsonb_build_object(
+          'docsRequested', case when "docs_requested" then true end,
+          'questionOpen', case when "question_open" then true end
+        ))
+      where "docs_requested" or "question_open";
+    `)
+    this.addSql(`alter table "process_instances" drop column if exists "docs_requested", drop column if exists "question_open";`)
     this.addSql(`alter table "process_definitions" drop column if exists "workflow_mode";`)
     this.addSql(`alter table "agent_runs" add column if not exists "context_routing" jsonb null, add column if not exists "human_confirmed_at" timestamptz null;`)
     this.addSql(`alter table "process_instances" add column if not exists "assignee_user_id" uuid null, add column if not exists "team_id" uuid null;`)

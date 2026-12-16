@@ -1662,7 +1662,7 @@ export class ProcessInstance {
     | 'startPublishAfter' | 'startEventPublishedAt' | 'starterEnqueuedAt'
     | 'triggeredBy' | 'idempotencyKey' | 'input' | 'sourceEntityType' | 'sourceEntityId'
     | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
-    | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud'
+    | 'subjectValueMinor' | 'subjectCurrency' | 'subjectFraud' | 'docsRequested' | 'questionOpen'
     | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'cost' | 'currency'
     | 'runCount' | 'pendingProposalCount'
     | 'outcomeType' | 'outcomeId' | 'outcomeLabel' | 'failureReason'
@@ -1766,9 +1766,17 @@ export class ProcessInstance {
   @Property({ name: 'subject_fraud', type: 'boolean', nullable: true })
   subjectFraud?: boolean | null
 
-  /** Non-filterable display extras only (never queried in SQL). Zod-validated. */
+  /** Non-filterable display extras only (never queried in SQL, never read for status). Zod-validated. */
   @Property({ name: 'subject_facets', type: 'jsonb', nullable: true })
   subjectFacets?: unknown | null
+
+  /** The subject declared it waits on documents; with a pending proposal the status is `docs_requested`. */
+  @Property({ name: 'docs_requested', type: 'boolean', default: false })
+  docsRequested: boolean = false
+
+  /** The subject declared an open question; with a pending proposal the status is `question_open`. */
+  @Property({ name: 'question_open', type: 'boolean', default: false })
+  questionOpen: boolean = false
 
   // ── Derived display + aggregates ────────────────────────────────────────────
   @Property({ name: 'status', type: 'varchar', length: 30, default: 'running' })

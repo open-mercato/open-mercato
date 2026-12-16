@@ -2253,6 +2253,10 @@ export const processSubjectSchema = z
     valueMinor: z.coerce.number().int().nullable().optional(),
     currency: z.string().length(3).nullable().optional(),
     fraud: z.coerce.boolean().nullable().optional(),
+    /** The execution waits on documents from the subject's party (`docs_requested` status). */
+    docsRequested: z.boolean().nullable().optional(),
+    /** The execution waits on an answer to an open question (`question_open` status). */
+    questionOpen: z.boolean().nullable().optional(),
     /** Non-filterable display extras (e.g. subjectParty, ownerLabel). */
     facets: z.record(z.string(), z.unknown()).nullable().optional(),
   })
