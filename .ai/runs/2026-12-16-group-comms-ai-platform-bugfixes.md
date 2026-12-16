@@ -63,10 +63,10 @@ Consolidate 13 validated `open-mercato-maintenance[bot]` bugfix PRs (covering 13
 
 ### Phase 3: Entities, CLI, Customer Accounts & Test Stability
 
-- [ ] 3.1 Port #11832 (entities: enforce static custom-field select options)
-- [ ] 3.2 Port #10415 (cli: redact production superadmin password in init summary)
-- [ ] 3.3 Port #12112 (cli / customers: stabilize task compatibility-edit coverage)
-- [ ] 3.4 Port #8757 (customer_accounts: serialize role deletion and assignments)
+- [x] 3.1 Port #11832 (entities: enforce static custom-field select options) — 6deab3813e
+- [x] 3.2 Port #10415 (cli: redact production superadmin password in init summary) — f436a12791
+- [x] 3.3 Port #12112 (cli / customers: stabilize task compatibility-edit coverage) — f2492af3f6
+- [x] 3.4 Port #8757 (customer_accounts: serialize role deletion and assignments) — 226b2d7aa4
 
 ### Phase 4: Full Validation Gate & Authoritative Code Review
 
