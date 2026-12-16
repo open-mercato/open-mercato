@@ -291,6 +291,21 @@ describe('evalRuns.cancel', () => {
     expect(statuses).toEqual(['passed', 'skipped', 'skipped'])
   })
 
+  it('leaves no case run running, so a dead worker cannot keep one open', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running' }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'error' },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'running' },
+        { id: 'cr-other', suiteRunId: CASE_B, ...SCOPE, status: 'running' },
+      ],
+    })
+
+    await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun).map((row) => row.status)).toEqual(['error', 'skipped', 'running'])
+  })
+
   it('is idempotent on an already-terminal run', async () => {
     const { em } = createFakeEm({ suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'cancelled' }] })
     const result = await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))

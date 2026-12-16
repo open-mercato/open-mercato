@@ -471,7 +471,9 @@ const cancelEvalRunCommand: CommandHandler<CancelEvalRunCommandInput, CancelEval
     // rewritten to cancelled. Pending case runs would otherwise sit unclaimed
     // forever: the replay loop stops at the next case boundary and never revisits
     // them; skipping them in the same transaction also stops any worker from
-    // claiming one afterwards.
+    // claiming one afterwards. Running case runs are skipped too, so a case whose
+    // worker died never stays `running` in a cancelled suite; a live worker that
+    // finishes its case afterwards still records the real result.
     let cancelled = false
     await withAtomicFlush(
       em,
@@ -487,7 +489,7 @@ const cancelEvalRunCommand: CommandHandler<CancelEvalRunCommandInput, CancelEval
           cancelled = true
           await em.nativeUpdate(
             AgentEvalCaseRun,
-            { suiteRunId: suiteRun.id, ...scope, status: 'pending' },
+            { suiteRunId: suiteRun.id, ...scope, status: { $in: [...UNFINISHED_CASE_RUN_STATUSES] } },
             { status: 'skipped', updatedAt: now },
           )
         },

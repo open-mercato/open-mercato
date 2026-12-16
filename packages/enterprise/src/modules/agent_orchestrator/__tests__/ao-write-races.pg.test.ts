@@ -374,8 +374,8 @@ maybe('agent_orchestrator write races on PostgreSQL', () => {
       expect(caseRun?.status).toBe('pending')
     })
 
-    test('cancel skips pending case runs in the same transaction', async () => {
-      const { suiteRunId, caseRunId } = await seedSuiteRun('running', 'pending')
+    test.each(['pending', 'running'])('cancel skips %s case runs in the same transaction', async (caseStatus) => {
+      const { suiteRunId, caseRunId } = await seedSuiteRun('running', caseStatus)
 
       const result = await cancelEvalRunCommand.execute({ ...scope, suiteRunId }, commandCtx())
 
