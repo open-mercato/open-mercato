@@ -80,16 +80,21 @@ export function renderKmsDriversRegistry(outputDir: string, manifestFile: string
   const header = `// AUTO-GENERATED — do not edit by hand.
 // Source: <app root>/${KMS_MANIFEST_BASENAME}.ts (optional)
 // Regenerate with: yarn generate
-import type { KmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
+import type { KmsDriverRegistration, KmsMaintenanceProfile } from '@open-mercato/shared/lib/encryption/kms-driver'
 `
   if (!manifestFile) {
     return `${header}
 export const kmsDrivers: ReadonlyArray<KmsDriverRegistration> = []
+export const kmsMaintenanceProfiles: Readonly<Record<string, KmsMaintenanceProfile>> = {}
 `
   }
-  return `${header}import { kmsDrivers as appKmsDrivers } from '${toImportSpecifier(outputDir, manifestFile)}'
+  return `${header}import * as appKmsManifest from '${toImportSpecifier(outputDir, manifestFile)}'
 
-export const kmsDrivers: ReadonlyArray<KmsDriverRegistration> = appKmsDrivers
+export const kmsDrivers: ReadonlyArray<KmsDriverRegistration> = appKmsManifest.kmsDrivers
+export const kmsMaintenanceProfiles: Readonly<Record<string, KmsMaintenanceProfile>> =
+  'kmsMaintenanceProfiles' in appKmsManifest && appKmsManifest.kmsMaintenanceProfiles
+    ? (appKmsManifest.kmsMaintenanceProfiles as Readonly<Record<string, KmsMaintenanceProfile>>)
+    : {}
 `
 }
 

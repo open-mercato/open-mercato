@@ -1,4 +1,13 @@
-import type { CacheStrategy, CacheServiceOptions, CacheGetOptions, CacheSetOptions, CacheValue } from './types'
+import type {
+  CacheGetOptions,
+  CacheObservedOperation,
+  CacheOperationObserver,
+  CacheOperationOutcome,
+  CacheServiceOptions,
+  CacheSetOptions,
+  CacheStrategy,
+  CacheValue,
+} from './types'
 import { createMemoryStrategy } from './strategies/memory'
 import { createRedisStrategy } from './strategies/redis'
 import { createSqliteStrategy } from './strategies/sqlite'
@@ -13,6 +22,7 @@ import type { CacheProviderHostContext, CacheProviderPlacement, ResolvedCachePro
 import {
   CacheProviderError,
   createCacheProviderHostContext,
+  formatCacheProviderStrategyLabel,
   getPreparedCacheProvider,
   readSelectedCacheProviderId,
   toSanitizedCacheProviderError,
@@ -556,16 +566,137 @@ function createProviderTenantAwareStrategy(provider: ResolvedCacheProvider, opti
   return createTenantAwareWrapper(lazyStrategy, { kind: 'provider', defaultTtl: context.defaultTtl })
 }
 
+function resolveStrategyLabel(selection: EffectiveCacheSelection): string {
+  if (selection.kind === 'provider') {
+    return formatCacheProviderStrategyLabel(selection.provider.id)
+  }
+  return isCacheStrategyName(selection.strategy) ? selection.strategy : 'memory'
+}
+
+function isObserverEnabled(observer: CacheOperationObserver): boolean {
+  if (!observer.isEnabled) return true
+  try {
+    return Boolean(observer.isEnabled())
+  } catch {
+    return false
+  }
+}
+
+function safeNotifyOperation(
+  observer: CacheOperationObserver,
+  op: CacheObservedOperation,
+  outcome: CacheOperationOutcome,
+  strategy: string,
+  startedAt: number,
+): void {
+  try {
+    observer.onOperation({
+      op,
+      outcome,
+      strategy,
+      durationMs: Math.max(0, performance.now() - startedAt),
+    })
+  } catch {
+    // Telemetry observer failures must never break cache operations.
+  }
+}
+
+function safeNotifyFallbackChange(
+  observer: CacheOperationObserver,
+  strategy: string,
+  active: boolean,
+): void {
+  if (!observer.onFallbackChange) return
+  try {
+    observer.onFallbackChange({ strategy, active })
+  } catch {
+    // Telemetry observer failures must never break cache initialization or fallback transitions.
+  }
+}
+
+function wrapWithOperationObserver(
+  target: TenantAwareCacheStrategy,
+  strategy: string,
+  observer: CacheOperationObserver,
+): TenantAwareCacheStrategy {
+  return {
+    ...target,
+    get: async (key, options) => {
+      if (!isObserverEnabled(observer)) return target.get(key, options)
+      const startedAt = performance.now()
+      try {
+        const result = await target.get(key, options)
+        // Note: `CacheStrategy.get()` returns `null` for both absent keys and cached
+        // literal `null` values (tracked for the split layout in #12099), so `null`
+        // counts as `miss` here.
+        const outcome: CacheOperationOutcome = result !== null && result !== undefined ? 'hit' : 'miss'
+        safeNotifyOperation(observer, 'get', outcome, strategy, startedAt)
+        return result
+      } catch (error) {
+        safeNotifyOperation(observer, 'get', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+    set: async (key, value, options) => {
+      if (!isObserverEnabled(observer)) return target.set(key, value, options)
+      const startedAt = performance.now()
+      try {
+        await target.set(key, value, options)
+        safeNotifyOperation(observer, 'set', 'ok', strategy, startedAt)
+      } catch (error) {
+        safeNotifyOperation(observer, 'set', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+    delete: async (key) => {
+      if (!isObserverEnabled(observer)) return target.delete(key)
+      const startedAt = performance.now()
+      try {
+        const result = await target.delete(key)
+        safeNotifyOperation(observer, 'delete', 'ok', strategy, startedAt)
+        return result
+      } catch (error) {
+        safeNotifyOperation(observer, 'delete', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+    deleteByTags: async (tags) => {
+      if (!isObserverEnabled(observer)) return target.deleteByTags(tags)
+      const startedAt = performance.now()
+      try {
+        const result = await target.deleteByTags(tags)
+        safeNotifyOperation(observer, 'delete_by_tags', 'ok', strategy, startedAt)
+        return result
+      } catch (error) {
+        safeNotifyOperation(observer, 'delete_by_tags', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+  }
+}
+
 function createTenantAwareStrategyForSelection(
   selection: EffectiveCacheSelection,
   options?: CacheServiceOptions,
+  onFallbackActivated?: () => void,
 ): TenantAwareCacheStrategy {
   if (selection.kind === 'provider') return createProviderTenantAwareStrategy(selection.provider, options)
-  return createStockTenantAwareStrategy(selection.strategy, options)
+  return createStockTenantAwareStrategy(selection.strategy, options, onFallbackActivated)
 }
 
 function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): TenantAwareCacheStrategy {
-  return createTenantAwareStrategyForSelection(resolveEffectiveSelection(options), options)
+  const selection = resolveEffectiveSelection(options)
+  const observer = options?.observer
+  if (!observer) {
+    return createTenantAwareStrategyForSelection(selection, options)
+  }
+
+  const strategyLabel = resolveStrategyLabel(selection)
+  const strategy = createTenantAwareStrategyForSelection(selection, options, () => {
+    safeNotifyFallbackChange(observer, strategyLabel, true)
+  })
+  safeNotifyFallbackChange(observer, strategyLabel, false)
+  return wrapWithOperationObserver(strategy, strategyLabel, observer)
 }
 
 function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
@@ -573,7 +704,11 @@ function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: numbe
   return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl, peek: base.peek })
 }
 
-function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options?: CacheServiceOptions): TenantAwareCacheStrategy {
+function createStockTenantAwareStrategy(
+  strategyType: CacheStrategyName,
+  options?: CacheServiceOptions,
+  onFallbackActivated?: () => void,
+): TenantAwareCacheStrategy {
   const defaultTtl = resolveDefaultTtl(options)
 
   const envMaxEntries = process.env.CACHE_MEMORY_MAX_ENTRIES
@@ -588,7 +723,7 @@ function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options
   const createStrategy = stockProviderFactories[strategyType]
   const baseStrategy = createStrategy({ options, defaultTtl, maxEntries, codecOptions })
   const strategy = createTenantAwareWrapper(baseStrategy, { kind: 'split' })
-  return withDependencyFallback(strategy, defaultTtl, maxEntries)
+  return withDependencyFallback(strategy, defaultTtl, maxEntries, onFallbackActivated)
 }
 
 /**
@@ -618,6 +753,9 @@ export function createCacheService(options?: CacheServiceOptions): CacheStrategy
  * stock cache backend without bootstrapping application DI or querying the
  * tenant database. Intended for maintenance tasks that already operate on all
  * scopes, such as post-generation structural invalidation.
+ *
+ * Intentionally bypasses `options.observer` so maintenance sweeps stay
+ * uninstrumented and do not skew application cache metrics.
  */
 export async function purgeConfiguredCachePatternsAcrossTenantScopes(
   patterns: string[],
@@ -737,10 +875,16 @@ function describeDependencyFailure(error: CacheDependencyUnavailableError): stri
   return `${error.dependency} failed to load`
 }
 
-function withDependencyFallback(strategy: TenantAwareCacheStrategy, defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
+function withDependencyFallback(
+  strategy: TenantAwareCacheStrategy,
+  defaultTtl?: number,
+  maxEntries?: number,
+  onFallbackActivated?: () => void,
+): TenantAwareCacheStrategy {
   let activeStrategy = strategy
   let fallbackStrategy: TenantAwareCacheStrategy | null = null
   let warned = false
+  let fallbackNotified = false
 
   const ensureFallback = (error: CacheDependencyUnavailableError) => {
     if (!fallbackStrategy) {
@@ -754,6 +898,10 @@ function withDependencyFallback(strategy: TenantAwareCacheStrategy, defaultTtl?:
       warned = true
     }
     activeStrategy = fallbackStrategy
+    if (!fallbackNotified) {
+      fallbackNotified = true
+      onFallbackActivated?.()
+    }
   }
 
   const wrapMethod = <K extends keyof TenantAwareCacheStrategy>(method: K): TenantAwareCacheStrategy[K] => {

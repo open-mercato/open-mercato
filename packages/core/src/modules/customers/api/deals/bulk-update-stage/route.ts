@@ -1,6 +1,9 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
@@ -18,6 +21,8 @@ import {
   dealsBulkUpdateResponseSchema as responseSchema,
 } from '../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withAccessSubject } from '@open-mercato/shared/lib/access/job'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('customers')
 
@@ -59,6 +64,30 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
 
   const ids = Array.from(new Set(parsed.data.ids))
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (scopeError) {
+    if (!isCrudHttpError(scopeError)) throw scopeError
+    return NextResponse.json(
+      responseSchema.parse({
+        ok: false,
+        progressJobId: null,
+        message: translate('customers.errors.organization_forbidden', 'Organization not accessible'),
+      }),
+      { status: scopeError.status },
+    )
+  }
+  if (!organizationId) {
+    return NextResponse.json(
+      responseSchema.parse({
+        ok: false,
+        progressJobId: null,
+        message: translate('customers.errors.unauthorized', 'Unauthorized'),
+      }),
+      { status: 401 },
+    )
+  }
 
   // Mutation-guard contract for custom write routes — lets injection modules (record-lock
   // conflict handling, scoped headers, undo-history reconciliation) run `onBeforeSave` /
@@ -73,7 +102,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
   try {
     guardResult = await validateCrudMutationGuard(container, {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub,
       resourceKind: 'customers.deal',
       resourceId: ids.join(','),
@@ -123,7 +152,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       },
       {
         tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        organizationId,
         userId: auth.sub,
       },
     )
@@ -136,16 +165,21 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
 
   const queue = getCustomersQueue(CUSTOMERS_DEALS_BULK_UPDATE_STAGE_QUEUE)
   try {
-    await queue.enqueue({
+    await queue.enqueue(withAccessSubject({
       progressJobId: progressJob.id,
       ids,
       pipelineStageId: parsed.data.pipelineStageId,
       scope: {
-        organizationId: auth.orgId,
+        organizationId,
         tenantId: auth.tenantId,
         userId: auth.sub,
       },
-    })
+    }, resolveRouteAccessSubject({
+      request: req,
+      auth,
+      requiredFeatures: metadata.POST.requireFeatures,
+      effectiveOrganizationId: auth.orgId,
+    })))
   } catch (error) {
     // Without this guard the progress row sits in `pending` forever — the worker
     // never picks the job up, and the top-bar polls a job that will never finish.
@@ -162,7 +196,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         },
         {
           tenantId: auth.tenantId,
-          organizationId: auth.orgId,
+          organizationId,
           userId: auth.sub,
         },
       )
@@ -180,7 +214,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
   if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
     await runCrudMutationGuardAfterSuccess(container, {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub,
       resourceKind: 'customers.deal',
       resourceId: ids.join(','),
@@ -216,16 +250,16 @@ export async function POST(req: Request) {
     return await postImpl(req, translate)
   } catch (error) {
     logger.error('route failed', { component: 'deals.bulk-update-stage', err: error })
-    return NextResponse.json(
-      responseSchema.parse({
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'customers',
+      code: 'customers.bulk_update_stage_failed',
+      translate,
+      body: () => responseSchema.parse({
         ok: false,
         progressJobId: null,
-        message:
-          error instanceof Error
-            ? error.message
-            : translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
+        message: translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
       }),
-      { status: 500 },
-    )
+    })
   }
 }

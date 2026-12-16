@@ -1,0 +1,330 @@
+import { asValue, createContainer } from 'awilix'
+import { NextResponse } from 'next/server'
+import * as i18n from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import * as apiContextMod from '../lib/apiContext'
+import * as subjectServiceMod from '../lib/subjectErasureService'
+import { POST as previewPost } from '../api/subjects/erasure/preview/route'
+import { POST as batchSubmitPost } from '../api/subjects/erasure/batch/route'
+import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
+import { POST as submitPost } from '../api/subjects/erasure/route'
+import { POST as approvePost } from '../api/runs/[id]/approve/route'
+import { GET as certificateGet } from '../api/runs/[id]/certificate/route'
+import { DataExitError } from '../lib/tableJsonExporter'
+
+const tenantId = '00000000-0000-4000-8000-000000000001'
+const orgId = '00000000-0000-4000-8000-000000000010'
+const runId = '00000000-0000-4000-8000-000000000201'
+const personId = '00000000-0000-4000-8000-000000000101'
+
+describe('GDPR subject erasure API routes', () => {
+  beforeEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  function mockCtx(overrides: Partial<{ sub: string }> = {}) {
+    return {
+      auth: { sub: overrides.sub ?? 'user-1', tenantId, orgId, isApiKey: false },
+      container: {} as any,
+      em: {} as any,
+      rbac: {} as any,
+      access: { tenantId, isSuperAdmin: false, allowedOrganizationIds: [orgId] },
+      organizations: new Map(),
+    } as any
+  }
+
+  it('POST /subjects/erasure/preview validates input, enforces scope, and returns preview payload', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    jest.spyOn(apiContextMod, 'authorizeErasureScope').mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    const previewMock = jest.fn().mockResolvedValue({
+      previewId: '00000000-0000-4000-8000-000000000301',
+      planHash: 'v1.abc.sig',
+      planDigest: 'digest',
+      expiresAt: '2026-12-11T12:15:00.000Z',
+      mode: 'anonymize',
+      hardDeletePolicy: 'strict',
+      canApply: true,
+      classes: [],
+      totals: { deleted: 0, anonymized: 1, retained: 0, blockers: 0, filesToDelete: 0 },
+      blockers: [],
+      notCovered: [],
+      subjectKeys: [`subject:customers:person:${personId}`],
+      confirmationPhrase: 'ANONYMIZE 1 SUBJECT',
+    })
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
+      previewErasure: previewMock,
+    } as any)
+
+    const res = await previewPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: orgId,
+          mode: 'anonymize',
+          target: { subjects: [{ kind: 'customers:person', id: personId }] },
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.canApply).toBe(true)
+    expect(body.confirmationPhrase).toBe('ANONYMIZE 1 SUBJECT')
+    expect(previewMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('localizes custom erasure validation field errors', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    const dict = {
+      'data_exit.erasure.errors.targetRequired': 'Ein Subjekt oder eine bestätigte Kennung ist erforderlich.',
+      'data_exit.erasure.errors.invalidTicketRef': 'Das Ticketformat ist ungültig.',
+    }
+    jest.spyOn(i18n, 'resolveTranslations').mockResolvedValue({
+      locale: 'de',
+      dict,
+      t: createTranslator(dict),
+      translate: createFallbackTranslator(dict),
+    })
+
+    const response = await submitPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'anonymize',
+          target: {},
+          planHash: 'v1.tokenpayload.signature',
+          confirmationText: 'ANONYMIZE 1 SUBJECT',
+          ticketRef: 'invalid reference',
+        }),
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      code: 'validation_failed',
+      fieldErrors: {
+        target: [dict['data_exit.erasure.errors.targetRequired']],
+        ticketRef: [dict['data_exit.erasure.errors.invalidTicketRef']],
+      },
+    })
+  })
+
+  it('POST /subjects/erasure maps plan_stale (409), already_in_progress (409), blocked (422) and strips raw identifiers from guards', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    jest.spyOn(apiContextMod, 'authorizeErasureScope').mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    const guardSpy = jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({
+      ok: true,
+      payload: {},
+      afterSuccess: async () => undefined,
+    })
+
+    const submitMock = jest
+      .fn()
+      .mockRejectedValueOnce(new DataExitError('plan_stale'))
+      .mockRejectedValueOnce(new DataExitError('already_in_progress'))
+      .mockRejectedValueOnce(
+        new subjectServiceMod.ErasureBlockedError([
+          { table: 'sales_orders', reason: 'legal_retention', classId: 'sales.orders', moduleId: 'sales', count: 1, canFallbackAnonymize: true },
+        ]),
+      )
+      .mockResolvedValueOnce({
+        runId,
+        status: 'queued',
+        approvalExpiresAt: null,
+        progressJobId: null,
+      })
+
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
+      submitErasure: submitMock,
+    } as any)
+
+    const makeReq = () =>
+      new Request('http://localhost/api/data_exit/subjects/erasure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: orgId,
+          mode: 'hard_delete',
+          hardDeletePolicy: 'strict',
+          target: {
+            subjects: [{ kind: 'customers:person', id: personId }],
+            verifiedIdentifiers: [{ kind: 'email', value: 'secret-pii@example.com' }],
+          },
+          planHash: 'v1.tokenpayload.signature',
+          confirmationText: 'PERMANENTLY DELETE 1 SUBJECT',
+          reasonCode: 'dsr_art17_request',
+          ticketRef: 'DSR-100',
+        }),
+      })
+
+    const resStale = await submitPost(makeReq())
+    expect(resStale.status).toBe(409)
+    expect((await resStale.json()).errorCode).toBe('data_exit.erasure.plan_stale')
+
+    // Verify mutation guard payload never received raw email value
+    const guardPayloadStr = JSON.stringify(guardSpy.mock.calls[0][2].payload)
+    expect(guardPayloadStr).not.toContain('secret-pii@example.com')
+
+    const resOverlap = await submitPost(makeReq())
+    expect(resOverlap.status).toBe(409)
+    expect((await resOverlap.json()).errorCode).toBe('data_exit.erasure.already_in_progress')
+
+    const resBlocked = await submitPost(makeReq())
+    expect(resBlocked.status).toBe(422)
+    const blockedBody = await resBlocked.json()
+    expect(blockedBody.errorCode).toBe('data_exit.erasure.blocked')
+    expect(blockedBody.blockers).toHaveLength(1)
+
+    const resOk = await submitPost(makeReq())
+    expect(resOk.status).toBe(202)
+    expect((await resOk.json()).runId).toBe(runId)
+  })
+
+  it.each([false, true])('returns 503 without creating or queueing erasure when policy lookup fails (batch: %s)', async (batch) => {
+    const subject = { kind: 'customers:person', id: personId }
+    const actor = { actorUserId: 'user-1', tenantId, organizationId: orgId, via: 'api' as const }
+    const container = createContainer().register({
+      moduleConfigService: asValue({ getRecord: jest.fn().mockRejectedValue(new Error('configuration unavailable')) }),
+      em: asValue({}),
+    })
+    const em = { fork: jest.fn() }
+    const enqueue = jest.fn()
+    const service = subjectServiceMod.createDataExitSubjectErasureService({
+      container,
+      em: em as any,
+      enqueue,
+      registry: buildSubjectPrivacyRegistry([]),
+    })
+    const preview = batch
+      ? await service.previewBatchErasure(actor, { mode: 'anonymize', subjects: [subject] })
+      : await service.previewErasure(actor, { mode: 'anonymize', target: { subjects: [subject] } })
+
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({
+      ok: true, ctx: { ...mockCtx(), container, em },
+    })
+    jest.spyOn(apiContextMod, 'authorizeErasureScope').mockResolvedValue({
+      ok: true, scope: { tenantId, organizationId: orgId },
+    })
+    jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({
+      ok: true, payload: {}, afterSuccess: async () => undefined,
+    })
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue(service)
+
+    const submit = batch ? batchSubmitPost : submitPost
+    const response = await submit(new Request('http://localhost/api/data_exit/subjects/erasure', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        organizationId: orgId,
+        mode: 'anonymize',
+        ...(batch ? { subjects: [subject] } : { target: { subjects: [subject] } }),
+        planHash: preview.planHash,
+        confirmationText: preview.confirmationPhrase,
+      }),
+    }))
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ code: 'erasure_policy_unavailable' })
+    expect(em.fork).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('POST /runs/[id]/approve enforces self-approval prohibition (403) and approval expiry (410)', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    jest.spyOn(apiContextMod, 'loadAccessibleRun').mockResolvedValue({
+      id: runId,
+      tenantId,
+      organizationId: orgId,
+      kind: 'subject_delete',
+      erasurePolicy: 'strict',
+      status: 'pending_approval',
+    } as any)
+    jest.spyOn(apiContextMod, 'hasScopeFeatures').mockResolvedValue(true)
+    jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({
+      ok: true,
+      payload: {},
+      afterSuccess: async () => undefined,
+    })
+
+    const approveMock = jest
+      .fn()
+      .mockRejectedValueOnce(new DataExitError('self_approval_forbidden'))
+      .mockRejectedValueOnce(new DataExitError('approval_expired'))
+
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
+      approveErasure: approveMock,
+    } as any)
+
+    const makeReq = () =>
+      new Request(`http://localhost/api/data_exit/runs/${runId}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          freshPlanHash: 'v1.approvertoken.sig',
+          confirmationText: 'PERMANENTLY DELETE 1 SUBJECT',
+        }),
+      })
+
+    const resSelf = await approvePost(makeReq(), { params: Promise.resolve({ id: runId }) })
+    expect(resSelf.status).toBe(403)
+    expect((await resSelf.json()).errorCode).toBe('data_exit.erasure.self_approval_forbidden')
+
+    const resExpired = await approvePost(makeReq(), { params: Promise.resolve({ id: runId }) })
+    expect(resExpired.status).toBe(410)
+  })
+
+  it('GET /runs/[id]/certificate returns 409 when incomplete, 410 when expired, and 200 with SHA-256 header when completed', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    const loadSpy = jest.spyOn(apiContextMod, 'loadAccessibleRun')
+
+    // Incomplete -> 409
+    loadSpy.mockResolvedValueOnce({ id: runId, kind: 'subject_anonymize', status: 'incomplete' } as any)
+    const resIncomplete = await certificateGet(
+      new Request(`http://localhost/api/data_exit/runs/${runId}/certificate`),
+      { params: Promise.resolve({ id: runId }) },
+    )
+    expect(resIncomplete.status).toBe(409)
+
+    // Expired -> 410
+    loadSpy.mockResolvedValueOnce({
+      id: runId,
+      kind: 'subject_anonymize',
+      status: 'completed',
+      erasureReport: null,
+      reportExpiresAt: new Date('2025-01-01T00:00:00.000Z'),
+    } as any)
+    const resExpired = await certificateGet(
+      new Request(`http://localhost/api/data_exit/runs/${runId}/certificate`),
+      { params: Promise.resolve({ id: runId }) },
+    )
+    expect(resExpired.status).toBe(410)
+
+    // Completed & unexpired -> 200 + headers
+    loadSpy.mockResolvedValueOnce({
+      id: runId,
+      kind: 'subject_anonymize',
+      status: 'completed',
+      reportExpiresAt: new Date('2030-01-01T00:00:00.000Z'),
+      erasureReport: {
+        schemaVersion: 1,
+        runId,
+        certificateSha256: 'deadbeef1234',
+      },
+    } as any)
+    const resOk = await certificateGet(
+      new Request(`http://localhost/api/data_exit/runs/${runId}/certificate`),
+      { params: Promise.resolve({ id: runId }) },
+    )
+    expect(resOk.status).toBe(200)
+    expect(resOk.headers.get('X-Certificate-SHA256')).toBe('deadbeef1234')
+    expect(resOk.headers.get('Content-Disposition')).toContain(`erasure-certificate-${runId}.json`)
+  })
+})

@@ -6,8 +6,11 @@ import {
 } from '../../modules/overrides'
 import {
   authorizeFeatures,
+  authorizeFeaturesWithLegacy,
+  checkFeatureSetsWithLegacy,
   getRemovedAclFeatureIds,
   isAclFeatureRemoved,
+  readLegacyFeatureSets,
   resolveEffectiveFeatures,
 } from '../featurePolicy'
 
@@ -101,6 +104,53 @@ describe('featurePolicy', () => {
       unrestricted: true,
       scopeAllowed: false,
     })).toBe(false)
+  })
+
+  it('accepts a complete primary or legacy set without combining partial sets', () => {
+    const required = ['auth.users.view', 'auth.users.manage']
+    const alternatives = [['auth.view', 'analytics.view'], ['auth.old.read']]
+    expect(authorizeFeaturesWithLegacy(required, alternatives, { grantedFeatures: required })).toBe(true)
+    for (const grantedFeatures of alternatives) {
+      expect(authorizeFeaturesWithLegacy(required, alternatives, { grantedFeatures })).toBe(true)
+    }
+    expect(authorizeFeaturesWithLegacy(required, alternatives, {
+      grantedFeatures: ['auth.users.view', 'auth.view'],
+    })).toBe(false)
+    expect(authorizeFeatures(required, { grantedFeatures: ['auth.old.read'] })).toBe(false)
+    expect(authorizeFeaturesWithLegacy([], undefined, { grantedFeatures: [] })).toBe(true)
+  })
+
+  it('applies scope, module enablement and ACL removals to each alternative', () => {
+    const required = ['auth.users.manage']
+    const alternatives = [['auth.old.read'], ['search.old.read']]
+    const subject = { grantedFeatures: ['auth.*'] }
+    applyAclFeatureOverrides({ 'auth.users.manage': null })
+    expect(authorizeFeaturesWithLegacy(required, alternatives, subject)).toBe(true)
+    expect(authorizeFeaturesWithLegacy(required, alternatives, {
+      ...subject, scopeAllowed: false, unrestricted: true,
+    })).toBe(false)
+    applyAclFeatureOverrides({ 'auth.old.read': null })
+    expect(authorizeFeaturesWithLegacy(required, alternatives, {
+      grantedFeatures: ['*'], unrestricted: true,
+    })).toBe(false)
+  })
+
+  it('rejects empty or malformed alternatives as a whole', () => {
+    expect(readLegacyFeatureSets('auth.view')).toEqual([])
+    expect(readLegacyFeatureSets([[], 'auth.view', ['auth.view', null], [' '], ['auth.old.read']]))
+      .toEqual([['auth.old.read']])
+    expect(authorizeFeaturesWithLegacy(['auth.users.manage'], [[]], { grantedFeatures: [] })).toBe(false)
+  })
+
+  it('stops scoped RBAC checks at the first complete grant set', async () => {
+    const required = ['auth.users.view', 'auth.users.manage']
+    const alternatives = [[], ['auth.view', 'analytics.view'], ['auth.old.read'], ['auth.old.manage']]
+    const subject = { grantedFeatures: ['auth.view', 'auth.old.read'] }
+    const check = jest.fn(async (features: string[]) => authorizeFeatures(features, subject))
+    await expect(checkFeatureSetsWithLegacy(required, alternatives, check)).resolves.toBe(true)
+    expect(check.mock.calls.map(([features]) => features)).toEqual([
+      required, ['auth.view', 'analytics.view'], ['auth.old.read'],
+    ])
   })
 
   it('authorizes nested wildcards without bypassing scope or feature removals', () => {

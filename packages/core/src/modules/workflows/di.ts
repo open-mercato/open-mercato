@@ -5,6 +5,7 @@ import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/
  * Register workflow engine services in the DI container.
  */
 
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { asFunction } from 'awilix'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
@@ -24,8 +25,11 @@ import * as workInboxService from './lib/work-inbox/service'
 import { sqlWorkInboxReadSession } from './lib/work-inbox/read-session'
 import { createWorkflowDefinitionAuthoring } from './lib/owned-definition'
 import { createWorkflowExampleAuthoring } from './lib/example-definition-authoring'
+import { createWorkflowDeferredAgentCompletion } from './lib/invoke-agent-deferred-completion'
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
+import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 // Register the `workflows.definition` optimistic-lock reader at module-DI load
 // time (top-level, like sales/customers) so it is present in the global reader
@@ -75,6 +79,18 @@ export function register(container: AwilixContainer): void {
     // second executor for its simple case — see lib/owned-definition.ts.
     workflowDefinitionAuthoring: asScopedService((scope) => createWorkflowDefinitionAuthoring(scope)),
     workflowExampleAuthoring: asScopedService((scope) => createWorkflowExampleAuthoring(scope)),
+    // An external agent runtime reports a deferred INVOKE_AGENT outcome here —
+    // see lib/invoke-agent-deferred-completion.ts.
+    workflowDeferredAgentCompletion: asScopedService((scope) => createWorkflowDeferredAgentCompletion(scope)),
+    workflowsActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    workflowsPrivacyHandler: asScopedService((scope) =>
+      createWorkflowsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    workflowPrivacyService: asScopedService((scope) =>
+      createWorkflowPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

@@ -5,7 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { emitWebhooksEvent } from '../events'
-import { enqueueWebhookDelivery, enqueueWebhookDeliveryFromJob } from './queue'
+import { enqueueWebhookDeliveryFromJob } from './queue'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from './integration-state'
 import { sanitizeWebhookCustomHeaders } from './custom-headers'
 import {
@@ -13,6 +13,7 @@ import {
   safeWebhookFetch,
   UnsafeWebhookUrlError,
 } from './url-safety'
+import { readWebhookResponseBody, WEBHOOK_RESPONSE_BODY_LIMIT_BYTES } from './response-body'
 import {
   invalidateWebhookSubscriptionCacheFor,
   type WebhookCacheDependencyResolver,
@@ -29,6 +30,7 @@ export interface CreateWebhookDeliveryInput {
   webhook: WebhookEntity
   eventId: string
   payload: Record<string, unknown>
+  messageId?: string
 }
 
 const logger = createLogger('webhooks')
@@ -60,7 +62,7 @@ export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): 
   const delivery = input.em.create(WebhookDeliveryEntity, {
     webhookId: input.webhook.id,
     eventType: input.eventId,
-    messageId: generateMessageId(),
+    messageId: input.messageId ?? generateMessageId(),
     payload: bodyPayload,
     status: 'pending',
     attemptNumber: 0,
@@ -182,6 +184,9 @@ async function processClaimedWebhookDelivery(
   delivery.status = 'sending'
   delivery.lastAttemptAt = claimedAt
   delivery.errorMessage = null
+  delivery.responseStatus = null
+  delivery.responseHeaders = null
+  delivery.responseBody = null
   await em.flush()
 
   const body = JSON.stringify(bodyPayload)
@@ -201,6 +206,7 @@ async function processClaimedWebhookDelivery(
     const timeoutId = setTimeout(() => controller.abort(), webhook.timeoutMs)
 
     let response: Response
+    let responseBody: string
     try {
       response = await safeWebhookFetch(webhook.url, {
         method: webhook.httpMethod,
@@ -213,14 +219,18 @@ async function processClaimedWebhookDelivery(
         body,
         signal: controller.signal,
       })
+      delivery.responseStatus = response.status
+      delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+      responseBody = await readWebhookResponseBody(response, {
+        maxBytes: WEBHOOK_RESPONSE_BODY_LIMIT_BYTES,
+        signal: controller.signal,
+      })
     } finally {
       clearTimeout(timeoutId)
     }
 
     delivery.attemptNumber += 1
-    delivery.responseStatus = response.status
-    delivery.responseBody = (await response.text()).slice(0, 4096)
-    delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+    delivery.responseBody = responseBody
     delivery.durationMs = Date.now() - delivery.enqueuedAt.getTime()
     delivery.lastAttemptAt = new Date()
 
@@ -462,7 +472,7 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
 
     if (input.scheduleRetries) {
       try {
-        await enqueueWebhookDelivery(
+        await enqueueWebhookDeliveryFromJob(
           {
             deliveryId: delivery.id,
             tenantId: delivery.tenantId,

@@ -22,37 +22,104 @@ type SpanCall = { name: string; options?: TelemetrySpanOptions }
 describe('reportTelemetryError', () => {
   afterEach(() => resetTelemetryRuntime())
 
-  it('prefers the complete runtime over the browser reporter without double reporting', () => {
-    const browserReporter = jest.fn()
+  it('invokes both the active runtime and all registered error reporters', () => {
+    const firstReporter = jest.fn()
+    const secondReporter = jest.fn()
     const runtimeReporter = jest.fn()
-    const dispose = registerTelemetryErrorReporter(browserReporter)
+    const disposeFirst = registerTelemetryErrorReporter(firstReporter)
+    const disposeSecond = registerTelemetryErrorReporter(secondReporter)
     registerTelemetryRuntime(createRuntime({ reportError: runtimeReporter }))
     const error = new Error('[internal] lookup failed')
+    const context = { module: 'ui', code: 'ui.address_types_load_failed' }
     try {
-      reportTelemetryError(error, { module: 'ui', code: 'ui.address_types_load_failed' })
-      expect(runtimeReporter).toHaveBeenCalledWith(error, { module: 'ui', code: 'ui.address_types_load_failed' })
-      expect(browserReporter).not.toHaveBeenCalled()
+      reportTelemetryError(error, context)
+      expect(runtimeReporter).toHaveBeenCalledTimes(1)
+      expect(runtimeReporter).toHaveBeenCalledWith(error, context)
+      expect(firstReporter).toHaveBeenCalledTimes(1)
+      expect(firstReporter).toHaveBeenCalledWith(error, context)
+      expect(secondReporter).toHaveBeenCalledTimes(1)
+      expect(secondReporter).toHaveBeenCalledWith(error, context)
+    } finally {
+      disposeFirst()
+      disposeSecond()
+    }
+  })
+
+  it('uses the reporters registered when dispatch starts even if the runtime unregisters one', () => {
+    const reporter = jest.fn()
+    const dispose = registerTelemetryErrorReporter(reporter)
+    registerTelemetryRuntime(createRuntime({ reportError: () => dispose() }))
+    const error = new Error('[internal] lookup failed')
+    try {
+      reportTelemetryError(error)
+      expect(reporter).toHaveBeenCalledWith(error)
+
+      reportTelemetryError(error)
+      expect(reporter).toHaveBeenCalledTimes(1)
     } finally {
       dispose()
     }
   })
 
-  it('keeps the current browser reporter when a previous registration is disposed', () => {
-    const previous = jest.fn()
-    const current = jest.fn()
-    const disposePrevious = registerTelemetryErrorReporter(previous)
-    const disposeCurrent = registerTelemetryErrorReporter(current)
+  it('avoids double reporting when the active runtime reportError is also registered as an error reporter', () => {
+    const sharedReporter = jest.fn()
+    const dispose = registerTelemetryErrorReporter(sharedReporter)
+    registerTelemetryRuntime(createRuntime({ reportError: sharedReporter }))
     const error = new Error('[internal] lookup failed')
     try {
-      disposePrevious()
-      reportTelemetryError(error)
-      expect(previous).not.toHaveBeenCalled()
-      expect(current).toHaveBeenCalledWith(error)
-      disposeCurrent()
-      reportTelemetryError(error)
-      expect(current).toHaveBeenCalledTimes(1)
+      reportTelemetryError(error, { module: 'telemetry', code: 'telemetry.duplicate_guard' })
+      expect(sharedReporter).toHaveBeenCalledTimes(1)
     } finally {
-      disposeCurrent()
+      dispose()
+    }
+  })
+
+  it('keeps other registered error reporters intact when one registration is disposed', () => {
+    const first = jest.fn()
+    const second = jest.fn()
+    const disposeFirst = registerTelemetryErrorReporter(first)
+    const disposeSecond = registerTelemetryErrorReporter(second)
+    const error = new Error('[internal] lookup failed')
+    try {
+      reportTelemetryError(error)
+      expect(first).toHaveBeenCalledTimes(1)
+      expect(second).toHaveBeenCalledTimes(1)
+
+      disposeFirst()
+      reportTelemetryError(error)
+      expect(first).toHaveBeenCalledTimes(1)
+      expect(second).toHaveBeenCalledTimes(2)
+
+      disposeSecond()
+      reportTelemetryError(error)
+      expect(second).toHaveBeenCalledTimes(2)
+    } finally {
+      disposeFirst()
+      disposeSecond()
+    }
+  })
+
+  it('isolates throwing runtime and throwing error reporters so remaining sinks still receive the error', () => {
+    const runtimeReporter = jest.fn(() => {
+      throw new Error('[internal] runtime failed')
+    })
+    const failingReporter = jest.fn(() => {
+      throw new Error('[internal] reporter failed')
+    })
+    const survivingReporter = jest.fn()
+    registerTelemetryRuntime(createRuntime({ reportError: runtimeReporter }))
+    const disposeFailing = registerTelemetryErrorReporter(failingReporter)
+    const disposeSurviving = registerTelemetryErrorReporter(survivingReporter)
+    const error = new Error('[internal] original failure')
+    try {
+      expect(() => reportTelemetryError(error, { module: 'core', code: 'core.failed' })).not.toThrow()
+      expect(runtimeReporter).toHaveBeenCalledTimes(1)
+      expect(failingReporter).toHaveBeenCalledTimes(1)
+      expect(survivingReporter).toHaveBeenCalledTimes(1)
+      expect(survivingReporter).toHaveBeenCalledWith(error, { module: 'core', code: 'core.failed' })
+    } finally {
+      disposeFailing()
+      disposeSurviving()
     }
   })
 })

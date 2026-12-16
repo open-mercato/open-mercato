@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "test": "node ../../node_modules/jest/bin/jest.js --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

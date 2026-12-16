@@ -37,7 +37,7 @@ const RESOURCE_KIND_GUARD = 'agent_orchestrator:proposal'
  * Internal command input. The public dispose endpoint only sends the human
  * verdicts (`approved`/`edited`/`rejected`), validated against
  * `disposeProposalSchema`. The DispositionService passes the internal
- * `auto_approved` verdict (`dispositionBy = 'rule:threshold'`) so the audited
+ * `auto_approved` verdict (`dispositionRule = 'threshold'`) so the audited
  * Command — not a raw `em.flush` — owns the auto-approve write too.
  */
 const disposeCommandInputSchema = z.object({
@@ -53,8 +53,8 @@ const disposeCommandInputSchema = z.object({
    * running verdicts (`approved`/`edited`/`auto_approved`), absent for `rejected`.
    */
   selectedOptionId: z.string().min(1).max(PROPOSAL_OPTION_ID_MAX).optional(),
-  /** rule attribution for the internal auto-approve verdict (e.g. 'rule:threshold'). */
-  dispositionBy: z.string().min(1).optional(),
+  /** Rule attribution for the internal auto-approve verdict (e.g. 'threshold'). */
+  dispositionRule: z.string().min(1).max(64).optional(),
   /**
    * Skip the human-path resume seam. The auto-approve path sets this — the
    * area-02 executor proceeds inline and never parked, so there is nothing to
@@ -67,7 +67,8 @@ export type DisposeProposalCommandInput = z.infer<typeof disposeCommandInputSche
 export type DisposeProposalCommandResult = {
   proposalId: string
   disposition: AgentProposalDisposition
-  dispositionBy: string | null
+  dispositionByUserId: string | null
+  dispositionRule: string | null
   /** Which envelope option the verdict selected; null on a reject or a legacy row. */
   selectedOptionId: string | null
   updatedAt: string
@@ -119,7 +120,8 @@ async function closeReviewTask(
 type ProposalAuditSnapshot = {
   id: string
   disposition: AgentProposalDisposition
-  dispositionBy: string | null
+  dispositionByUserId: string | null
+  dispositionRule: string | null
   dispositionReason: string | null
   selectedOptionId: string | null
   confidence: number | null
@@ -134,7 +136,8 @@ function snapshotProposal(proposal: AgentProposal, includePayload: boolean): Pro
   const snapshot: ProposalAuditSnapshot = {
     id: proposal.id,
     disposition: proposal.disposition,
-    dispositionBy: proposal.dispositionBy ?? null,
+    dispositionByUserId: proposal.dispositionByUserId ?? null,
+    dispositionRule: proposal.dispositionRule ?? null,
     dispositionReason: proposal.dispositionReason ?? null,
     selectedOptionId: proposal.selectedOptionId ?? null,
     confidence: proposal.confidence ?? null,
@@ -185,7 +188,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       snapshotAfter: after,
       context: {
         disposition: result.disposition,
-        dispositionBy: result.dispositionBy,
+        dispositionByUserId: result.dispositionByUserId,
+        dispositionRule: result.dispositionRule,
         correlation,
       },
     }
@@ -277,6 +281,18 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       }
     }
 
+    // 3b. An edit must stay an option envelope that still carries the chosen option,
+    // otherwise every downstream reader would see an empty plan.
+    if (input.disposition === 'edited') {
+      const editedOptionIds = listProposalOptionIds(input.payload)
+      if (!input.selectedOptionId || !editedOptionIds.includes(input.selectedOptionId)) {
+        throw new CrudHttpError(422, {
+          error: '[internal] edited payload must be an options envelope containing the selected option',
+          details: { selectedOptionId: input.selectedOptionId ?? null, editedOptionIds },
+        })
+      }
+    }
+
     // 3. Already-disposed guard. Re-disposing to the same verdict is idempotent;
     // a different verdict on an already-terminal proposal is a genuine conflict.
     if (proposal.disposition !== 'pending') {
@@ -284,7 +300,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         return {
           proposalId: proposal.id,
           disposition: proposal.disposition,
-          dispositionBy: proposal.dispositionBy ?? null,
+          dispositionByUserId: proposal.dispositionByUserId ?? null,
+          dispositionRule: proposal.dispositionRule ?? null,
           selectedOptionId: proposal.selectedOptionId ?? null,
           updatedAt: proposal.updatedAt.toISOString(),
         }
@@ -305,7 +322,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
 
     const includePayload = input.disposition === 'edited'
     const before = snapshotProposal(proposal, includePayload)
-    const nextDispositionBy = isAuto ? (input.dispositionBy ?? 'rule:threshold') : actorUserId
+    const nextDispositionByUserId = isAuto ? null : actorUserId
+    const nextDispositionRule = isAuto ? (input.dispositionRule ?? 'threshold') : null
 
     // 6. Transition pending → auto_approved | approved | edited | rejected.
     await withAtomicFlush(
@@ -313,7 +331,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       [
         () => {
           proposal.disposition = input.disposition
-          proposal.dispositionBy = nextDispositionBy
+          proposal.dispositionByUserId = nextDispositionByUserId
+          proposal.dispositionRule = nextDispositionRule
           if (input.selectedOptionId) {
             proposal.selectedOptionId = input.selectedOptionId
             // Envelope confidence is the LEADER option's before a verdict and the
@@ -360,7 +379,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       {
         proposalId: proposal.id,
         disposition: proposal.disposition,
-        dispositionBy: nextDispositionBy,
+        dispositionByUserId: nextDispositionByUserId,
+        dispositionRule: nextDispositionRule,
         // Which alternative the verdict selected (additive; null on a reject).
         selectedOptionId: proposal.selectedOptionId ?? null,
         workflowInstanceId: proposal.workflowInstanceId,
@@ -415,7 +435,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       await closeReviewTask(container, em, {
         userTaskId: proposal.userTaskId,
         disposition: proposal.disposition,
-        closedBy: nextDispositionBy,
+        closedBy: nextDispositionByUserId ?? (nextDispositionRule ? `rule:${nextDispositionRule}` : null),
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
       })
@@ -441,7 +461,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     const result: DisposeProposalCommandResult = {
       proposalId: proposal.id,
       disposition: proposal.disposition,
-      dispositionBy: nextDispositionBy,
+      dispositionByUserId: nextDispositionByUserId,
+      dispositionRule: nextDispositionRule,
       selectedOptionId: proposal.selectedOptionId ?? null,
       updatedAt: proposal.updatedAt.toISOString(),
     }

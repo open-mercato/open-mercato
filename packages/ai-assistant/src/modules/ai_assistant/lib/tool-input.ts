@@ -1,3 +1,7 @@
+import type { Locale } from '@open-mercato/shared/lib/i18n/config'
+import { loadDictionary, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { z } from 'zod'
+import { createFallbackTranslator, getZodIssueTranslation, type TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import type { AiToolDefinition } from './types'
 
 export type ToolInputParseResult =
@@ -26,6 +30,29 @@ function sanitizeEmptyStrings(input: unknown): unknown {
   return stripEmptyStrings(input as Record<string, unknown>)
 }
 
+function formatToolInputError(
+  issues: z.ZodIssue[],
+  translate?: TranslateWithFallbackFn,
+): { success: false; error: string } {
+  const errorMessages = issues.map((issue) => {
+    const message = translate ? getZodIssueTranslation(issue) : null
+    const text = message && translate ? translate(message.key, message.fallback) : issue.message
+    return `${issue.path.join('.')}: ${text}`
+  }).join('; ')
+  return { success: false, error: `Invalid input: ${errorMessages || 'Validation failed'}` }
+}
+
+async function resolveToolInputError(
+  issues: z.ZodIssue[],
+  locale?: Locale,
+): Promise<{ success: false; error: string }> {
+  if (!issues.some(getZodIssueTranslation)) return formatToolInputError(issues)
+  const translate = locale
+    ? createFallbackTranslator(await loadDictionary(locale))
+    : (await resolveTranslations()).translate
+  return formatToolInputError(issues, translate)
+}
+
 /**
  * Sanitize model-generated tool input and validate it against the tool's
  * schema, the way direct tool execution does before calling the handler.
@@ -34,30 +61,45 @@ export function parseToolInput(
   inputSchema: AiToolDefinition['inputSchema'],
   input: unknown,
 ): ToolInputParseResult {
-  const parseResult = inputSchema.safeParse(sanitizeEmptyStrings(input))
-  if (!parseResult.success) {
-    const errorMessages = parseResult.error.issues
-      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-      .join('; ')
-    return { success: false, error: `Invalid input: ${errorMessages || 'Validation failed'}` }
-  }
-  return { success: true, data: parseResult.data }
+  const parsed = inputSchema.safeParse(sanitizeEmptyStrings(input))
+  return parsed.success ? { success: true, data: parsed.data } : formatToolInputError(parsed.error.issues)
+}
+
+export async function parseLocalizedToolInput(
+  inputSchema: AiToolDefinition['inputSchema'],
+  input: unknown,
+  locale?: Locale,
+): Promise<ToolInputParseResult> {
+  const parsed = inputSchema.safeParse(sanitizeEmptyStrings(input))
+  return parsed.success ? { success: true, data: parsed.data } : resolveToolInputError(parsed.error.issues, locale)
+}
+
+function validateStagedInput(inputSchema: AiToolDefinition['inputSchema'], input: Record<string, unknown>) {
+  if (inputSchema.safeParse(input).success) return { success: true, input } as const
+  const sanitizedInput = stripEmptyStrings(input)
+  const parsed = inputSchema.safeParse(sanitizedInput)
+  return parsed.success
+    ? { success: true, input: sanitizedInput } as const
+    : { success: false, issues: parsed.error.issues } as const
 }
 
 /**
  * Resolve the input to stage for an approval-gated mutation. Input the tool
  * schema already accepts is staged as sent, matching the confirm-time
- * re-parse. Anything else gets the same blank-string cleanup and validation
- * as direct execution, so input that could only fail after approval is
- * refused before a pending action is created.
+ * re-parse. Other input gets blank-string cleanup and validation.
  */
 export function resolveStagedToolInput(
   inputSchema: AiToolDefinition['inputSchema'],
   input: Record<string, unknown>,
 ): StagedToolInputResult {
-  if (inputSchema.safeParse(input).success) return { success: true, input }
-  const sanitizedInput = stripEmptyStrings(input)
-  const parseResult = parseToolInput(inputSchema, sanitizedInput)
-  if (!parseResult.success) return parseResult
-  return { success: true, input: sanitizedInput }
+  const parsed = validateStagedInput(inputSchema, input)
+  return parsed.success ? parsed : formatToolInputError(parsed.issues)
+}
+
+export async function resolveLocalizedStagedToolInput(
+  inputSchema: AiToolDefinition['inputSchema'],
+  input: Record<string, unknown>,
+): Promise<StagedToolInputResult> {
+  const parsed = validateStagedInput(inputSchema, input)
+  return parsed.success ? parsed : resolveToolInputError(parsed.issues)
 }

@@ -1,5 +1,6 @@
 import { isEntityIndexStrategyAllowed } from '../../lib/entity-strategy-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { searchIndexAccessSubject } from '../../lib/search-access'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -16,6 +17,7 @@ import {
   type VectorIndexEntry,
 } from '../types'
 import type { VectorDriver } from '../types'
+import { VectorStoreProviderError, type VectorStoreResolver } from '../provider'
 import type { SearchFieldPolicy } from '@open-mercato/shared/modules/search'
 import { normalizeDefinitionKey } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { computeChecksum } from './checksum'
@@ -23,6 +25,7 @@ import { EmbeddingService } from './embedding'
 import { logVectorOperation } from '../lib/vector-logs'
 import { reportSearchError, searchDebug, searchDebugWarn, searchWarn } from '../../lib/debug'
 import { extractSearchableFields } from '../../lib/field-policy'
+import { withoutAccessExcludedFields } from '../../lib/access-excluded-index-fields'
 
 type ContainerResolver = () => unknown
 type CustomFieldExclusion = Set<string> | 'all'
@@ -163,6 +166,7 @@ const ENRICHMENT_FIELD_HINTS: Record<EntityId, string[]> = {
 
 export type VectorIndexServiceOptions = {
   drivers: VectorDriver[]
+  resolver?: VectorStoreResolver
   embeddingService: EmbeddingService
   queryEngine: QueryEngine
   moduleConfigs: VectorModuleConfig[]
@@ -175,6 +179,12 @@ export type VectorIndexServiceOptions = {
   eventBus?: {
     emitEvent(event: string, payload: any, options?: any): Promise<void>
   }
+  /**
+   * Fields the record access hook keeps out of every index for an entity and tenant
+   * (`AccessScopeQueryHook.excludedIndexFields`), removed before any build callback runs,
+   * the same way `SearchIndexer` applies them.
+   */
+  resolveExcludedIndexFields?: (entityId: EntityId, tenantId: string) => Promise<string[]>
 }
 
 type IndexRecordArgs = {
@@ -209,7 +219,7 @@ export class VectorIndexService {
     for (const driver of opts.drivers) {
       this.driverMap.set(driver.id, driver)
     }
-    this.defaultDriverId = opts.defaultDriverId ?? 'pgvector'
+    this.defaultDriverId = opts.defaultDriverId ?? opts.resolver?.getDefaultBinding().driverId ?? 'pgvector'
     for (const moduleConfig of opts.moduleConfigs) {
       const driverId = moduleConfig.defaultDriverId ?? this.defaultDriverId
       for (const entity of moduleConfig.entities ?? []) {
@@ -339,6 +349,17 @@ export class VectorIndexService {
   }
 
   private getDriver(driverId: VectorDriverId): VectorDriver {
+    if (this.opts.resolver) {
+      const resolved = this.opts.resolver.resolveByDriverId(driverId)
+      if (!resolved) {
+        throw new VectorStoreProviderError(
+          'unqualified_provider',
+          `[vector] Vector store driver ${driverId} is not qualified or registered for runtime routing`,
+          { providerId: driverId },
+        )
+      }
+      return resolved.driver
+    }
     const driver = this.driverMap.get(driverId)
     if (!driver) {
       throw new Error(`[vector] Driver ${driverId} is not registered`)
@@ -385,7 +406,11 @@ export class VectorIndexService {
     const queryEngine = this.opts.queryEngine
     return {
       query: async (entity, opts) => {
-        const result = await queryEngine.query(entity, { ...opts, skipAutoReindex: true })
+        const result = await queryEngine.query(entity, {
+          ...opts,
+          skipAutoReindex: true,
+          accessSubject: opts?.accessSubject ?? searchIndexAccessSubject(opts?.tenantId),
+        })
         const sourceEntityIds = [entity, ...(opts?.customFieldSources ?? []).map((source) => source.entityId)]
         const tenantId = opts?.tenantId ?? null
         const exclusion = mergeCustomFieldExclusions(
@@ -408,6 +433,7 @@ export class VectorIndexService {
       includeCustomFields: true,
       fields: this.getEnrichmentFields(entityId),
       skipAutoReindex: true,
+      accessSubject: searchIndexAccessSubject(tenantId),
     })
     const byId = new Map<string, Record<string, any>>()
     for (const item of result.items) {
@@ -471,7 +497,11 @@ export class VectorIndexService {
       }
     }
     const scopeOrg = args.organizationId ?? null
-    const { record, customFields } = this.extractRecordPayload(args.entityId, raw)
+    const accessExcluded = new Set(
+      this.opts.resolveExcludedIndexFields ? await this.opts.resolveExcludedIndexFields(args.entityId, args.tenantId) : [],
+    )
+    const visibleRaw = accessExcluded.size > 0 ? withoutAccessExcludedFields(raw, accessExcluded, false) : raw
+    const { record, customFields } = this.extractRecordPayload(args.entityId, visibleRaw)
     const resolvedOrgId = scopeOrg ?? (record.organization_id ?? record.organizationId ?? null)
     const exclusion = await exclusions(args.entityId, args.tenantId)
     const buildRecord = withoutExcludedRecordCustomFields(record, exclusion)
@@ -1039,6 +1069,7 @@ export class VectorIndexService {
         includeCustomFields: true,
         fields: this.getEnrichmentFields(args.entityId),
         skipAutoReindex: true,
+        accessSubject: searchIndexAccessSubject(args.tenantId),
       })
       if (!result.items.length) break
       for (const raw of result.items) {

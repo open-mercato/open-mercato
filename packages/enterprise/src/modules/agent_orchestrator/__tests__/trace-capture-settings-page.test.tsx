@@ -4,6 +4,7 @@
 
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import TraceCaptureSettingsPage from '../backend/settings/trace-capture/page'
@@ -123,6 +124,38 @@ describe('trace capture settings page', () => {
     expect(JSON.parse(String(init.body))).toEqual({ ...SETTINGS.policy, perAgent: {} })
     expect(withScopedApiRequestHeaders.mock.calls[0][0]).toEqual({
       'x-om-ext-optimistic-lock-expected-updated-at': '2026-10-27T10:00:00.000Z',
+    })
+  })
+
+  it('sends the not-yet-saved version on the first save and switches to the returned updatedAt', async () => {
+    apiCallMock.mockImplementation(async (url: string) =>
+      url.includes('/agents')
+        ? respond({ items: [] })
+        : respond({ ...SETTINGS, source: 'default', updatedAt: null }),
+    )
+    grant(['agent_orchestrator.*'])
+    const savedAt = '2026-10-27T11:00:00.000Z'
+    readApiResultMock
+      .mockResolvedValueOnce({ ...SETTINGS, policy: { ...SETTINGS.policy, retentionDays: 14 }, updatedAt: savedAt })
+      .mockResolvedValueOnce({ ...SETTINGS, policy: { ...SETTINGS.policy, retentionDays: 21 }, updatedAt: '2026-10-27T11:01:00.000Z' })
+    const { withScopedApiRequestHeaders } = jest.requireMock('@open-mercato/ui/backend/utils/apiCall') as {
+      withScopedApiRequestHeaders: jest.Mock
+    }
+
+    renderWithProviders(<TraceCaptureSettingsPage />)
+    const retention = (await screen.findByLabelText('Retention (days)')) as HTMLInputElement
+    fireEvent.change(retention, { target: { value: '14' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(readApiResultMock).toHaveBeenCalledTimes(1))
+    expect(withScopedApiRequestHeaders.mock.calls[0][0]).toEqual({
+      'x-om-ext-optimistic-lock-expected-updated-at': OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+    })
+
+    fireEvent.change(retention, { target: { value: '21' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(readApiResultMock).toHaveBeenCalledTimes(2))
+    expect(withScopedApiRequestHeaders.mock.calls[1][0]).toEqual({
+      'x-om-ext-optimistic-lock-expected-updated-at': savedAt,
     })
   })
 })

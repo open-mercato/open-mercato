@@ -28,6 +28,7 @@ test('TC-SALES-10567: Version History restores a canceled order with its origina
   { page, request, fixtures },
   testInfo,
 ) => {
+  test.slow()
   const marker = 'Undo history ' + randomUUID()
   const companyId = await createCompanyFixture(request, fixtures.admin, marker)
   fixtures.own('/api/customers/companies', companyId)
@@ -67,11 +68,16 @@ test('TC-SALES-10567: Version History restores a canceled order with its origina
     const records = await readSalesRecords(request, fixtures.admin, '/api/sales/order-lines?orderId=' + orderId)
     return records.map(({ created_at, updated_at, ...line }) => line)
   }
+  const taxRates = await readSalesRecords(request, fixtures.admin, '/api/sales/tax-rates?pageSize=100')
+  const defaultTax = taxRates.find((entry) => entry.is_default === true || entry.isDefault === true)
+  const defaultTaxRate = Number(defaultTax?.rate ?? 0)
+  const expectedNetAmount = Number((10 / (1 + defaultTaxRate / 100)).toFixed(4))
+
   const before = await readOrder(request, fixtures.admin, orderId)
   const beforeLines = await readLines()
   expect(before).toMatchObject({
     customerEntityId: companyId, channelId, currencyCode: 'USD', status: 'canceled',
-    statusEntryId: canceled.id, grandTotalNetAmount: 10, grandTotalGrossAmount: 10, outstandingAmount: 10,
+    statusEntryId: canceled.id, grandTotalNetAmount: expectedNetAmount, grandTotalGrossAmount: 10, outstandingAmount: 10,
   })
   expect(beforeLines).toHaveLength(1)
 

@@ -173,6 +173,7 @@ const createLedgerAccountCommand: CommandHandler<LedgerAccountCreateInput, { led
         action: 'created',
         scope,
         customFields: custom,
+        atomicCustomFields: true,
         events: ledgerAccountCrudEvents,
         indexer: ledgerAccountCrudIndexer,
         sideEffect: () => ({
@@ -311,6 +312,7 @@ const updateLedgerAccountCommand: CommandHandler<LedgerAccountUpdateInput, { led
         action: 'updated',
         scope,
         customFields: custom,
+        atomicCustomFields: true,
         events: ledgerAccountCrudEvents,
         indexer: ledgerAccountCrudIndexer,
         sideEffect: () => ({

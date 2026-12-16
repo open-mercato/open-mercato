@@ -1,7 +1,45 @@
 import { getPasswordPolicy, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from '../init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from '../init-secrets'
+
+describe('resolveStandaloneDevSuperadminWarning', () => {
+  it('names the email setting when --email overrides the development default', () => {
+    const env = { LANG: 'en' }
+    const credentials = resolveInitSuperadminCredentials(['--email=owner@example.test'], env)
+
+    const warning = resolveStandaloneDevSuperadminWarning(credentials, env)
+
+    expect(warning).toContain("OM_INIT_SUPERADMIN_EMAIL in the app's .env")
+    expect(warning).not.toContain('OM_INIT_SUPERADMIN_PASSWORD')
+    expect(warning).not.toContain(credentials.email)
+  })
+
+  it('names both mismatched settings without echoing their values', () => {
+    const env = { LANG: 'en', OM_INIT_SUPERADMIN_EMAIL: 'different@example.test' }
+    const credentials = resolveInitSuperadminCredentials(['--email=owner@example.test', '--password=test-only-value'], env)
+
+    const warning = resolveStandaloneDevSuperadminWarning(credentials, env)
+
+    expect(warning).toContain('OM_INIT_SUPERADMIN_EMAIL, OM_INIT_SUPERADMIN_PASSWORD')
+    expect(warning).not.toContain(credentials.email)
+    expect(warning).not.toContain(credentials.password)
+  })
+
+  it('stays quiet when the default or configured account already matches', () => {
+    const env = { OM_INIT_SUPERADMIN_EMAIL: 'owner@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'test-only-value' }
+
+    expect(resolveStandaloneDevSuperadminWarning(resolveInitSuperadminCredentials([], {}), {})).toBeNull()
+    expect(resolveStandaloneDevSuperadminWarning(resolveInitSuperadminCredentials([], env), env)).toBeNull()
+  })
+
+  it('stays quiet in production', () => {
+    expect(resolveStandaloneDevSuperadminWarning(
+      { email: 'owner@example.test', password: 'test-only-value' },
+      { NODE_ENV: ' Production ' },
+    )).toBeNull()
+  })
+})
 
 describe('resolveInitDerivedSecrets', () => {
   it("seeds the well-known 'secret' password in non-production when no env overrides are set", () => {

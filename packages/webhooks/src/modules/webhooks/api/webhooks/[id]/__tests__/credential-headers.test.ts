@@ -2,6 +2,8 @@
 
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174237'
 const REDACTED = '••••••••'
+const DESTINATION = 'https://example.com/hook?ref=sample'
+const STRATEGY_CONFIG = { queueUrl: 'https://queue.example.test/demo' }
 
 type StoredWebhook = Record<string, unknown> & { customHeaders: Record<string, string> | null }
 
@@ -10,7 +12,7 @@ function makeWebhook(): StoredWebhook {
     id: WEBHOOK_ID,
     name: 'Hook',
     description: null,
-    url: 'https://example.com/hook',
+    url: DESTINATION,
     secret: 'whsec_abcdefghijklmnop',
     subscribedEvents: ['catalog.product.created'],
     httpMethod: 'POST',
@@ -28,7 +30,7 @@ function makeWebhook(): StoredWebhook {
       'x-mock-webhook-token': 'shared-secret',
       'x-source': 'open-mercato',
     },
-    strategyConfig: null,
+    strategyConfig: STRATEGY_CONFIG,
     timeoutMs: 5000,
     rateLimitPerMinute: 0,
     autoDisableThreshold: 5,
@@ -99,6 +101,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { GET, PUT } from '../route'
+import { createWebhookInitialValues, normalizeWebhookFormPayload } from '../../../../components/webhook-form-config'
 
 const context = { params: Promise.resolve({ id: WEBHOOK_ID }) }
 
@@ -154,12 +157,24 @@ describe('webhook custom credential headers (issue #7237)', () => {
       expect(headers?.Authorization).toBe(REDACTED)
     })
 
+    it('hides the strategy destination from a view-only caller', async () => {
+      grantedFeatures = ['webhooks.view']
+
+      const response = await GET(request('GET'), context)
+
+      await expect(response.json()).resolves.toMatchObject({ strategyConfig: null })
+    })
+
     it('returns values verbatim to a webhooks.secrets holder', async () => {
       grantedFeatures = ['webhooks.view', 'webhooks.secrets']
 
-      const headers = await readHeaders(await GET(request('GET'), context))
+      const response = await GET(request('GET'), context)
 
-      expect(headers).toEqual(makeWebhook().customHeaders)
+      await expect(response.json()).resolves.toMatchObject({
+        url: DESTINATION,
+        customHeaders: makeWebhook().customHeaders,
+        strategyConfig: STRATEGY_CONFIG,
+      })
     })
 
     it('checks webhooks.secrets in the scope of the webhook being returned', async () => {
@@ -184,6 +199,25 @@ describe('webhook custom credential headers (issue #7237)', () => {
   describe('PUT', () => {
     beforeEach(() => {
       grantedFeatures = ['webhooks.view', 'webhooks.manage']
+    })
+
+    it('keeps the stored destination and headers on an unrelated form save', async () => {
+      const detail = await GET(request('GET'), context)
+      const initialValues = createWebhookInitialValues(await detail.json())
+      expect(initialValues.url).toBe('about:blank')
+
+      const payload = normalizeWebhookFormPayload({ ...initialValues, name: 'Renamed' }, (key) => key)
+      const response = await PUT(request('PUT', payload), context)
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toMatchObject({
+        name: 'Renamed',
+        url: initialValues.url,
+        strategyConfig: null,
+      })
+      expect(webhookRecord.strategyConfig).toEqual(STRATEGY_CONFIG)
+      expect(webhookRecord.url).toBe(DESTINATION)
+      expect(webhookRecord.customHeaders).toEqual(makeWebhook().customHeaders)
     })
 
     it('keeps stored credential values when the redaction marker is echoed back', async () => {
@@ -290,7 +324,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
 
       expect(res.status).toBe(400)
       expect(((await res.json()) as { error: string }).error).toContain('Authorization')
-      expect(webhookRecord.url).toBe('https://example.com/hook')
+      expect(webhookRecord.url).toBe(DESTINATION)
       expect(webhookRecord.customHeaders).toEqual(makeWebhook().customHeaders)
     })
 
@@ -300,7 +334,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
       const res = await PUT(request('PUT', { url: 'https://attacker.example.net/collect' }), context)
 
       expect(res.status).toBe(400)
-      expect(webhookRecord.url).toBe('https://example.com/hook')
+      expect(webhookRecord.url).toBe(DESTINATION)
     })
 
     it('accepts the move when the caller re-enters or removes every credential header', async () => {
@@ -315,6 +349,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
       )
 
       expect(res.status).toBe(200)
+      await expect(res.json()).resolves.toMatchObject({ url: 'about:blank' })
       expect(webhookRecord.url).toBe('https://other.example.net/hook')
       expect(webhookRecord.customHeaders).toEqual({ Authorization: 'Bearer re-entered', 'x-source': 'open-mercato' })
     })
@@ -328,14 +363,14 @@ describe('webhook custom credential headers (issue #7237)', () => {
       )
 
       expect(res.status).toBe(400)
-      expect(webhookRecord.url).toBe('https://example.com/hook')
+      expect(webhookRecord.url).toBe(DESTINATION)
     })
 
     it('keeps hidden values when the unchanged URL is sent back', async () => {
       grantedFeatures = ['webhooks.view', 'webhooks.manage']
 
       const res = await PUT(
-        request('PUT', { name: 'Renamed', url: 'https://example.com/hook', customHeaders: { Authorization: REDACTED } }),
+        request('PUT', { name: 'Renamed', url: DESTINATION, customHeaders: { Authorization: REDACTED } }),
         context,
       )
 

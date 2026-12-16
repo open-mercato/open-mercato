@@ -18,6 +18,15 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import '@open-mercato/core/modules/directory/commands/organizations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+
+function isBrandingCustomizationEnabled(): boolean {
+  return (
+    typeof hasEnabledModulesRegistry !== 'function' ||
+    !hasEnabledModulesRegistry() ||
+    isModuleEnabled('attachments')
+  )
+}
 
 const logger = createLogger('directory').child({ component: 'organization-branding' })
 
@@ -163,12 +172,32 @@ export async function GET(req: Request) {
   const resolved = await resolveCurrentOrganization(req)
   if ('response' in resolved) return resolved.response
 
-  return NextResponse.json(toResponsePayload(resolved.organization, resolved.tenantId))
+  const payload = toResponsePayload(resolved.organization, resolved.tenantId)
+  if (!isBrandingCustomizationEnabled()) {
+    return NextResponse.json({
+      ...payload,
+      logoUrl: null,
+      logoPreserveAspectRatio: false,
+    })
+  }
+  return NextResponse.json(payload)
 }
 
 export async function PUT(req: Request) {
   const resolved = await resolveCurrentOrganization(req)
   if ('response' in resolved) return resolved.response
+
+  if (!isBrandingCustomizationEnabled()) {
+    return NextResponse.json(
+      {
+        error: resolved.translate(
+          'directory.branding.errors.attachmentsDisabled',
+          'Organization logo customization requires the Attachments module to be enabled.',
+        ),
+      },
+      { status: 403 },
+    )
+  }
 
   const invalidLogoResponse = (error?: z.ZodError) => NextResponse.json(
     {

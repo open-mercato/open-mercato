@@ -42,14 +42,23 @@ describe('runInitEncryptionPreflight', () => {
     }
   })
 
-  it('warns instead of aborting under the plaintext policy', async () => {
-    const result = await runInitEncryptionPreflight({
+  it('aborts under the plaintext policy while search is enabled, and warns when search is disabled', async () => {
+    const abortResult = await runInitEncryptionPreflight({
       env: VAULT_ENV,
       policy: 'plaintext',
       prepareDriver: noDriver,
       createVaultClient: vault({ ok: false, code: 'unavailable', check: 'health' }),
     })
-    expect(result.status).toBe('warn')
+    expect(abortResult).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(abortResult.lines.join('\n')).toContain('Keyed search token hashing cannot fall back to plaintext')
+
+    const warnResult = await runInitEncryptionPreflight({
+      env: { ...VAULT_ENV, OM_SEARCH_ENABLED: 'false' },
+      policy: 'plaintext',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: false, code: 'unavailable', check: 'health' }),
+    })
+    expect(warnResult.status).toBe('warn')
   })
 
   it('passes a healthy Vault', async () => {
@@ -92,9 +101,39 @@ describe('runInitEncryptionPreflight', () => {
       .resolves.toMatchObject({ status: 'abort', exitCode: 78 })
   })
 
-  it('needs no key while encryption is disabled', async () => {
-    const result = await runInitEncryptionPreflight({ env: { TENANT_DATA_ENCRYPTION: 'off' }, policy: 'reject', prepareDriver: noDriver, createVaultClient: vault({ ok: true }) })
-    expect(result.status).toBe('ok')
+  it('requires a search-token key when encryption is disabled unless search is disabled', async () => {
+    const missingKey = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(missingKey).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(missingKey.lines.join('\n')).toContain('OM_SEARCH_TOKEN_INSTANCE_KEY')
+
+    const withInstanceKey = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off', OM_SEARCH_TOKEN_INSTANCE_KEY: 'instance-secret' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(withInstanceKey.status).toBe('ok')
+
+    const withPepper = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off', LOOKUP_HASH_PEPPER: 'pepper-secret' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(withPepper.status).toBe('ok')
+
+    const searchDisabled = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off', OM_SEARCH_ENABLED: 'false' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(searchDisabled.status).toBe('ok')
   })
 
   it('names the fill reason in the no-key remedy', async () => {

@@ -6,6 +6,7 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import { hashToken } from '@open-mercato/shared/lib/search/tokenize'
 import { HybridQueryEngine } from '../lib/engine'
 
 const database = new Kysely<Record<string, Record<string, unknown>>>({
@@ -204,6 +205,86 @@ describe('HybridQueryEngine uncorrelated search_tokens predicates (#11862)', () 
         { ...rt, entity, field: 'primary_email', recordIdColumn: 'b.id' },
       )
       .compile()
+    expect(compiled.sql).toContain('"b"."id"::text in (select "st_')
     assertUncorrelatedSearchTokensSql(compiled.sql, '"b"."id"', 'eq')
+  })
+
+  test('uses tokenizeStrictQuery: Lina emits 1 hash and lin lina adapts to enablePartials', () => {
+    const partialRt = makeSearchRuntime()
+    const exactRt = makeSearchRuntime({
+      config: { ...makeSearchRuntime().config, enablePartials: false },
+    })
+    const linaHash = hashToken('lina', partialRt.config)
+    const linHash = hashToken('lin', partialRt.config)
+    const base = database.selectFrom('customer_entities as b').select('b.id')
+
+    // applyColumnFilter: 'Lina' -> only hashToken('lina'), no 'lin'
+    const colLina = hybrid
+      .applyColumnFilter(
+        base,
+        'b.primary_email',
+        { field: 'primary_email', op: 'ilike', value: '%Lina%' },
+        { ...partialRt, entity, field: 'primary_email', recordIdColumn: 'b.id' },
+      )
+      .compile()
+    expect(colLina.parameters).toContain(linaHash)
+    expect(colLina.parameters).not.toContain(linHash)
+    expect(colLina.parameters.at(-1)).toBe(1)
+
+    // applyColumnFilter: 'lin lina' with enablePartials: true -> 1 hash
+    const colLinLinaPartial = hybrid
+      .applyColumnFilter(
+        base,
+        'b.primary_email',
+        { field: 'primary_email', op: 'ilike', value: '%lin lina%' },
+        { ...partialRt, entity, field: 'primary_email', recordIdColumn: 'b.id' },
+      )
+      .compile()
+    expect(colLinLinaPartial.parameters).toContain(linaHash)
+    expect(colLinLinaPartial.parameters).not.toContain(linHash)
+    expect(colLinLinaPartial.parameters.at(-1)).toBe(1)
+
+    // applyColumnFilter: 'lin lina' with enablePartials: false -> 2 hashes
+    const colLinLinaExact = hybrid
+      .applyColumnFilter(
+        base,
+        'b.primary_email',
+        { field: 'primary_email', op: 'ilike', value: '%lin lina%' },
+        { ...exactRt, entity, field: 'primary_email', recordIdColumn: 'b.id' },
+      )
+      .compile()
+    expect(colLinLinaExact.parameters).toContain(hashToken('lin', exactRt.config))
+    expect(colLinLinaExact.parameters).toContain(hashToken('lina', exactRt.config))
+    expect(colLinLinaExact.parameters.at(-1)).toBe(2)
+
+    // applyCfFilterFromAlias & buildBaseFilterExpression: 'Lina' -> 1 hash
+    const joinedBase = database
+      .selectFrom('customer_entities as b')
+      .leftJoin('entity_indexes as ei', 'ei.entity_id', 'b.id')
+      .select('b.id')
+    const cfLina = hybrid
+      .applyCfFilterFromAlias(joinedBase, 'ei', entity, 'cf:notes', 'ilike', '%Lina%', partialRt)
+      .compile()
+    expect(cfLina.parameters).toContain(linaHash)
+    expect(cfLina.parameters).not.toContain(linHash)
+    expect(cfLina.parameters.at(-1)).toBe(1)
+
+    const orLina = database
+      .selectFrom('customer_entities as b')
+      .select('b.id')
+      .where((eb) =>
+        hybrid.buildBaseFilterExpression(
+          eb,
+          { field: 'primary_email', op: 'ilike', value: '%Lina%' },
+          (name: string) => name,
+          (col: string) => `b.${col}`,
+          entity,
+          partialRt,
+        ),
+      )
+      .compile()
+    expect(orLina.parameters).toContain(linaHash)
+    expect(orLina.parameters).not.toContain(linHash)
+    expect(orLina.parameters.at(-1)).toBe(1)
   })
 })

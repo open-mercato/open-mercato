@@ -1056,6 +1056,42 @@ test('the database step initializes with --skip-if-initialized so a re-run never
   assert.equal(invocations[1].env.OM_INIT_SUMMARY_COLOR, '0')
 })
 
+test('the database step hands the newly initialized demo account scope to the dev runtime', async (t) => {
+  const repoRoot = makeFakeRepo()
+  t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }))
+  const appEnv = path.join(repoRoot, 'apps', 'mercato', '.env')
+  fs.mkdirSync(path.dirname(appEnv), { recursive: true })
+  setEnvValue(appEnv, 'DATABASE_URL', 'postgres://me:pw@db.example.com:5432/shared')
+  const previousDemoEnv = {
+    OM_LOGIN_DEMO_ACCOUNTS: '',
+    OM_LOGIN_DEMO_TENANT_ID: crypto.randomUUID(),
+    OM_LOGIN_DEMO_ORGANIZATION_ID: crypto.randomUUID(),
+  }
+  const initializedDemoEnv = {
+    OM_LOGIN_DEMO_ACCOUNTS: 'true',
+    OM_LOGIN_DEMO_TENANT_ID: crypto.randomUUID(),
+    OM_LOGIN_DEMO_ORGANIZATION_ID: crypto.randomUUID(),
+  }
+  for (const [key, value] of Object.entries(previousDemoEnv)) setEnvValue(appEnv, key, value)
+  const ctx = quietCtx({
+    repoRoot,
+    env: { KEEP: 'value' },
+    flags: { noInfra: true },
+    assertEncryptionCompatibleImpl: async ({ env }) => ({ status: 'empty', settings: { ...previousDemoEnv, ...env } }),
+    runStreamingImpl: (_command, args) => {
+      if (args[0] === 'initialize') {
+        for (const [key, value] of Object.entries(initializedDemoEnv)) setEnvValue(appEnv, key, value)
+      }
+      return 0
+    },
+  })
+
+  await databaseStep.check(ctx)
+  await databaseStep.apply(ctx)
+
+  assert.deepEqual(ctx.env, { KEEP: 'value', ...initializedDemoEnv })
+})
+
 
 test('service configuration uses app URLs and root Compose env before build and database', async () => {
   const repo = makeFakeRepo()

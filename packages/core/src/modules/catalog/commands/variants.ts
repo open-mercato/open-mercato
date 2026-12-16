@@ -27,6 +27,7 @@ import {
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { resolveAttachmentScopePair } from '@open-mercato/core/modules/attachments/lib/scope'
+import { refreshAttachmentCopySources } from '@open-mercato/core/modules/attachments/lib/storageReferences'
 import {
   variantCreateSchema,
   variantUpdateSchema,
@@ -51,8 +52,7 @@ import {
   getErrorConstraint,
   getErrorMessage,
 } from './shared'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
-import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
+import { resolveCatalogCommerceLookup, type CatalogCommerceLookup } from '../services/catalogCommerceLookup'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitRelatedPriceChanges } from './priceSideEffects'
 
@@ -81,6 +81,7 @@ type VariantSnapshot = {
   statusEntryId: string | null
   isDefault: boolean
   isActive: boolean
+  omnibusExempt?: boolean | null
   weightValue: string | null
   weightUnit: string | null
   taxRateId: string | null
@@ -110,6 +111,7 @@ const VARIANT_CHANGE_KEYS = [
   'statusEntryId',
   'isDefault',
   'isActive',
+  'omnibusExempt',
   'weightValue',
   'weightUnit',
   'taxRateId',
@@ -157,6 +159,7 @@ async function loadVariantSnapshot(
     statusEntryId: record.statusEntryId ?? null,
     isDefault: record.isDefault,
     isActive: record.isActive,
+    omnibusExempt: record.omnibusExempt ?? null,
     weightValue: record.weightValue ?? null,
     weightUnit: record.weightUnit ?? null,
     taxRateId: record.taxRateId ?? null,
@@ -186,6 +189,7 @@ function variantSeedFromSnapshot(snapshot: VariantSnapshot): Record<string, unkn
     statusEntryId: snapshot.statusEntryId ?? null,
     isDefault: snapshot.isDefault,
     isActive: snapshot.isActive,
+    omnibusExempt: snapshot.omnibusExempt ?? null,
     weightValue: snapshot.weightValue ?? null,
     weightUnit: snapshot.weightUnit ?? null,
     taxRateId: snapshot.taxRateId ?? null,
@@ -210,6 +214,7 @@ function applyVariantSnapshot(record: CatalogProductVariant, snapshot: VariantSn
   record.statusEntryId = snapshot.statusEntryId ?? null
   record.isDefault = snapshot.isDefault
   record.isActive = snapshot.isActive
+  if (snapshot.omnibusExempt !== undefined) record.omnibusExempt = snapshot.omnibusExempt
   record.weightValue = snapshot.weightValue ?? null
   record.weightUnit = snapshot.weightUnit ?? null
   record.taxRateId = snapshot.taxRateId ?? null
@@ -224,6 +229,7 @@ function applyVariantSnapshot(record: CatalogProductVariant, snapshot: VariantSn
 
 async function resolveVariantTaxRate(
   em: EntityManager,
+  lookup: CatalogCommerceLookup | undefined,
   product: CatalogProduct,
   taxRateIdInput: string | null | undefined,
   taxRateInput: number | string | null | undefined
@@ -243,16 +249,11 @@ async function resolveVariantTaxRate(
   if (!taxRateIdInput) {
     return { taxRateId: product.taxRateId ?? null, taxRate: product.taxRate ?? normalizedRate }
   }
-  if (!isSalesModuleAvailable(em, SalesTaxRate)) {
+  if (!lookup) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(400, { error: translate('catalog.products.errors.taxClassNotFound', 'Tax class not found') })
   }
-  const record = await em.findOne(SalesTaxRate, {
-    id: taxRateIdInput,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-  })
+  const record = await lookup.loadTaxRate(em, { organizationId, tenantId }, taxRateIdInput)
   if (!record) {
     throw new CrudHttpError(400, { error: 'Tax class not found' })
   }
@@ -576,41 +577,28 @@ async function aggregateVariantMediaToProduct(
       attachment.storageDriver ?? '',
       attachment.partitionCode ?? '',
     ].join('|')
-  const attachments = await em.find(
+  const scopeFilter = {
+    organizationId: variant.organizationId ?? undefined,
+    tenantId: variant.tenantId ?? undefined,
+  }
+  const sourceFilter = {
+    entityId: E.catalog.catalog_product_variant,
+    recordId: variant.id,
+    ...scopeFilter,
+  }
+  const candidates = await em.find(
     Attachment,
-    {
-      entityId: E.catalog.catalog_product_variant,
-      recordId: variant.id,
-      organizationId: variant.organizationId ?? undefined,
-      tenantId: variant.tenantId ?? undefined,
-    },
-    {
-      fields: [
-        'id',
-        'partitionCode',
-        'fileName',
-        'mimeType',
-        'fileSize',
-        'storageDriver',
-        'storagePath',
-        'storageMetadata',
-        'url',
-        'organizationId',
-        'tenantId',
-        'fileSize',
-        'storageDriver',
-        'partitionCode',
-      ],
-    }
+    sourceFilter,
+    { fields: ['id', 'partitionCode', 'storagePath'] },
   )
+  const attachments = await refreshAttachmentCopySources(em, candidates, sourceFilter, scopeFilter)
   if (!attachments.length) return
   const existing = await em.find(
     Attachment,
     {
       entityId: E.catalog.catalog_product,
       recordId: productId,
-      organizationId: variant.organizationId ?? undefined,
-      tenantId: variant.tenantId ?? undefined,
+      ...scopeFilter,
     },
     {
       fields: ['storagePath', 'fileName', 'fileSize', 'storageDriver', 'partitionCode'],
@@ -658,6 +646,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
     ensureOrganizationScope(ctx, product.organizationId)
     const { taxRateId, taxRate } = await resolveVariantTaxRate(
       em,
+      resolveCatalogCommerceLookup(ctx.container),
       product,
       parsed.taxRateId ?? null,
       parsed.taxRate
@@ -686,6 +675,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       statusEntryId: parsed.statusEntryId ?? null,
       isDefault: parsed.isDefault ?? false,
       isActive: parsed.isActive ?? true,
+      omnibusExempt: parsed.omnibusExempt ?? null,
       weightValue: toNumericString(parsed.weightValue),
       weightUnit: parsed.weightUnit ?? null,
       taxRateId,
@@ -934,7 +924,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
 
     const taxRateProvided = parsed.taxRateId !== undefined || parsed.taxRate !== undefined
     const resolvedTaxRate = taxRateProvided
-      ? await resolveVariantTaxRate(em, product, parsed.taxRateId ?? null, parsed.taxRate)
+      ? await resolveVariantTaxRate(em, resolveCatalogCommerceLookup(ctx.container), product, parsed.taxRateId ?? null, parsed.taxRate)
       : null
 
     // Re-validate GTIN against the merged record state: a partial update may
@@ -973,6 +963,9 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
             if (parsed.statusEntryId !== undefined) record.statusEntryId = parsed.statusEntryId ?? null
             if (parsed.isDefault !== undefined) record.isDefault = parsed.isDefault
             if (parsed.isActive !== undefined) record.isActive = parsed.isActive
+            if (Object.prototype.hasOwnProperty.call(parsed, 'omnibusExempt')) {
+              record.omnibusExempt = parsed.omnibusExempt ?? null
+            }
             if (Object.prototype.hasOwnProperty.call(parsed, 'weightValue')) {
               record.weightValue = toNumericString(parsed.weightValue)
             }
@@ -1097,6 +1090,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
         statusEntryId: before.statusEntryId ?? null,
         isDefault: before.isDefault,
         isActive: before.isActive,
+        omnibusExempt: before.omnibusExempt ?? null,
         weightValue: before.weightValue ?? null,
         weightUnit: before.weightUnit ?? null,
         dimensions: before.dimensions ? cloneJson(before.dimensions) : null,
@@ -1288,6 +1282,7 @@ const deleteVariantCommand: CommandHandler<
         statusEntryId: before.statusEntryId ?? null,
         isDefault: before.isDefault,
         isActive: before.isActive,
+        omnibusExempt: before.omnibusExempt ?? null,
         weightValue: before.weightValue ?? null,
         weightUnit: before.weightUnit ?? null,
         dimensions: before.dimensions ? cloneJson(before.dimensions) : null,
