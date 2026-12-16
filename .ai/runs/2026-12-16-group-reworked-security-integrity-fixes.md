@@ -60,6 +60,8 @@ Consolidate four maintainer-approved security and data-integrity rework PRs clea
 
 ## Progress
 
+PR: #12788
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Warranty claims portal customer-role permissions (#9600 / #9110)
@@ -89,4 +91,4 @@ Consolidate four maintainer-approved security and data-integrity rework PRs clea
 
 ### Phase 5: Validation, PR finalization, and review
 
-- [ ] 5.1 Run full validation gate, finalize PR & labels, complete om-auto-review-pr --autofix, promote ready, and clean up
+- [x] 5.1 Run full validation gate, finalize PR & labels, complete om-auto-review-pr --autofix, promote ready, and clean up — b87e8ad132
