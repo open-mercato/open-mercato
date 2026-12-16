@@ -84,11 +84,13 @@ describe('agent_orchestrator encryption maps', () => {
     expect(fieldsOf('agent_orchestrator:process_definition')).toEqual(['input_defaults'])
     // The execution read model absorbed what the deleted run ledger carried, so
     // its map must have absorbed the ledger's columns too — `input` and
-    // `failure_reason` alongside the projection's own `subject_title`.
+    // `failure_reason` alongside the projection's own `subject_title` and the
+    // free-form `subject_facets` display extras.
     expect(fieldsOf('agent_orchestrator:process_instance')).toEqual([
       'input',
       'failure_reason',
       'subject_title',
+      'subject_facets',
     ])
     // Every retired entity id is gone: an `entityId` left behind on a renamed
     // entity persists its columns in PLAINTEXT while existing rows become

@@ -17,6 +17,7 @@ type EchoNoun = 'piece' | 'pieces' | 'line' | 'lines'
 
 export type EchoScope =
   | { kind: 'order' }
+  | { kind: 'delivery' }
   | { kind: 'each'; noun: 'piece' | 'line' }
   | { kind: 'firstAdded'; n: number; noun: 'pieces' | 'lines'; step: number | null }
   | { kind: 'cheapest'; n: number; noun: 'pieces' | 'lines'; step: number | null }
@@ -63,7 +64,7 @@ function resolveMaxDiscount(config: Record<string, unknown>): string | null {
 
 export function computeBenefitEchoDescriptor(benefit: Pick<LocalBenefitNode, 'benefitType' | 'appliesTo' | 'config'>): BenefitEchoDescriptor {
   const { benefitType, appliesTo, config } = benefit
-  const scope = resolveScope(appliesTo, config)
+  const scope: EchoScope = benefitType === 'delivery_discount' ? { kind: 'delivery' } : resolveScope(appliesTo, config)
   const maxDiscount = resolveMaxDiscount(config)
 
   if (benefitType === 'free_product') {
@@ -102,6 +103,8 @@ function renderScope(scope: EchoScope, t: EchoTranslate): string {
   switch (scope.kind) {
     case 'order':
       return t('promotions.benefits.echo.scope.order', 'the whole order')
+    case 'delivery':
+      return t('promotions.benefits.echo.scope.delivery', 'the delivery charge')
     case 'each':
       return t('promotions.benefits.echo.scope.each', 'each {{noun}}', { noun: renderNoun(scope.noun, t) })
     case 'nth':

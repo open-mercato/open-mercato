@@ -9,6 +9,8 @@
 // rename or restructure field names, optionality, or literal unions without following the
 // deprecation protocol in `BACKWARD_COMPATIBILITY.md`.
 
+import type { Money } from '@open-mercato/shared/lib/money'
+
 // ---------------------------------------------------------------------------
 // Public TypeScript Contract (rev 9 — new, W6)
 // ---------------------------------------------------------------------------
@@ -41,6 +43,12 @@ export interface EvaluateInput {
   customerOrderCount: number | null
   cartWeight: string | null
   codes: CodeRef[]
+  // In-process only (D-R5-PR5): the HTTP route's strict schema rejects both. Without both,
+  // no `delivery_method` rule matches and no `DELIVERY_DISCOUNT` resolves. `deliveryCost` is
+  // the GROSS delivery charge, tax included, in `currency` (D-R5-PR8, RL-23); a cost in
+  // another currency resolves no effect.
+  deliveryMethodCode?: string | null
+  deliveryCost?: Money | null
 }
 
 export type EffectBasis = 'net' | 'gross'
@@ -72,7 +80,7 @@ export interface CartDiscountEffect extends ResolvedEffectBase {
 }
 
 export interface DeliveryDiscountEffect extends ResolvedEffectBase {
-  type: 'DELIVERY_DISCOUNT'       // defined; unreachable in Release 4 (D-R4-14)
+  type: 'DELIVERY_DISCOUNT'       // resolved only with in-process delivery context; basis 'gross', amountNet = amountGross (D-R5-PR8): never a tax-exclusive figure
   deliveryMethodCode: string
   amountNet: string
   amountGross: string
@@ -220,6 +228,8 @@ export interface EvaluationContext {
   // defaults to 2 (the ISO 4217 default for the overwhelming majority of currencies) when
   // absent, so this field stays optional and no existing fixture builder needs updating.
   currencyFractionDigits?: number
+  deliveryMethodCode?: string | null
+  deliveryCost?: Money | null
 }
 
 // Enrichment output (SPEC-055 §Data Models "category" row / §API Contracts line ~722):
@@ -253,6 +263,8 @@ export interface EvaluationInput {
   // fixture/test omits it and gets the same default-2 behavior as before this field
   // existed (`lib/effect-resolvers.ts`'s `getCurrencyFractionDigits`).
   currencyFractionDigits?: number
+  deliveryMethodCode?: string | null
+  deliveryCost?: Money | null
 }
 
 // ---------------------------------------------------------------------------
