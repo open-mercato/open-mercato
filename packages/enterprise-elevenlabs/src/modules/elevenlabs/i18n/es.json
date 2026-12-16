@@ -217,6 +217,7 @@
   "elevenlabs.mirror.tools": "Herramientas del agente",
   "elevenlabs.mirror.version": "Versión",
   "elevenlabs.mirror.voice": "Voz",
+  "elevenlabs.optionalRequires.customers": "Enlaces de una llamada a la persona o empresa cliente a la que se refería",
   "elevenlabs.provisioning.apply": "Aprovisionar herramientas",
   "elevenlabs.provisioning.authAlreadyOn": "Los tokens de conversación firmados ya son obligatorios.",
   "elevenlabs.provisioning.blockedTitle": "El aprovisionamiento está bloqueado",

@@ -217,6 +217,7 @@
   "elevenlabs.mirror.tools": "Tools on the agent",
   "elevenlabs.mirror.version": "Version",
   "elevenlabs.mirror.voice": "Voice",
+  "elevenlabs.optionalRequires.customers": "Links from a call to the customer person or company it was about",
   "elevenlabs.provisioning.apply": "Provision tools",
   "elevenlabs.provisioning.authAlreadyOn": "Signed conversation tokens are already required.",
   "elevenlabs.provisioning.blockedTitle": "Provisioning is blocked",

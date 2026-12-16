@@ -6,6 +6,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
 import { RunStatusBadge } from './RunStatusBadge'
 import { formatRunDuration } from '../../lib/run-duration'
 import { localizeStepErrorData } from '../../lib/workflow-failure-message'
@@ -13,7 +14,6 @@ import type { RunStepInstanceInput } from '../../lib/run-execution'
 import { stepInstanceStatusToRunStatus } from '../../lib/run-execution'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import {
-  WORKFLOW_DEFERRED_AGENT_INJECTION_SPOT_ID,
   type WorkflowDeferredAgentSpotContext,
   type WorkflowDeferredAgentSpotPlacement,
 } from '../../lib/deferred-agent-spot'
@@ -56,7 +56,7 @@ export function DeferredAgentStatusSpot({
     () => ({ runId: deferredAgent.runId, state: deferredAgent.state, stepId, instanceId, placement }),
     [deferredAgent.runId, deferredAgent.state, stepId, instanceId, placement],
   )
-  return <InjectionSpot spotId={WORKFLOW_DEFERRED_AGENT_INJECTION_SPOT_ID} context={context} />
+  return <InjectionSpot spotId={extensionPoints.hosts.deferredAgentStatus.spotId} context={context} />
 }
 
 export function ExternalAgentWait({

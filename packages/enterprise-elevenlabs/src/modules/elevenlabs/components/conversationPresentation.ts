@@ -1,4 +1,5 @@
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 
 export type ConversationItem = {
   id: string
@@ -64,6 +65,7 @@ const COMPANY_SUBJECT_TYPES = new Set(['customers:company', 'customers.company',
 
 export function subjectHref(entityType: string | null, id: string | null): string | null {
   if (!entityType || !id) return null
+  if (isClientModuleEnabled('customers') === false) return null
   if (PERSON_SUBJECT_TYPES.has(entityType)) return `/backend/customers/people-v2/${encodeURIComponent(id)}`
   if (COMPANY_SUBJECT_TYPES.has(entityType)) return `/backend/customers/companies-v2/${encodeURIComponent(id)}`
   return null

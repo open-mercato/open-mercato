@@ -3,7 +3,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -58,8 +58,8 @@ async function loadBinding(ctx: CommandRuntimeContext, em: EntityManager, id: st
 }
 
 /** Rejects a stale client (expected `updatedAt` header) with the shared 409 optimistic-lock conflict. */
-function enforceBindingVersion(ctx: CommandRuntimeContext, record: ElevenLabsAgentBinding): void {
-  enforceCommandOptimisticLock({
+async function enforceBindingVersion(ctx: CommandRuntimeContext, record: ElevenLabsAgentBinding): Promise<void> {
+  await enforceCommandOptimisticLockWithGuards(ctx.container, {
     resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
     resourceId: record.id,
     current: record.updatedAt,
@@ -114,7 +114,7 @@ async function claimProvisioning(ctx: CommandRuntimeContext, em: EntityManager, 
   }
   try {
     const record = await loadBinding(ctx, em, id)
-    enforceBindingVersion(ctx, record)
+    await enforceBindingVersion(ctx, record)
     return { record, claimedAt }
   } catch (error) {
     await releaseProvisioning(em, { id, claimedAt })
@@ -303,7 +303,7 @@ const provisionToolsCommand: CommandHandler<ProvisionToolsInput, ProvisionResult
     if (parsed.dryRun) {
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const record = await loadBinding(ctx, em, parsed.id)
-      enforceBindingVersion(ctx, record)
+      await enforceBindingVersion(ctx, record)
       const { diff } = await prepareProvisioning(ctx, record)
       return {
         bindingId: record.id,

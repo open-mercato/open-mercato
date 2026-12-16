@@ -217,6 +217,7 @@
   "elevenlabs.mirror.tools": "에이전트의 도구",
   "elevenlabs.mirror.version": "버전",
   "elevenlabs.mirror.voice": "음성",
+  "elevenlabs.optionalRequires.customers": "통화에서 해당 고객 개인 또는 회사로 연결되는 링크",
   "elevenlabs.provisioning.apply": "도구 프로비저닝",
   "elevenlabs.provisioning.authAlreadyOn": "서명된 대화 토큰이 이미 필수입니다.",
   "elevenlabs.provisioning.blockedTitle": "프로비저닝이 차단되었습니다",

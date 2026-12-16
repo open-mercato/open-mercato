@@ -217,6 +217,7 @@
   "elevenlabs.mirror.tools": "Narzędzia agenta",
   "elevenlabs.mirror.version": "Wersja",
   "elevenlabs.mirror.voice": "Głos",
+  "elevenlabs.optionalRequires.customers": "Linki z rozmowy do osoby lub firmy klienta, której dotyczyła",
   "elevenlabs.provisioning.apply": "Udostępnij narzędzia",
   "elevenlabs.provisioning.authAlreadyOn": "Podpisane tokeny rozmowy są już wymagane.",
   "elevenlabs.provisioning.blockedTitle": "Udostępnianie jest zablokowane",

@@ -52,6 +52,7 @@ export type BindingListResponse = {
   page: number
   pageSize: number
   totalPages: number
+  totalIsCapped?: boolean
 }
 
 export type RemoteAgentItem = {

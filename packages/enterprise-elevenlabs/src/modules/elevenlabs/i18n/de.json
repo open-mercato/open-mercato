@@ -217,6 +217,7 @@
   "elevenlabs.mirror.tools": "Tools auf dem Agent",
   "elevenlabs.mirror.version": "Version",
   "elevenlabs.mirror.voice": "Stimme",
+  "elevenlabs.optionalRequires.customers": "Links von einem Anruf zur betreffenden Kundenperson oder -firma",
   "elevenlabs.provisioning.apply": "Tools bereitstellen",
   "elevenlabs.provisioning.authAlreadyOn": "Signierte Gesprächstokens sind bereits erforderlich.",
   "elevenlabs.provisioning.blockedTitle": "Bereitstellung ist blockiert",

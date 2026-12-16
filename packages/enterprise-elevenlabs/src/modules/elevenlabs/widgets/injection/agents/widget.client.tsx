@@ -29,6 +29,7 @@ export default function AgentsTabWidget(
   const [statusFailed, setStatusFailed] = React.useState(false)
   const [rows, setRows] = React.useState<BindingItem[]>([])
   const [total, setTotal] = React.useState(0)
+  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = React.useState('')
   const [loading, setLoading] = React.useState(true)
@@ -52,9 +53,11 @@ export default function AgentsTabWidget(
       if (response.ok && response.result) {
         setRows(response.result.items)
         setTotal(response.result.total)
+        setTotalIsCapped(response.result.totalIsCapped === true)
       } else {
         setRows([])
         setTotal(0)
+        setTotalIsCapped(false)
       }
     } finally {
       setLoading(false)
@@ -132,6 +135,7 @@ export default function AgentsTabWidget(
           pageSize: PAGE_SIZE,
           total,
           totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+          totalIsCapped,
           onPageChange: setPage,
         }}
         emptyState={t('elevenlabs.agents.empty', 'No ElevenLabs agents are connected yet.')}
