@@ -1937,6 +1937,55 @@ export function warnIfRegisterCommandNotAtImportTime(sourcePath: string, quiet =
   )
 }
 
+const COMMAND_IMPORTING_CONVENTION_FILES = ['di.ts', 'cli.ts', 'setup.ts'] as const
+
+function isModuleCommandsSpecifier(specifier: string, moduleId: string): boolean {
+  if (specifier === './commands' || specifier.startsWith('./commands/')) return true
+  const aliasedCommandsPath = `/modules/${moduleId}/commands`
+  return specifier.endsWith(aliasedCommandsPath) || specifier.includes(`${aliasedCommandsPath}/`)
+}
+
+function isRuntimeCommandsImport(statement: ts.Statement, moduleId: string): boolean {
+  let specifier: ts.Expression | undefined
+  if (ts.isImportDeclaration(statement)) {
+    if (statement.importClause?.isTypeOnly) return false
+    specifier = statement.moduleSpecifier
+  } else if (ts.isExportDeclaration(statement)) {
+    if (statement.isTypeOnly) return false
+    specifier = statement.moduleSpecifier
+  }
+  if (!specifier || !ts.isStringLiteral(specifier)) return false
+  return isModuleCommandsSpecifier(specifier.text, moduleId)
+}
+
+/**
+ * Warns when an app module's `di.ts`, `cli.ts` or `setup.ts` imports from its `commands/` folder.
+ *
+ * CLI and worker processes compile each generated registry into its own bundle with app
+ * sources inlined, so such a command file is evaluated once in that bundle and again when
+ * the command loader imports it (#8634). Its `registerCommand` runs twice and any
+ * module-level state in it exists twice in the same process. Package modules are imported
+ * as external packages and evaluated once, so only app modules are checked.
+ */
+export function warnIfConventionFileImportsCommands(sourcePath: string, moduleId: string, quiet = false): void {
+  if (quiet) return
+  let sourceText = ''
+  try {
+    sourceText = fs.readFileSync(sourcePath, 'utf8')
+  } catch {
+    return
+  }
+  if (!sourceText.includes('commands')) return
+  const sourceFile = ts.createSourceFile(sourcePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  if (!sourceFile.statements.some((statement) => isRuntimeCommandsImport(statement, moduleId))) return
+  if (alreadyWarned(`commands-import:${sourcePath}`)) return
+  console.warn(
+    `[generate] ⚠ Module "${moduleId}" imports from commands/ in ${path.basename(sourcePath)} — CLI and worker `
+    + `processes evaluate that command file twice, so its module-level state is duplicated. Move the shared `
+    + `code into lib/: ${sourcePath}`,
+  )
+}
+
 function toModuleImportSubpath(filePath: string, baseDir: string): string {
   const relativePath = path.relative(baseDir, filePath).replace(/\\/g, '/')
   return stripModuleCodeExtension(relativePath)
@@ -2310,6 +2359,12 @@ async function createModuleRegistryDiscovery(
         resolvedFiles.set(relativePath, resolveModuleFile(roots, imps, relativePath))
       }
       return resolvedFiles.get(relativePath) ?? null
+    }
+    if (entry.from === '@app') {
+      for (const conventionFile of COMMAND_IMPORTING_CONVENTION_FILES) {
+        const resolved = resolve(conventionFile)
+        if (resolved) warnIfConventionFileImportsCommands(resolved.absolutePath, modId, quiet)
+      }
     }
     modules.push({
       modId,

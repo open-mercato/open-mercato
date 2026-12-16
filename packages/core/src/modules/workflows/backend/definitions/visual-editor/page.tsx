@@ -3713,7 +3713,7 @@ export default function VisualEditorPage() {
               separate in-canvas Exit-focus button (avoids two identical controls). */}
           <div className="min-w-0 flex-1 p-6">
             <div className="relative h-full min-h-[480px]">
-              <div className="h-full rounded-lg border bg-card" {...tourAnchorProps('workflows.definition.steps')}>
+              <div className="h-full rounded-lg border bg-card">
                 <WorkflowGraph
                   initialNodes={nodes}
                   initialEdges={edges}

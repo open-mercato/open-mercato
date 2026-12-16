@@ -249,7 +249,10 @@ export async function completeDeferredInvokeAgent(
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
-    if (!instance) return { status: 'ignored' }
+    if (!instance) {
+      await restoreClaimedEnvelope(forkEntityManager(baseEm), input, claim.envelope)
+      return { status: 'ignored' }
+    }
     const status = await applyInvokeAgentOutcome(em, container, instance, payload, toInvokeAgentOutcomeOrError(input.result))
     if (status === 'parked' && input.result.kind !== 'user_task') {
       throw new DeferredInvokeAgentNotAppliedError(false)

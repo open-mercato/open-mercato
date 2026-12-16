@@ -149,6 +149,7 @@ type DiscoveredGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 type DiscoveredFact = {
@@ -456,6 +457,7 @@ const RUBRICS_DIR = 'rubrics'
 const RUBRIC_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const GOVERNANCE_OBJECT_KEYS = ['principal', 'modelSettings'] as const
 const GOVERNANCE_LIST_KEYS = ['integrity', 'untrustedInputs'] as const
+const GOVERNANCE_BOOLEAN_KEYS = ['outputRepair'] as const
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -526,7 +528,7 @@ function discoverGovernance(dir: string): DiscoveredGovernance | undefined {
   if (!isPlainObject(parsed)) {
     throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: expected a JSON object`)
   }
-  const allowed = [...GOVERNANCE_OBJECT_KEYS, ...GOVERNANCE_LIST_KEYS] as readonly string[]
+  const allowed = [...GOVERNANCE_OBJECT_KEYS, ...GOVERNANCE_LIST_KEYS, ...GOVERNANCE_BOOLEAN_KEYS] as readonly string[]
   const unknownKey = Object.keys(parsed).find((key) => !allowed.includes(key))
   if (unknownKey) {
     throw new Error(
@@ -547,6 +549,14 @@ function discoverGovernance(dir: string): DiscoveredGovernance | undefined {
     if (value === undefined) continue
     if (!Array.isArray(value)) {
       throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: "${key}" must be an array`)
+    }
+    governance[key] = value
+  }
+  for (const key of GOVERNANCE_BOOLEAN_KEYS) {
+    const value = parsed[key]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') {
+      throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: "${key}" must be a boolean`)
     }
     governance[key] = value
   }
@@ -1361,6 +1371,7 @@ export type FileAgentGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 export type FileAgentDescriptor = {

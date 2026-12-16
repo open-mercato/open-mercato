@@ -9,6 +9,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { usePersistedBooleanFlag } from '@open-mercato/ui/backend/crud/usePersistedBooleanFlag'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { AUTOMATION_VIEW_FEATURE, WORKFLOW_DEFINITIONS_HREF } from '../lib/automationLinks'
 import { OPTIONAL_REQUEST_INIT } from './optionalRequest'
 import { ProposeOnlyNotice } from './ProposeOnlyNotice'
@@ -124,6 +125,7 @@ async function probeTotal(path: string): Promise<number> {
 export function StartHereGuide() {
   const t = useT()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const { payload } = useBackendChrome()
   const grantedFeatures = payload?.grantedFeatures
   const { value: dismissed, setValue: setDismissed, isHydrated } = usePersistedBooleanFlag(DISMISS_KEY, false)
@@ -132,6 +134,8 @@ export function StartHereGuide() {
 
   React.useEffect(() => {
     let cancelled = false
+    setSignals(EMPTY_SIGNALS)
+    setProbed(false)
     async function probe() {
       const [agentsTotal, runsTotal, recent] = await Promise.all([
         probeTotal('/api/agent_orchestrator/agents?pageSize=1'),
@@ -154,7 +158,7 @@ export function StartHereGuide() {
     }
     void probe()
     return () => { cancelled = true }
-  }, [])
+  }, [scopeVersion])
 
   const visibleSteps = React.useMemo(
     () => STEPS.filter((step) => hasFeature(grantedFeatures, step.feature)),

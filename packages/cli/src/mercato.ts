@@ -8,7 +8,6 @@ import {
   describeQueueRouting,
   getExternalQueueStatus,
   isExternalQueueSelected,
-  redriveExternalQueue,
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
@@ -25,7 +24,9 @@ import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
@@ -50,6 +51,7 @@ import {
   resolveLazyRestart,
 } from './lib/auto-spawn-workers'
 import { startLazyWorkerSupervisor } from './lib/queue-worker-supervisor'
+import { runQueueRedrive } from './lib/queue-redrive'
 import { applyEventsSingleDeliveryGuard } from './lib/events-single-delivery'
 import { createPerJobWorkerHandler } from './lib/worker-job-handler'
 import {
@@ -409,7 +411,7 @@ async function ensureDatabaseExists(dbUrl: string, options: { create?: boolean }
   maintenanceUrl.pathname = '/postgres'
 
   const { Client } = await import('pg')
-  const adminClient = new Client({ connectionString: maintenanceUrl.toString(), ssl: getSslConfig() })
+  const adminClient = new Client({ connectionString: maintenanceUrl.toString(), ssl: getSslConfig(), ...getPgSessionConfig() })
 
   try {
     await adminClient.connect()
@@ -1041,11 +1043,14 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getKmsDriverManifestPaths },
     { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
+    { getStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
+    { getFulltextProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
     { getRateLimitAdmissionProviderManifestPaths },
     { getRateLimitProviderManifestPaths },
     { getEventTransportProviderManifestPaths },
+    { getVectorProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1058,11 +1063,14 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/kms-drivers'),
     import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/storage-providers'),
     import('./lib/generators/search-token-providers'),
+    import('./lib/generators/fulltext-providers'),
     import('./lib/generators/scheduler-providers'),
     import('./lib/generators/rate-limit-admission-providers'),
     import('./lib/generators/rate-limit-providers'),
     import('./lib/generators/event-transport-providers'),
+    import('./lib/generators/vector-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1112,11 +1120,14 @@ async function createGenerateWatchRuntime(quiet = false) {
       ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      storageProviderInputs: getStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
+      fulltextProviderInputs: getFulltextProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
       rateLimitAdmissionProviderInputs: getRateLimitAdmissionProviderManifestPaths(resolver.getAppDir()),
       rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
       eventTransportProviderInputs: getEventTransportProviderManifestPaths(resolver.getAppDir()),
+      vectorProviderInputs: getVectorProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1258,7 +1269,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       if (ephemeralDatabaseGuard) {
         assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, process.env.DATABASE_URL)
         const { Client } = await import('pg')
-        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
         try {
           await verificationClient.connect()
           await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, verificationClient)
@@ -1486,12 +1497,12 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         if (encryptionExit !== null) return encryptionExit
       }
 
-      const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
+      const { email, password, skipPasswordPolicy, isDemoOwner } = credentials ?? resolveInitSuperadminCredentials(initArgs)
 
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1504,11 +1515,14 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
+      await generateFulltextProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
       await generateRateLimitAdmissionProviders({ resolver, quiet: true })
       await generateRateLimitProviders({ resolver, quiet: true })
       await generateEventTransportProviders({ resolver, quiet: true })
+      await generateVectorProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1580,9 +1594,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // unset, so without this the summary banner (which reads adminEmailDerived/
       // employeeEmailDerived directly) and the actually-seeded accounts silently disagree
       // for any --email domain other than acme.com (#5806). Skip when --no-demo-users
-      // (no accounts are created) or when the derived address equals the superadmin's
-      // own email — otherwise deactivateDemoUsersIfSelfOnboardingEnabled would treat
-      // the superadmin as a demo account and lock them out.
+      // is set or when the derived address already belongs to the setup owner.
       const primaryEmailLower = email.trim().toLowerCase()
       if (
         !skipDemoUsers &&
@@ -1618,6 +1630,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
+      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
       await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
       const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
         const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
@@ -2427,19 +2440,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       },
       {
         command: 'redrive',
-        run: async (args: string[]) => {
-          const [queueName, limitText = '10'] = args
-          const limit = Number(limitText)
-          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
-            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
-          }
-          try {
-            const moved = await redriveExternalQueue(queueName, limit)
-            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
-          } finally {
-            await closeQueueProviders()
-          }
-        },
+        run: runQueueRedrive,
       },
     ],
   } as any)

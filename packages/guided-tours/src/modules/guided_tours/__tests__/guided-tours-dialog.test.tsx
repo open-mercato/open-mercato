@@ -7,6 +7,11 @@ import type { GuidedTourListItem } from '../data/validators'
 
 const apiCallMock = jest.fn()
 const startGuidedTourMock = jest.fn()
+let mockOrgScopeVersion = 0
+
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => mockOrgScopeVersion,
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -87,6 +92,7 @@ describe('GuidedToursDialog', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     startGuidedTourMock.mockReset()
+    mockOrgScopeVersion = 0
   })
 
   it('shows loading and then the tour list with status badges and actions', async () => {
@@ -162,5 +168,19 @@ describe('GuidedToursDialog', () => {
     fireEvent.keyDown(screen.getByTestId('guided-tours-dialog'), { key: 'Enter', ...modifier })
     expect(startGuidedTourMock).toHaveBeenCalledWith('first')
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('refetches tours when organization scope version changes while open', async () => {
+    apiCallMock
+      .mockResolvedValueOnce(ok([tour('wf', savedState('in_progress', 's2'))]))
+      .mockResolvedValueOnce(ok([tour('wf', null)]))
+    const { rerender } = render(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(await screen.findByText('In progress')).toBeTruthy()
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+
+    mockOrgScopeVersion = 1
+    rerender(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(await screen.findByText('New')).toBeTruthy()
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
   })
 })

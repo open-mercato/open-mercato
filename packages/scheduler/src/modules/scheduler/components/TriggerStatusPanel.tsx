@@ -8,6 +8,9 @@ import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitive
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { schedulerExecutionBacklogSchema } from '../../../trigger-provider/health.js'
+import type { SchedulerExecutionBacklog } from '../../../trigger-provider/types.js'
+import { SchedulerIncidents } from './SchedulerIncidents.js'
 
 export type TriggerStatusPayload = {
   provider: string
@@ -15,6 +18,7 @@ export type TriggerStatusPayload = {
   state: 'healthy' | 'degraded' | 'unknown'
   observedAt: string | null
   reasonCode?: string
+  executionBacklog?: SchedulerExecutionBacklog
 }
 
 const STATUS_BADGE_VARIANT: Record<TriggerStatusPayload['state'], StatusBadgeVariant> = {
@@ -37,6 +41,7 @@ function isTriggerStatusPayload(value: unknown): value is TriggerStatusPayload {
     && (record.state === 'healthy' || record.state === 'degraded' || record.state === 'unknown')
     && (record.observedAt === null || typeof record.observedAt === 'string')
     && (record.reasonCode === undefined || typeof record.reasonCode === 'string')
+    && (record.executionBacklog === undefined || schedulerExecutionBacklogSchema.safeParse(record.executionBacklog).success)
   )
 }
 
@@ -53,6 +58,7 @@ export function TriggerStatusPanel() {
   const [isRefreshing, setIsRefreshing] = React.useState(false)
   const [hasLoaded, setHasLoaded] = React.useState(false)
   const [requestFailed, setRequestFailed] = React.useState(false)
+  const [showIncidents, setShowIncidents] = React.useState(false)
   const abortRef = React.useRef<AbortController | null>(null)
 
   const applyFallback = React.useCallback(() => {
@@ -128,6 +134,8 @@ export function TriggerStatusPanel() {
   const alertDescription = state === 'degraded'
     ? t('scheduler.trigger_status.alert.degraded_description', 'Run `mercato scheduler status` or inspect scheduler logs for details. The scheduled jobs list below remains available.')
     : t('scheduler.trigger_status.alert.unknown_description', 'Health data is temporarily unavailable. Use Refresh status to re-check or run `mercato scheduler status`. The scheduled jobs list below remains available.')
+  const backlog = status?.executionBacklog
+  const supportsIncidents = !!backlog || status?.reasonCode === 'attention_required'
 
   return (
     <section
@@ -182,6 +190,31 @@ export function TriggerStatusPanel() {
             ) : null}
           </AlertDescription>
         </Alert>
+      )}
+      {backlog && (
+        <Alert status={backlog.stalled ? 'warning' : 'information'} style="lighter" size="default" className="mt-3">
+          <AlertTitle>
+            {backlog.stalled
+              ? t('scheduler.trigger_status.execution_stalled', 'Scheduler execution backlog is stalled')
+              : t('scheduler.trigger_status.execution_backlog', 'Scheduler execution backlog')}
+          </AlertTitle>
+          <AlertDescription>
+            {t('scheduler.trigger_status.unclaimed_count', 'Accepted jobs awaiting an execution worker: {count}', { count: backlog.count })}
+            {backlog.oldestAgeMs !== null && (
+              <span className="block">
+                {t('scheduler.trigger_status.unclaimed_age', 'Oldest wait: {seconds} s', { seconds: Math.ceil(backlog.oldestAgeMs / 1000) })}
+              </span>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      {supportsIncidents && (
+        <div className="mt-3">
+          <Button type="button" variant="outline" size="sm" aria-expanded={showIncidents} onClick={() => setShowIncidents((show) => !show)}>
+            {t('scheduler.incidents.review', 'Review scheduler incidents')}
+          </Button>
+          {showIncidents && <SchedulerIncidents />}
+        </div>
       )}
     </section>
   )

@@ -383,57 +383,57 @@ export async function copyAttachmentsForForwardMessages(
   if (sourceMessageIds.length === 0) return 0
   if (!(await isAttachmentsModuleAvailable(em))) return 0
 
-  const { Attachment } = await import('@open-mercato/core/modules/attachments/data/entities')
-  const sourceAttachments = await em.find(Attachment, {
+  const [{ Attachment }, { refreshAttachmentCopySources }] = await Promise.all([
+    import('@open-mercato/core/modules/attachments/data/entities'),
+    import('@open-mercato/core/modules/attachments/lib/storageReferences'),
+  ])
+  const sourceFilter = {
     entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
     recordId: { $in: sourceMessageIds },
     tenantId,
-  })
-  if (sourceAttachments.length === 0) {
-    return 0
   }
-
-  const dedupedById = new Map<string, typeof sourceAttachments[number]>()
-  for (const sourceAttachment of sourceAttachments) {
-    if (!dedupedById.has(sourceAttachment.id)) {
-      dedupedById.set(sourceAttachment.id, sourceAttachment)
-    }
-  }
-
-  let copied = 0
-  for (const sourceAttachment of dedupedById.values()) {
-    // Carry the source attachment's scope across as a unit so a forwarded copy
-    // can never become a partial-null row. Source rows that are themselves
-    // partial-null are unreadable dead data; skip rather than propagate them.
-    const scope = resolveAttachmentScopePair(sourceAttachment)
-    if (!scope) continue
-
-    const forwardSourceIds = new Set<string>([...sourceMessageIds, sourceAttachment.recordId].filter(Boolean))
-    const copy = em.create(Attachment, {
-      entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
-      recordId: targetMessageId,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      fileName: sourceAttachment.fileName,
-      mimeType: sourceAttachment.mimeType,
-      fileSize: sourceAttachment.fileSize,
-      storageDriver: sourceAttachment.storageDriver,
-      storagePath: sourceAttachment.storagePath,
-      storageMetadata: rewriteMessageAttachmentAssignments(
-        sourceAttachment.storageMetadata,
-        forwardSourceIds,
-        targetMessageId,
-      ),
-      url: sourceAttachment.url,
-      partitionCode: sourceAttachment.partitionCode,
+  const copy = async (tx: EntityManager): Promise<number> => {
+    const candidates = await tx.find(Attachment, sourceFilter, {
+      fields: ['id', 'partitionCode', 'storagePath'],
     })
+    const sources = await refreshAttachmentCopySources(tx as SqlEntityManager, candidates, sourceFilter, { tenantId })
 
-    em.persist(copy)
-    copied += 1
-  }
+    let copied = 0
+    for (const sourceAttachment of sources) {
+      // Carry the source attachment's scope across as a unit so a forwarded copy
+      // can never become a partial-null row. Source rows that are themselves
+      // partial-null are unreadable dead data; skip rather than propagate them.
+      const scope = resolveAttachmentScopePair(sourceAttachment)
+      if (!scope) continue
 
-  if (copied > 0) {
-    await em.flush()
+      const forwardSourceIds = new Set<string>([...sourceMessageIds, sourceAttachment.recordId].filter(Boolean))
+      const copy = tx.create(Attachment, {
+        entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+        recordId: targetMessageId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        fileName: sourceAttachment.fileName,
+        mimeType: sourceAttachment.mimeType,
+        fileSize: sourceAttachment.fileSize,
+        storageDriver: sourceAttachment.storageDriver,
+        storagePath: sourceAttachment.storagePath,
+        storageMetadata: rewriteMessageAttachmentAssignments(
+          sourceAttachment.storageMetadata,
+          forwardSourceIds,
+          targetMessageId,
+        ),
+        url: sourceAttachment.url,
+        partitionCode: sourceAttachment.partitionCode,
+      })
+
+      tx.persist(copy)
+      copied += 1
+    }
+
+    if (copied > 0) {
+      await tx.flush()
+    }
+    return copied
   }
-  return copied
+  return em.isInTransaction() ? copy(em) : em.transactional(copy)
 }

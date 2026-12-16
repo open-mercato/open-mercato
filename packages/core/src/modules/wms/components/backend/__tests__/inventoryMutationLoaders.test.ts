@@ -7,13 +7,46 @@ import {
   BalanceLookupError,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
+  loadAssigneeOptions,
   loadLocationOptions,
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
+  resolveAssigneeLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
+
+describe('optional assignee directory lookups', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('handles a directory 403 without triggering global forbidden feedback', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: null,
+      cacheStatus: null,
+    })
+
+    await expect(loadAssigneeOptions(undefined, { userId: 'current-user', label: 'Me' }))
+      .resolves.toEqual({ canListUsers: false, options: [{ value: 'current-user', label: 'Me' }] })
+    await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+    expect(mockApiCall.mock.calls).toEqual([
+      ['/api/auth/users?page=1&pageSize=50', { headers: { 'x-om-forbidden-redirect': '0' } }],
+      ['/api/auth/users?page=1&pageSize=1&id=other-user', { headers: { 'x-om-forbidden-redirect': '0' } }],
+    ])
+  })
+
+  it('fails closed when the optional directory request rejects', async () => {
+    mockApiCall.mockRejectedValue(new Error('[internal] Directory unavailable'))
+
+    await expect(loadAssigneeOptions()).resolves.toEqual({ canListUsers: false, options: [] })
+    await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+  })
+})
 
 describe('fetchBalanceOnHand', () => {
   beforeEach(() => {

@@ -18,6 +18,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgent,
   mapAgentWindowMetrics,
@@ -31,32 +32,31 @@ import {
 import { Chip, TYPE_ICON, AGENT_TYPE_ICON, RUNTIME_ICON, AUTONOMY_ICON, agentAvatarIcon } from '../../components/agentChips'
 import { isAgentPreviewUiEnabled } from '../../lib/featureFlags'
 import { AGENT_TYPE_UNDECLARED, collectAgentTagOptions, filterAgentRows, orderByActivity } from './agentListFilters'
+import { agentSpendFromMetrics, sumSpendByCurrency, type AgentSpendRow } from './agentSpend'
 import type { AgentType } from '../../data/validators'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 
 const AGENT_TYPE_VALUES: readonly AgentType[] = ['researcher', 'decision_maker', 'action']
 
 const RUNTIME_LABEL: Record<AgentRuntime, string> = {
-  'in-process': 'In Process',
   native: 'Native',
   opencode: 'Open Code',
   external: 'External',
 }
 
-const RUNTIME_VALUES: AgentRuntime[] = ['in-process', 'native', 'opencode', 'external']
+const RUNTIME_VALUES: AgentRuntime[] = ['native', 'opencode', 'external']
 const AUTONOMY_VALUES: Autonomy[] = ['auto', 'review', 'gated']
 const HEALTH_VALUES: Health[] = ['good', 'watch', 'poor', 'new']
 
 type Autonomy = 'auto' | 'review' | 'gated'
 type Health = 'good' | 'watch' | 'poor' | 'new'
 
-type AgentRow = AgentView & {
+type AgentRow = AgentView & AgentSpendRow & {
   autonomy: Autonomy
   runs: number
   evalPass: number | null
   overrideRate: number | null
   costPerRun: number | null
-  costTotal: number
   currency: string | null
   avgLatencyMs: number | null
   status: Health
@@ -90,6 +90,8 @@ export default function AgentsRegistryPage() {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [rows, setRows] = React.useState<AgentRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -105,6 +107,12 @@ export default function AgentsRegistryPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setPage(1)
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -116,6 +124,7 @@ export default function AgentsRegistryPage() {
       )
       if (cancelled) return
       if (!agentsCall.ok) {
+        setRows([])
         setError(t('agent_orchestrator.agents.list.error'))
         setIsLoading(false)
         return
@@ -148,7 +157,7 @@ export default function AgentsRegistryPage() {
           evalPass: metrics?.evalPassRate ?? null,
           overrideRate,
           costPerRun: metrics?.avgCostMinor ?? null,
-          costTotal: metrics?.costMinorTotal ?? 0,
+          ...agentSpendFromMetrics(metrics),
           currency: metrics?.currency ?? null,
           avgLatencyMs: metrics?.avgLatencyMs ?? null,
           status,
@@ -161,7 +170,7 @@ export default function AgentsRegistryPage() {
     return () => {
       cancelled = true
     }
-  }, [t])
+  }, [t, scopeVersion])
 
   const columns = React.useMemo<ColumnDef<AgentRow>[]>(() => [
     {
@@ -294,6 +303,7 @@ export default function AgentsRegistryPage() {
       accessorKey: 'costPerRun',
       header: t('agent_orchestrator.agents.list.col.cost', 'Cost / run (est.)'),
       cell: ({ row }) => {
+        if (row.original.costMixed) return <span className="text-sm tabular-nums text-muted-foreground">—</span>
         const value = formatCostMinor(row.original.costPerRun, row.original.currency)
         if (!value) return <PendingChip label={t('agent_orchestrator.agents.list.pending.noData', 'No data')} />
         return <span className="text-sm tabular-nums text-muted-foreground">{value}</span>
@@ -413,9 +423,7 @@ export default function AgentsRegistryPage() {
   const avgEvalPass = evalRatedRows.length
     ? Math.round((evalRatedRows.reduce((sum, agent) => sum + (agent.evalPass ?? 0), 0) / evalRatedRows.length) * 100)
     : null
-  const spendMinorTotal = rows.reduce((sum, agent) => sum + agent.costTotal, 0)
-  const spendCurrency = rows.find((agent) => agent.currency)?.currency ?? null
-  const spendLabel = spendMinorTotal > 0 ? formatCostMinor(spendMinorTotal, spendCurrency) : null
+  const spendTotals = sumSpendByCurrency(rows)
 
   const total = filteredRows.length
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
@@ -477,10 +485,21 @@ export default function AgentsRegistryPage() {
             )}
           </StatCard>
           <StatCard icon={Wallet} label={t('agent_orchestrator.agents.kpi.spend', 'Spend (7d, est.)')}>
-            {spendLabel == null ? (
+            {spendTotals.length === 0 ? (
               <PendingChip label={t('agent_orchestrator.agents.list.pending.noData', 'No data')} />
+            ) : spendTotals.length === 1 ? (
+              <span className="text-3xl font-bold tabular-nums tracking-tight text-foreground">
+                {formatCostMinor(spendTotals[0].costMinor, spendTotals[0].currency)}
+              </span>
             ) : (
-              <span className="text-3xl font-bold tabular-nums tracking-tight text-foreground">{spendLabel}</span>
+              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xl font-bold tabular-nums tracking-tight text-foreground">
+                {spendTotals.map((total, index) => (
+                  <React.Fragment key={total.currency}>
+                    {index > 0 ? <span aria-hidden className="text-muted-foreground">·</span> : null}
+                    <span className="whitespace-nowrap">{formatCostMinor(total.costMinor, total.currency)}</span>
+                  </React.Fragment>
+                ))}
+              </span>
             )}
           </StatCard>
         </div>

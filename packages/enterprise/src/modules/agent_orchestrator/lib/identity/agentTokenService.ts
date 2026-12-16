@@ -242,6 +242,7 @@ export async function issueAgentToken(
 
 export type VerifiedAgentToken = {
   claims: AgentTokenClaims
+  agentPrincipalId: string
   actorUserId: string
   onBehalfOfUserId: string | null
   scopes: string[]
@@ -285,6 +286,7 @@ export async function verifyAgentToken(
 
   return {
     claims,
+    agentPrincipalId: grant.agentPrincipalId,
     actorUserId: claims.sub,
     onBehalfOfUserId: claims.obo,
     scopes: claims.scope ? claims.scope.split(/\s+/).filter(Boolean) : [],

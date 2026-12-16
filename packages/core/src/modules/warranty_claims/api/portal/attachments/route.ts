@@ -216,10 +216,39 @@ async function loadOwnedVisibleAttachment(
 }
 
 async function resolvePortalAttachmentDriver(context: PortalContext, attachment: Attachment) {
-  return (await resolveStorageDriverFactory(context)).resolveForPartition(attachment.partitionCode, {
+  const factory = await resolveStorageDriverFactory(context)
+  const scope = {
     tenantId: attachment.tenantId ?? context.tenantId,
     organizationId: attachment.organizationId ?? context.organizationId,
-  })
+  }
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+      scope,
+    )
+  }
+  return factory.resolveForPartition(attachment.partitionCode, scope)
+}
+
+async function resolvePortalAttachmentDriverForDelete(
+  context: PortalContext,
+  attachment: Attachment,
+): Promise<StorageDriver | undefined> {
+  // Always resolve/validate storage BEFORE removing the DB record (#7941) so
+  // strict policy, Enterprise edition_unavailable, retired-key, or driver_mismatch
+  // rejections fail closed with 503 and never orphan stored bytes.
+  try {
+    return await resolvePortalAttachmentDriver(context, attachment)
+  } catch (error) {
+    if (getAttachmentStoragePolicy() === 'strict' || isAttachmentStorageConfigurationError(error)) {
+      throw error
+    }
+    logger.error('Failed to resolve portal attachment storage before delete', {
+      err: error,
+      attachmentId: attachment.id,
+    })
+    return undefined
+  }
 }
 
 async function deletePortalAttachment(
@@ -227,18 +256,15 @@ async function deletePortalAttachment(
   attachment: Attachment,
   driver?: StorageDriver,
 ): Promise<void> {
-  const resolvedDriver = driver ?? (getAttachmentStoragePolicy() === 'strict'
-    ? await resolvePortalAttachmentDriver(context, attachment)
-    : undefined)
+  const resolvedDriver = driver ?? await resolvePortalAttachmentDriverForDelete(context, attachment)
   const removal = await removeAttachmentRecord(context.em, attachment)
   if (!removal.removed) return
   await clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((error) => {
     logger.error('Failed to clean portal attachment thumbnails', { err: error, attachmentId: attachment.id })
   })
-  if (attachment.storagePath && removal.releaseStorage) {
+  if (attachment.storagePath && removal.releaseStorage && resolvedDriver) {
     try {
-      const storageDriver = resolvedDriver ?? await resolvePortalAttachmentDriver(context, attachment)
-      await storageDriver.delete(attachment.partitionCode, attachment.storagePath)
+      await resolvedDriver.delete(attachment.partitionCode, attachment.storagePath)
     } catch (error) {
       logger.error('Failed to remove portal attachment storage', { err: error, attachmentId: attachment.id })
     }
@@ -287,10 +313,7 @@ async function streamOwnedAttachment(
   if (!access.ok) {
     return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
   }
-  const driver = await (await resolveStorageDriverFactory(context)).resolveForPartition(attachment.partitionCode, {
-    tenantId: attachment.tenantId ?? '',
-    organizationId: attachment.organizationId ?? '',
-  })
+  const driver = await resolvePortalAttachmentDriver(context, attachment)
   let buffer: Buffer
   try {
     buffer = (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer
@@ -463,8 +486,8 @@ async function handleUpload(req: Request, replacement: boolean): Promise<Respons
       return guarded.response
     }
 
-    const replacementDriver = replacementTarget && getAttachmentStoragePolicy() === 'strict'
-      ? await resolvePortalAttachmentDriver(context, replacementTarget.attachment)
+    const replacementDriver = replacementTarget
+      ? await resolvePortalAttachmentDriverForDelete(context, replacementTarget.attachment)
       : undefined
 
     const uploadService = resolvePortalAttachmentUploadService(context.container)
