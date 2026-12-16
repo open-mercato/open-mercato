@@ -54,7 +54,17 @@ The first deliverable is #12850, limited to #11429, #11980 and #12501. These unc
 
 All three original commits are authored by `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>`. Existing source plans, merge bookkeeping and old validation reports are not presented as new verification evidence. Remaining backlog lanes still require analysis/claim resolution and their own replacement PRs.
 
-Runner: local. The 33 Money-checker tests and 67 Microsoft 365 adapter tests passed. Webhook collection, scoped typing and live QA are pending. Full-repository tests/typecheck are excluded by the operator lean settings. No original has closed.
+Runner: local. The 33 Money-checker tests, 67 Microsoft 365 adapter tests and 25 nearest Webhooks response/authorization tests passed. Scoped new-webhook-test typing passes with explicit worktree workspace paths. Native exact-spec collection passes (9 tests across 3 files); live QA remains pending. Earlier collection attempts timed out until exact-spec filtering was supplied; earlier package typing used inherited workspace links and reported missing provider modules. Full-repository tests/typecheck are excluded by the operator lean settings. No original has closed.
+
+## Backlog analysis outcome
+
+All 31 snapshot sources have been analyzed against current main. Smaller topical groups are required: commerce authorization; fulfillment/dispatch; record/message clarity; Node/auth enforcement; setup/reset safeguards; Enterprise target authorization; regression reliability; entry-point security; and separately scoped vocabulary, promotions, CSV, agent and design decisions. A maximum basket size of 15 does not justify bundling unrelated or incomplete work.
+
+#9685 closed as already merged through #9423 (`303f8e41c20e98e82aeb2c73d436a8ce80dc1466`), with kmrosiek and maintenance-bot credits preserved. Parent comparison confirms both refetch hooks and both tests are blob-identical. #12654 closed with zero changed files: heap forwarding is on main through #11942 (`0de4fb2e`), Compose assertions through #12652 (`727e2046`); repeated Compose tests pass 10/10. Both source branches are retained.
+
+#9616 and #9656 remain plan-only; #10043 and several older feature runs are unfinished. Several sources have verified foreign atomic claims or named assignees. Existing review/compatibility decisions and current-main contracts remain binding; no approvals or claims are overwritten. Detailed per-source evidence and the inventory are available in the task artifacts, rather than copying operational snapshots into the source tree.
+
+A separate independent task is preparing only #12824 + #12838 on a clean current-main branch, subject to fresh source/claim checks. It must remain draft until all requested review/QA rounds complete. #12850 has a first independent source review in progress. Native CI reports the draft guard failure, not a completed full test gate. Browser environment selection and handling of foreign claims are pending operator questions.
 
 ## Progress
 PR: #12850
