@@ -223,6 +223,12 @@ two copies can drift — so that PR should follow closely.
 The authenticated runner requests `GET /api/forms/form-submissions/by-subject/:subject_type/:subject_id`
 with the optional `resume_form_id` query parameter ([#7067](https://github.com/open-mercato/open-mercato/issues/7067)). This opt-in filter returns active-actor submissions for the subject across the selected form's versions. It includes reopened submissions and drafts with saved progress, ordered by their latest update. A draft with only its initial revision and no recorded field changes is omitted. The authenticated detail response adds `formId` so the runner can check the form, subject and editable status when opening a submission. Requests without the new list filter retain the existing results and ordering. Explicit continuation still supports untouched same-form drafts, and the anonymous transport continues to use its existing token flow.
 
+### Portal submission detail authorization
+
+`GET /api/forms/form-submissions/:id` requires a current, non-revoked, non-deleted actor assignment for the authenticated portal customer. A missing assignment returns `404 NOT_FOUND` before the route reads the submission details. Active participants keep the existing response schema and answer-field permissions. Staff detail, invitation resume and internal projection keep their existing access paths.
+
+This changes the authorization behavior of a STABLE API route (section 7). A compatibility bridge that still serves detail without an assignment would preserve the authorization flaw. The emergency security exception requires a named core-team maintainer's waiver before merge. Clients should open submissions through the authenticated runner or an invitation that grants legitimate access. Operators can use the existing actor-assignment workflow for intended participants and retain staff reads through the staff API. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-12-forms-portal-submission-access.md) and [exception record](../../upgrade-notes/security-exceptions/2026-12-12-forms-portal-submission-access.md).
+
 ## Integration Coverage
 
 Root `AGENTS.md` requires integration coverage for every affected API path and key UI path, shipping
@@ -243,6 +249,8 @@ areas — the P0/P1/P2 breakdown lives in
 - the analytics endpoint
 - the portal pages under `frontend/[orgSlug]/portal/forms/**`
 - authenticated draft discovery and continuation via the scoped by-subject list, the draft detail, and the portal runner (`TC-FORMS-PORTAL-003`)
+
+Mocked handler tests in `runtime-submission-id.test.ts` cover the active actor requirement, including absent, revoked and deleted assignments, and verify that an active participant's role and session scope reach the submission service. `submission-service.test.ts` covers role slicing, invitation resume and internal projection.
 
 Studio interactions that depend on real drag-and-drop go to browser QA rather than integration
 tests.
@@ -444,6 +452,7 @@ is static, so failing the boot with one clear message beats thirty runtime 500s.
 
 ## Changelog
 
+- 2026-12-12 — Required an active actor assignment before reading portal submission detail (#12368).
 - 2026-10-28 — Enforced pinned field-role permissions on public attachment uploads and downloads
   (#7533), with route regression tests and `TC-FORMS-ATT-005` integration coverage.
 - 2026-10-05 — Review autofix resolved the conflict with `develop`, all Critical/High/Medium
