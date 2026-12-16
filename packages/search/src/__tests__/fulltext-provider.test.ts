@@ -4,6 +4,8 @@ import { createContainer } from 'awilix'
 import {
   defineFulltextProvider,
   FulltextProviderError,
+  initializeFulltextProviders,
+  prepareFulltextProvider,
   prepareLegacyFulltextProvider,
   registerFulltextProviderLifecycle,
   resolveFulltextProvider,
@@ -125,4 +127,31 @@ test('purges only IDs from the scoped cursor stream, including pages without mat
     { cursor: 'third', limit: 1000, organizationId: 'org' },
   ])
   expect(driver.delete.mock.calls).toEqual([['one', 'tenant'], ['two', 'tenant']])
+})
+
+test('ignores whitespace-only MEILISEARCH_HOST when FULLTEXT_DRIVER is unset', async () => {
+  await expect(resolveFulltextProvider([], { MEILISEARCH_HOST: '   ' })).resolves.toBeNull()
+})
+
+test('initializeFulltextProviders validates registrations and hands off a single instance to prepareFulltextProvider', async () => {
+  const { registration, driver, close } = fixture()
+  await expect(initializeFulltextProviders([registration, registration], {})).rejects.toMatchObject({
+    code: 'contract_mismatch',
+  })
+
+  const original = process.env.FULLTEXT_DRIVER
+  process.env.FULLTEXT_DRIVER = id
+  try {
+    const initialized = await initializeFulltextProviders([registration])
+    const adopted = await prepareFulltextProvider()
+    expect(initialized?.driver).toBe(driver)
+    expect(adopted).toBe(initialized)
+    expect(registration.load).toHaveBeenCalledTimes(1)
+    if (adopted) await adopted.definition.close?.(adopted.driver)
+    expect(close).toHaveBeenCalledWith(driver)
+  } finally {
+    setFulltextProviderManifestLoader(async () => ({ fulltextProviders: [] }))
+    if (original === undefined) delete process.env.FULLTEXT_DRIVER
+    else process.env.FULLTEXT_DRIVER = original
+  }
 })

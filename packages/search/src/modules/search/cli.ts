@@ -285,11 +285,16 @@ async function statusCommand(): Promise<void> {
     // Check environment variables
     console.log('Environment:')
     console.log('------------')
+    console.log(`  FULLTEXT_DRIVER: ${process.env.FULLTEXT_DRIVER?.trim() || '(unset)'}`)
     console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ? '(set)' : '(not set)'}`)
     if (container.hasRegistration('activeFulltextProvider')) {
       const active = container.resolve<ActiveFulltextProvider>('activeFulltextProvider')
       const { activeDriver, selection } = await describeActiveFulltextProvider(active)
+      const enabledCapabilities = Object.entries(activeDriver.capabilities)
+        .filter(([, supported]) => supported === true)
+        .map(([name]) => name)
       console.log(`  Full-text provider: ${activeDriver.id} (${selection.source}, ${activeDriver.reasonCode ?? activeDriver.status})`)
+      console.log(`  Full-text capabilities: ${enabledCapabilities.length > 0 ? enabledCapabilities.join(', ') : '(none)'}`)
     }
     console.log(`  VECTOR_STORE_PROVIDER: ${process.env.VECTOR_STORE_PROVIDER ?? 'open-mercato/pgvector (default)'}`)
     console.log(`  MEILISEARCH_API_KEY: ${process.env.MEILISEARCH_API_KEY ? '(set)' : '(not set)'}`)

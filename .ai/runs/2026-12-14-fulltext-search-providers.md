@@ -33,4 +33,4 @@ CI stops at the draft guard. Local provider checks cannot establish managed-serv
 ### Phase 2: Qualification
 
 - [x] 2.1 Complete TC-SEARCH-002 and verify the full-text browser scenario. — 59f5292488
-- [ ] 2.2 Record managed profile qualification or explicit deferrals with the maintainer.
+- [ ] 2.2 Record managed profile qualification or explicit deferrals with the maintainer, align provider instrumentation/docs/standalone harness, run browser QA and review autofix, and make CI green.

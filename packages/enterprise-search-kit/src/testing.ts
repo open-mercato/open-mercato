@@ -53,10 +53,10 @@ export function describeFulltextProviderContract(
               seen.add(cursor)
             }
           } while (cursor !== null)
-          return ids.sort()
+          return ids.sort((a, b) => a.localeCompare(b))
         }
 
-        assert.deepEqual(await collectIds(firstTenant), [sharedId, secondId].sort())
+        assert.deepEqual(await collectIds(firstTenant), [sharedId, secondId].sort((a, b) => a.localeCompare(b)))
         assert.deepEqual(await collectIds(secondTenant), [sharedId])
         const hits = await driver.search(marker, { tenantId: firstTenant, organizationIds: [], entityTypes: [entityId] })
         assert.deepEqual(hits, [])

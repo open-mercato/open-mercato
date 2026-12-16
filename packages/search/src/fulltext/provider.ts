@@ -5,6 +5,7 @@ import {
   FulltextProviderError,
   defineFulltextProviderRegistration,
   readFulltextProviderManifest,
+  setFulltextProviderManifestLoader,
   type FulltextProviderRegistration,
   type FulltextProviderDefinition,
   type FullTextSearchDriver,
@@ -17,13 +18,13 @@ const stockId = 'open-mercato/meilisearch'
 const stockRegistration = defineFulltextProviderRegistration({
   packageMetadata,
   load: () => import('@open-mercato/fulltext-meilisearch').then(({ fulltextProvider }) => fulltextProvider),
-  settings: () => ({
-    host: process.env.MEILISEARCH_HOST,
-    apiKey: process.env.MEILISEARCH_API_KEY,
-    indexPrefix: process.env.MEILISEARCH_INDEX_PREFIX,
-    timeoutMs: process.env.MEILISEARCH_REQUEST_TIMEOUT_MS === undefined
+  settings: (env = process.env) => ({
+    host: env.MEILISEARCH_HOST,
+    apiKey: env.MEILISEARCH_API_KEY,
+    indexPrefix: env.MEILISEARCH_INDEX_PREFIX,
+    timeoutMs: env.MEILISEARCH_REQUEST_TIMEOUT_MS === undefined
       ? undefined
-      : Number.parseInt(process.env.MEILISEARCH_REQUEST_TIMEOUT_MS, 10) || undefined,
+      : Number.parseInt(env.MEILISEARCH_REQUEST_TIMEOUT_MS, 10) || undefined,
   }),
 })
 
@@ -51,7 +52,7 @@ export async function resolveFulltextProvider(
   }
 
   const explicit = env.FULLTEXT_DRIVER?.trim()
-  const id = explicit === 'meilisearch' ? stockId : explicit || (env.MEILISEARCH_HOST ? stockId : null)
+  const id = explicit === 'meilisearch' ? stockId : explicit || (env.MEILISEARCH_HOST?.trim() ? stockId : null)
   if (!id) return null
   const registration = available.get(id) ?? (id === stockId ? stockRegistration : undefined)
   if (!registration) throw new FulltextProviderError('not_registered', { retryable: false })
@@ -67,7 +68,7 @@ export async function resolveFulltextProvider(
       || definition.packageVersion !== registration.packageMetadata.version) {
       throw new FulltextProviderError('contract_mismatch', { retryable: false })
     }
-    const settings = definition.settingsSchema.safeParse(registration.settings())
+    const settings = definition.settingsSchema.safeParse(registration.settings(env))
     if (!settings.success) throw new FulltextProviderError('invalid_settings', { retryable: false })
     const driver = await definition.create(settings.data)
     return { definition, driver, source: explicit ? 'explicit' : 'legacy', probe: createHealthProbe(driver) }
@@ -78,8 +79,27 @@ export async function resolveFulltextProvider(
 }
 
 export async function prepareFulltextProvider(): Promise<ActiveFulltextProvider | null> {
+  if (legacySelection) {
+    const current = legacySelection
+    legacySelection = undefined
+    return current
+  }
   const manifest = await readFulltextProviderManifest()
   return resolveFulltextProvider(manifest?.fulltextProviders ?? [])
+}
+
+export async function initializeFulltextProviders(
+  registrations: readonly FulltextProviderRegistration[],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ActiveFulltextProvider | null> {
+  setFulltextProviderManifestLoader(async () => ({ fulltextProviders: registrations }))
+  if (env !== process.env) {
+    return resolveFulltextProvider(registrations, env)
+  }
+  if (!env.FULLTEXT_DRIVER?.trim() && !env.MEILISEARCH_HOST?.trim()) {
+    return resolveFulltextProvider(registrations, env)
+  }
+  return prepareLegacyFulltextProvider()
 }
 
 let legacySelection: Promise<ActiveFulltextProvider | null> | undefined
@@ -89,7 +109,10 @@ export function prepareLegacyFulltextProvider(): Promise<ActiveFulltextProvider 
     return Promise.resolve(null)
   }
   if (!legacySelection) {
-    legacySelection = prepareFulltextProvider().catch((error: unknown) => {
+    legacySelection = (async () => {
+      const manifest = await readFulltextProviderManifest()
+      return resolveFulltextProvider(manifest?.fulltextProviders ?? [])
+    })().catch((error: unknown) => {
       legacySelection = undefined
       throw error
     })

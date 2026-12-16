@@ -34,24 +34,42 @@ For concrete registrations and module usage, see [Cache providers](./cache-provi
 
 ### Full-text search providers
 
-The starter registers `@open-mercato/fulltext-meilisearch`. Set `MEILISEARCH_HOST`
-to a Meilisearch endpoint. Set `MEILISEARCH_API_KEY` when the endpoint requires
-authentication. The canonical ID is `open-mercato/meilisearch`, and the selector
-also accepts the legacy alias `meilisearch`.
+The monorepo app and standalone starter register the extracted MIT OSS Meilisearch package (`@open-mercato/fulltext-meilisearch`, canonical ID `open-mercato/meilisearch`, legacy alias `meilisearch`) in `src/providers/fulltext.ts`:
 
-For a different backend, install its npm package and register it in
-`src/providers/fulltext.ts` using the provider's registration helper or
-`defineFulltextProviderRegistration` from `@open-mercato/search/fulltext/provider`.
-Set `FULLTEXT_DRIVER` to the canonical ID, run `yarn generate`, and restart the
-app and its workers. Search settings and `yarn mercato search status` show the
-selected provider and readiness. Quiesce indexing during the switch and rebuild
-the new provider's index after it is ready.
+```ts title="src/providers/fulltext.ts"
+import packageMetadata from '@open-mercato/fulltext-meilisearch/package.json' with { type: 'json' }
+import { defineFulltextProviderRegistration } from '@open-mercato/search/fulltext/provider'
 
-Enterprise adapters for Algolia, Amazon OpenSearch, Azure AI Search, and Vertex AI
-Search require `OM_ENABLE_ENTERPRISE_MODULES=true` and
-`OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true`. Each adapter's package
-runbook lists its deployment settings and qualification matrix. Live sandbox
-qualification is pending for the commercial profiles.
+export const fulltextProviders = [
+  defineFulltextProviderRegistration({
+    packageMetadata,
+    load: () =>
+      import('@open-mercato/fulltext-meilisearch').then(({ fulltextProvider }) => fulltextProvider),
+    settings: (env = process.env) => ({
+      host: env.MEILISEARCH_HOST,
+      apiKey: env.MEILISEARCH_API_KEY,
+      indexPrefix: env.MEILISEARCH_INDEX_PREFIX,
+      timeoutMs: Number.parseInt(env.MEILISEARCH_REQUEST_TIMEOUT_MS ?? '', 10) || undefined,
+    }),
+  }),
+]
+```
+
+- **Legacy compatibility:** Leaving `FULLTEXT_DRIVER` unset while `MEILISEARCH_HOST` is set activates `open-mercato/meilisearch` automatically (preserving keyless-host support, existing index names, and legacy `createFulltextDriver`/`createMeilisearchDriver` imports via the compatibility bridge in `@open-mercato/search`). Leaving both unset keeps full-text search unconfigured while token and vector strategies continue normally.
+- **Explicit selection:** Set `FULLTEXT_DRIVER` to a registered `scope/name` ID (for example `open-mercato/meilisearch` or a custom/Enterprise provider). Unknown IDs, duplicate registrations, contract mismatches, missing Enterprise flags, or invalid settings fail bootstrap closed before evaluating the adapter loader or starting search-dependent processes.
+- **Diagnostics and capability-gated maintenance:** **Settings → Search → Full-Text Search**, `GET /api/search/settings/fulltext`, and `yarn mercato search status` expose the active provider's safe label, selection source (`legacy` | `explicit` | `none`), bounded health status (`ready` | `unavailable`), sanitized `reasonCode`, allowlisted setting presence flags, and declared `capabilities` (`supportsPurge`, `supportsClearIndex`, `supportsRecreateIndex`, `supportsListDocumentIds`, `supportsListDocumentIdsPage`, `supportsGetDocuments`, `supportsIndexStats`, `supportsEntityCounts`). `POST /api/search/reindex` rejects unsupported destructive operations with HTTP `409` (`reason: 'unsupported_operation'`) before acquiring a reindex lock, and returns HTTP `503` when the selected provider is unreachable.
+- **Authoring a custom provider:** Create an npm package exposing `./package.json` with `openMercato.fulltextDriver` (`{ contractVersion: 1, id: "<scope>/<name>", edition: "oss" | "enterprise" }`), export a `fulltextProvider` built with `defineFulltextProvider` from `@open-mercato/shared/lib/search/fulltext-provider`, register it in `src/providers/fulltext.ts`, and run `yarn generate`. Host-side field policy (`fieldPolicy.excluded`, `fieldPolicy.hashOnly`, `SEARCH_EXCLUDE_ENCRYPTED_FIELDS`) and row-level authorization (`aclFeatures`, `filterResults`) stay enforced in `@open-mercato/search`.
+- **Enterprise cloud adapters:** Commercial adapters for **Algolia** (`@open-mercato/enterprise-search-algolia`, `open-mercato/algolia`), **Amazon OpenSearch Service** (`@open-mercato/enterprise-search-aws-opensearch`, `open-mercato/aws-opensearch`), **Azure AI Search** (`@open-mercato/enterprise-search-azure-ai-search`, `open-mercato/azure-ai-search`), and **Google Cloud Vertex AI Search** (`@open-mercato/enterprise-search-gcp-vertex-ai-search`, `open-mercato/gcp-vertex-ai-search`) are independently installable private Enterprise packages requiring both `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true`. Each adapter package ships its own `README.md` runbook and `EVIDENCE.md` qualification matrix (live managed-cloud profiles remain marked unqualified until executed against an owner-approved non-production sandbox).
+
+#### Cutover and rollback
+
+Switching `FULLTEXT_DRIVER` is an explicit quiesced maintenance-window cutover:
+
+1. Provision the target backend namespace/index and install + register the target provider in `src/providers/fulltext.ts`, then run `yarn generate`.
+2. Quiesce write traffic and drain active `fulltext-indexing` workers so old and new provider generations never write concurrently.
+3. Update `FULLTEXT_DRIVER` and provider settings uniformly across web, worker, and CLI processes, then restart all processes.
+4. Verify readiness via `yarn mercato search status` or **Settings → Search → Full-Text Search**, then trigger a full reindex (`POST /api/search/reindex` or Settings UI) for each affected tenant and wait for backend tasks to complete.
+5. Keep the previous index intact until verification passes; to roll back, quiesce again, restore the previous `FULLTEXT_DRIVER` across all processes, and reindex any records modified during the cutover window.
 
 ### Agent CLI OCR
 

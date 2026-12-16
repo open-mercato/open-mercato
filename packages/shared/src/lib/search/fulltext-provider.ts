@@ -61,7 +61,7 @@ export type FulltextProviderRegistration = {
     openMercato: { fulltextDriver: { contractVersion: number; id: string; edition: string; legacyAliases?: readonly string[] } }
   }
   load(): Promise<FulltextProviderDefinition<unknown>>
-  settings(): unknown
+  settings(env?: NodeJS.ProcessEnv): unknown
 }
 
 export function defineFulltextProviderRegistration(registration: FulltextProviderRegistration) {

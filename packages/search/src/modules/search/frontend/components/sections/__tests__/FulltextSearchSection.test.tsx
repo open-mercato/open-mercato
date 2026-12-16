@@ -172,3 +172,56 @@ it('renders Polish environment help even when the API returns English hints', ()
   }
   expect(screen.queryByText('API key for authentication with Meilisearch')).toBeNull()
 })
+
+it('renders non-stock provider capabilities and explains unavailable state on Index Management', () => {
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: jest.fn(() => jsonResponse({ logs: [], errors: [] })),
+  })
+  render(
+    <I18nProvider locale="en" dict={{}}>
+      <FulltextSearchSection
+        fulltextConfig={{
+          ...fulltextConfig,
+          driver: 'open-mercato/azure-ai-search',
+          activeDriver: {
+            id: 'open-mercato/azure-ai-search',
+            label: 'Azure AI Search',
+            status: 'unavailable',
+            reasonCode: 'timeout',
+            capabilities: {
+              supportsClearIndex: true,
+              supportsRecreateIndex: false,
+              supportsPurge: true,
+            },
+          },
+          selection: { source: 'explicit' },
+          drivers: [{
+            id: 'open-mercato/azure-ai-search',
+            settings: [
+              { name: 'OM_SEARCH_AZURE_ENDPOINT', set: true },
+              { name: 'OM_SEARCH_AZURE_AUTH', set: true },
+            ],
+          }],
+        }}
+        fulltextConfigLoading={false}
+        fulltextStats={null}
+        fulltextReindexLock={null}
+        loading={false}
+        onStatsUpdate={jest.fn()}
+        onRefresh={jest.fn().mockResolvedValue(undefined)}
+      />
+    </I18nProvider>,
+  )
+
+  expect(screen.getByText(/Azure AI Search/)).toBeTruthy()
+  expect(screen.getByText('OM_SEARCH_AZURE_ENDPOINT')).toBeTruthy()
+  expect(screen.queryByText('MEILISEARCH_HOST')).toBeNull()
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+  expect(screen.getByText('Provider unavailable')).toBeTruthy()
+  expect(screen.getByText('timeout')).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Clear Index' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Full Reindex' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.queryByRole('button', { name: 'Recreate Index' })).toBeNull()
+})
