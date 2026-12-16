@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  isolatedAppInstanceUnavailableReason,
+  startIsolatedAppInstance,
+  type IsolatedAppInstance,
+} from '@open-mercato/core/helpers/integration/appInstance'
 import {
   createOrganizationFixture,
   createRoleFixture,
@@ -13,6 +18,7 @@ import {
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   TOUR_ID,
+  instanceApiRequest,
   openStandaloneToggle,
   readGuidedToursConfig,
   type StandaloneToggleHandle,
@@ -27,6 +33,7 @@ import {
 
 const PASSWORD = 'StrongSecret123!'
 const STATE_PATH = `/api/guided_tours/states/${encodeURIComponent(TOUR_ID)}`
+const unavailableReason = isolatedAppInstanceUnavailableReason()
 
 type AuditActionLogItem = {
   id: string
@@ -44,19 +51,48 @@ function orgHeaders(organizationId: string) {
 }
 
 test.describe('TC-GUIDED-TOURS-STANDALONE-003: guided tours organization scope for non-superadmin', () => {
+  test.skip(unavailableReason !== null, `Dedicated app instance ${unavailableReason}`)
+
+  let instance: IsolatedAppInstance | null = null
+  let apiContext: APIRequestContext | null = null
+
+  const baseUrl = (): string => {
+    if (!instance) throw new Error('[internal] isolated guided-tours app instance is not running')
+    return instance.baseUrl
+  }
+
+  const api = (): APIRequestContext => {
+    if (!apiContext) throw new Error('[internal] isolated guided-tours APIRequestContext is not initialized')
+    return apiContext
+  }
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    const startedAt = Date.now()
+    instance = await startIsolatedAppInstance({
+      env: { GUIDED_TOUR_ENABLED: 'true' },
+    })
+    console.log(`[TC-GUIDED-TOURS-STANDALONE-003] isolated instance ready in ${Date.now() - startedAt}ms at ${instance.baseUrl}`)
+    apiContext = await playwrightRequest.newContext({ baseURL: instance.baseUrl })
+  })
+
+  test.afterAll(async () => {
+    try {
+      await apiContext?.dispose()
+    } finally {
+      await instance?.stop()
+    }
+  })
+
   test('isolates tour progress per selected organization for a non-superadmin admin', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
-    const config = await readGuidedToursConfig(request, adminToken)
-    test.skip(
-      !config || config.enabled === false,
-      'Guided tours are disabled for this environment. Start the app with GUIDED_TOUR_ENABLED=true.',
-    )
+    const config = await readGuidedToursConfig(api(), adminToken, baseUrl())
+    expect(config?.enabled, 'Isolated instance should have GUIDED_TOUR_ENABLED=true').toBe(true)
 
-    const toggle: StandaloneToggleHandle | null = await openStandaloneToggle(request, adminToken)
-    test.skip(
-      !toggle,
-      'The guided_tours.standalone feature toggle is not seeded for this tenant (run the tenant setup again).',
-    )
+    const toggle: StandaloneToggleHandle | null = await openStandaloneToggle(api(), adminToken, baseUrl())
+    if (!toggle) {
+      throw new Error('[internal] The guided_tours.standalone feature toggle is not seeded for this tenant')
+    }
 
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId, organizationId: homeOrgId } = getTokenContext(adminToken)
@@ -69,7 +105,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-003: guided tours organization scope f
     let userId: string | null = null
 
     try {
-      expect(await toggle!.set(true)).toBe(true)
+      expect(await toggle.set(true)).toBe(true)
 
       otherOrgId = await createOrganizationFixture(request, superadminToken, {
         name: `gt-org-b-${suffix}`,
@@ -93,18 +129,20 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-003: guided tours organization scope f
       const userToken = await getAuthToken(request, email, PASSWORD)
 
       // 1. Save progress in home organization A
-      const saveOrgA = await apiRequest(request, 'PUT', STATE_PATH, {
+      const saveOrgA = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
         token: userToken,
         headers: orgHeaders(homeOrgId),
         data: { tourVersion: 1, status: 'in_progress', stepKey: 'pick-definition' },
+        baseUrl: baseUrl(),
       })
       expect(saveOrgA.status()).toBe(200)
       const savedOrgABody = await readJsonSafe<{ state: TourState }>(saveOrgA)
       expect(savedOrgABody?.state.stepKey).toBe('pick-definition')
 
-      const listOrgA = await apiRequest(request, 'GET', '/api/guided_tours/tours', {
+      const listOrgA = await instanceApiRequest(api(), 'GET', '/api/guided_tours/tours', {
         token: userToken,
         headers: orgHeaders(homeOrgId),
+        baseUrl: baseUrl(),
       })
       expect(listOrgA.status()).toBe(200)
       const listOrgABody = await readJsonSafe<{ items?: TourListItem[] }>(listOrgA)
@@ -112,9 +150,10 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-003: guided tours organization scope f
       expect(tourInA?.state?.stepKey).toBe('pick-definition')
 
       // 2. Switch to organization B: progress must be empty (null)
-      const listOrgB = await apiRequest(request, 'GET', '/api/guided_tours/tours', {
+      const listOrgB = await instanceApiRequest(api(), 'GET', '/api/guided_tours/tours', {
         token: userToken,
         headers: orgHeaders(otherOrgId),
+        baseUrl: baseUrl(),
       })
       expect(listOrgB.status()).toBe(200)
       const listOrgBBody = await readJsonSafe<{ items?: TourListItem[] }>(listOrgB)
@@ -123,40 +162,44 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-003: guided tours organization scope f
       expect(tourInB?.state).toBeNull()
 
       // 3. Save different progress in organization B
-      const saveOrgB = await apiRequest(request, 'PUT', STATE_PATH, {
+      const saveOrgB = await instanceApiRequest(api(), 'PUT', STATE_PATH, {
         token: userToken,
         headers: orgHeaders(otherOrgId),
         data: { tourVersion: 1, status: 'in_progress', stepKey: 'review-steps' },
+        baseUrl: baseUrl(),
       })
       expect(saveOrgB.status()).toBe(200)
       const savedOrgBBody = await readJsonSafe<{ state: TourState }>(saveOrgB)
       expect(savedOrgBBody?.state.stepKey).toBe('review-steps')
 
-      const listOrgBAfter = await apiRequest(request, 'GET', '/api/guided_tours/tours', {
+      const listOrgBAfter = await instanceApiRequest(api(), 'GET', '/api/guided_tours/tours', {
         token: userToken,
         headers: orgHeaders(otherOrgId),
+        baseUrl: baseUrl(),
       })
       expect(listOrgBAfter.status()).toBe(200)
       const listOrgBAfterBody = await readJsonSafe<{ items?: TourListItem[] }>(listOrgBAfter)
       expect(listOrgBAfterBody?.items?.find((item) => item.id === TOUR_ID)?.state?.stepKey).toBe('review-steps')
 
       // 4. Verify organization A progress was not overwritten
-      const listOrgAAfter = await apiRequest(request, 'GET', '/api/guided_tours/tours', {
+      const listOrgAAfter = await instanceApiRequest(api(), 'GET', '/api/guided_tours/tours', {
         token: userToken,
         headers: orgHeaders(homeOrgId),
+        baseUrl: baseUrl(),
       })
       expect(listOrgAAfter.status()).toBe(200)
       const listOrgAAfterBody = await readJsonSafe<{ items?: TourListItem[] }>(listOrgAAfter)
       expect(listOrgAAfterBody?.items?.find((item) => item.id === TOUR_ID)?.state?.stepKey).toBe('pick-definition')
 
       // 5. Assert persisted record organizationId via audit action logs for organization B
-      const auditOrgB = await apiRequest(
-        request,
+      const auditOrgB = await instanceApiRequest(
+        api(),
         'GET',
         '/api/audit_logs/audit-logs/actions?resourceKind=guided_tours.tour_state&pageSize=50',
         {
           token: superadminToken,
           headers: { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${otherOrgId}` },
+          baseUrl: baseUrl(),
         },
       )
       expect(auditOrgB.status()).toBe(200)
@@ -171,7 +214,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-003: guided tours organization scope f
       await deleteUserIfExists(request, superadminToken, userId)
       await deleteRoleIfExists(request, superadminToken, roleId)
       await deleteOrganizationIfExists(request, superadminToken, otherOrgId)
-      await toggle?.restore()
+      await toggle.restore()
     }
   })
 })
