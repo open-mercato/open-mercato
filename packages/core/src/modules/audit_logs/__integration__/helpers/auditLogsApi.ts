@@ -1,7 +1,7 @@
 import { type APIRequestContext } from '@playwright/test'
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { createDictionaryFixture } from '@open-mercato/core/helpers/integration/dictionariesFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteEntityByPathIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const ACTIONS_PATH = '/api/audit_logs/audit-logs/actions'
 export const UNDO_PATH = '/api/audit_logs/audit-logs/actions/undo'
@@ -70,22 +70,28 @@ export async function createAuditableDictionaryEntry(
     key: `qa_${unique}`,
     name: `QA Audit ${unique}`,
   })
-  const response = await apiRequest(
-    request,
-    'POST',
-    `/api/dictionaries/${encodeURIComponent(dictionaryId)}/entries`,
-    { token, data: { value: options.value ?? `val_${unique}`, label: options.label ?? `Label ${unique}` } },
-  )
-  if (response.status() !== 201) {
-    const detail = await response.text()
-    throw new Error(`[internal] dictionary entry create failed (${response.status()}): ${detail}`)
+  const dictionaryPath = `/api/dictionaries/${encodeURIComponent(dictionaryId)}`
+  try {
+    const response = await apiRequest(
+      request,
+      'POST',
+      `${dictionaryPath}/entries`,
+      { token, data: { value: options.value ?? `val_${unique}`, label: options.label ?? `Label ${unique}` } },
+    )
+    if (response.status() !== 201) {
+      const detail = await response.text()
+      throw new Error(`[internal] dictionary entry create failed (${response.status()}): ${detail}`)
+    }
+    const body = await readJsonSafe<{ id?: string }>(response)
+    const entryId = body?.id
+    if (typeof entryId !== 'string' || entryId.length === 0) {
+      throw new Error('[internal] dictionary entry create response missing id')
+    }
+    return { dictionaryId, entryId }
+  } catch (error) {
+    await deleteEntityByPathIfExists(request, token, dictionaryPath)
+    throw error
   }
-  const body = await readJsonSafe<{ id?: string }>(response)
-  const entryId = body?.id
-  if (typeof entryId !== 'string' || entryId.length === 0) {
-    throw new Error('[internal] dictionary entry create response missing id')
-  }
-  return { dictionaryId, entryId }
 }
 
 export async function listActionLogs(
