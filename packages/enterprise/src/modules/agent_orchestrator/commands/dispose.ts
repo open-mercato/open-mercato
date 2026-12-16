@@ -162,6 +162,35 @@ const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition
   auto_approved: { key: 'agent_orchestrator.audit.proposals.autoApprove', fallback: 'Auto-approve proposal' },
 }
 
+class ProposalAlreadyDisposedError extends Error {
+  constructor() {
+    super('[internal] proposal already disposed')
+    this.name = 'ProposalAlreadyDisposedError'
+  }
+}
+
+/**
+ * The answer for a verdict that arrives after another one already settled the
+ * proposal: the same verdict is idempotent and returns the stored outcome (no
+ * second event, no audit entry), a different verdict is a 409.
+ */
+function resolveAlreadyDisposed(
+  proposal: AgentProposal,
+  requested: DisposeProposalCommandInput['disposition'],
+): DisposeProposalCommandResult {
+  if (proposal.disposition !== requested) {
+    throw new CrudHttpError(409, { error: '[internal] proposal already disposed' })
+  }
+  return {
+    proposalId: proposal.id,
+    disposition: proposal.disposition,
+    dispositionByUserId: proposal.dispositionByUserId ?? null,
+    dispositionRule: proposal.dispositionRule ?? null,
+    selectedOptionId: proposal.selectedOptionId ?? null,
+    updatedAt: proposal.updatedAt.toISOString(),
+  }
+}
+
 const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, DisposeProposalCommandResult> = {
   id: 'agent_orchestrator.proposals.dispose',
   async buildLog({ input, result }) {
@@ -296,17 +325,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     // 3. Already-disposed guard. Re-disposing to the same verdict is idempotent;
     // a different verdict on an already-terminal proposal is a genuine conflict.
     if (proposal.disposition !== 'pending') {
-      if (proposal.disposition === input.disposition) {
-        return {
-          proposalId: proposal.id,
-          disposition: proposal.disposition,
-          dispositionByUserId: proposal.dispositionByUserId ?? null,
-          dispositionRule: proposal.dispositionRule ?? null,
-          selectedOptionId: proposal.selectedOptionId ?? null,
-          updatedAt: proposal.updatedAt.toISOString(),
-        }
-      }
-      throw new CrudHttpError(409, { error: '[internal] proposal already disposed' })
+      return resolveAlreadyDisposed(proposal, input.disposition)
     }
 
     // 4. Optimistic lock on updated_at (human path only — the auto path holds no
@@ -326,33 +345,65 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     const nextDispositionRule = isAuto ? (input.dispositionRule ?? 'threshold') : null
 
     // 6. Transition pending → auto_approved | approved | edited | rejected.
-    await withAtomicFlush(
-      em,
-      [
-        () => {
-          proposal.disposition = input.disposition
-          proposal.dispositionByUserId = nextDispositionByUserId
-          proposal.dispositionRule = nextDispositionRule
-          if (input.selectedOptionId) {
-            proposal.selectedOptionId = input.selectedOptionId
-            // Envelope confidence is the LEADER option's before a verdict and the
-            // CHOSEN option's after; the column is what the traces `low-confidence`
-            // facet filters on, so it must follow the choice.
-            proposal.confidence = deriveEnvelopeConfidence(
-              originalProposalPayload,
-              input.selectedOptionId,
+    // The pending check above ran on a row read outside this transaction, so the
+    // first phase claims the verdict with a conditional UPDATE: of two concurrent
+    // verdicts (auto + human, or two operators holding the same `updatedAt`)
+    // exactly one matches `disposition = 'pending'`; the other blocks on the row
+    // lock, re-evaluates the predicate after the winner commits, and loses.
+    try {
+      await withAtomicFlush(
+        em,
+        [
+          async () => {
+            const claimed = await em.nativeUpdate(
+              AgentProposal,
+              {
+                id: proposal.id,
+                tenantId: input.tenantId,
+                organizationId: input.organizationId,
+                disposition: 'pending',
+                deletedAt: null,
+              },
+              { disposition: input.disposition },
             )
-          }
-          if (input.disposition === 'edited') {
-            proposal.payload = input.payload
-            proposal.dispositionReason = input.reason ?? null
-          } else if (input.disposition === 'rejected') {
-            proposal.dispositionReason = input.reason ?? null
-          }
-        },
-      ],
-      { transaction: true, label: 'agent_orchestrator.proposals.dispose' },
-    )
+            if (claimed === 0) throw new ProposalAlreadyDisposedError()
+          },
+          () => {
+            proposal.disposition = input.disposition
+            proposal.dispositionByUserId = nextDispositionByUserId
+            proposal.dispositionRule = nextDispositionRule
+            if (input.selectedOptionId) {
+              proposal.selectedOptionId = input.selectedOptionId
+              // Envelope confidence is the LEADER option's before a verdict and the
+              // CHOSEN option's after; the column is what the traces `low-confidence`
+              // facet filters on, so it must follow the choice.
+              proposal.confidence = deriveEnvelopeConfidence(
+                originalProposalPayload,
+                input.selectedOptionId,
+              )
+            }
+            if (input.disposition === 'edited') {
+              proposal.payload = input.payload
+              proposal.dispositionReason = input.reason ?? null
+            } else if (input.disposition === 'rejected') {
+              proposal.dispositionReason = input.reason ?? null
+            }
+          },
+        ],
+        { transaction: true, label: 'agent_orchestrator.proposals.dispose' },
+      )
+    } catch (error) {
+      if (!(error instanceof ProposalAlreadyDisposedError)) throw error
+      const winner = await findOneWithDecryption(
+        em.fork(),
+        AgentProposal,
+        { id: input.proposalId, tenantId: input.tenantId, organizationId: input.organizationId },
+        undefined,
+        { tenantId: input.tenantId, organizationId: input.organizationId },
+      )
+      if (!winner) throw new CrudHttpError(409, { error: '[internal] proposal already disposed' })
+      return resolveAlreadyDisposed(winner, input.disposition)
+    }
 
     const after = snapshotProposal(proposal, includePayload)
 
