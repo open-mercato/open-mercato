@@ -549,8 +549,8 @@ export class WmsReservationService {
         const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
         const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
           (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
-            (!targetLotId || bucket.lotId?.toLowerCase() === targetLotId) &&
-            (!targetSerialNumber || bucket.serialNumber === targetSerialNumber),
+            (!targetLotId || bucket.lotId?.trim().toLowerCase() === targetLotId) &&
+            (!targetSerialNumber || bucket.serialNumber?.trim() === targetSerialNumber),
         )
         return matchesTargets ? legacyReservation : null
       }

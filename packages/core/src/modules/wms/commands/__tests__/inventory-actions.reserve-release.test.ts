@@ -553,6 +553,30 @@ describe('wms inventory reserve command', () => {
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('normalizes legacy bucket lotId case and whitespace-padded serialNumber on replay', async () => {
+    const em = createEm()
+    const legacyReservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: LOT_A.toUpperCase(), serialNumber: ' unit-1 ', quantity: 5 },
+        ],
+      },
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation && where.idempotencyKey === LEGACY_KEY) return legacyReservation
+      return null
+    })
+    findWithDecryption.mockReturnValue([])
+    const handler = commandRegistry.get('wms.inventory.reserve')
+
+    await expect(
+      handler!.execute!(makeReserveInput({ lotId: LOT_A, serialNumber: ' unit-1 ' }), createCtx(em)),
+    ).resolves.toMatchObject({ reservationId: RESERVATION_ID })
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+  })
 })
 
 describe('wms inventory allocate command', () => {
