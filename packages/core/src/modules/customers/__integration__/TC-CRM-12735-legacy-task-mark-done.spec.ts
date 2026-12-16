@@ -30,10 +30,14 @@ async function saveMarkAsDone(page: Page, title: string, checked: boolean): Prom
   await taskCard.getByRole('button', { name: 'Edit', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: /edit task/i })
   await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: 'Title', exact: false })).toHaveValue(title)
   await expect(dialog.getByRole('combobox', { name: /status/i })).toHaveCount(0)
   const markAsDone = dialog.getByRole('checkbox', { name: 'Mark as done' })
   await expect(markAsDone).toBeChecked({ checked: !checked })
-  await markAsDone.setChecked(checked)
+  await expect(async () => {
+    await markAsDone.setChecked(checked)
+    await expect(markAsDone).toBeChecked({ checked, timeout: 1_000 })
+  }).toPass()
   const [saved] = await Promise.all([
     page.waitForResponse((response: Response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === TODOS),
     dialog.getByRole('button', { name: /update task/i }).click(),

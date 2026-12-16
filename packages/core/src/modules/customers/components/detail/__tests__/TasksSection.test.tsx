@@ -380,7 +380,7 @@ describe('TasksSection', () => {
     expect(dialogProps.useCanonicalInteractions).toBe(false)
     expect(dialogProps.initialValues).toEqual(expect.objectContaining({ is_done: isDone }))
     expect(dialogProps.initialValues).not.toHaveProperty('status')
-    const toggled = buildTaskSubmitPayload({ ...dialogProps.initialValues, is_done: !isDone }, (_key, fallback) => fallback ?? _key)
+    const toggled = buildTaskSubmitPayload({ ...dialogProps.initialValues, is_done: !isDone }, (key, fallback) => fallback ?? key)
     expect(toggled.base.is_done).toBe(!isDone)
   })
 
