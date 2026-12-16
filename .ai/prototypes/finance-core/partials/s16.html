@@ -1,0 +1,85 @@
+<!--meta
+{
+  "id": "s16", "order": 16, "label": "16 Budżety i limity",
+  "title": "Budżety i limity",
+  "task": "Kontroler finansowy sprawdza wykorzystanie budżetu rocznego, porównuje plan z wykonaniem i zakłada nowe budżety lub wnioski zakupowe.",
+  "nav": "budgets", "crumb": "Budżety i limity", "url": "/backend/finance/budgets",
+  "refs": ["SPEC-024 §Budgets", "Figma 14:34655"],
+  "notes": [
+    "\"Nowy budżet\" otwiera formularz budżetu dla centrum kosztów (ekran 16a); \"Nowy wniosek\" otwiera wniosek zakupowy sprawdzany względem limitu (16b → 22).",
+    "Wykonanie przekraczające plan (sie, wrz) jest podstawą blokady wniosków ponad budżet (ekran 22). Lista wniosków prowadzi do szczegółu wniosku."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Budżety i limity</h1><p>Rok 2026</p></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button>
+    <a class="btn btn-primary" href="#s16-nowy-budzet" data-goto="s16-nowy-budzet">Nowy budżet</a>
+  </div>
+</div>
+
+<section class="fin-hero">
+  <div class="fin-hero-wave" aria-hidden="true">
+    <svg viewBox="0 0 1168 112" preserveAspectRatio="none">
+      <path class="fill" d="M0 112 L0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20 L1168 112 Z"/>
+      <path class="line" d="M0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20"/>
+    </svg>
+  </div>
+  <div class="fin-hero-main">
+    <div class="fin-hero-label">Dostępny budżet <small>rok 2026</small></div>
+    <div class="fin-hero-value num">1 008 000 zł</div>
+    <div class="fin-hero-delta"><b class="num">72%</b> budżetu wykorzystane</div>
+    <div class="fin-hero-stats">
+      <div class="fin-stat"><span class="l">Budżet roczny</span><span class="v num">3 600 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Wydatki</span><span class="v num">2 592 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Plan do września</span><span class="v num">2 700 000 zł</span></div>
+    </div>
+  </div>
+  <aside class="fin-hero-aside">
+    <h2>Zarządzaj budżetem</h2>
+    <a class="fin-todo" href="#s16-nowy-wniosek" data-goto="s16-nowy-wniosek"><svg class="t-icon"><use href="#ic-file-text"/></svg><span class="tx">Nowy wniosek</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s22" data-goto="s22"><svg class="t-icon"><use href="#ic-wallet-cards"/></svg><span class="tx">Budżet działu IT</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s17" data-goto="s17"><svg class="t-icon"><use href="#ic-landmark"/></svg><span class="tx">Wnioski do akceptacji</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+  </aside>
+</section>
+
+<div class="fin-grid-main-aside">
+  <div>
+    <div class="fin-chart-head">
+      <h2>Plan i wykonanie</h2>
+      <button class="fin-select" type="button" style="width:auto;min-width:11.5rem"><span>2026 do września</span><svg><use href="#ic-chevron-down"/></svg></button>
+    </div>
+    <div class="fin-stats" style="margin-top:1rem">
+      <div class="fin-stat"><span class="l">Plan we wrześniu</span><span class="v num">300 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Wykonanie we wrześniu</span><span class="v num">340 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Powyżej planu</span><span class="v num accent">40 000 zł</span></div>
+    </div>
+    <div class="fin-bars" style="margin-top:1.5rem" role="img" aria-label="Plan i wykonanie po miesiącach, kwoty w tys. zł">
+      <div class="y"><span>400</span><span>300</span><span>200</span><span>100</span><span>0</span></div>
+      <div class="plot">
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:58%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:62%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:64%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:65%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:70%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:73%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:78%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:81%"></i></div>
+        <div class="g"><i class="a" style="height:75%"></i><i class="b" style="height:85%"></i></div>
+      </div>
+      <div class="x"><span>sty</span><span>lut</span><span>mar</span><span>kwi</span><span>maj</span><span>cze</span><span>lip</span><span>sie</span><span>wrz</span></div>
+    </div>
+    <div class="fin-legend"><span><i class="a"></i> Plan</span><span><i class="b"></i> Wykonanie</span><span>Kwoty w tys. zł</span></div>
+  </div>
+  <aside class="fin-rail">
+    <h2>Ostatnie wnioski</h2>
+    <div class="fin-list">
+      <div><div><a class="t link" href="#s22" data-goto="s22">Zakup usług IT</a><div class="s">ZK/2026/221, dział IT</div></div><div class="r"><b class="num">24 600 zł</b><small>25 wrz</small></div></div>
+      <div><div><a class="t link" href="#s22" data-goto="s22">Koszty logistyczne</a><div class="s">Centrum LOG</div></div><div class="r"><b class="num">18 600 zł</b><small>25 wrz</small></div></div>
+      <div><div><a class="t link" href="#s22" data-goto="s22">Sprzęt biurowy</a><div class="s">Centrum ADM</div></div><div class="r"><b class="num">8 400 zł</b><small>24 wrz</small></div></div>
+      <div><div><a class="t link" href="#s22" data-goto="s22">Licencje zespołu</a><div class="s">Centrum IT</div></div><div class="r"><b class="num">9 600 zł</b><small>23 wrz</small></div></div>
+    </div>
+  </aside>
+</div>

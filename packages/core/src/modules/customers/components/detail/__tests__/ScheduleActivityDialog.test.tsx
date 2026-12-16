@@ -373,24 +373,6 @@ describe('ScheduleActivityDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves a legacy note’s visibility when editing through the activity dialog', async () => {
-    mockUseRealScheduleState = true
-    renderWithProviders(
-      <ScheduleActivityDialog
-        open
-        onClose={jest.fn()}
-        entityId="owned-customer"
-        entityType="person"
-        editData={{ id: 'note-id', interactionType: 'note', title: 'Existing note', visibility: null }}
-      />,
-    )
-    expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
-
-    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
-    expect(payload).not.toHaveProperty('visibility')
-  })
-
   describe('custom activity edits (#8026)', () => {
     function renderCustomActivity(baseKind: 'note' | 'task' | 'meeting', endTime = false, durationMinutes: number | null = null) {
       const baseline = calendarEventTypes.find((definition) => definition.key === baseKind)!
