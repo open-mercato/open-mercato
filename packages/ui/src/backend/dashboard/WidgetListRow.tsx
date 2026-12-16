@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { ArrowRight, ChevronRight } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
+import { formatDisplayDate, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 
 export type WidgetListRowTimestamp = {
   date: string
@@ -15,13 +16,10 @@ export function formatWidgetRowTimestamp(
   value: string | null | undefined,
   locale?: string,
 ): WidgetListRowTimestamp | null {
-  if (!value) return null
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return null
-  return {
-    date: parsed.toLocaleDateString(locale ?? undefined, { dateStyle: 'medium' }),
-    time: parsed.toLocaleTimeString(locale ?? undefined, { timeStyle: 'short' }),
-  }
+  const date = formatDisplayDate(value, locale)
+  const time = formatDisplayTime(value, locale)
+  if (!date || !time) return null
+  return { date, time }
 }
 
 export type WidgetListRowProps = {
