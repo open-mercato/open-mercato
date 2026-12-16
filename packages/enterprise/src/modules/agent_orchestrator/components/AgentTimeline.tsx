@@ -49,6 +49,8 @@ export function AgentTimeline({ workflowInstanceId }: AgentTimelineProps) {
       setError(null)
       setProposals([])
       setRuns({})
+      setDrawerOpen(false)
+      setDrawerRun(null)
       try {
         const call = await apiCall<ProposalsResponse>(
           `/api/agent_orchestrator/proposals?workflowInstanceId=${encodeURIComponent(workflowInstanceId)}&pageSize=100`,

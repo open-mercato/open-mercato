@@ -264,6 +264,7 @@ export default function AgentPlaygroundPage() {
     if (scopeChanged) {
       setAgents([])
       setAgentId('')
+      setRunning(false)
       setResult(null)
       setRunId(null)
       setProposalId(null)
@@ -333,6 +334,7 @@ export default function AgentPlaygroundPage() {
       setError(t('agent_orchestrator.playground.modelSettings.invalid'))
       return
     }
+    const runScope = lastScopeVersionRef.current
     setError(null)
     setGuardrailBlock(null)
     setRunning(true)
@@ -352,6 +354,7 @@ export default function AgentPlaygroundPage() {
         },
         { fallback: null },
       )
+      if (runScope !== lastScopeVersionRef.current) return
       if (!call.ok || !call.result) {
         // A guardrail block is a policy verdict with a typed reason — surface
         // it as its own alert, never the generic run-failed message (§3.6).
@@ -372,9 +375,10 @@ export default function AgentPlaygroundPage() {
       setRunId(typeof data.runId === 'string' ? data.runId : null)
       setProposalId(typeof data.proposalId === 'string' ? data.proposalId : null)
     } catch (err) {
+      if (runScope !== lastScopeVersionRef.current) return
       setError(err instanceof Error ? err.message : t('agent_orchestrator.playground.error'))
     } finally {
-      setRunning(false)
+      if (runScope === lastScopeVersionRef.current) setRunning(false)
     }
   }, [agentId, input, modelSettings, selectedAgent, t])
 
@@ -383,7 +387,10 @@ export default function AgentPlaygroundPage() {
   // `agents.run`; a 403 (or any failure) degrades to the declared-tools list
   // under a "Declared tools" heading — never the false "Tools used" framing.
   React.useEffect(() => {
-    if (!runId) return
+    if (!runId) {
+      setToolPanel({ mode: 'idle' })
+      return
+    }
     let cancelled = false
     async function loadToolCalls(id: string) {
       setToolPanel({ mode: 'loading' })
@@ -399,7 +406,7 @@ export default function AgentPlaygroundPage() {
     return () => {
       cancelled = true
     }
-  }, [runId, scopeVersion])
+  }, [runId])
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent) => {

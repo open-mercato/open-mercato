@@ -134,6 +134,8 @@ export function StartHereGuide() {
 
   React.useEffect(() => {
     let cancelled = false
+    setSignals(EMPTY_SIGNALS)
+    setProbed(false)
     async function probe() {
       const [agentsTotal, runsTotal, recent] = await Promise.all([
         probeTotal('/api/agent_orchestrator/agents?pageSize=1'),

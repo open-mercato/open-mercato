@@ -85,6 +85,8 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
       setRuns([])
       setProposals([])
       setWindowMetrics(null)
+      setActiveSkill(null)
+      setConfigOpen(false)
       // `load()` has no catch, and a thrown 403 would leave the page spinning
       // forever — the `forbidden` state below is only reachable when the denial
       // comes back as a status.

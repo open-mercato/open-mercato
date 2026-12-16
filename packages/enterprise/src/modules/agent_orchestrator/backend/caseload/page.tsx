@@ -34,6 +34,7 @@ import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { registerOrganizationSwitchGuard } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import {
   mapAgent,
   mapOverviewMetrics,
@@ -324,12 +325,26 @@ export default function AgentCaseloadPage() {
   // over state declared below; the manager guarantees exactly-once per id.
   const commitDeferredRef = React.useRef<(id: string, target: DisposeTarget) => void>(() => {})
   const deferredApprove = useDeferredApprove<DisposeTarget>((id, target) => commitDeferredRef.current(id, target))
+  const deferredApproveRef = React.useRef(deferredApprove)
+  deferredApproveRef.current = deferredApprove
+
+  React.useEffect(() => {
+    return registerOrganizationSwitchGuard(() => ({
+      allow: true,
+      onConfirmed: () => {
+        deferredApproveRef.current.flushAll()
+      },
+    }))
+  }, [])
 
   React.useEffect(() => {
     let cancelled = false
     const scopeChanged = lastScopeVersionRef.current !== scopeVersion
     lastScopeVersionRef.current = scopeVersion
     if (scopeChanged) {
+      for (const id of Array.from(deferredApproveRef.current.pendingUndo.keys())) {
+        deferredApproveRef.current.undo(id)
+      }
       setProposals([])
       setTotal(0)
       setTotalIsCapped(false)
@@ -344,13 +359,18 @@ export default function AgentCaseloadPage() {
       setAgentFilters([])
       setProposesFilters([])
       setRejectDialog({ open: false, rows: [] })
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          cancelled = true
+        }
+      }
     }
-    const effectivePage = scopeChanged ? 1 : page
     async function load() {
       setIsLoading(true)
       setError(null)
       try {
-        const params = new URLSearchParams({ page: String(effectivePage), pageSize: String(pageSize) })
+        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
         const disposition = SEGMENT_DISPOSITIONS[segment]
         if (disposition) params.set('disposition', disposition)
         const sort = SORT_PARAMS[sortKey]

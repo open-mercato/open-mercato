@@ -186,22 +186,24 @@ export default function AgentTracesPage() {
       setAgentOptions([])
       setAgentLabels(new Map())
       setAgentFilters([])
+      if (page !== 1 || agentFilter !== null) {
+        setPage(1)
+        return () => { cancelled = true }
+      }
     }
     async function load() {
       setIsLoading(true)
       setError(null)
       const scoped: Record<string, string> = { window }
       if (sourceFilter !== 'all') scoped.source = sourceFilter
-      const effectiveAgentFilter = scopeChanged ? null : agentFilter
-      const effectivePage = scopeChanged ? 1 : page
-      if (effectiveAgentFilter) scoped.agentId = effectiveAgentFilter
+      if (agentFilter) scoped.agentId = agentFilter
       if (idPrefix) scoped.idPrefix = idPrefix
       const isReviewQueueFacet = facet === 'needs-review' || facet === 'not-applicable'
       const listParams = new URLSearchParams({
         ...scoped,
         ...facetParams(facet),
         ...(includeReviewed && isReviewQueueFacet ? { includeReviewed: 'true' } : {}),
-        page: String(effectivePage),
+        page: String(page),
         pageSize: String(pageSize),
         sortField: sort.field,
         sortDir: sort.dir,

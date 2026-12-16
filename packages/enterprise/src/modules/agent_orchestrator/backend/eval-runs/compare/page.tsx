@@ -130,7 +130,15 @@ export default function EvalRunComparePage() {
   const baseId = searchParams?.get('base') ?? ''
   const headId = searchParams?.get('head') ?? ''
 
-  const [comparison, setComparison] = React.useState<SuiteRunComparison | null>(null)
+  const [comparisonState, setComparisonState] = React.useState<{
+    data: SuiteRunComparison | null
+    scopeVersion: number
+  }>({ data: null, scopeVersion })
+  const comparison = comparisonState.scopeVersion === scopeVersion ? comparisonState.data : null
+  const setComparison = React.useCallback(
+    (data: SuiteRunComparison | null) => setComparisonState({ data, scopeVersion }),
+    [scopeVersion],
+  )
   const [runHistory, setRunHistory] = React.useState<{
     agentId: string
     runs: EvalRunOptionSummary[]
@@ -179,7 +187,7 @@ export default function EvalRunComparePage() {
     return () => {
       cancelled = true
     }
-  }, [baseId, headId, t, scopeVersion])
+  }, [baseId, headId, t, scopeVersion, setComparison])
 
   const visibleCases = React.useMemo(() => {
     const cases = comparison?.cases ?? []

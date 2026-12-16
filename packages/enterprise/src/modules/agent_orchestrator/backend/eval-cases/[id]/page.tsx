@@ -139,9 +139,11 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ features: ['agent_orchestrator.eval.run'] }) },
       { fallback: { granted: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
-      const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
+      if (cancelled) return
+      const granted = call.ok && Array.isArray(call.result?.granted) ? call.result.granted : []
       setMayRun(granted.includes('agent_orchestrator.eval.run'))
+    }).catch(() => {
+      if (!cancelled) setMayRun(false)
     })
     return () => { cancelled = true }
   }, [scopeVersion])

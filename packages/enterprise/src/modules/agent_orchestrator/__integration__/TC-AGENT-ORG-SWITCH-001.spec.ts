@@ -90,7 +90,7 @@ async function seedPricedRun(params: {
 }
 
 async function switchOrganizationInTopBar(page: Page, targetOrgName: string): Promise<void> {
-  await page.getByRole('button', { name: /^Organization:/ }).click()
+  await page.getByRole('button', { name: /^Organization:/ }).first().click()
   await page.getByRole('button', { name: targetOrgName, exact: true }).click()
 }
 
@@ -170,19 +170,27 @@ test.describe('TC-AGENT-ORG-SWITCH-001: cockpit pages refetch on top-bar org swi
       await expect(page.getByText(agentOrgA)).toHaveCount(0)
       await expect(page.getByText('No agent runs in this period.').first()).toBeVisible()
 
-      // Seed a distinct run in Org B to verify non-empty Org A <-> Org B switch on /backend/traces.
-      const orgBRunId = await seedPricedRun({
+      // Seed two distinct runs in Org B so /backend/traces proves Org B <-> Org A
+      // switching and /backend/overview proves a visible count transition (1 -> 2).
+      const orgBRunId1 = await seedPricedRun({
         tenantId: tenantId!,
         organizationId: orgBId,
         agentId: agentOrgB,
         costAmount: '3.250000',
         model: `org-b-model-${stamp}`,
       })
-      runIds.push(orgBRunId)
+      const orgBRunId2 = await seedPricedRun({
+        tenantId: tenantId!,
+        organizationId: orgBId,
+        agentId: agentOrgB,
+        costAmount: '1.750000',
+        model: `org-b-model-${stamp}`,
+      })
+      runIds.push(orgBRunId1, orgBRunId2)
 
       // 2. /backend/traces: currently Org B -> sees agentOrgB, switch to Org A -> sees agentOrgA without reload.
       await page.goto('/backend/traces')
-      await expect(page.getByText(agentOrgB)).toBeVisible()
+      await expect(page.getByText(agentOrgB).first()).toBeVisible()
       await expect(page.getByText(agentOrgA)).toHaveCount(0)
 
       const tracesRequest = page.waitForResponse(
@@ -194,10 +202,10 @@ test.describe('TC-AGENT-ORG-SWITCH-001: cockpit pages refetch on top-bar org swi
       await switchOrganizationInTopBar(page, orgAName)
       await tracesRequest
 
-      await expect(page.getByText(agentOrgA)).toBeVisible()
+      await expect(page.getByText(agentOrgA).first()).toBeVisible()
       await expect(page.getByText(agentOrgB)).toHaveCount(0)
 
-      // 3. /backend/overview: currently Org A (1 run) -> switch to Org B, verifying fresh /metrics/overview request.
+      // 3. /backend/overview: currently Org A (1 run) -> switch to Org B (2 runs) without reload.
       await page.goto('/backend/overview')
       await expect(page.getByText(/1 processes handled/i)).toBeVisible()
 
@@ -210,7 +218,8 @@ test.describe('TC-AGENT-ORG-SWITCH-001: cockpit pages refetch on top-bar org swi
       await switchOrganizationInTopBar(page, orgBName)
       await overviewRequest
 
-      await expect(page.getByRole('button', { name: new RegExp(`^Organization:.*${orgBName}`) })).toBeVisible()
+      await expect(page.getByRole('button', { name: new RegExp(`^Organization:.*${orgBName}`) }).first()).toBeVisible()
+      await expect(page.getByText(/2 processes handled/i)).toBeVisible()
     } finally {
       if (runIds.length > 0) await deleteAgentRunsByIds(runIds).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, userId)

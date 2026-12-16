@@ -112,6 +112,11 @@ export function SystemHealthTile() {
   }, [canViewTraces])
 
   React.useEffect(() => {
+    setWebSearch(null)
+    setRuntime(null)
+    setOtelExport(null)
+    setWebSearchFailed(false)
+    setRuntimeFailed(false)
     void load(`${WEB_SEARCH_HEALTH_URL}?probe=auto`)
     return () => {
       requestSeqRef.current += 1

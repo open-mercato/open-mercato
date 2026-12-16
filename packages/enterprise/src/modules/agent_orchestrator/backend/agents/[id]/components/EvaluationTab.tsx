@@ -164,7 +164,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   const reloadSeqRef = React.useRef(0)
   const [section, setSection] = React.useState<EvaluationSection>(initialSection ?? 'assertions')
 
-  const [features, setFeatures] = React.useState<{ canManage: boolean; canRun: boolean; canExport: boolean } | null>(null)
+  const [features, setFeatures] = React.useState<{ scopeVersion: number; canManage: boolean; canRun: boolean; canExport: boolean } | null>(null)
   const [assertions, setAssertions] = React.useState<AssertionRow[]>([])
   const [cases, setCases] = React.useState<EvalCaseRow[]>([])
   const [runs, setRuns] = React.useState<EvalRunRow[]>([])
@@ -267,7 +267,6 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
     lastScopeVersionRef.current = scopeVersion
     reloadSeqRef.current += 1
     loadedRef.current = false
-    setFeatures(null)
     setAssertions([])
     setCases([])
     setRuns([])
@@ -283,7 +282,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   // APIs require `eval.manage`, so without it the sections are replaced by an
   // inline forbidden note rather than fake zeros or an error page.
   React.useEffect(() => {
-    if (!active || features) return
+    if (!active || features?.scopeVersion === scopeVersion) return
     let cancelled = false
     void apiCall<{ granted?: unknown }>(
       '/api/auth/feature-check',
@@ -297,8 +296,11 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       { fallback: { granted: [] } },
     ).then((call) => {
       if (cancelled) return
-      const granted = Array.isArray(call.result?.granted) ? call.result.granted.map((entry) => String(entry)) : []
+      const granted = call.ok && Array.isArray(call.result?.granted)
+        ? call.result.granted.map((entry) => String(entry))
+        : []
       setFeatures({
+        scopeVersion,
         canManage: hasAllFeatures(['agent_orchestrator.eval.manage'], granted),
         canRun: hasAllFeatures(['agent_orchestrator.eval.run'], granted),
         canExport: hasAllFeatures(['agent_orchestrator.eval.export'], granted),
@@ -309,7 +311,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
 
   // Lazy fetch on first activation (and after an organization scope switch).
   React.useEffect(() => {
-    if (!active || loadedRef.current || !features || !features.canManage) return
+    if (!active || loadedRef.current || features?.scopeVersion !== scopeVersion || !features.canManage) return
     loadedRef.current = true
     void reloadAll()
   }, [active, features, reloadAll, scopeVersion])
@@ -317,7 +319,11 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   // Live refresh of the runs list — a suite finishing changes its status/outcome.
   const coalescedReload = useCoalescedReload(
     React.useCallback(() => {
-      if (loadedRef.current) void loadRuns().then((result) => { if (!result.forbidden) setRuns(result.rows) })
+      if (!loadedRef.current) return
+      const seq = reloadSeqRef.current
+      void loadRuns().then((result) => {
+        if (seq === reloadSeqRef.current && !result.forbidden) setRuns(result.rows)
+      })
     }, [loadRuns]),
   )
   useAppEvent('agent_orchestrator.eval_suite_run.completed', () => {

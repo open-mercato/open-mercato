@@ -13,6 +13,7 @@ import AgentTracesPage from '../backend/traces/page'
 import AgentRunTracePage from '../backend/traces/[id]/page'
 import { ProcessKpiPanel } from '../components/processKpis/ProcessKpiPanel'
 import { CaseCostValueCard } from '../components/processKpis/CaseCostValueCard'
+import EvaluationTab from '../backend/agents/[id]/components/EvaluationTab'
 import CaseloadNavBadgeWidget from '../widgets/injection/caseload-nav-badge/widget.client'
 
 const apiCallMock = jest.fn()
@@ -446,5 +447,61 @@ describe('Agent Orchestrator cockpit organization-scope reload', () => {
         expect.objectContaining({ count: 0 }),
       )
     })
+  })
+
+  it('re-probes features in EvaluationTab before firing eval fetches on org switch', async () => {
+    let activeOrg: 'org-a' | 'org-b' = 'org-a'
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/auth/feature-check') {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            granted: activeOrg === 'org-a'
+              ? ['agent_orchestrator.eval.manage', 'agent_orchestrator.eval.run', 'agent_orchestrator.eval.export']
+              : [],
+          },
+        }
+      }
+      if (url.startsWith('/api/agent_orchestrator/eval-assertions')) {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            items: activeOrg === 'org-a'
+              ? [{ id: 'a-1', key: 'org_a_assertion', title: 'Org A Assertion', scorerKey: 'contains', appliesTo: 'demo.agent', severity: 'warn', threshold: 0.8, enabled: true }]
+              : [],
+          },
+        }
+      }
+      return { ok: true, status: 200, result: { items: [] } }
+    })
+
+    renderWithProviders(
+      <EvaluationTab agentId="demo.agent" agentLabel="Demo Agent" active />,
+      { dict },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Org A Assertion')).toBeTruthy()
+    })
+
+    const evalCallsBefore = apiCallMock.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/api/agent_orchestrator/eval-'),
+    ).length
+    expect(evalCallsBefore).toBeGreaterThan(0)
+
+    activeOrg = 'org-b'
+    switchToNextOrg()
+
+    await waitFor(() => {
+      expect(screen.queryByText('Org A Assertion')).toBeNull()
+    })
+
+    // Because Org B lacks eval.manage, zero new /eval-* data requests should have fired on the switch.
+    const evalCallsAfter = apiCallMock.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/api/agent_orchestrator/eval-'),
+    ).length
+    expect(evalCallsAfter).toBe(evalCallsBefore)
   })
 })

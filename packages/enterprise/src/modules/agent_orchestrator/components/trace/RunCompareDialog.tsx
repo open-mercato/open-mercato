@@ -724,7 +724,21 @@ export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareD
   const lastScopeVersionRef = React.useRef(scopeVersion)
   const [candidates, setCandidates] = React.useState<CompareCandidate[] | null>(null)
   const [candidatesError, setCandidatesError] = React.useState(false)
-  const [targetId, setTargetId] = React.useState<string | null>(null)
+  const [targetSelection, setTargetSelection] = React.useState<{ id: string | null; scopeVersion: number }>({
+    id: null,
+    scopeVersion,
+  })
+  const targetId = targetSelection.scopeVersion === scopeVersion ? targetSelection.id : null
+  const setTargetId = React.useCallback(
+    (next: string | null | ((current: string | null) => string | null)) => {
+      setTargetSelection((prev) => {
+        const current = prev.scopeVersion === scopeVersion ? prev.id : null
+        const resolved = typeof next === 'function' ? next(current) : next
+        return { id: resolved, scopeVersion }
+      })
+    },
+    [scopeVersion],
+  )
   const [manualRunId, setManualRunId] = React.useState('')
   const [manualError, setManualError] = React.useState<string | null>(null)
   const [step, setStep] = React.useState(0)
@@ -795,8 +809,12 @@ export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareD
   )
 
   React.useEffect(() => {
-    if (open && targetId) recompute(targetId, step)
-  }, [open, targetId, step, recompute, scopeVersion])
+    if (!open || !targetId) return
+    recompute(targetId, step)
+    return () => {
+      requestRef.current += 1
+    }
+  }, [open, targetId, step, recompute])
 
   const applyManualRunId = React.useCallback(() => {
     const parsed = parseRunUuid(manualRunId)

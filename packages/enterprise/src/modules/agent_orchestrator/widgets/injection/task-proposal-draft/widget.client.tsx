@@ -69,6 +69,7 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
       return
     }
     let cancelled = false
+    setProposal(null)
     setLoading(true)
     apiCall<ProposalResponse>(
       `/api/agent_orchestrator/proposals?id=${encodeURIComponent(proposalId)}`,
@@ -79,6 +80,9 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
         if (cancelled) return
         const items = result.ok && Array.isArray(result.result?.items) ? result.result.items : []
         setProposal(items.find((item) => item.id === proposalId) ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setProposal(null)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)

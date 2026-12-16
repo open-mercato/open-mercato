@@ -99,12 +99,11 @@ export default function ProcessesListPage() {
 
   React.useEffect(() => { setPage(1) }, [q, sort, scopeVersion])
 
-  const reload = React.useCallback(async (pageOverride?: number) => {
+  const reload = React.useCallback(async () => {
     const seq = ++requestSeqRef.current
-    const targetPage = pageOverride ?? page
     setError(null)
     const [listCall, ...countCalls] = await Promise.all([
-      apiCall<ListResponse>(listPath(facet, targetPage, pageSize, q, sort), undefined, { fallback: {} }),
+      apiCall<ListResponse>(listPath(facet, page, pageSize, q, sort), undefined, { fallback: {} }),
       // Facet counts share the search filter so the tab badges always describe
       // the same result set the table shows.
       ...FACETS.map((tab) =>
@@ -145,13 +144,19 @@ export default function ProcessesListPage() {
       setTotalIsCapped(false)
       setTotalPages(1)
       setFacetCounts({})
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          requestSeqRef.current += 1
+        }
+      }
     }
     setIsLoading(true)
-    void reload(scopeChanged ? 1 : undefined)
+    void reload()
     return () => {
       requestSeqRef.current += 1
     }
-  }, [reload, scopeVersion])
+  }, [reload, scopeVersion, page])
 
   const coalescedReload = useCoalescedReload(reload)
   useAppEvent('agent_orchestrator.process.updated', () => {

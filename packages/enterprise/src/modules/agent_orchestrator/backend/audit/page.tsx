@@ -93,14 +93,18 @@ export default function AgentAuditPage() {
       setTotal(0)
       setTotalIsCapped(false)
       setMetrics(null)
-      setPage(1)
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          cancelled = true
+        }
+      }
     }
-    const effectivePage = scopeChanged ? 1 : page
     async function load() {
       setIsLoading(true)
       setError(null)
       const listParams = new URLSearchParams({
-        page: String(effectivePage),
+        page: String(page),
         pageSize: String(pageSize),
         sortField: 'createdAt',
         sortDir: 'desc',

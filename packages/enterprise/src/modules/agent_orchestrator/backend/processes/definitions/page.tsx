@@ -423,7 +423,7 @@ export default function ProcessDefinitionsPage() {
         module: 'agent_orchestrator', code: 'agent_orchestrator.process_definitions_load_failed',
       })
     } finally {
-      if (seq === loadSeqRef.current && !opts?.silent) setIsLoading(false)
+      if (seq === loadSeqRef.current) setIsLoading(false)
     }
   }, [t])
 
