@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ProcessInstance, AgentProposal, AgentRun } from '../data/entities'
 
@@ -40,6 +41,9 @@ function createFakeEm() {
   const em = {
     fork() {
       return em
+    },
+    async transactional<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
+      return work(em)
     },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
@@ -588,7 +592,7 @@ describe('recordMilestoneReached — atomic JSONB append & recompute isolation',
     const processInstanceLookups = findOneCalls.filter((call) => call.entity === ProcessInstance)
     expect(processInstanceLookups.length).toBeGreaterThan(0)
     for (const lookup of processInstanceLookups) {
-      expect(lookup.opts).toEqual({ exclude: ['milestonesReached'] })
+      expect(lookup.opts).toEqual({ exclude: ['milestonesReached'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     }
     const [row] = storeFor(ProcessInstance)
     expect((row.milestonesReached as Array<{ key: string }>).map((m) => m.key)).toEqual(['assessed'])
