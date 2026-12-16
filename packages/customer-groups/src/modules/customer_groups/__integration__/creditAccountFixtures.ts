@@ -142,7 +142,7 @@ export async function createScopedActor(
     organizations: [input.organizationId],
   });
   const email = `qa-cgrp-${input.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${input.stamp}@test.invalid`;
-  const password = 'Valid1!Pass';
+  const password = 'QaValid1!Pass';
   const userId = await createUserFixture(request, adminToken, {
     email,
     password,

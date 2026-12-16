@@ -22,6 +22,7 @@
 | 3 | 3.1 | TC-CGRP-035 credit-account isolation and guards | dispatch | done | 58d5b5cbd8 |
 | 3 | 3.2 | TC-CGRP-036 credit-account provisioning, update and ledger | dispatch | done | 3240733bc6 |
 | 3 | 3.3 | Upgrade-notes fragment and spec changelog | inline | done | f166ac893b |
+| 3 | 3.4-gate-fix | Credit-account fixture password meets the 12-character policy | inline | done | 8833615094 |
 
 ## Goal
 
