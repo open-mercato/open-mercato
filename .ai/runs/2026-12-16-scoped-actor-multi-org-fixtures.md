@@ -24,15 +24,17 @@ Provide a shared integration test fixture (`scopedActorFixtures.ts`) for non-sup
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
+PR: #12749
+
 ### Phase 1: Scoped Actor & Minimal Role Fixtures
 
-- [ ] 1.1 Implement scopedActorFixtures.ts with createMinimalRoleUser, createMultiOrgAdmin, sentinel assertions, and cleanup
-- [ ] 1.2 Add unit tests for scopedActorFixtures.ts
+- [x] 1.1 Implement scopedActorFixtures.ts with createMinimalRoleUser, createMultiOrgAdmin, sentinel assertions, and cleanup — 54ac3c71611
+- [x] 1.2 Add unit tests for scopedActorFixtures.ts — fac68cde656
 
 ### Phase 2: Reference Integration Test
 
-- [ ] 2.1 Add TC-CRM-SCOPED-ACTOR-001.spec.ts and verify locally
+- [x] 2.1 Add TC-CRM-SCOPED-ACTOR-001.spec.ts and verify locally — b5c146f5f70
 
 ### Phase 3: QA & Review Rules
 
-- [ ] 3.1 Update .ai/qa/AGENTS.md, .ai/skills/om-integration-tests/SKILL.md, and .ai/review-checklist.md, and run yarn agents:check-budget
+- [x] 3.1 Update .ai/qa/AGENTS.md, .ai/skills/om-integration-tests/SKILL.md, and .ai/review-checklist.md, and run yarn agents:check-budget — d0f0bec253d
