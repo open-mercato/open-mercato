@@ -43,9 +43,13 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
     const t = useT()
     const resolvedPlaceholder = placeholder ?? t('ui.inputs.searchInput.placeholder', 'Search…')
     const resolvedClearLabel = clearLabel ?? t('ui.inputs.searchInput.clear', 'Clear search')
-    // A placeholder disappears once the user types, so the field keeps it as its name; without a
-    // placeholder the name is a translated "Search". A consumer's aria-label wins (props come last).
-    const resolvedAriaLabel = placeholder?.trim() || t('ui.inputs.searchInput.label', 'Search')
+    // A placeholder disappears once the user types, so standalone fields keep it as their name;
+    // when an `id` or `aria-labelledby` is provided, defer to the associated `<label htmlFor>` /
+    // external label so `aria-label` does not override it. A consumer's `aria-label` always wins.
+    const hasExternalLabel = Boolean(props['aria-label'] || props['aria-labelledby'] || props.id)
+    const resolvedAriaLabel = hasExternalLabel
+      ? props['aria-label']
+      : (placeholder?.trim() || t('ui.inputs.searchInput.label', 'Search'))
     const showClear = clearable && value.length > 0 && !disabled
 
     const handleClear = React.useCallback(() => {

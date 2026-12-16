@@ -271,14 +271,18 @@ export function FilterOverlay({
                   role={isComposite(f) ? 'group' : undefined}
                   aria-labelledby={isComposite(f) ? labelIdFor(f.id) : undefined}
                 >
-                  <div className="flex items-center gap-1.5 text-sm font-medium">
-                    <span id={labelIdFor(f.id)}>{f.label}</span>
-                    {f.tooltip ? (
+                  {f.tooltip ? (
+                    <div className="flex items-center gap-1.5 text-sm font-medium">
+                      <span id={labelIdFor(f.id)}>{f.label}</span>
                       <SimpleTooltip content={f.tooltip}>
                         <Info className="size-3.5 text-muted-foreground" aria-label="More information" />
                       </SimpleTooltip>
-                    ) : null}
-                  </div>
+                    </div>
+                  ) : (
+                    <div id={labelIdFor(f.id)} className="flex items-center gap-1.5 text-sm font-medium">
+                      {f.label}
+                    </div>
+                  )}
                   {f.type === 'text' && (
                     <input
                       type="text"

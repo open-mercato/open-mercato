@@ -49,6 +49,16 @@ describe('SearchInput primitive', () => {
     expect(screen.getByRole('searchbox', { name: 'Filter rows' })).toBeInTheDocument()
   })
 
+  it('defers to an associated <label htmlFor={id}> instead of overriding it with placeholder', () => {
+    render(
+      <div>
+        <label htmlFor="companies-search">Companies</label>
+        <SearchInput id="companies-search" value="" onChange={() => {}} placeholder="Search companies..." />
+      </div>,
+    )
+    expect(screen.getByRole('searchbox', { name: 'Companies' })).toBeInTheDocument()
+  })
+
   it('exposes the searchbox ARIA role (matches Playwright getByRole expectations)', () => {
     Harness('')
     expect(screen.getByRole('searchbox')).toBeInTheDocument()
