@@ -1,4 +1,8 @@
 {
+  "content.legal.account": "Konto",
+  "content.legal.profile": "Profil",
+  "content.legal.settings": "Einstellungen",
+  "content.legal.logout": "Abmelden",
   "content.audit.legalDocumentDomains.create": "Rechtsdokument-Domain zuordnen",
   "content.audit.legalDocumentDomains.delete": "Rechtsdokument-Domain entfernen",
   "content.audit.legalDocumentDomains.update": "Rechtsdokument-Domain aktualisieren",

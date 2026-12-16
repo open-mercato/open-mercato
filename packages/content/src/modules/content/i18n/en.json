@@ -1,4 +1,8 @@
 {
+  "content.legal.account": "Account",
+  "content.legal.profile": "Profile",
+  "content.legal.settings": "Settings",
+  "content.legal.logout": "Logout",
   "content.audit.legalDocumentDomains.create": "Bind legal document domain",
   "content.audit.legalDocumentDomains.delete": "Remove legal document domain binding",
   "content.audit.legalDocumentDomains.update": "Update legal document domain binding",

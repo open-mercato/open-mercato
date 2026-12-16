@@ -1,4 +1,8 @@
 {
+  "content.legal.account": "Konto",
+  "content.legal.profile": "Profil",
+  "content.legal.settings": "Ustawienia",
+  "content.legal.logout": "Wyloguj się",
   "content.audit.legalDocumentDomains.create": "Powiąż domenę dokumentu prawnego",
   "content.audit.legalDocumentDomains.delete": "Usuń powiązanie domeny dokumentu prawnego",
   "content.audit.legalDocumentDomains.update": "Zaktualizuj powiązanie domeny dokumentu prawnego",

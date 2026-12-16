@@ -1,4 +1,8 @@
 {
+  "content.legal.account": "계정",
+  "content.legal.profile": "프로필",
+  "content.legal.settings": "설정",
+  "content.legal.logout": "로그아웃",
   "content.audit.legalDocumentDomains.create": "법적 문서 도메인 바인딩",
   "content.audit.legalDocumentDomains.delete": "법적 문서 도메인 바인딩 제거",
   "content.audit.legalDocumentDomains.update": "법적 문서 도메인 바인딩 수정",
