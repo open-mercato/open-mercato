@@ -17,7 +17,9 @@ import { Slider } from '@open-mercato/ui/primitives/slider'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -168,12 +170,17 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
     if (!item) return
     try {
       await runMutation({
-        operation: () => deleteCrud('agent_orchestrator/pricing/overrides', version.id),
+        operation: () =>
+          withScopedApiRequestHeaders(buildOptimisticLockHeader(version.updatedAt), () =>
+            deleteCrud('agent_orchestrator/pricing/overrides', version.id),
+          ),
         context: { contextId: 'agent_orchestrator.pricing.detail', retryLastMutation, versionId: version.id },
         mutationPayload: { id: version.id },
       })
-    } catch {
-      flash(t('agent_orchestrator.pricing.flash.retireError'), 'error')
+    } catch (error) {
+      if (!surfaceRecordConflict(error, t, { onRefresh: () => void loadHistory(item) })) {
+        flash(t('agent_orchestrator.pricing.flash.retireError'), 'error')
+      }
       return
     }
     flash(t('agent_orchestrator.pricing.flash.retired'), 'success')
