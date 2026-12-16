@@ -58,6 +58,8 @@ Consolidate 12 validated older `open-mercato-maintenance[bot]` Commerce & WMS bu
 
 ## Progress
 
+PR: #12772
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Checkout, Sales, Availability & Catalog/Cart
@@ -78,4 +80,4 @@ Consolidate 12 validated older `open-mercato-maintenance[bot]` Commerce & WMS bu
 ### Phase 3: WMS & WMS Sales Order Warehouse Assignment + Full Validation
 
 - [x] 3.1 Port #11077 and #11991 wms and wms_sales scoped sales order warehouse assignments — 01658f1d72
-- [ ] 3.2 Run full validation gate and review pass
+- [x] 3.2 Run full validation gate and review pass — fe0f524020
