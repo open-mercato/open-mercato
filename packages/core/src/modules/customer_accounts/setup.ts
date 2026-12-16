@@ -1,11 +1,5 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
-<<<<<<< HEAD
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { hash } from 'bcryptjs'
-import { ensureDefaultCustomerRoleAcls } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
-=======
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
->>>>>>> de641d2229 (fix(customer_accounts): provision default roles per organization (#11876))
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { EXAMPLE_PORTAL_ACCOUNTS, resolveExamplePortalSeedPassword } from '@open-mercato/core/modules/customer_accounts/lib/exampleAccounts'

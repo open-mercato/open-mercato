@@ -21,12 +21,8 @@ import {
   CustomerRole,
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
-<<<<<<< HEAD
-=======
 import { collectDefaultCustomerRoleFeatures } from './customerRoleAclSync'
 import { findCustomerRolesForGrant } from './customerRoleSlugs'
-import { isRegisteredModuleEntity } from './moduleEntityRegistration'
->>>>>>> de641d2229 (fix(customer_accounts): provision default roles per organization (#11876))
 
 export type CustomerRoleAclSyncResult = {
   /** Role slugs whose ACL row gained at least one feature. */
