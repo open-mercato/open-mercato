@@ -22,7 +22,7 @@
 | 5 | 5.1-review-fix | TC-PROM-094: scope the Applies-to radios and assert the 422 cap issue | inline | done | 22963c9306 |
 | 5 | 5.2-review-fix | Reject selector/nthPosition on delivery_discount, widen PROMOTIONS_HIDDEN_BENEFIT_TYPES, expose delivery_method in dynamic labels | inline | done | f3eb180ac4 |
 | 5 | 5.3-review-fix | Delivery discount resolver tests: half-up rounding, clamp above 100 %, currency case, zero cost | inline | done | 060583ec1d |
-| 5 | 5.4-review-fix | Docs: applied-with-no-effect note, selector rejection, dynamic labels, hidden-types type | inline | done | pending |
+| 5 | 5.4-review-fix | Docs: applied-with-no-effect note, selector rejection, dynamic labels, hidden-types type | inline | done | 4bf9824f54 |
 
 `Exec` is `inline` throughout: the run is five Steps, each depends on the main session's reading of the spec, the reference and RL-23.
 
