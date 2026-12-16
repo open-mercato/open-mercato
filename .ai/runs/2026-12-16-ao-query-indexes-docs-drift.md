@@ -31,7 +31,7 @@ Non-goals: snapshotService (PR B), settings routes (PR C), write races (PR A), r
 ## Risks
 
 - Snapshot written by hand (the generator needs a built CLI and a DB connection); mirrors the existing entry shapes and is checked by the schema test.
-- `agent_runs_invocation_uq` is intentionally not partial on `deleted_at` (S5): a soft-deleted run still owns its invocation identity. Recorded here and in the PR body; no inline comment per repo rules.
+- `agent_runs_invocation_uq` is intentionally not partial on `deleted_at` (S5): nothing soft-deletes agent runs today, and a run must keep its invocation identity even if one were soft-deleted, so a retry can never mint a second run for the same `(workflow_instance_id, step_id, invocation_id)`. Recorded here and in the PR body; no inline comment per repo rules.
 
 ## Progress
 
@@ -39,10 +39,10 @@ Non-goals: snapshotService (PR B), settings routes (PR C), write races (PR A), r
 
 ### Phase 1: Schema + cost stats
 
-- [ ] 1.1 Declare the four indexes with a stacked migration, snapshot and schema test
-- [ ] 1.2 Scope the cost-stats joins by organization
+- [x] 1.1 Declare the four indexes with a stacked migration, snapshot and schema test — f7e651dae35
+- [x] 1.2 Scope the cost-stats joins by organization — bdd2b193fa8
 
 ### Phase 2: Docs
 
-- [ ] 2.1 Data model doc and module AGENTS.md
-- [ ] 2.2 Surfaces doc, egress doc and opencode-agent skill
+- [x] 2.1 Data model doc and module AGENTS.md — 7cc93462acc
+- [x] 2.2 Surfaces doc, egress doc and opencode-agent skill — 
