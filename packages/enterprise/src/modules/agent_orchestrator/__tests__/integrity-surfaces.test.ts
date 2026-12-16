@@ -72,14 +72,25 @@ describe('client mappers', () => {
     const detail = mapRunDetail({
       run: { id: 'run-1', agent_id: 'claims.triage', status: 'completed' },
       guardrailChecks: [
-        { id: 'c1', kind: 'evidence_quote', result: 'warn', ruleId: 'quotes', evidence: { holdsAutoApproval: true, dropped: 1 } },
+        {
+          id: 'c1',
+          kind: 'evidence_quote',
+          result: 'warn',
+          ruleId: 'quotes',
+          holdsAutoApproval: true,
+          droppedCount: 1,
+          shadow: true,
+          evidence: { holdsAutoApproval: false, dropped: 9 },
+        },
+        { id: 'c2', kind: 'abstain_or_review', result: 'pass', rule_id: 'abstain', outcome: 'not_applicable', holds_auto_approval: false, repaired_count: 2 },
       ],
       integrity: { outcome: 'flagged', checks: [] },
       rawOutputKey: 'raw-1',
     })
     expect(detail?.integrityOutcome).toBe('flagged')
     expect(detail?.rawOutputKey).toBe('raw-1')
-    expect(detail?.guardrailChecks[0]).toMatchObject({ ruleId: 'quotes', holdsAutoApproval: true, dropped: 1 })
+    expect(detail?.guardrailChecks[0]).toMatchObject({ ruleId: 'quotes', holdsAutoApproval: true, dropped: 1, shadow: true })
+    expect(detail?.guardrailChecks[1]).toMatchObject({ ruleId: 'abstain', outcome: 'not_applicable', holdsAutoApproval: false, repaired: 2 })
     const bare = mapRunDetail({ run: { id: 'run-2', agent_id: 'a', status: 'completed' } })
     expect(bare?.integrityOutcome).toBeNull()
     expect(bare?.rawOutputKey).toBeNull()
@@ -102,11 +113,37 @@ describe('client mappers', () => {
     const agent = mapAgentDetail({
       id: 'claims.triage',
       label: 'Claims triage',
-      integrityRules: [{ id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', reviewRoute: null }, { kind: 'bad' }],
+      integrityRules: [
+        { id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', reviewRoute: null, sourceKind: 'fromToolResult', tools: ['attachments.get_document_sections'] },
+        { id: 'legacy', kind: 'evidence_quote', onViolation: 'flag', reviewRoute: null },
+        { kind: 'bad' },
+      ],
       integritySetVersion: 'i1-abc',
     })
     expect(agent?.integrityRules).toEqual([
-      { id: 'quotes', label: null, description: null, kind: 'evidence_quote', checker: null, resolver: null, tools: [], onViolation: 'drop', reviewRoute: null },
+      {
+        id: 'quotes',
+        label: null,
+        description: null,
+        kind: 'evidence_quote',
+        checker: null,
+        resolver: null,
+        tools: ['attachments.get_document_sections'],
+        sourceKind: 'fromToolResult',
+        onViolation: 'drop',
+        reviewRoute: null,
+      },
+      {
+        id: 'legacy',
+        label: null,
+        description: null,
+        kind: 'evidence_quote',
+        checker: null,
+        resolver: null,
+        tools: [],
+        onViolation: 'flag',
+        reviewRoute: null,
+      },
     ])
     expect(agent?.integritySetVersion).toBe('i1-abc')
     expect(mapAgentDetail({ id: 'x' })?.integrityRules).toEqual([])
@@ -114,7 +151,7 @@ describe('client mappers', () => {
 })
 
 describe('listIntegrityRules', () => {
-  it('lists id, label, kind, action and binding in pipeline order without paths or config', () => {
+  it('lists id, label, kind, action, sourceKind and binding in pipeline order without paths or config', () => {
     const rules = integrityRulesSchema.parse([
       {
         id: 'quotes',
@@ -124,6 +161,26 @@ describe('listIntegrityRules', () => {
         items: 'findings[*]',
         quote: 'quote',
         source: { input: 'text' },
+      },
+      {
+        id: 'doc_quotes',
+        kind: 'evidence_quote',
+        items: 'findings[*]',
+        quote: 'quote',
+        source: {
+          fromToolResult: {
+            tools: ['attachments.get_document_sections'],
+            items: 'items[*]',
+            text: 'content',
+          },
+        },
+      },
+      {
+        id: 'ctx_quotes',
+        kind: 'evidence_quote',
+        items: 'findings[*]',
+        quote: 'quote',
+        source: { fromCitableSources: { sourceKinds: ['document'] } },
       },
       { id: 'custom_gate', kind: 'custom', checker: 'claims.gate', config: { secret: 'x' }, onViolation: 'block' },
       { id: 'tools', kind: 'tool_consulted', cites: 'ids[*]', tools: ['search'], matchArgs: true },
@@ -144,10 +201,35 @@ describe('listIntegrityRules', () => {
         checker: null,
         resolver: null,
         tools: [],
+        sourceKind: 'input',
       },
-      { id: 'custom_gate', label: null, description: null, kind: 'custom', onViolation: 'block', reviewRoute: null, checker: 'claims.gate', resolver: null, tools: [] },
-      { id: 'tools', label: null, description: null, kind: 'tool_consulted', onViolation: 'flag', reviewRoute: null, checker: null, resolver: null, tools: ['search'] },
-      { id: 'abstain', label: null, description: null, kind: 'abstain_or_review', onViolation: null, reviewRoute: 'review', checker: null, resolver: null, tools: [] },
+      {
+        id: 'doc_quotes',
+        label: null,
+        description: null,
+        kind: 'evidence_quote',
+        onViolation: 'drop',
+        reviewRoute: null,
+        checker: null,
+        resolver: null,
+        tools: ['attachments.get_document_sections'],
+        sourceKind: 'fromToolResult',
+      },
+      {
+        id: 'ctx_quotes',
+        label: null,
+        description: null,
+        kind: 'evidence_quote',
+        onViolation: 'drop',
+        reviewRoute: null,
+        checker: null,
+        resolver: null,
+        tools: [],
+        sourceKind: 'fromCitableSources',
+      },
+      { id: 'custom_gate', label: null, description: null, kind: 'custom', onViolation: 'block', reviewRoute: null, checker: 'claims.gate', resolver: null, tools: [], sourceKind: null },
+      { id: 'tools', label: null, description: null, kind: 'tool_consulted', onViolation: 'flag', reviewRoute: null, checker: null, resolver: null, tools: ['search'], sourceKind: null },
+      { id: 'abstain', label: null, description: null, kind: 'abstain_or_review', onViolation: null, reviewRoute: 'review', checker: null, resolver: null, tools: [], sourceKind: null },
     ])
     expect(listIntegrityRules(undefined)).toEqual([])
   })

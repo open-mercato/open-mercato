@@ -22,17 +22,20 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentGuardrailCheck,
   AgentPrincipal,
   AgentProposal,
   AgentRun,
   AgentRunArtifact,
+  AgentRunReview,
   AgentRunSession,
   AgentSpan,
   AgentToolCall,
   ProcessInstance,
   type ProcessInstanceStatus,
 } from '../data/entities'
+import { evictEvalSetManifests } from './eval/evalReplayService'
 
 const TERMINAL_PROCESS_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
 const TERMINAL_PROCESS_STATUS_LIST: ProcessInstanceStatus[] = ['completed', 'failed', 'cancelled']
@@ -66,17 +69,20 @@ export type ProcessTreeData = {
   guardrailChecks: AgentGuardrailCheck[]
   proposals: AgentProposal[]
   corrections: AgentCorrection[]
+  reviews: AgentRunReview[]
   sessions: AgentRunSession[]
   artifacts: AgentRunArtifact[]
   evalCaseRuns: AgentEvalCaseRun[]
   evalResults: AgentEvalResult[]
   evalCases: AgentEvalCase[]
+  evalSetSnapshots: AgentEvalSetSnapshot[]
 }
 
 export async function loadProcessTree(
   em: EntityManager,
   scope: PrivacyScope,
   processes: ProcessInstance[],
+  options: { includeEvalSetSnapshots?: boolean } = {},
 ): Promise<ProcessTreeData> {
   if (processes.length === 0) {
     return {
@@ -88,11 +94,13 @@ export async function loadProcessTree(
       guardrailChecks: [],
       proposals: [],
       corrections: [],
+      reviews: [],
       sessions: [],
       artifacts: [],
       evalCaseRuns: [],
       evalResults: [],
       evalCases: [],
+      evalSetSnapshots: [],
     }
   }
 
@@ -147,6 +155,7 @@ export async function loadProcessTree(
     guardrailChecks,
     proposals,
     corrections,
+    reviews,
     sessions,
     artifacts,
     evalCaseRuns,
@@ -159,12 +168,13 @@ export async function loadProcessTree(
         findWithDecryption(em, AgentGuardrailCheck, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentProposal, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentCorrection, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
+        findWithDecryption(em, AgentRunReview, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentRunSession, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentRunArtifact, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentEvalCaseRun, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentEvalResult, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
       ])
-    : [[], [], [], [], [], [], [], [], [], []]
+    : [[], [], [], [], [], [], [], [], [], [], []]
 
   const sourceIds = [...runIds, ...corrections.map((correction) => correction.id)]
   const evalCases =
@@ -178,6 +188,10 @@ export async function loadProcessTree(
         )
       : []
 
+  const evalSetSnapshots = options.includeEvalSetSnapshots
+    ? await loadSnapshotsFreezingCases(em, scope, evalCases)
+    : []
+
   return {
     processes,
     runs,
@@ -187,12 +201,36 @@ export async function loadProcessTree(
     guardrailChecks,
     proposals,
     corrections,
+    reviews,
     sessions,
     artifacts,
     evalCaseRuns,
     evalResults,
     evalCases,
+    evalSetSnapshots,
   }
+}
+
+/**
+ * Frozen eval-set manifests copy the input and expected output of every case they
+ * contain, so erasing a case must also erase each snapshot that froze it. A suite run
+ * pinned to an erased snapshot then reports `eval_set_unresolved` instead of replaying
+ * the erased content. Only erasure and retention load them: `case_ids` is plain, so
+ * the lookup decrypts nothing.
+ */
+async function loadSnapshotsFreezingCases(
+  em: EntityManager,
+  scope: PrivacyScope,
+  evalCases: AgentEvalCase[],
+): Promise<AgentEvalSetSnapshot[]> {
+  if (evalCases.length === 0) return []
+  return findWithDecryption(
+    em,
+    AgentEvalSetSnapshot,
+    { ...scopeWhere(scope), caseIds: { $overlap: evalCases.map((evalCase) => evalCase.id) } },
+    { fields: ['id', 'tenantId', 'organizationId'] },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
 }
 
 export async function deleteProcessTree(
@@ -211,8 +249,11 @@ export async function deleteProcessTree(
   await removeIds(AgentEvalResult, tree.evalResults)
   await removeIds(AgentEvalCaseRun, tree.evalCaseRuns)
   await removeIds(AgentEvalCase, tree.evalCases)
+  await removeIds(AgentEvalSetSnapshot, tree.evalSetSnapshots)
+  evictEvalSetManifests(tree.evalSetSnapshots)
   await removeIds(AgentRunArtifact, tree.artifacts)
   await removeIds(AgentRunSession, tree.sessions)
+  await removeIds(AgentRunReview, tree.reviews)
   await removeIds(AgentCorrection, tree.corrections)
   await removeIds(AgentGuardrailCheck, tree.guardrailChecks)
   await removeIds(AgentContextBundle, tree.contextBundles)
@@ -311,6 +352,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...(tree.runs.length > 0 ? [{ key: 'agent_runs', records: tree.runs.length }] : []),
         ...(tree.proposals.length > 0 ? [{ key: 'agent_proposals', records: tree.proposals.length }] : []),
         ...(tree.corrections.length > 0 ? [{ key: 'agent_corrections', records: tree.corrections.length }] : []),
+        ...(tree.reviews.length > 0 ? [{ key: 'agent_run_reviews', records: tree.reviews.length }] : []),
       ]
       return { sections, files: tree.artifacts.length }
     },
@@ -378,6 +420,20 @@ export function createAgentOrchestratorPrivacyHandler(
           })),
         })
       }
+      if (tree.reviews.length > 0) {
+        sections.push({
+          key: 'agent_run_reviews',
+          records: tree.reviews.map((review) => ({
+            id: review.id,
+            agentRunId: review.agentRunId,
+            disposition: review.disposition,
+            note: review.note ?? null,
+            reviewedBy: review.reviewedBy,
+            reviewedAt: toIso(review.reviewedAt),
+            createdAt: toIso(review.createdAt),
+          })),
+        })
+      }
       return { sections }
     },
 
@@ -413,7 +469,7 @@ export function createAgentOrchestratorPrivacyHandler(
         })
       }
 
-      const tree = await loadProcessTree(em, request.scope, terminalProcesses)
+      const tree = await loadProcessTree(em, request.scope, terminalProcesses, { includeEvalSetSnapshots: true })
       const deletedRefs: PrivacyRecordRef[] = [
         ...tree.processes.map((row) => ({ entityType: 'agent_orchestrator:process_instance', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.runs.map((row) => ({ entityType: 'agent_orchestrator:agent_run', recordId: row.id, organizationId: row.organizationId ?? null })),
@@ -423,11 +479,13 @@ export function createAgentOrchestratorPrivacyHandler(
         ...tree.guardrailChecks.map((row) => ({ entityType: 'agent_orchestrator:agent_guardrail_check', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.proposals.map((row) => ({ entityType: 'agent_orchestrator:agent_proposal', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.corrections.map((row) => ({ entityType: 'agent_orchestrator:agent_correction', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.reviews.map((row) => ({ entityType: 'agent_orchestrator:agent_run_review', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.sessions.map((row) => ({ entityType: 'agent_orchestrator:agent_run_session', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.artifacts.map((row) => ({ entityType: 'agent_orchestrator:agent_run_artifact', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCases.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCaseRuns.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case_run', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalResults.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_result', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.evalSetSnapshots.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_set_snapshot', recordId: row.id, organizationId: row.organizationId ?? null })),
       ]
 
       const filesToDelete = tree.artifacts
@@ -442,6 +500,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...(tree.runs.length > 0 ? [{ table: 'agent_runs', action: 'delete' as const, count: tree.runs.length }] : []),
         ...(tree.proposals.length > 0 ? [{ table: 'agent_proposals', action: 'delete' as const, count: tree.proposals.length }] : []),
         ...(tree.corrections.length > 0 ? [{ table: 'agent_corrections', action: 'delete' as const, count: tree.corrections.length }] : []),
+        ...(tree.reviews.length > 0 ? [{ table: 'agent_run_reviews', action: 'delete' as const, count: tree.reviews.length }] : []),
         ...(tree.artifacts.length > 0 ? [{ table: 'agent_run_artifacts', action: 'delete' as const, count: tree.artifacts.length }] : []),
       ]
 
@@ -504,7 +563,7 @@ export function createAgentOrchestratorPrivacyHandler(
       if (expired.length === 0) {
         return { deleted: 0, anonymized: 0, done: true }
       }
-      const tree = await loadProcessTree(em, scope, expired)
+      const tree = await loadProcessTree(em, scope, expired, { includeEvalSetSnapshots: true })
       const count =
         tree.processes.length +
         tree.runs.length +
@@ -514,11 +573,13 @@ export function createAgentOrchestratorPrivacyHandler(
         tree.guardrailChecks.length +
         tree.proposals.length +
         tree.corrections.length +
+        tree.reviews.length +
         tree.sessions.length +
         tree.artifacts.length +
         tree.evalCases.length +
         tree.evalCaseRuns.length +
-        tree.evalResults.length
+        tree.evalResults.length +
+        tree.evalSetSnapshots.length
       if (!opts.dryRun) {
         if (tree.artifacts.length > 0) {
           await em.fork().transactional((tx) => prepareArtifactCleanup(tx, scope, tree.artifacts))

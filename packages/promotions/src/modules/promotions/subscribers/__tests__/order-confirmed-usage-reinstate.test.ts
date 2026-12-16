@@ -340,7 +340,7 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
       expect(emitPromotionsEvent).toHaveBeenCalledWith(
         'promotions.promotion.budget_exhausted',
         expect.objectContaining({ promotionId: promotion.id, orderId: ORDER_ID, origin: 'reinstate' }),
-        { persistent: true },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
       )
     })
 

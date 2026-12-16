@@ -220,8 +220,9 @@ async function dispatchRunObject(params: {
   acl: { features: string[]; isSuperAdmin: boolean }
   knownLocally: boolean
   correlationId: string
+  signal: AbortSignal
 }): Promise<NextResponse> {
-  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId } = params
+  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId, signal } = params
   if (knownLocally) {
     const decision = checkAgentPolicy({
       agentId,
@@ -251,6 +252,7 @@ async function dispatchRunObject(params: {
       correlationId,
       ...(body.callSettings ? { callSettings: body.callSettings } : {}),
       timeoutMs: DISPATCH_TIMEOUT_MS,
+      signal,
     })
     return NextResponse.json({
       runId: null,
@@ -312,6 +314,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         acl,
         knownLocally,
         correlationId,
+        signal: req.signal,
       })
     }
 

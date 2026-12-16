@@ -1529,6 +1529,8 @@ At rev 9 `cart` was greenfield, so no deprecation protocol was triggered and no 
 
 **2026-10-27 contention response (user-approved):** existing route URLs, request bodies, successful response schemas and database structure are unchanged. `POST /api/cart/current/lines` and `/lines/bulk` add the documented `503 cart_busy` response after 15 seconds of top-level lock contention. Clients should respect `Retry-After: 1` and retry the same body/idempotency key; they must not treat a generic 500 or an uncertain commit outcome as this safe pre-mutation rejection. The timeout does not undo existing preflight cart activity/reactivation or context-triggered repricing; its guarantee covers only the requested line add/bulk-add phases. Normal optimistic-lock checks still apply on retry. No database or server configuration migration is required.
 
+**2026-11-17 missing customer identification (#7882):** `POST /api/cart/current/promotions` preserves its `409`, `error`, and `code_reservation_unavailable` code. Only the promotions service’s explicit `422 code_requires_identified_customer` refusal adds optional `reason: code_requires_identified_customer` and a localized `message` explaining how to link an account. Existing clients can continue using the same error handling; clients may display the message to guide the buyer. Unknown, inactive, exhausted and other failed codes retain their opaque response. Identity, usage-limit enforcement and database structure are unchanged; no migration is needed.
+
 **2026-11-24 cart boundaries:** bearer-token lookup requires trusted store context for a stored storefront cart. Internal lookups by ID retain tenant and organization scope. Merge and undo lock both baskets in stable order and recheck current state before writing. Under contention clients can retry a 503 `cart_busy` response using `Retry-After`. Line quantity strings must fit the existing `numeric(16,4)` column. Request URLs and database structure are unchanged.
 
 **2026-11-27 quantity writes (#10339):** request quantity schemas keep their existing range, precision and validation response. Direct command callers must supply a positive decimal within that range and precision. Callers receiving `cart_quantity_invalid` should correct the supplied quantity or, when the error comes from a computed cap, correct the applicable order maximum before retrying. The existing Sales numeric representation still applies at the largest magnitudes. No data migration or app configuration change is required. See `UPGRADE_NOTES.md`.
@@ -1834,6 +1836,10 @@ Resolves the audit's 18 Important findings (I1–I18), its two BC warnings (B1, 
 - **D-R5-CA8** — the trusted-context helper is imported from `@open-mercato/shared/lib/commands/trusted-context`, with the barrel `@open-mercato/shared/lib/commands` as a second entry point. Roadmap audit; owner, 2026-11-19.
 - **D-R5-CA9** — names approved: the proposal rejection reason `variant_required` (#8418) and `409 cart_lock_purpose_mismatch`. Owner, 2026-11-19.
 - **D-R5-CA10** — checkout recovery never takes a fresh cart lock: it unlocks or extends its own session's lock only, so `cart.lock` has no `fromStoredIdentity` seam and recovery is not a `resolveForBuyer` caller; rev 10's recovery context (§9.1, I8) is withdrawn. Aligns with SPEC-029 D-R5-SF4 and the roadmap ADR-7. Review of #9999; owner, 2026-11-19.
+
+### 2026-11-17 (#7882 — actionable identification refusal)
+
+- Preserve the promotions service’s missing-customer reason as optional error metadata on the cart API, with translated account-linking guidance. Command-to-HTTP regressions cover guests and logged-in accounts without CRM links; other reservation failures remain opaque.
 
 ### 2026-11-12 (order-scoped promotion tax mapping shipped)
 

@@ -106,7 +106,7 @@ const MANIFEST_SPAN: SpanView = {
   endedAt: null,
   durationMs: null,
   status: 'ok',
-  attributes: { 'om.agent.definition_hash': 'def-hash' },
+  attributes: { 'om.tools.sha256': 'tools-hash' },
 }
 
 const SPANS: SpanView[] = [

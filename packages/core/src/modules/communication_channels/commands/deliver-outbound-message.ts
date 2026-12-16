@@ -53,6 +53,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -269,9 +270,11 @@ const deliverOutboundMessageCommand: CommandHandler<
       throw new Error(`[internal] Channel ${mapping.channelId} is inactive; refusing to deliver outbound`)
     }
 
-    const adapterRegistry = ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-    const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) {
+    const deliveryDisabled = isChannelEmailDeliveryDisabled(channel)
+    const adapter = deliveryDisabled
+      ? undefined
+      : (ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry).get(channel.providerKey)
+    if (!adapter && !deliveryDisabled) {
       throw new Error(
         `[internal] No ChannelAdapter registered for providerKey '${channel.providerKey}'. ` +
           'Check that the provider package is enabled in modules.ts.',
@@ -357,6 +360,52 @@ const deliverOutboundMessageCommand: CommandHandler<
     const participantRouting = participants.length > 0
       ? { to: participantAddresses('to'), cc: participantAddresses('cc'), bcc: participantAddresses('bcc') }
       : null
+
+    if (!adapter) {
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const error = 'email_delivery_disabled'
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = {
+        ...previousMetadata,
+        lastError: error,
+        lastErrorAt: new Date().toISOString(),
+        transient: false,
+        requiresReauth: false,
+      }
+      await em.flush()
+      const settlement = participants.length > 0
+        ? { failed: participants.map((participant) => ({ id: participant.id, error })) }
+        : null
+      if (settlement) {
+        await settleExternalParticipants(em, participantScope, settlement, { claimedUntil })
+        await recordExternalDeliverySummary(em, participantScope, { error })
+      }
+      const failure = {
+        messageId: message.id,
+        channelLinkId: link.id,
+        providerKey: channel.providerKey,
+        error,
+        transient: false,
+      }
+      await emitCommunicationChannelsEvent(
+        'communication_channels.message.delivery_failed',
+        {
+          ...failure,
+          conversationId: mapping.externalConversationId,
+          channelId: channel.id,
+          channelType: channel.channelType,
+          status: null,
+          ...dscope,
+        },
+        { persistent: true },
+      )
+      return {
+        status: 'failed',
+        ...failure,
+        requiresReauth: false,
+        ...(settlement ? { participantDelivery: { nextAttemptAt: null } } : {}),
+      }
+    }
 
     // (2 cont.) Decrypted credentials via the integrations module (if available).
     let credentialsService: CredentialsServiceLike | null = null
