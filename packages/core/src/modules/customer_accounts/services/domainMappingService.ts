@@ -7,7 +7,7 @@ import { resolveSafeHostAddress } from '@open-mercato/shared/lib/host-pinning'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { setTimeout as delay } from 'node:timers/promises'
 import { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import { createCommandOptimisticLockGuardService, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -64,6 +64,20 @@ const DEFAULT_DNS_RECHECK_THRESHOLD_MS = 5 * 60_000
 const DEFAULT_TLS_MAX_RETRIES = 6
 const LOCK_MAPPING = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
 const standaloneOptimisticLockGuard = createCommandOptimisticLockGuardService()
+
+type DomainMappingScope = Pick<DomainMapping, 'tenantId' | 'organizationId'>
+
+function expiredDomainMappings(now: Date) {
+  return {
+    $and: [
+      { $or: [{ reservedUntil: null }, { reservedUntil: { $lte: now } }] },
+      { $or: [
+        { deletedAt: { $ne: null } },
+        { status: { $in: UNVERIFIED_DOMAIN_STATUSES }, createdAt: { $lte: domainVerificationCutoff(now) } },
+      ] },
+    ],
+  } satisfies FilterQuery<DomainMapping>
+}
 
 export type ResolveResult = {
   domainMappingId: string
@@ -330,17 +344,15 @@ export class DomainMappingService {
     )
   }
 
-  async pruneExpiredMappings(): Promise<void> {
-    const now = new Date()
-    await this.em.nativeDelete(DomainMapping, {
-      $and: [
-        { $or: [{ reservedUntil: null }, { reservedUntil: { $lte: now } }] },
-        { $or: [
-          { deletedAt: { $ne: null } },
-          { status: { $in: UNVERIFIED_DOMAIN_STATUSES }, createdAt: { $lte: domainVerificationCutoff(now) } },
-        ] },
-      ],
-    })
+  async findExpiredMappingScopes(): Promise<DomainMappingScope[]> {
+    return this.em.createQueryBuilder(DomainMapping, 'mapping')
+      .select(['tenantId', 'organizationId'], true)
+      .where(expiredDomainMappings(new Date()))
+      .execute<DomainMappingScope[]>()
+  }
+
+  async pruneExpiredMappings(scope: DomainMappingScope): Promise<void> {
+    await this.em.nativeDelete(DomainMapping, { ...scope, ...expiredDomainMappings(new Date()) })
   }
 
   async findPendingTls(options?: { maxRetries?: number; batchSize?: number }): Promise<DomainMapping[]> {
