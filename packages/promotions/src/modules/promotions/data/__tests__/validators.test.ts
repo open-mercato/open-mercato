@@ -414,6 +414,25 @@ describe('delivery_method rule and delivery_discount benefit on the write path',
     expect(benefitInputSchema.safeParse(benefit).success).toBe(false)
   })
 
+  it.each([
+    ['selector', { selector: 'cheapest' }],
+    ['nthPosition', { nthPosition: 2 }],
+  ])('rejects a delivery_discount with %s set', (key, extra) => {
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'order', config: { ...deliveryBenefitConfig, ...extra } }
+    const result = benefitInputSchema.safeParse(benefit)
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.path.at(-1))).toContain(key)
+  })
+
+  it('accepts a delivery_discount whose selector and nthPosition are null', () => {
+    const benefit = {
+      benefitType: 'delivery_discount',
+      appliesTo: 'order',
+      config: { ...deliveryBenefitConfig, selector: null, nthPosition: null },
+    }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(true)
+  })
+
   it('requires exactly one eligible currency for a fixed delivery_discount, none for a percentage one', () => {
     const fixed = { benefitType: 'delivery_discount', config: { discountType: 'fixed', value: '5.00' } }
     const percentage = { benefitType: 'delivery_discount', config: { discountType: 'percentage', value: '10' } }

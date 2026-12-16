@@ -19,8 +19,8 @@
 | 3 | 3.1 | TC-PROM-094 delivery promotion tree-builder round trip | inline | done | d8856a865c |
 | 3 | 3.2 | TC-PROM-095 evaluate rejects delivery context | inline | done | d7597b3147 |
 | 4 | 4.1 | Docs, SPEC-055 RL-23 amendment and changelog row, upgrade-notes fragment | inline | done | ff6f812b71 |
-| 5 | 5.1-review-fix | TC-PROM-094: scope the Applies-to radios and assert the 422 cap issue | inline | done | pending |
-| 5 | 5.2-review-fix | Reject selector/nthPosition on delivery_discount, widen PROMOTIONS_HIDDEN_BENEFIT_TYPES, expose delivery_method in dynamic labels | inline | todo | — |
+| 5 | 5.1-review-fix | TC-PROM-094: scope the Applies-to radios and assert the 422 cap issue | inline | done | 22963c9306 |
+| 5 | 5.2-review-fix | Reject selector/nthPosition on delivery_discount, widen PROMOTIONS_HIDDEN_BENEFIT_TYPES, expose delivery_method in dynamic labels | inline | done | pending |
 | 5 | 5.3-review-fix | Delivery discount resolver tests: half-up rounding, clamp above 100 %, currency case, zero cost | inline | todo | — |
 | 5 | 5.4-review-fix | Docs: applied-with-no-effect note, selector rejection, dynamic labels, hidden-types type | inline | todo | — |
 

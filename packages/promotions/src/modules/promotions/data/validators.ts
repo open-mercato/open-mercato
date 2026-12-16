@@ -526,6 +526,13 @@ const deliveryDiscountConfigSchema = z
   })
   .strict()
   .superRefine(rejectPercentageOver100)
+  .superRefine((config, ctx) => {
+    for (const key of ['selector', 'nthPosition'] as const) {
+      if (config[key] != null) {
+        ctx.addIssue({ code: 'custom', message: 'A delivery discount has no units to select', path: [key] })
+      }
+    }
+  })
 
 const freeProductConfigSchema = z
   .object({
@@ -604,7 +611,7 @@ export const RELEASE_4_SHIPPED_BENEFIT_TYPES = [
   'delivery_discount',
 ] as const
 
-export const PROMOTIONS_HIDDEN_BENEFIT_TYPES = [] as const
+export const PROMOTIONS_HIDDEN_BENEFIT_TYPES: readonly string[] = []
 
 const withQuantityCapGuard = <T extends z.ZodTypeAny>(schema: T) =>
   schema.superRefine((value: any, ctx) => {
