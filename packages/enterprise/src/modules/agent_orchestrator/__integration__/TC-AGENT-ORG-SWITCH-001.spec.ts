@@ -119,14 +119,15 @@ test.describe('TC-AGENT-ORG-SWITCH-001: cockpit pages refetch on top-bar org swi
       orgAId = await createOrganizationFixture(request, superadminToken, { name: orgAName, tenantId: tenantId! })
       orgBId = await createOrganizationFixture(request, superadminToken, { name: orgBName, tenantId: tenantId! })
       roleId = await createRoleFixture(request, superadminToken, { name: roleName, tenantId: tenantId! })
+      const features = [
+        'agent_orchestrator.agents.view',
+        'agent_orchestrator.trace.view',
+        'agent_orchestrator.proposals.view',
+        'directory.organizations.view',
+      ]
       await setRoleAclFeatures(request, superadminToken, {
         roleId,
-        features: [
-          'agent_orchestrator.agents.view',
-          'agent_orchestrator.trace.view',
-          'agent_orchestrator.proposals.view',
-          'directory.organizations.view',
-        ],
+        features,
         organizations: [orgAId, orgBId],
       })
       userId = await createUserFixture(request, superadminToken, {
@@ -138,6 +139,7 @@ test.describe('TC-AGENT-ORG-SWITCH-001: cockpit pages refetch on top-bar org swi
       })
       await setUserAclVisibility(request, superadminToken, {
         userId,
+        features,
         organizations: [orgAId, orgBId],
       })
 
