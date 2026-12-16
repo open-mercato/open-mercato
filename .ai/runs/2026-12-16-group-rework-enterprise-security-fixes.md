@@ -58,12 +58,12 @@ PR: #12786
 
 ### Phase 3: Data Sync Overlap, WMS Org Scoping & Platform Hardening
 
-- [ ] 3.1 Port #11021 (data_sync/sync-akeneo/sync_excel/progress): prevent overlapping sync runs + 5 review fixes
-- [ ] 3.2 Port #12470 (wms): full tenant + org scoping on inventory balances, warehouse/location, and catalog variants + notes
-- [ ] 3.3 Port #9011 (ai-assistant): encryption map backfill migration + 6-map test + upgrade note
-- [ ] 3.4 Port #10962 (cli): randomized managed test bootstrap credentials + password policy + cross-process test
-- [ ] 3.5 Port #10286 (staff): 403 word-boundary regex fix + statusPatterns helper and unit test
-- [ ] 3.6 Port #11253 (create-app/customer_accounts): template scripts, 5GB heap cap, and queue drains
+- [x] 3.1 Port #11021 (data_sync/sync-akeneo/sync_excel/progress): prevent overlapping sync runs + 5 review fixes — ae1148a76d
+- [x] 3.2 Port #12470 (wms): full tenant + org scoping on inventory balances, warehouse/location, and catalog variants + notes — 67ed9f6e74
+- [x] 3.3 Port #9011 (ai-assistant): encryption map backfill migration + 6-map test + upgrade note — f6d733dfc8
+- [x] 3.4 Port #10962 (cli): randomized managed test bootstrap credentials + password policy + cross-process test — 930cdf42e0
+- [x] 3.5 Port #10286 (staff): 403 word-boundary regex fix + statusPatterns helper and unit test — c315699c98
+- [x] 3.6 Port #11253 (create-app/customer_accounts): template scripts, 5GB heap cap, and queue drains — 555768c4c2
 
 ### Phase 4: Validation & Authoritative Code Review
 
