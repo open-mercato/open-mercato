@@ -1,6 +1,6 @@
 # Maintenance entry-point security basket
 
-Status: in-progress
+Status: complete
 Engine: om-auto-create-pr (steps: 6, --loop: no)
 
 ## Goal
@@ -35,7 +35,7 @@ Related contracts: .ai/specs/enterprise/2026-11-26-sso-verified-email-domains.md
 
 ## Risks and non-goals
 
-Browser QA mode is pending on the parent. Do not boot an environment, use a visible browser, or duplicate that question. Live embedding (approved origin success, disallowed origin rejection, nonce rendering), deployed PostgreSQL concurrency, and three complete review/QA rounds remain required. Prior source approvals and author test claims do not transfer. The preparer cannot approve its own PR with its author identity; do not publish a native review under another identity. No children are authorized. Full repository validation is outside the task's lean scope; run only relevant tests and scoped typechecks and disclose missing generated/declaration prerequisites. No dependencies, migration, reset, public contract changes, source declaration changes, merge into main, force push, branch deletion, or original closure.
+The parent accepted managed ephemeral QA under the documented autonomous default. The independent continuation completed all requested automated rounds on its own exact-head production app and disposable PostgreSQL. This preparation introduces no dependency, migration, reset, public contract or source declaration changes. No base merge, history rewrite, branch deletion or personal human-QA waiver is authorized. Full repository tests/typecheck remain outside the operator lean scope; hosted checks and ordinary independent approval still govern merge.
 
 ## Progress
 
@@ -52,8 +52,8 @@ PR: #12854
 ### Phase 2: Scoped verification and handoff
 
 - [x] 2.1 Run focused proxy/CSP/SSO tests, scoped typechecks and review the current-main diff. — evidence below
-- [ ] 2.2 Complete three actual current-head independent review/autofix and live QA rounds.
-- [ ] 2.3 Record current-head CI and release claims, retaining a draft while verification remains blocked.
+- [x] 2.2 Complete three actual current-head independent review/autofix and live QA rounds. — f1e4a1e35cd56451643e807fa6bcffe94ca4ac91 (tested functional head; three PR evidence comments below)
+- [x] 2.3 Record current-head CI and release claims, retaining a draft while verification remains blocked. — parent finalization; automated verification complete, human QA and hosted checks retained
 
 ## Preparation evidence
 
@@ -70,13 +70,21 @@ Runner: local. Reused main checkout dependencies through ignored symlinks; nativ
 - Both source production files and the proxy test had identical pre-change blobs on selected main and source parents. Cherry-picks required no conflict resolution; production diff is exactly the original intended fix.
 - Source inspection found no additional code defect: both flags and exact-origin resolver stay unchanged; request and response nonce CSP remain identical. Installed MikroORM EntityManager.execute forwards getTransactionContext(); SSO config/domain lock keys and order remain unchanged.
 
-## Remaining gates
+## Verified automated review and QA
 
-0/3 complete independent review/autofix rounds and 0/3 live QA rounds. Source inspection is author evidence, not an independent approval. The PR author and current CLI identity are both pkarw, so no native self-review is posted. Draft PRs are skipped by the installed triage skill; current-head review-start triage is not asserted. A suitable independent reviewer and current-head triage remain required.
+Independent continuation e8ab67f1, separate from the preparer, completed three explicit source-review/autofix passes and three real live QA executions at f1e4a1e35cd56451643e807fa6bcffe94ca4ac91. No source fixes were needed. The reviewer used the author account and posted COMMENT, not a fabricated native self-approval. Each round passed 14 native SSO tests with no skips/flakiness, five headless browser checkpoints, and real PostgreSQL locking/ownership races. Screenshots and evidence are published:
 
-Browser QA mode remains pending on the parent. No environment, database service or browser was started. Live checks must prove approved-host framing, non-allowlisted-origin refusal, nonce-rendered content, and SSO transaction lock retention/release plus concurrent ownership conflicts. Use exact OM_INTEGRATION_SPECS filtering when the authorized native environment is available.
+- Round 1: https://github.com/open-mercato/open-mercato/pull/12854#issuecomment-7783178518
+- Round 2: https://github.com/open-mercato/open-mercato/pull/12854#issuecomment-7783257881
+- Round 3: https://github.com/open-mercato/open-mercato/pull/12854#issuecomment-7783347129
 
-Hosted CI run 49874036892 on implementation head 0430f214fe398c61c932d8920d8f80d51769977d failed solely at the explicit draft guard: “Draft pull request: CI does not run on drafts. Mark the PR ready for review to run the checks.” Do not promote or waive it during this preparation. Final-head checks remain to be verified after authorized promotion. Original PRs remain open; no source claim, assignee, label, branch or review was changed.
+The production app built successfully with immutable current-lock assets, Node 24, Playwright 1.62.1 and headless Chromium 149. Cold and warm deep readiness passed. Each round verified allowed/refused framing, nonce response/rendered-script parity and reload, hydrated toggle, 404, Polish mobile shell, native authority/tenant checks and actual built SsoConfigService races with one verified claim and generic 409 loser. Current-lock 96 scoped tests, strict affected-source types and lint pass. The supported CI flag skips Next's duplicate whole-app typecheck, not the strict changed-source graphs. Earlier native package type failures remain historical prerequisite limits.
+
+Parent independently inspected the source diff, original authors/trailers, three native result JSONs (42 executions, zero skips/flaky/unexpected), browser observations/screenshots and empty owned-process/container cleanup. Its earlier targeted SSO validation also passes. No executable change followed the tested head; this final commit updates only the plan.
+
+Hosted test still reports the deliberate draft guard before promotion; fresh reported checks remain unwaived. No whole-repository test/typecheck gate or native independent approval is claimed. Protected needs-human-qa remains pending. Ready promotion is for maintainer review, not merge. Original source closure is supersession by the credited replacement, not a statement that it has merged. Runtime emitted QueryIndexScopeError during fixture hard-deletion despite passing assertions; no changed-line cause is established and it remains disclosed for follow-up.
+
+All continuation-owned app/worker/browser/embedding processes and disposable databases stopped; recorded process/container lists are empty and ports closed. Parent releases only its own chain claims during finalization.
 
 ## Autonomous continuation: strict affected-source TypeScript
 
@@ -84,4 +92,4 @@ Both strict affected-source checks now pass (exit 0): the monorepo + standalone 
 
 Commands: `timeout 180 node_modules/.bin/tsc --project /tmp/entrypoint-proxy-scoped-tsconfig.json` and `timeout 180 node_modules/.bin/tsc --project /tmp/entrypoint-sso-scoped-tsconfig.json`. Both output no diagnostics. This is affected-source validation; the earlier native package typecheck failures and whole-gate limits remain explicitly disclosed. No code change means the existing 96 passing tests still apply.
 
-The parent environment hold and no-further-children instruction remain in force. Parent was notified through the task inbox of the scoped improvement and outstanding independent review/QA coordination. No environment was started and no readiness/review/QA waiver was inferred from the autonomous nudge.
+This scoped improvement preceded the independent continuation above. The preparer did not start an environment; the authorized continuation subsequently completed the managed live rounds. No personal QA waiver or native approval was inferred.
