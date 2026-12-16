@@ -52,8 +52,9 @@ export function emitCustomerEmailVerified(user: CustomerUser, verifiedBy?: strin
     id: user.id,
     userId: user.id,
     recipientUserId: user.id,
+    email: user.email,
     tenantId: user.tenantId,
     organizationId: user.organizationId,
-    ...(verifiedBy ? { email: user.email, verifiedBy } : {}),
+    ...(verifiedBy ? { verifiedBy } : {}),
   }, organizationEventScope(user)).catch(() => undefined)
 }

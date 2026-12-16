@@ -218,6 +218,7 @@
   "data_exit.errors.tenant_required": "Seleccione primero un inquilino.",
   "data_exit.errors.unauthorized": "Inicie sesión para continuar.",
   "data_exit.errors.unknown_identifier_kind": "Ningún módulo habilitado admite este tipo de identificador.",
+  "data_exit.errors.unknown_subject_kind": "Ningún módulo habilitado admite este tipo de sujeto.",
   "data_exit.errors.validation_failed": "Revise los campos resaltados.",
   "data_exit.export.cli.conflictingModes": "Usa --preview o --apply.",
   "data_exit.export.cli.gdprReturnRequiresPlain": "El perfil gdpr_return requiere --mode plain.",

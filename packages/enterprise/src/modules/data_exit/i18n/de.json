@@ -218,6 +218,7 @@
   "data_exit.errors.tenant_required": "Wählen Sie zuerst einen Mandanten.",
   "data_exit.errors.unauthorized": "Melden Sie sich an, um fortzufahren.",
   "data_exit.errors.unknown_identifier_kind": "Diese Kennungsart wird von keinem aktivierten Modul unterstützt.",
+  "data_exit.errors.unknown_subject_kind": "Kein aktiviertes Modul unterstützt diese Art von betroffener Person.",
   "data_exit.errors.validation_failed": "Prüfen Sie die markierten Felder.",
   "data_exit.export.cli.conflictingModes": "Verwenden Sie entweder --preview oder --apply.",
   "data_exit.export.cli.gdprReturnRequiresPlain": "Das Profil gdpr_return erfordert --mode plain.",

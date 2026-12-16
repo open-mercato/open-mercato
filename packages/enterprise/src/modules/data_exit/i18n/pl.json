@@ -218,6 +218,7 @@
   "data_exit.errors.tenant_required": "Najpierw wybierz tenanta.",
   "data_exit.errors.unauthorized": "Zaloguj się, aby kontynuować.",
   "data_exit.errors.unknown_identifier_kind": "Ten rodzaj identyfikatora nie jest obsługiwany przez żaden włączony moduł.",
+  "data_exit.errors.unknown_subject_kind": "Żaden włączony moduł nie obsługuje tego rodzaju podmiotu.",
   "data_exit.errors.validation_failed": "Sprawdź wyróżnione pola.",
   "data_exit.export.cli.conflictingModes": "Użyj jednej z opcji: --preview lub --apply.",
   "data_exit.export.cli.gdprReturnRequiresPlain": "Profil gdpr_return wymaga flagi --mode plain.",

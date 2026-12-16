@@ -109,6 +109,7 @@
   "privacy.errors.operation_in_progress": "Dla tego najemcy trwa już inna operacja zarządzania prywatnością tego rodzaju.",
   "privacy.errors.optimistic_lock_conflict": "Wniosek został zmieniony po załadowaniu. Odśwież stronę i sprawdź ponownie.",
   "privacy.errors.origin_mismatch": "Nie udało się zweryfikować źródła żądania.",
+  "privacy.errors.payload_too_large": "Treść żądania jest zbyt duża.",
   "privacy.errors.plan_blocked": "Data Exit zgłosił blokady uniemożliwiające to działanie.",
   "privacy.errors.plan_expired": "Podgląd Data Exit wygasł. Uruchom podgląd ponownie.",
   "privacy.errors.plan_mismatch": "Podmiot lub zakres zmienił się po podglądzie. Uruchom podgląd ponownie.",

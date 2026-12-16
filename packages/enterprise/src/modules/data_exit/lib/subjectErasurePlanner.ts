@@ -23,6 +23,8 @@ import {
 } from '@open-mercato/shared/modules/privacy'
 import { DATA_EXIT_ERASURE_PLAN_TTL_MS } from './constants'
 import {
+  assertKnownSubjectKinds,
+  getCanonicalSubjectKinds,
   getEffectiveErasePhase,
   getOrderedErasureClasses,
   getSupportedEraseModes,
@@ -524,6 +526,7 @@ export async function previewSubjectErasure(
   const hardDeletePolicy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
   const fallbackOrgId = input.scope.organizationId ?? null
   const subjects = input.target.subjects ?? []
+  assertKnownSubjectKinds(deps.registry, subjects)
   const verifiedIdentifiers = normalizeTargetIdentifiers(deps.registry, input.target.verifiedIdentifiers)
   const lookup = buildLookupFromIdentifiers(verifiedIdentifiers)
   const requestedIdKinds = new Set(verifiedIdentifiers.map((entry) => entry.kind))
@@ -811,10 +814,13 @@ export async function previewSubjectErasure(
   const dedupedAnonymized = dedupeRefs(allAnonymizedRefs)
   const dedupedFiles = Array.from(allFilesToDelete).sort((a, b) => a.localeCompare(b))
 
+  const canonicalSubjectKinds = getCanonicalSubjectKinds(deps.registry)
+  const canonicalPostSubjects = subjects.filter((subject) => canonicalSubjectKinds.has(subject.kind))
+
   const postContext: PrivacyPostEraseContext = {
     scope: input.scope,
     mode: input.mode,
-    subjects,
+    subjects: canonicalPostSubjects,
     touchedRefs: dedupedTouched,
     deletedRefs: dedupedDeleted,
     anonymizedRefs: dedupedAnonymized,
@@ -855,7 +861,15 @@ export async function previewSubjectErasure(
       continue
     }
 
-    const result = await postHandler.postErase(postContext, {
+    const classPostContext: PrivacyPostEraseContext = {
+      ...postContext,
+      subjects:
+        dataClass.subjectKinds.length > 0
+          ? canonicalPostSubjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
+          : canonicalPostSubjects,
+    }
+
+    const result = await postHandler.postErase(classPostContext, {
       dryRun: true,
       mode: input.mode,
       fallbackToAnonymize: hardDeletePolicy === 'fallback_anonymize',
@@ -996,6 +1010,7 @@ export async function previewBatchSubjectErasure(
   const now = (deps.now ?? (() => new Date()))()
   const hardDeletePolicy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
 
+  assertKnownSubjectKinds(deps.registry, input.subjects)
   const dedupedSubjects: PrivacySubject[] = []
   const seen = new Set<string>()
   for (const subject of input.subjects) {

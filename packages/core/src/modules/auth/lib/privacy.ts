@@ -38,6 +38,7 @@ import {
   UserSidebarPreference,
 } from '../data/entities'
 import { computeConsentIntegrityHash, deriveConsentSubjectRef } from './consentIntegrity'
+import { createConsentLogService, type ConsentLogService } from './consentLogService'
 import { computeEmailHash, emailHashLookupValues } from './emailHash'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -62,6 +63,7 @@ function userScopeWhere(scope: PrivacyScope): Record<string, unknown> {
 export function createAuthPrivacyHandler(
   em: EntityManager,
   cache?: CacheStrategy | null,
+  consentLogService?: Pick<ConsentLogService, 'eraseConsentSubject'> | null,
 ): PrivacyHandler {
   const findScopedUser = async (
     scope: PrivacyScope,
@@ -618,7 +620,8 @@ export function createAuthPrivacyHandler(
           ],
         }
 
-        const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
+        const normalizedUserId = userId.toLowerCase()
+        const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
           ownerEm.count(UserRole, { user: userId }),
           ownerEm.count(UserAcl, { user: userId, tenantId }),
           ownerEm.count(UserConsent, consentWhere),
@@ -626,7 +629,24 @@ export function createAuthPrivacyHandler(
           ownerEm.count(PasswordReset, { user: userId }),
           ownerEm.count(UserSidebarPreference, sidebarPrefWhere),
           ownerEm.count(SidebarVariant, sidebarVariantWhere),
+          findOneWithDecryption(
+            ownerEm,
+            ConsentSubject,
+            { userId: normalizedUserId, tenantId } as FilterQuery<ConsentSubject>,
+            undefined,
+            { tenantId, organizationId: null },
+          ),
         ])
+        const hasConsentSubject = Boolean(consentSubject)
+        const consentSubjectRef = consentSubject?.subjectSalt
+          ? deriveConsentSubjectRef(consentSubject.subjectSalt, normalizedUserId)
+          : null
+        const consentEvents = consentSubjectRef
+          ? await ownerEm.count(
+              ConsentEvent,
+              { subjectRef: consentSubjectRef, tenantId } as FilterQuery<ConsentEvent>,
+            )
+          : 0
 
         const tableBreakdown: PrivacyEraseTableBreakdown[] = []
         const childCounts: Array<[string, number]> = [
@@ -636,6 +656,7 @@ export function createAuthPrivacyHandler(
           ['user_roles', roles],
           ['user_sidebar_preferences', sidebarPrefs],
           ['sidebar_variants', sidebarVariants],
+          ...(hasConsentSubject ? ([['consent_subjects', 1], ['user_consents', consents]] as Array<[string, number]>) : []),
         ]
         let deletedCount = 0
         for (const [table, count] of childCounts) {
@@ -646,7 +667,24 @@ export function createAuthPrivacyHandler(
         }
 
         const retained: PrivacyEraseResult['retained'] = []
-        if (consents > 0) {
+        if (hasConsentSubject) {
+          if (consentEvents > 0) {
+            retained.push({
+              table: 'consent_events',
+              count: consentEvents,
+              reason: 'legal_retention',
+              retainedUntil: null,
+              subject: request.subject,
+              disposition: 'independent_evidence',
+            })
+            tableBreakdown.push({
+              table: 'consent_events',
+              action: 'retain',
+              count: consentEvents,
+              reason: 'legal_retention',
+            })
+          }
+        } else if (consents > 0) {
           retained.push({
             table: 'user_consents',
             count: consents,
@@ -708,20 +746,25 @@ export function createAuthPrivacyHandler(
           await tx.nativeDelete(UserSidebarPreference, sidebarPrefWhere)
           await tx.nativeDelete(SidebarVariant, sidebarVariantWhere)
 
-          // Scrub Art. 7(1) consent proof PII and recompute HMAC integrity hash.
-          const consentRows = await tx.find(UserConsent, consentWhere)
-          for (const consent of consentRows) {
-            consent.ipAddress = null
-            consent.source = null
-            consent.integrityHash = computeConsentIntegrityHash({
-              userId: consent.userId,
-              consentType: consent.consentType,
-              isGranted: consent.isGranted,
-              grantedAt: consent.grantedAt,
-              withdrawnAt: consent.withdrawnAt,
-              ipAddress: null,
-              source: null,
-            })
+          if (hasConsentSubject) {
+            const activeConsentLogService = consentLogService ?? createConsentLogService(tx)
+            await activeConsentLogService.eraseConsentSubject({ userId, tenantId, tx })
+          } else {
+            // Scrub Art. 7(1) consent proof PII and recompute HMAC integrity hash for legacy UserConsent-only rows.
+            const consentRows = await tx.find(UserConsent, consentWhere)
+            for (const consent of consentRows) {
+              consent.ipAddress = null
+              consent.source = null
+              consent.integrityHash = computeConsentIntegrityHash({
+                userId: consent.userId,
+                consentType: consent.consentType,
+                isGranted: consent.isGranted,
+                grantedAt: consent.grantedAt,
+                withdrawnAt: consent.withdrawnAt,
+                ipAddress: null,
+                source: null,
+              })
+            }
           }
 
           if (mode === 'hard_delete') {

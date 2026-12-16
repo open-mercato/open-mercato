@@ -109,6 +109,7 @@
   "privacy.errors.operation_in_progress": "Für diesen Mandanten ist bereits ein anderer Privacy-Governance-Vorgang dieser Art aktiv.",
   "privacy.errors.optimistic_lock_conflict": "Diese Anfrage wurde zwischenzeitlich geändert. Bitte neu laden und erneut prüfen.",
   "privacy.errors.origin_mismatch": "Die Herkunft der Anfrage konnte nicht verifiziert werden.",
+  "privacy.errors.payload_too_large": "Der Anfrageinhalt ist zu groß.",
   "privacy.errors.plan_blocked": "Data Exit hat Blocker für diese Aktion gemeldet.",
   "privacy.errors.plan_expired": "Die Data-Exit-Vorschau ist abgelaufen. Bitte neu erstellen.",
   "privacy.errors.plan_mismatch": "Ziel oder Bereich haben sich geändert. Bitte Vorschau neu erstellen.",

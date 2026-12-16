@@ -351,4 +351,41 @@ describe('ConsentLogService', () => {
     })
     expect(reRecorded.subjectRef).not.toBe(recorded.subjectRef)
   })
+
+  it('runs eraseConsentSubject inside a caller-provided transaction and normalizes userId case', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+
+    await service.record({
+      userId: userId.toUpperCase(),
+      tenantId,
+      consentType: 'terms',
+      action: 'granted',
+      source: 'onboarding',
+      ipAddress: '198.51.100.12',
+      idempotencyKey: 'onboarding:tx-1:terms:granted',
+    })
+
+    const forkSpy = jest.spyOn(store.em, 'fork')
+    const txSpy = jest.spyOn(store.em, 'transactional')
+
+    const erased = await service.eraseConsentSubject({
+      userId: userId.toUpperCase(),
+      tenantId,
+      tx: store.em,
+    })
+
+    expect(erased).toEqual({
+      found: true,
+      eventsAnonymized: 1,
+      projectionsDeleted: 1,
+      subjectDeleted: true,
+    })
+    expect(forkSpy).not.toHaveBeenCalled()
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(store.subjects).toHaveLength(0)
+    expect(store.projections).toHaveLength(0)
+    expect(store.events[0].ipAddress).toBeNull()
+    expect(store.events[0].anonymizedAt).toBeInstanceOf(Date)
+  })
 })

@@ -612,17 +612,27 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
     }
     if (!res.body) throw new BackupStorageError('download_failed', 'S3 GetObject returned no body')
     let downloadedBytes = 0n
+    let limitError: BackupStorageError | null = null
     const rawStream = webReadableToByteStream(res.body, signal)
     const countedStream = (async function* () {
       for await (const chunk of rawStream) {
         downloadedBytes += BigInt(chunk.byteLength)
         if (options.maxDownloadBytes !== undefined && downloadedBytes > options.maxDownloadBytes) {
-          throw new BackupStorageError('staging_limit_exceeded', `Remote download exceeded maxDownloadBytes (${options.maxDownloadBytes.toString()})`)
+          limitError = new BackupStorageError(
+            'staging_limit_exceeded',
+            `Remote download exceeded maxDownloadBytes (${options.maxDownloadBytes.toString()})`,
+          )
+          throw limitError
         }
         yield chunk
       }
     })()
-    await atomicStream(destPath, countedStream, { signal, reserveBytes: options.reserveBytes ?? 0n })
+    try {
+      await atomicStream(destPath, countedStream, { signal, reserveBytes: options.reserveBytes ?? 0n })
+    } catch (error) {
+      if (limitError) throw limitError
+      throw error
+    }
     await chmod(destPath, 0o600)
     return { bytes: downloadedBytes }
   }
