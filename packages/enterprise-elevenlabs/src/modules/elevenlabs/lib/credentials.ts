@@ -121,7 +121,11 @@ export function credentialRouteKeyFor(credentials: ElevenLabsCredentials): strin
   return credentials.apiKey ? computeCredentialRouteKey(credentials.apiKey) : null
 }
 
+const ELEVENLABS_NOT_CONFIGURED_BRAND = Symbol.for('open-mercato.elevenlabs.not-configured')
+
 export class ElevenLabsNotConfiguredError extends Error {
+  readonly [ELEVENLABS_NOT_CONFIGURED_BRAND] = true
+
   constructor() {
     super('[internal] ElevenLabs API key is not configured')
     this.name = 'ElevenLabsNotConfiguredError'
@@ -129,7 +133,9 @@ export class ElevenLabsNotConfiguredError extends Error {
 }
 
 export function isElevenLabsNotConfiguredError(error: unknown): error is ElevenLabsNotConfiguredError {
-  return error instanceof ElevenLabsNotConfiguredError
+  if (error instanceof ElevenLabsNotConfiguredError) return true
+  return typeof error === 'object' && error !== null
+    && (error as Record<PropertyKey, unknown>)[ELEVENLABS_NOT_CONFIGURED_BRAND] === true
 }
 
 export type ElevenLabsClientFactory = (scope: IntegrationScope) => Promise<ElevenLabsClient>

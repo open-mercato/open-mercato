@@ -22,7 +22,10 @@ export type ElevenLabsApiErrorCode =
   | 'timeout'
   | 'invalid_response'
 
+const ELEVENLABS_API_ERROR_BRAND = Symbol.for('open-mercato.elevenlabs.api-error')
+
 export class ElevenLabsApiError extends Error {
+  readonly [ELEVENLABS_API_ERROR_BRAND] = true
   readonly code: ElevenLabsApiErrorCode
   readonly status: number | null
   readonly retryAfterSeconds: number | null
@@ -46,7 +49,9 @@ export class ElevenLabsApiError extends Error {
 }
 
 export function isElevenLabsApiError(error: unknown): error is ElevenLabsApiError {
-  return error instanceof ElevenLabsApiError
+  if (error instanceof ElevenLabsApiError) return true
+  return typeof error === 'object' && error !== null
+    && (error as Record<PropertyKey, unknown>)[ELEVENLABS_API_ERROR_BRAND] === true
 }
 
 const nullableString = z.string().nullable().optional()

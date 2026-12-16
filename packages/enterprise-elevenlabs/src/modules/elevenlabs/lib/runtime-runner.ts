@@ -38,11 +38,24 @@ export const voiceConversationInputSchema = z
   })
 export type VoiceConversationInput = z.infer<typeof voiceConversationInputSchema>
 
+const ELEVENLABS_RUNNER_ERROR_BRAND = Symbol.for('open-mercato.elevenlabs.runner-error')
+
+export type ElevenLabsRunnerErrorCode = 'invalid_input' | 'binding_not_found' | 'binding_agent_mismatch' | 'invitee_required'
+
 export class ElevenLabsRunnerError extends Error {
-  constructor(readonly code: 'invalid_input' | 'binding_not_found' | 'binding_agent_mismatch' | 'invitee_required') {
+  readonly [ELEVENLABS_RUNNER_ERROR_BRAND] = true
+
+  constructor(readonly code: ElevenLabsRunnerErrorCode) {
     super(`[internal] elevenlabs_runner_${code}`)
     this.name = 'ElevenLabsRunnerError'
   }
+}
+
+/** Matches runner errors thrown by another bundled copy of this module (the runner is registered at bootstrap). */
+export function isElevenLabsRunnerError(error: unknown): error is ElevenLabsRunnerError {
+  if (error instanceof ElevenLabsRunnerError) return true
+  return typeof error === 'object' && error !== null
+    && (error as Record<PropertyKey, unknown>)[ELEVENLABS_RUNNER_ERROR_BRAND] === true
 }
 
 export type ElevenLabsRunnerDeps = {

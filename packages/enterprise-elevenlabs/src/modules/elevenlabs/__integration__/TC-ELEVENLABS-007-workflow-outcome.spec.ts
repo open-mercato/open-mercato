@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
@@ -41,7 +42,7 @@ type ExampleDefinition = {
  */
 function buildDefinition(stamp: number, bindingKey: string): ExampleDefinition {
   const example = JSON.parse(
-    readFileSync(join(__dirname, '..', '..', '..', '..', 'examples', 'waitlist-recovery.workflow.json'), 'utf8'),
+    readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'examples', 'waitlist-recovery.workflow.json'), 'utf8'),
   ) as ExampleDefinition
   const call = example.definition.steps.find((step) => step.stepId === 'call_waitlisted')
   const activity = call?.activities?.find((entry) => entry.activityType === 'INVOKE_AGENT')

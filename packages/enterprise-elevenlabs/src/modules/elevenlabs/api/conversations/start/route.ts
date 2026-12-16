@@ -11,7 +11,7 @@ import { agentRunErrorResponse } from '@open-mercato/enterprise/modules/agent_or
 import { ElevenLabsAgentBinding, ElevenLabsConversation } from '../../../data/entities'
 import { CONVERSATION_RESOURCE_KIND } from '../../../commands/conversations'
 import { reissueLink, type ServiceResolver } from '../../../lib/conversation-service'
-import { ElevenLabsRunnerError, voiceConversationInputSchema } from '../../../lib/runtime-runner'
+import { isElevenLabsRunnerError, voiceConversationInputSchema } from '../../../lib/runtime-runner'
 import { handleElevenLabsRouteError, jsonError, resolveElevenLabsRouteContext } from '../../../lib/route-context'
 import { conversationStatusSchema, ELEVENLABS_OPENAPI_TAG, elevenLabsErrors } from '../../openapi'
 
@@ -94,7 +94,7 @@ export async function POST(req: Request) {
     const agentRuntime = ctx.container.resolve('agentRuntime') as AgentRuntimeService
     result = await agentRuntime.run(binding.aoAgentId, { ...input, bindingId: binding.id, bindingKey: undefined }, runCtx)
   } catch (error) {
-    if (error instanceof ElevenLabsRunnerError) {
+    if (isElevenLabsRunnerError(error)) {
       const status = error.code === 'binding_not_found' ? 404 : 400
       return jsonError(status, error.code, ctx.translate('elevenlabs.errors.conversationStartFailed', 'The voice conversation could not be started.'))
     }
