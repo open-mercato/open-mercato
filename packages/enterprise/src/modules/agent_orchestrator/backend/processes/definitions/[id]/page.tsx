@@ -190,7 +190,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     blockedMessage: t('agent_orchestrator.processDefinitions.flash.blocked'),
   })
 
-  const loadDetail = React.useCallback(async () => {
+  const loadDetail = React.useCallback(async (options?: { resetTriggers?: boolean; resetMilestones?: boolean }) => {
     const call = await apiCall<{ definition?: Record<string, unknown> }>(
       `/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}`,
       undefined,
@@ -202,8 +202,8 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     }
     const detail = mapDetail(call.result.definition)
     setTask(detail)
-    setTriggerDraft(detail?.triggers ?? [])
-    setMilestoneDraft(detail?.milestones ?? [])
+    if (options?.resetTriggers) setTriggerDraft(detail?.triggers ?? [])
+    if (options?.resetMilestones) setMilestoneDraft(detail?.milestones ?? [])
     return true
   }, [taskId, t])
 
@@ -226,7 +226,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     async function load() {
       setIsLoading(true)
       setError(null)
-      const ok = await loadDetail()
+      const ok = await loadDetail({ resetTriggers: true, resetMilestones: true })
       if (cancelled) return
       if (ok) await loadRuns()
       if (!cancelled) setIsLoading(false)
@@ -314,11 +314,11 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
+      await loadDetail({ resetTriggers: true })
       flash(t('agent_orchestrator.processDefinitions.triggers.saved'), 'success')
-      await loadDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
-        await loadDetail()
+        await loadDetail({ resetTriggers: true })
         return
       }
       flash(err instanceof Error ? err.message : t('agent_orchestrator.processDefinitions.triggers.error'), 'error')
@@ -354,11 +354,11 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
+      await loadDetail({ resetMilestones: true })
       flash(t('agent_orchestrator.processDefinitions.milestones.saved'), 'success')
-      await loadDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
-        await loadDetail()
+        await loadDetail({ resetMilestones: true })
         return
       }
       flash(err instanceof Error ? err.message : t('agent_orchestrator.processDefinitions.milestones.error'), 'error')
@@ -391,10 +391,10 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
-      flash(t('agent_orchestrator.kpi.flash.saved'), 'success')
       setGoalOpen(false)
       await loadDetail()
       setKpiRefresh((value) => value + 1)
+      flash(t('agent_orchestrator.kpi.flash.saved'), 'success')
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
         await loadDetail()
