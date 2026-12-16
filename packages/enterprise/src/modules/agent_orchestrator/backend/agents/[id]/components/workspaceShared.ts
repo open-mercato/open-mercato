@@ -1,6 +1,7 @@
 import type { StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import { formatTimeShort } from '../../../../components/types'
 import { shortCaseId, subjectRefOf } from '../../../../components/subjectRef'
+import { summarizeProposalActions } from '../../../../components/proposalFactsData'
 
 export type Autonomy = 'auto' | 'review' | 'gated'
 export type Health = 'good' | 'watch' | 'poor' | 'new'
@@ -166,7 +167,10 @@ export function buildRunRows(
       id: runId,
       claim: subjectOf(input, runId),
       decision:
-        (payload && fieldOf(payload, 'decision', 'action', 'label')) || fieldOf(run, 'result_kind', 'resultKind') || '—',
+        (proposal && summarizeProposalActions(proposal.payload)?.typeLabel) ||
+        (payload && fieldOf(payload, 'decision', 'action', 'label')) ||
+        fieldOf(run, 'result_kind', 'resultKind') ||
+        '—',
       confidence: (proposal ? asNumber(proposal.confidence) : null) ?? asNumber(run.confidence) ?? outputConfidence,
       outcome,
       when: fieldOf(run, 'created_at', 'createdAt') || null,
