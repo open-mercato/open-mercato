@@ -27,13 +27,11 @@ const QUOTE_CHECK = check({
   id: 'check-quote',
   kind: 'evidence_quote',
   result: 'warn',
-  evidence: {
-    ruleId: 'quotes',
-    dropped: 1,
-    repaired: 2,
-    holdsAutoApproval: true,
-    rawOutput: { key: 'raw-key-1', status: 'stored' },
-  },
+  ruleId: 'quotes',
+  holdsAutoApproval: true,
+  droppedCount: 1,
+  repairedCount: 2,
+  evidence: { rawOutput: { key: 'raw-key-1', status: 'stored' } },
 })
 const SCHEMA_CHECK = check({ id: 'check-schema', kind: 'schema', result: 'pass', evidence: null })
 
@@ -60,6 +58,18 @@ describe('GuardrailsCard', () => {
     expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.outcome.flagged'])).toBeTruthy()
   })
 
+  it('marks the abstain outcome and shadow-mode checks from their typed columns', () => {
+    renderCard({
+      checks: [
+        check({ id: 'check-abstain', kind: 'abstain_or_review', result: 'warn', ruleId: 'abstain', outcome: 'needs_review', shadow: true }),
+        check({ id: 'check-none', kind: 'abstain_or_review', result: 'pass', ruleId: 'quiet', outcome: 'none' }),
+      ],
+    })
+    expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.outcome.needs_review'])).toBeTruthy()
+    expect(screen.getAllByText(dict['agent_orchestrator.traces.detail.integrity.shadow'])).toHaveLength(1)
+    expect(screen.queryByText('none')).toBeNull()
+  })
+
   it('falls back to the raw kind for a kind without a label and omits the outcome row when null', () => {
     renderCard({ checks: [check({ id: 'check-x', kind: 'future_kind', result: 'pass' })] })
     expect(screen.getByText('future_kind')).toBeTruthy()
@@ -84,7 +94,9 @@ describe('GuardrailsCard', () => {
       id: 'check-ref',
       kind: 'reference_exists',
       result: 'pass',
-      evidence: { ruleId: 'refs', dropped: 1, rawOutput: { status: 'storage_unavailable' } },
+      ruleId: 'refs',
+      droppedCount: 1,
+      evidence: { rawOutput: { status: 'storage_unavailable' } },
     })
     renderCard({ checks: [unavailable], rawOutputKey: null })
     expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.rawUnavailable'])).toBeTruthy()

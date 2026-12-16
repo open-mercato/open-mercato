@@ -230,3 +230,45 @@ describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRu
     expect((await res.json()).code).toBe('agent_run_failed')
   })
 })
+
+describe('POST /api/agent_orchestrator/agents/:id/run — client abort', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('passes the request signal to the run as ctx.abortSignal', async () => {
+    await mockAuthAndScope()
+    let receivedSignal: AbortSignal | undefined
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'agentRuntime') {
+          return {
+            run: async (_id: string, _input: unknown, ctx: { abortSignal?: AbortSignal }) => {
+              receivedSignal = ctx.abortSignal
+              throw new Error('stop after capture')
+            },
+          }
+        }
+        if (token === 'em') return { fork: () => ({ find: async () => [] }) }
+        return null
+      },
+    })
+
+    const request = makeRequest()
+    await POST(request, { params })
+    expect(receivedSignal).toBe(request.signal)
+  })
+
+  it('answers 499 agent_run_cancelled for a cancelled run, prototype or not', async () => {
+    await mockAuthAndScope()
+    const error = new Error('[internal] agent "deals.health_check" run cancelled')
+    error.name = 'AgentRunCancelledError'
+    ;(error as Error & { code?: string }).code = 'agent_run_cancelled'
+    await setupContainerThrowing(error)
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(499)
+    expect(await res.json()).toMatchObject({ code: 'agent_run_cancelled' })
+  })
+})

@@ -109,7 +109,7 @@ describe('emitInstanceParkTransition', () => {
       status: 'PAUSED',
       stepId: 'wait',
     })
-    expect(options).toMatchObject({ persistent: true })
+    expect(options).toMatchObject({ persistent: true, tenantId, organizationId })
   })
 
   test('PAUSED → RUNNING emits resumed once with an identity-only payload', async () => {

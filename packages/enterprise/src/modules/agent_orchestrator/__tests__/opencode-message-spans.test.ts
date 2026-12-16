@@ -425,8 +425,8 @@ describe('OpenCode per-message llm spans', () => {
 
     expect(llmSpans(withMessages.spans)).toHaveLength(0)
     expect(withoutTimes(withMessages.spans)).toEqual(withoutTimes(legacy.spans))
-    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty('om.model.resolved')
-    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty('om.provider')
+    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty(['om.model.resolved'])
+    expect(manifestAttributes(withMessages.spans)).not.toHaveProperty(['om.provider'])
     expect(withMessages.spans.some((span) => span.parentExternalSpanId)).toBe(false)
   })
 
