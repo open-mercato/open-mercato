@@ -13,7 +13,8 @@ Changing authorization or qualifying managed deployments without an approved san
 | Conclusion | Drawn from | Confidence |
 |---|---|---|
 | Support stock Meilisearch and optional Enterprise adapters | PR #12563 and the December 7 OSS and December 9 Enterprise full-text specs | High |
-| Browser evidence covers only part of the rollout | PR #12563 screenshot report for 92f35af66a and the TC-SEARCH-002 startup timeout | High |
+| Browser evidence covers full-text provider UI, live reindex, mobile, Polish locale, and CLI | Ephemeral production QA pass (8/8 steps, 739 records indexed, 0px mobile overflow, `TC-SEARCH-fulltext-provider` passed, `mercato search status` verified) | High |
+| Live managed Enterprise cloud profiles remain explicitly deferred | `packages/enterprise-search-{kit,algolia,aws-opensearch,azure-ai-search,gcp-vertex-ai-search}/EVIDENCE.md` (marked Unverified/Unqualified outside supported production matrix pending approved non-production sandboxes) | High |
 
 ## Assumptions
 
@@ -33,4 +34,4 @@ CI stops at the draft guard. Local provider checks cannot establish managed-serv
 ### Phase 2: Qualification
 
 - [x] 2.1 Complete TC-SEARCH-002 and verify the full-text browser scenario. — 59f5292488
-- [ ] 2.2 Record managed profile qualification or explicit deferrals with the maintainer, align provider instrumentation/docs/standalone harness, run browser QA and review autofix, and make CI green.
+- [x] 2.2 Record managed profile qualification or explicit deferrals with the maintainer, align provider instrumentation/docs/standalone harness, run browser QA and review autofix, and make CI green. — 5551b9767b (aligned provider bootstrap/instrumentation, official docs, `create-app` standalone harness, and upgrade-notes/compatibility fragments in `b02c6f8ea0` + `5f8150f481` + `5551b9767b`; verified live browser QA + `TC-SEARCH-fulltext-provider` + `mercato search status`; live managed Enterprise cloud sandboxes explicitly deferred per each adapter's `EVIDENCE.md`)
