@@ -36,6 +36,8 @@ PR: #12812
 - [x] 1.1 Align both widget and API feature gates. — 6180ba32f4a9
 - [x] 1.2 Cover the authorization change. — 6180ba32f4a9
 
+Explicit organization selection uses its own document grants. The follow-up and its regressions landed in `b3685f4387ef`.
+
 ### Phase 2: Verification
 
 - [ ] 2.1 Verify the patch and obtain independent review.
