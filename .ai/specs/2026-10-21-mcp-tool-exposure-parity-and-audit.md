@@ -821,3 +821,7 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.md
 - Fixed two approval gaps in the agent runtime (`lib/agent-tools.ts`). In `approval` mode a `destructive-confirm-required` agent on `mcp` / `tools-api` ran its non-destructive writes directly; every write is now queued (§3.1 "Agent tools in `approval` mode"). The policy ranking is unchanged.
 - Tools called by an agent now receive the run's `channel`, `mutationMode`, `apiKeyId` and `correlationId` in `McpToolContext`. A nested agent tool follows the channel rule instead of falling back to `agent`, and its run shares the outer correlation id. Tools that derive a principal from `apiKeyId` (`search.*`, document sections) now run as the API key inside an agent run, matching a direct call.
 - The runtime mutation-policy prompt lists every write as requiring approval on non-agent channels and no longer mentions the inline approval card there.
+
+### 2026-12-14
+
+- Extended §5 Audit to MCP HTTP transport authentication (#12601): invalid/expired `x-om-session-token` headers on an authenticated API key write a bounded, tenant-scoped `access_logs` row (`ai_assistant.mcp_transport_auth`, registered under core retention); missing, invalid, inactive-tenant, or throttled API-key rejections emit a rate-limited `warn` log and `om.mcp.transport_auth.rejected` telemetry counter without writing to the DB before auth succeeds.

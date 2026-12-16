@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -98,8 +99,12 @@ export async function POST(req: Request) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
-    const message = err instanceof Error ? err.message : 'Capture failed'
-    return NextResponse.json({ error: message }, { status: 502 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'payment_gateways',
+      code: 'payment_gateways.capture_failed',
+      status: 502,
+    })
   }
 }
 

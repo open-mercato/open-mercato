@@ -21,9 +21,12 @@ jest.mock('../../../../lib/storefrontProducts', () => ({
   listStorefrontProducts: (...args: unknown[]) => listMock(...args),
 }))
 
+import { asFunction, asValue, createContainer } from 'awilix'
 import { createMemoryStrategy } from '@open-mercato/cache'
+import { DefaultCatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
 import { ecommerceStoreSettingsSchema } from '../../../../data/validators'
 import { StorefrontResolutionError } from '../../../../lib/storeContext'
+import { resolveStorefrontPrices } from '../../../../lib/storefrontPricing'
 import type { StorefrontProductListResponse } from '../../../../lib/storefrontProducts'
 import type { BuyerContext, StoreContext } from '../../../../lib/types'
 import { storefrontProductListResponseSchema } from '../openapiSchemas'
@@ -268,6 +271,36 @@ describe('GET /api/ecommerce/storefront/products', () => {
     expect(response.status).toBe(500)
     expect(await response.json()).toEqual({ error: 'internal_error' })
     expect(reportErrorMock).toHaveBeenCalledWith(failure, expect.objectContaining({ module: 'ecommerce' }))
+  })
+
+  it('returns a sanitized, uncached response when a pricing provider fails to initialize', async () => {
+    const context = makeContext(anonymousBuyer, 'digest-anon')
+    const failure = new Error('[internal] pricing provider initialization failed')
+    const find = jest.fn().mockResolvedValue([])
+    const providerFactory = jest.fn(() => new DefaultCatalogPricingService(null)).mockImplementationOnce(() => {
+      throw failure
+    })
+    const pricingContainer = createContainer().register({
+      em: asValue({ find }),
+      catalogPricingService: asFunction(providerFactory),
+    })
+    resolveMock.mockResolvedValue(context)
+    listMock.mockImplementation(async () => {
+      await resolveStorefrontPrices(pricingContainer, context, [{ productId: 'product-1', variantIds: [] }])
+      return listResponse()
+    })
+
+    const failed = await GET(request())
+    expect(failed.status).toBe(500)
+    expect(failed.headers.get('cache-control')).toBe('no-store')
+    expect(await failed.json()).toEqual({ error: 'internal_error' })
+    expect(reportErrorMock).toHaveBeenCalledWith(failure, expect.objectContaining({ module: 'ecommerce' }))
+    expect(find).not.toHaveBeenCalled()
+
+    const recovered = await GET(request())
+    expect(recovered.status).toBe(200)
+    expect(providerFactory).toHaveBeenCalledTimes(2)
+    expect(find).toHaveBeenCalledTimes(1)
   })
 
   describe('rate limiting', () => {

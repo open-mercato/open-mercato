@@ -111,7 +111,7 @@ function buildPriceRecord(overrides: Row = {}): Row {
   }
 }
 
-function buildContext({ withSales = true }: { withSales?: boolean } = {}) {
+function buildContext({ withSales = true, taxServiceFailure }: { withSales?: boolean; taxServiceFailure?: Error } = {}) {
   const historyEm = {
     create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
     persist: jest.fn(),
@@ -137,10 +137,12 @@ function buildContext({ withSales = true }: { withSales?: boolean } = {}) {
   )
   const ctx = {
     container: {
-      resolve: jest.fn((token: string) => {
+      resolve: jest.fn((token: string, options?: { allowUnregistered?: boolean }) => {
         if (token === 'em') return rootEm
         if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         if (token === 'taxCalculationService') {
+          if (taxServiceFailure) throw taxServiceFailure
+          if (!withSales && options?.allowUnregistered) return undefined
           if (!withSales) throw new Error("[internal] Could not resolve 'taxCalculationService'")
           return { calculateUnitAmounts }
         }
@@ -169,6 +171,26 @@ async function runUpdate(input: Row, recordOverrides: Row = {}, options: { withS
   await updateCommand().execute({ id: PRICE_ID, ...input }, ctx)
   return { record, calculateUnitAmounts }
 }
+
+describe('catalog price updates with a failing tax provider', () => {
+  it('leaves the stored price untouched and uses the registered service on retry', async () => {
+    const failure = new Error('[internal] tax provider initialization failed')
+    const record = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(record)
+    const failedAttempt = buildContext({ taxServiceFailure: failure })
+    const input = { id: PRICE_ID, unitPriceNet: 200 }
+
+    await expect(updateCommand().execute(input, failedAttempt.ctx)).rejects.toBe(failure)
+    expect(record).toMatchObject({ unitPriceNet: '100.0000', unitPriceGross: '123.0000' })
+    expect(failedAttempt.commandEm.flush).not.toHaveBeenCalled()
+
+    const retry = buildContext()
+    await expect(updateCommand().execute(input, retry.ctx)).resolves.toEqual({ priceId: PRICE_ID })
+    expect(retry.calculateUnitAmounts).toHaveBeenCalledTimes(1)
+    expect(record).toMatchObject({ unitPriceNet: '200', unitPriceGross: '246' })
+    expect(retry.commandEm.flush).toHaveBeenCalledTimes(1)
+  })
+})
 
 beforeAll(() => {
   require('../prices')

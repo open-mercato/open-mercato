@@ -295,7 +295,7 @@ describe('ComboboxInput — eager label resolution', () => {
         jest.advanceTimersByTime(200)
       })
 
-      await waitFor(() => expect(loadSuggestions).toHaveBeenCalledWith('a'))
+      await waitFor(() => expect(loadSuggestions).toHaveBeenCalledWith('a', expect.any(AbortSignal)))
       expect(getInput(container).value).toBe('a')
     } finally {
       jest.useRealTimers()
@@ -331,6 +331,28 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('UTC')
   })
 
+  it('cancels the previous search while the next query is still debouncing', async () => {
+    jest.useFakeTimers()
+    try {
+      const loadSuggestions = jest.fn(
+        (_query?: string, _signal?: AbortSignal) => new Promise<string[]>(() => {}),
+      )
+      render(<ComboboxInput value="" onChange={() => {}} loadSuggestions={loadSuggestions} />)
+      const input = screen.getByRole('combobox')
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: 'r' } })
+      await act(async () => { jest.advanceTimersByTime(200) })
+
+      const signal = loadSuggestions.mock.calls[0]?.[1]
+      expect(signal?.aborted).toBe(false)
+      fireEvent.change(input, { target: { value: 'ra' } })
+      expect(signal?.aborted).toBe(true)
+      expect(loadSuggestions).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('keeps the popup open when blur happens while async suggestions are still loading', async () => {
     let resolveSuggestions: (items: Array<string | { value: string; label: string }>) => void = () => {}
     const loadSuggestions = jest.fn(
@@ -357,7 +379,7 @@ describe('ComboboxInput — eager label resolution', () => {
       await new Promise((resolve) => setTimeout(resolve, 225))
     })
 
-    expect(loadSuggestions).toHaveBeenCalledWith('a')
+    expect(loadSuggestions).toHaveBeenCalledWith('a', expect.any(AbortSignal))
     await waitFor(() => expect(queryByText(/Loading suggestions/i)).toBeTruthy())
 
     await act(async () => {
@@ -392,7 +414,7 @@ describe('ComboboxInput — eager label resolution', () => {
         jest.advanceTimersByTime(450)
       })
 
-      expect(loadSuggestions).toHaveBeenCalledWith('a')
+      expect(loadSuggestions).toHaveBeenCalledWith('a', expect.any(AbortSignal))
       expect(queryByText(/Loading suggestions/i)).toBeTruthy()
 
       await act(async () => {
@@ -579,7 +601,7 @@ describe('ComboboxInput — eager label resolution', () => {
 
     // Picking rewrote the query to the label, which re-fires the debounced loader; the
     // route cannot match a composite label, so the option list comes back empty.
-    await waitFor(() => expect(loadSuggestions).toHaveBeenCalledWith('Warehouse B (WH-B)'))
+    await waitFor(() => expect(loadSuggestions).toHaveBeenCalledWith('Warehouse B (WH-B)', expect.any(AbortSignal)))
     await act(async () => {
       await new Promise((res) => setTimeout(res, 250))
     })
@@ -624,6 +646,33 @@ describe('ComboboxInput — eager label resolution', () => {
 
     expect(onChange).toHaveBeenCalledWith('')
     expect(getInput(container).value).toBe('')
+  })
+
+  it('keeps an uncommitted query while a failed lookup disables and re-enables the input', () => {
+    jest.useFakeTimers()
+    try {
+      const onChange = jest.fn()
+      const renderField = (disabled: boolean, suggestions: string[]) => (
+        <>
+          <ComboboxInput value="" allowCustomValues={false} onChange={onChange} disabled={disabled} suggestions={suggestions} />
+          {disabled && <button>Retry</button>}
+        </>
+      )
+      const { container, rerender } = render(renderField(false, ['Rack A']))
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'Rac' } })
+      })
+      rerender(renderField(true, []))
+      act(() => screen.getByRole('button', { name: 'Retry' }).focus())
+      rerender(renderField(false, ['Rack A', 'Rack B']))
+      act(() => jest.runOnlyPendingTimers())
+      expect(input.value).toBe('Rac')
+      expect(onChange).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('resumes syncing after a blur, so a later external change is not mistaken for typing', async () => {
