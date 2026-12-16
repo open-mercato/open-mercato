@@ -70,10 +70,10 @@ Consolidate 12 validated older `open-mercato-maintenance[bot]` Commerce & WMS bu
 
 ### Phase 2: WMS Core Inventory, Availability & Cycle Count
 
-- [ ] 2.1 Port #11920 wms inventory profile product scope validation
-- [ ] 2.2 Port #12412 wms exclude archived warehouses from availability
-- [ ] 2.3 Port #11294 wms reserve explicit lots and serials independently
-- [ ] 2.4 Port #12506 wms require cycle-count balance confirmation
+- [x] 2.1 Port #11920 wms inventory profile product scope validation — 53a0ff8b11
+- [x] 2.2 Port #12412 wms exclude archived warehouses from availability — 8522805785
+- [x] 2.3 Port #11294 wms reserve explicit lots and serials independently — 841a7c9df0
+- [x] 2.4 Port #12506 wms require cycle-count balance confirmation — 0eea368305
 
 ### Phase 3: WMS & WMS Sales Order Warehouse Assignment + Full Validation
 
