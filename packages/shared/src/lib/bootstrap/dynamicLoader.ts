@@ -939,7 +939,7 @@ async function loadOptionalGeneratedModule(
       return fallback
     }
 
-    logger.error('Failed to load generated registry, continuing without its entries', {
+    logger.error('Failed to load generated registry', {
       file: path.basename(tsPath),
       filePath: tsPath,
       err: error,
@@ -1658,6 +1658,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       { interceptorEntries: [] },
       (error) => {
         getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_interceptors_load_failed' })
+        throw error
       },
     ),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),

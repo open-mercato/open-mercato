@@ -241,7 +241,7 @@ describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap 
     expect(mockedLogger.error).not.toHaveBeenCalled()
   })
 
-  it('logs an error when interceptors.generated exists but fails to import', async () => {
+  it('rejects bootstrap when interceptors.generated exists but fails to import', async () => {
     const brokenAppRoot = createAppRoot({
       'interceptors.generated': {
         ts: 'export const interceptorEntries = []',
@@ -249,9 +249,7 @@ describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap 
       },
     })
 
-    const data = await loadBootstrapData(brokenAppRoot)
-
-    expect(data.interceptorEntries).toEqual([])
+    await expect(loadBootstrapData(brokenAppRoot)).rejects.toThrow('interceptors.generated is broken')
     expect(mockedLogger.error).toHaveBeenCalledTimes(1)
     const [message, fields] = mockedLogger.error.mock.calls[0] as [string, Record<string, unknown>]
     expect(message).toContain('Failed to load generated registry')
