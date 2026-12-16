@@ -213,7 +213,8 @@ tests, migrations, migration snapshots and locale files they need, but new funct
 from other contributors belongs in its own npm workspace package under `packages/` (for
 example `packages/<your-package>/src/modules/<your_module>/`, modeled on
 [`packages/cart`](packages/cart)). The `Enterprise Contribution Guard` check enforces this
-too and explains what to change in its job summary.
+too and explains what to change in its job summary. If your fix to an existing core module
+really needs a new file, ask a core-team member to take over the PR.
 
 ### Package Previews
 

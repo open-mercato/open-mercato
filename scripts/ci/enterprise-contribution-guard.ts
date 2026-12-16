@@ -195,6 +195,24 @@ export function singleLine(text: string): string {
   return text.replace(/[\r\n\u2028\u2029]+/g, ' ')
 }
 
+export function escapeAnnotationData(text: string): string {
+  return text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+}
+
+export function formatCoreModulesAnnotations(result: CoreModulesEvaluateResult): string[] {
+  const error = (message: string) => `::error title=Core modules guard::${escapeAnnotationData(message)}`
+  const blocked = result.addedFiles.join(', ')
+  return [
+    ...(result.prAuthorViolation
+      ? [error(`PR opened by ${result.prAuthorViolation}, who is not on the core team, adds new files under packages/core/src/modules/: ${blocked}`)]
+      : []),
+    ...result.violations.map((v) =>
+      error(`Commit ${v.sha.slice(0, 7)} by ${v.identity} adds new files under packages/core/src/modules/: ${v.files.join(', ')}`),
+    ),
+    error('Only core-team members can add files to packages/core/src/modules/. Put new code in its own npm package under packages/ (e.g. packages/<your-package>/src/modules/<your_module>/, modeled on packages/cart) — see the job summary.'),
+  ]
+}
+
 export function inlineCode(text: string): string {
   return `\`${singleLine(text).replace(/`/g, '')}\``
 }
@@ -270,6 +288,8 @@ export function formatCoreModulesSummaryMarkdown({ addedFiles, prAuthorViolation
     '```',
     '',
     `Copy the layout of an existing package such as [\`packages/cart\`](${EXAMPLE_PACKAGE_URL}), and see [Module authoring](${MODULE_DOCS_URL}) and the [module development quick reference](${MODULE_DEV_GUIDE_URL}). Then remove the files above from this PR and push — the check re-runs automatically.`,
+    '',
+    'If this is a fix to an existing core module that really needs a new file, ask a core-team member to take over the PR.',
     '',
   ].join('\n')
 }
@@ -499,14 +519,7 @@ function reportCoreModules(result: CoreModulesEvaluateResult, env: NodeJS.Proces
   if (env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${formatCoreModulesSummaryMarkdown(result)}\n`)
   }
-  const blocked = singleLine(result.addedFiles.join(', '))
-  if (result.prAuthorViolation) {
-    console.log(`::error title=Core modules guard::PR opened by ${result.prAuthorViolation}, who is not on the core team, adds new files under packages/core/src/modules/: ${blocked}`)
-  }
-  for (const v of result.violations) {
-    console.log(`::error title=Core modules guard::Commit ${v.sha.slice(0, 7)} by ${singleLine(v.identity)} adds new files under packages/core/src/modules/: ${singleLine(v.files.join(', '))}`)
-  }
-  console.log('::error title=Core modules guard::Only core-team members can add files to packages/core/src/modules/. Put new code in its own npm package under packages/ (e.g. packages/<your-package>/src/modules/<your_module>/, modeled on packages/cart) — see the job summary.')
+  for (const line of formatCoreModulesAnnotations(result)) console.log(line)
   return true
 }
 

@@ -5,6 +5,8 @@ import {
   ALLOWED_LOGINS,
   buildGithubDeps,
   evaluateCoreModules as evaluate,
+  escapeAnnotationData,
+  formatCoreModulesAnnotations,
   formatCoreModulesSummaryMarkdown,
   formatSummaryMarkdown,
   isNewCoreModuleFile,
@@ -189,4 +191,26 @@ test('buildGithubDeps keeps file status and fails closed on truncated lists', as
   assert.deepEqual(await ok.listFileChanges(), [added(NEW_FILE)])
   assert.deepEqual(await ok.listFiles(), [NEW_FILE])
   assert.deepEqual(await ok.getCommitFileChanges('a1'), [{ filename: NEW_FILE, status: 'renamed', previousFilename: 'packages/cart/a.ts' }])
+})
+
+test('core modules annotations escape data like @actions/core so paths cannot break out of one line', () => {
+  assert.equal(escapeAnnotationData('a%0Ab\r\nc'), 'a%250Ab%0D%0Ac')
+  const evil = 'packages/core/src/modules/x/a%0A::warning::pwned\n::error::also.ts'
+  const lines = formatCoreModulesAnnotations({
+    addedFiles: [evil],
+    prAuthorViolation: '@octocat',
+    violations: [{ sha: 'abcdef1234', identity: '@octocat', files: [evil] }],
+  })
+  assert.equal(lines.length, 3)
+  for (const line of lines) {
+    assert.ok(line.startsWith('::error title=Core modules guard::'))
+    assert.doesNotMatch(line, /[\r\n]/)
+    assert.doesNotMatch(line, /%0A::warning/)
+  }
+  assert.ok(lines[0].endsWith('packages/core/src/modules/x/a%250A::warning::pwned%0A::error::also.ts'))
+})
+
+test('core modules summary tells fixers they can ask a core-team member to take over', () => {
+  const body = formatCoreModulesSummaryMarkdown({ addedFiles: [NEW_FILE], prAuthorViolation: '@octocat', violations: [] })
+  assert.match(body, /If this is a fix to an existing core module that really needs a new file, ask a core-team member to take over the PR\./)
 })
