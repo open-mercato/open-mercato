@@ -409,7 +409,6 @@ export function FilterOverlay({
                     )
                   })()}
                   {f.type === 'checkbox' && (
-<<<<<<< HEAD
                     <div>
                       <Select
                         value={values[f.id] === true ? 'true' : values[f.id] === false ? 'false' : undefined}
@@ -419,7 +418,7 @@ export function FilterOverlay({
                           else if (next === 'false') setValue(f.id, false)
                         }}
                       >
-                        <SelectTrigger size="lg">
+                        <SelectTrigger size="lg" aria-labelledby={labelIdFor(f.id)}>
                           <SelectValue placeholder={t('ui.forms.select.emptyOption', '—')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -427,38 +426,6 @@ export function FilterOverlay({
                           <SelectItem value="false">{t('common.no', 'No')}</SelectItem>
                         </SelectContent>
                       </Select>
-=======
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Select
-                          value={values[f.id] === true ? 'true' : values[f.id] === false ? 'false' : undefined}
-                          onValueChange={(next) => {
-                            if (!next) setValue(f.id, undefined)
-                            else if (next === 'true') setValue(f.id, true)
-                            else if (next === 'false') setValue(f.id, false)
-                          }}
-                        >
-                          <SelectTrigger size="lg" aria-labelledby={labelIdFor(f.id)}>
-                            <SelectValue placeholder={t('ui.forms.select.emptyOption', '—')} />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="true">{t('common.yes', 'Yes')}</SelectItem>
-                            <SelectItem value="false">{t('common.no', 'No')}</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      {typeof values[f.id] === 'boolean' ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="shrink-0"
-                          onClick={() => setValue(f.id, undefined)}
-                        >
-                          {t('ui.filters.actions.clear', 'Clear')}
-                        </Button>
-                      ) : null}
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
                     </div>
                   )}
                 </div>

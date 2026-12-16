@@ -16,13 +16,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AttachmentLibrary } from '../AttachmentLibrary'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-<<<<<<< HEAD
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
-=======
   useT: () => (key: string, fallback?: string, params?: Record<string, string | number>) =>
     (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) => (params && name in params ? String(params[name]) : match)),
   useLocale: () => 'en',
->>>>>>> 4a86c584b3 (fix(ui): consolidate 15 DataTable, CrudForm, CSP, accessibility, and frontend i18n fixes (#12793))
 }))
 
 jest.mock('next/navigation', () => ({
