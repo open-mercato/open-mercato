@@ -17,8 +17,8 @@
 | 0 | 0.1 | WS1-0 availability spec text (owner answers RL-24 B, RL-25 A) | inline | done | b7e80d24e6 |
 | 1 | 1.1 | Per-order hold lifecycle lock and lock-free bodies under the existing entry points | inline | done | 3f701fcc2e |
 | 1 | 1.2 | Release order holds on sales.order.deleted | inline | done | 9fb4e74bb6 |
-| 1 | 1.3 | Re-hold order holds on sales.order.revived | inline | done | (this commit) |
-| 1 | 1.4 | Real-Postgres lifecycle suite and wms_sales in test:pg-integration | inline | todo | — |
+| 1 | 1.3 | Re-hold order holds on sales.order.revived | inline | done | 01b90e82c2 |
+| 1 | 1.4 | Real-Postgres lifecycle suite and wms_sales in test:pg-integration | inline | done | (this commit) |
 | 1 | 1.5 | Playwright TC-WMS-045 order delete and revive holds | inline | todo | — |
 | 1 | 1.6 | Upgrade note and spec changelog | inline | todo | — |
 
