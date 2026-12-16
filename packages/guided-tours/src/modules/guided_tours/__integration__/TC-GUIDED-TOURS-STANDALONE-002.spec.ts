@@ -130,7 +130,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-002: standalone guided tours UI', () =
     }
   })
 
-  test.beforeEach((_fixtures, testInfo) => {
+  test.beforeEach(({}, testInfo) => {
     testInfo.setTimeout(90_000)
   })
 
