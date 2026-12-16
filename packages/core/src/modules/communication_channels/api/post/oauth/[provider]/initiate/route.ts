@@ -13,7 +13,10 @@ import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { CommunicationChannel } from '../../../../../data/entities'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
-import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import {
+  isCalendarOnlyChannelType,
+  resolveProviderRequiredConnectFeatures,
+} from '../../../../../lib/provider-policy'
 import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
@@ -257,14 +260,17 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
   }
 
-  // Reject disabled provider integrations fail-closed when state service is available.
-  const stateService = (() => {
-    try {
-      return container.resolve('integrationStateService') as IntegrationStateServiceLike
-    } catch {
-      return null
-    }
-  })()
+  // Reject disabled calendar provider integrations fail-closed when state service is available.
+  // Messaging providers (Gmail, MS365, etc.) preserve their existing default initiation behavior.
+  const stateService = isCalendarOnlyChannelType(adapter.channelType)
+    ? (() => {
+        try {
+          return container.resolve('integrationStateService') as IntegrationStateServiceLike
+        } catch {
+          return null
+        }
+      })()
+    : null
   const integrationId = `channel_${provider}`
   if (stateService && typeof stateService.isEnabled === 'function') {
     let enabled: boolean

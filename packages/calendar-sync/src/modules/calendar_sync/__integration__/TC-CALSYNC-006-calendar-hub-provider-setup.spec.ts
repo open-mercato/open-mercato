@@ -24,12 +24,12 @@ test.describe('TC-CALSYNC-006 Calendar Hub provider setup, recovery, and navigat
     await login(page, 'admin')
 
     // 1. CRM Calendar -> set search filter -> navigate to Calendar Hub -> return and verify filter preserved
-    await page.goto('/backend/customers/calendar')
+    await page.goto('/backend/calendar')
     const connectLink = page.getByRole('link', { name: /Connect calendar/i }).first()
     await expect(connectLink).toBeVisible({ timeout: 15_000 })
     await expect(connectLink).toHaveAttribute('href', '/backend/profile/calendar-sync')
 
-    const searchInput = page.locator('[data-calendar-search] input, input[data-calendar-search]').first()
+    const searchInput = page.getByPlaceholder(/Search events/i).first()
     await searchInput.fill('quarterly-sync-filter')
     await expect(searchInput).toHaveValue('quarterly-sync-filter')
 
@@ -38,8 +38,8 @@ test.describe('TC-CALSYNC-006 Calendar Hub provider setup, recovery, and navigat
     await expect(page.getByRole('heading', { name: /Calendar Hub/i }).first()).toBeVisible({ timeout: 15_000 })
 
     await page.goBack()
-    await page.waitForURL('**/backend/customers/calendar')
-    const searchAfterReturn = page.locator('[data-calendar-search] input, input[data-calendar-search]').first()
+    await page.waitForURL('**/backend/calendar')
+    const searchAfterReturn = page.getByPlaceholder(/Search events/i).first()
     await expect(searchAfterReturn).toHaveValue('quarterly-sync-filter', { timeout: 10_000 })
 
     // 2. Denied OAuth return on Calendar Hub shows cancellation message and Try again without creating a row

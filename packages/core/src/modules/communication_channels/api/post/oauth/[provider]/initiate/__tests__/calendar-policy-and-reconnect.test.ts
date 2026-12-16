@@ -257,6 +257,26 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect(allowedRes.status).toBe(200)
   })
 
+  it('preserves messaging defaults by skipping integrationStateService.isEnabled for non-calendar providers', async () => {
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'ms365',
+      channelType: 'email',
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+    mockIsEnabled.mockResolvedValue(false)
+    mockResolveOAuthClientCredentials.mockResolvedValueOnce(null)
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/ms365/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    const res = await POST(req, { params: { provider: 'ms365' } })
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('oauth_client_not_configured')
+    expect(mockIsEnabled).not.toHaveBeenCalled()
+  })
+
   it('binds reconnectChannelId, expectedSubject, and loginHint when caller owns the target channel', async () => {
     mockFindOneWithDecryption.mockResolvedValue({
       id: CHANNEL_ID,

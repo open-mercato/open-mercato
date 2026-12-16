@@ -78,7 +78,10 @@ export async function handleCalendarWebhookRequest(
     if (err instanceof WebhookBodyTooLargeError) {
       return new Response(JSON.stringify({ error: 'Payload too large' }), {
         status: 413,
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          connection: 'close',
+        },
       })
     }
     throw err

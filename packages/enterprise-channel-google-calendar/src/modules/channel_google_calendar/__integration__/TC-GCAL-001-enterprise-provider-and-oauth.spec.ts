@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  apiRequest,
+  getAuthToken,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
@@ -15,21 +19,23 @@ test.describe('TC-GCAL-001 Enterprise Google Calendar provider OAuth, webhook, a
     const token = await getAuthToken(request, 'admin')
 
     // 1. Webhook endpoint returns uniform 202 for unknown channel/bad token and 413 for oversized payloads
-    const probeRes = await request.post('/api/calendar_sync/webhook/google_calendar', {
-      headers: {
-        'x-goog-channel-id': 'nonexistent-channel-id',
-        'x-goog-channel-token': 'invalid-token',
-        'x-goog-resource-state': 'exists',
-      },
-    })
-    expect(probeRes.status()).toBe(202)
+    await withCredentialIsolatedRequest(async (anonRequest) => {
+      const probeRes = await anonRequest.post('/api/calendar_sync/webhook/google_calendar', {
+        headers: {
+          'x-goog-channel-id': 'nonexistent-channel-id',
+          'x-goog-channel-token': 'invalid-token',
+          'x-goog-resource-state': 'exists',
+        },
+      })
+      expect(probeRes.status()).toBe(202)
 
-    const hugeBody = 'a'.repeat(1100 * 1024)
-    const oversizedRes = await request.post('/api/calendar_sync/webhook/google_calendar', {
-      data: hugeBody,
-      headers: { 'content-type': 'text/plain' },
+      const hugeBody = 'a'.repeat(1100 * 1024)
+      const oversizedRes = await anonRequest.post('/api/calendar_sync/webhook/google_calendar', {
+        data: hugeBody,
+        headers: { 'content-type': 'text/plain', connection: 'close' },
+      })
+      expect(oversizedRes.status()).toBe(413)
     })
-    expect(oversizedRes.status()).toBe(413)
 
     // 2. OAuth initiate returns either valid Google scopes (when configured) or clean 400/422 (never 500)
     const initRes = await apiRequest(
