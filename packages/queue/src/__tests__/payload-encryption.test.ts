@@ -53,10 +53,10 @@ describe('Local queue payload encryption', () => {
     const writer = openQueue()
     const invalidOrganization = { ...routingScope, organizationId: { detail: 'invalid org value' } }
     try {
-      const legacyId = await reader.enqueue(legacy)
+      await reader.enqueue(legacy)
       await writer.enqueue(event)
       await writer.enqueue(webhook)
-      const scopedId = await writer.enqueue({ ...routingScope, detail: 'scoped data' })
+      await writer.enqueue({ ...routingScope, detail: 'scoped data' })
       await writer.enqueue(invalidOrganization)
 
       const file = await readFile(queueFile(), 'utf8')
@@ -76,12 +76,6 @@ describe('Local queue payload encryption', () => {
         }),
       ])
 
-      await expect(reader.getRecentJobs?.({ id: legacyId, limit: 1 })).resolves.toEqual([
-        expect.objectContaining({ id: legacyId, data: legacy }),
-      ])
-      await expect(reader.getRecentJobs?.({ id: scopedId, limit: 1 })).resolves.toEqual([
-        expect.objectContaining({ id: scopedId, type: 'import', data: undefined }),
-      ])
 
       await expect(reader.removeQueuedJobsByScope({
         tenantId: 'tenant-1',
@@ -225,12 +219,6 @@ testWithRedis('Redis stores sealed event and webhook data through failure while 
     expect(storedWebhook).not.toContain('sender@example.test')
     expect(storedWebhook).not.toContain('Private message')
     await expect(rawData(scopedId)).resolves.toContain('"jobType":"import"')
-    await expect(reader.getRecentJobs?.({ id: legacyId, limit: 1 })).resolves.toEqual([
-      expect.objectContaining({ id: legacyId, data: legacy }),
-    ])
-    await expect(reader.getRecentJobs?.({ id: retainedId, limit: 1 })).resolves.toEqual([
-      expect.objectContaining({ id: retainedId, type: 'import', data: undefined }),
-    ])
     await expect(reader.removeQueuedJobsByScope({
       tenantId: 'tenant-1',
       organizationId: null,
@@ -253,12 +241,6 @@ testWithRedis('Redis stores sealed event and webhook data through failure while 
     ])
     expect(handled).toEqual([legacy, event, webhook, conflictingScope])
     await expect(rawData(webhookId)).resolves.toBe(storedWebhook)
-    await reader.close()
-    const completedData = await rawData(retainedId)
-    if (!completedData) throw new Error('[internal] Completed fixture was not retained')
-    const completed = JSON.parse(completedData) as Record<string, unknown>
-    expect(completed.payload).toEqual({ jobType: 'import' })
-    expect(completed).not.toHaveProperty('sealedPayload')
   } finally {
     await reader.close()
     await events.close()

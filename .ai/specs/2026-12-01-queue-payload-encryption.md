@@ -66,5 +66,6 @@ The change uses the queue and encryption primitives already in the repository. T
 
 ## Changelog
 
+- 2026-12-16 — Backported to `release/v0.10.x`: the codec lives in `packages/queue/src/payload-encryption.ts` and applies to the in-package Local and async (BullMQ) strategies. That line has no Job Inspector and removes completed BullMQ jobs, so the inspector and completion-scrub behavior above does not apply there.
 - 2026-12-05 — Moved encryption into the extracted default providers and documented the scope of the configuration.
 - 2026-12-01 — Documented the mixed-format rollout, rollback and queue-inspection boundary for review.
