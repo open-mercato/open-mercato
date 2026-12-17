@@ -322,6 +322,19 @@ Previously stored plaintext documents remain readable. Re-save them, or run the 
 
 ![Encrypted custom field toggle](/screenshots/open-mercato-encrypted-custom-fields.png)
 
+## Replace a published key
+
+Production startup refuses a tenant encryption secret or Forms master key published in the Open Mercato repository. Treat data sealed with a published key as exposed. For an empty database, generate unique high-entropy keys before starting. For an existing database, block incoming traffic. If a maintenance coordinator is installed, open a [maintenance window](../enterprise/maintenance-mode.mdx) before stopping writers. Run `mercato maintenance on --expect-processes web=2,worker=1,scheduler=1 --wait-drain` with the actual process counts and confirm the drain with `mercato maintenance status`. Keep the window active throughout rotation and rewrapping. A successful dry run does not establish that the write operation can acquire its maintenance hold. Without a coordinator, stop all writers manually. Take a recoverable backup before changing keys.
+
+Remove `OM_ALLOW_PUBLISHED_DEV_KEY` from all production environments. The development launcher and development Compose files use this flag for their production-mode children. Direct entrypoints that inherit the flag can accept a published key and log an error. `mercato server start` strips the flag.
+When both key types were published, stage both replacements and their old-key variables before running the first maintenance command.
+
+1. Preserve the installation's effective lookup secret. If `LOOKUP_HASH_PEPPER` was unset and lookups fell back to the old tenant encryption secret, set it to that old secret before switching keys. This keeps login and existing hash lookups working. Rotating that pepper requires a separate lookup-hash migration.
+2. Set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` to a new high-entropy secret and inject the old root as `TENANT_DATA_ENCRYPTION_OLD_KEY`. For each affected tenant, preview with `mercato entities rotate-encryption-key --tenant <id> --dry-run`, then repeat without `--dry-run`. Preview and run `mercato entities backfill-system-encryption` with the same old and current key settings to cover system-scoped records.
+3. Rebuild projections with `mercato query_index reindex --tenant <id> --force` and, where vector search is enabled, `mercato search reindex --tenant <id> --purgeFirst`. Inventory and verify service-level envelopes, including integration credentials and OAuth grants, using the [Docker encryption migration guide](https://github.com/open-mercato/open-mercato/blob/main/starters/docker/encryption-migration.md#coverage-that-requires-additional-migration-work).
+4. For a published Forms key, use a new 32-byte `FORMS_ENCRYPTION_MASTER_KEY` encoded as hex or base64 and supply the previous value via `FORMS_ENCRYPTION_OLD_MASTER_KEY`. Preview with `mercato forms rewrap-master-key --dry-run`, then run `mercato forms rewrap-master-key`.
+5. Remove the old-key variables from the service environment and restart with public traffic still blocked. Confirm the new configuration on every writer and validate scoped decryption and affected Forms submissions. Check `mercato maintenance status` and run `mercato maintenance off` only after successful validation. Verify logins and integrations before reopening public traffic. Keep traffic blocked if validation fails. Retain the backup and old keys in secure recovery storage.
+
 ## Key rotation and backfills
 
 Use the CLI to encrypt plaintext rows or rotate a previous fallback key to the current KMS/fallback.
@@ -377,8 +390,17 @@ The lookup pepper keys the hashes used for exact matches such as sign-in by emai
    ```
 
 4. Run the [CRM person phone backfill](#backfilling-crm-person-phone-lookup) for each tenant and organization with indexed contacts.
-5. Re-run the previews and check that they report zero rows to update. Verify email sign-in and other exact lookups. Finish any search token transition before removing `LOOKUP_HASH_OLD_PEPPER` from every instance.
-6. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
+5. Refresh company identifier digests for every tenant and organization that uses them. These hashes include the organization ID and need a separate pass. Use the same release and key configuration as the writers. For a fresh checkout, run `yarn install --immutable`, `yarn build:packages`, `yarn generate` and then `yarn build:packages` again. Preview the changes, apply them during a quiet period and verify that the final preview reports `changed` equal to zero.
+
+   ```bash
+   node apps/mercato/scripts/backfill-company-identifier-digests.mjs --tenant TENANT_UUID --org ORG_UUID
+   node apps/mercato/scripts/backfill-company-identifier-digests.mjs --tenant TENANT_UUID --org ORG_UUID --apply
+   node apps/mercato/scripts/backfill-company-identifier-digests.mjs --tenant TENANT_UUID --org ORG_UUID
+   ```
+
+   The write locks company rows for the organization transaction and preserves values, verification and edit timestamps. Use this same procedure when enabling keyed lookup for the first time.
+6. Re-run the previews and check that they report zero rows to update. Verify email sign-in, company identifier duplicate previews and other exact lookups. Finish any search token transition before removing `LOOKUP_HASH_OLD_PEPPER` from every instance.
+7. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
 
 #### Search tokens during a pepper change
 
@@ -444,7 +466,7 @@ yarn mercato entities backfill-system-encryption --batch-size 1000
 ```
 
 Notes:
-- The command is forward-only: it encrypts plaintext and populates the matching lookup-hash columns. It never decrypts and accepts no `--old-key`, so it cannot re-encrypt data under the wrong key.
+- By default the command encrypts plaintext and populates matching lookup hashes. With `TENANT_DATA_ENCRYPTION_OLD_KEY` set, it also reseals historical ciphertext that opens under the old system key. Rows unreadable with both keys cause a nonzero exit.
 - It is idempotent — values that already decrypt under the current system key are left untouched, so an interrupted run can simply be repeated.
 - It aborts without touching a single row when `TENANT_DATA_ENCRYPTION` is off or the KMS is unhealthy.
 - If it reports rows whose plaintext could not be encrypted, the system key was unavailable: fix the KMS/fallback configuration and re-run. `--debug` lists the affected row ids.

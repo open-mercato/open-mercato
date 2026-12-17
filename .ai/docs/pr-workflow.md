@@ -101,6 +101,8 @@ line with `git branch -r --list 'origin/release/v*'`.
   workflow. Auto-skills copy a `backport …` label from the issue to the PR, and label
   normalization MUST NOT strip it.
 - A backport PR is reviewed as a real PR: CI green *and* the change still fits the line's code.
+  A conflicting cherry-pick still opens a normal (non-draft) backport PR with the conflict
+  committed; it is fixed during maintenance (`om-auto-merge-buddy` runs work on backport PRs).
   Backport copies category, priority, risk, `needs-qa` and `skip-qa`; it never copies
   `qa-approved`, so QA on the line is recorded afresh. It does not copy `needs-human-qa` either:
   the release-line QA pass before each release covers backports (§ Batch QA). When the

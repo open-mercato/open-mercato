@@ -27,7 +27,11 @@ export async function POST(req: Request) {
   const authorized = await authorizeSubjectScope(ctx, parsed.data)
   if (!authorized.ok) return authorized.response
 
-  const registry = buildSubjectPrivacyRegistry()
+  const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+    orm: ctx.em,
+    container: ctx.container,
+    requireOrmMetadata: true,
+  })
   try {
     assertKnownSubjectKinds(registry, parsed.data.subjects)
   } catch (error) {
@@ -81,7 +85,13 @@ const estimateResponseSchema = z.object({
     files: z.number(),
     bytes: z.number(),
   }),
-  notCovered: z.array(z.object({ moduleId: z.string(), reason: z.string() })),
+  notCovered: z.array(
+    z.object({
+      moduleId: z.string(),
+      reason: z.string(),
+      tables: z.array(z.string()).optional(),
+    }),
+  ),
 })
 
 export const openApi: OpenApiRouteDoc = {
