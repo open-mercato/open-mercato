@@ -20,7 +20,7 @@
 | 1 | 1.2 | `cart.reprice`: `admin_reprice` trigger, trigger-scoped abandoned acceptance (pre-check and under the lock), refreshed-fields branch | inline | done | c294dacf54 |
 | 1 | 1.3 | Libs: admin caller of `storedBuyerRefresh`, `buildCartResponseEnvelope` `kind` + admin line option, `adminCartScope` | inline | done | 303b575f8e |
 | 1 | 1.4 | `GET /api/cart/carts` list (kind/proposal branch, lineCount, customerName via DI), validators, ADM-06 enumeration test | inline | done | 653d77d1f0 |
-| 1 | 1.5 | `GET /api/cart/carts/:id` detail | inline | done | |
+| 1 | 1.5 | `GET /api/cart/carts/:id` detail | inline | done | 696e6bf16d |
 | 2 | 2.1 | `POST /api/cart/carts/:id/reprice` (header, WithGuards, 409 embed, refresh table, error mapping) | inline | todo | |
 | 2 | 2.2 | i18n: `cart.admin.errors.*` in five locales | inline | todo | |
 | 2 | 2.3 | Real PostgreSQL: TRUST-07 and the generated column | inline | todo | |
@@ -76,6 +76,9 @@ From the run folders: CA2b left TRUST-07 and the override exclusion proof under 
 - A cart needs a refresh when it has a buyer (`customerUserId` or `customerId`) or is a `storefront` cart. A storefront guest cart is refreshed with its `storeId` alone, to get its current scope.
 - The route-enumeration test walks every `route.ts` under `api/`; outside `api/current/**` the only mutating export is `POST api/carts/[id]/reprice`. CA9b's `api/proposals/**` gets a named, empty exclusion list that CA9b fills in.
 - ADM-02's proposal rows come from a DB fixture (no API creates one before CA8/CA9b).
+- List rows use the §10.2 camelCase names (a `transformItem`), so `grandTotalGrossAmount` sits next to `currencyCode`.
+- The detail keeps the §10.1 `cart.approval` from the envelope unchanged and adds a top-level `approval: null`, the shape slice CA7 makes live.
+- `addedByActorType`/`addedByActorId` were already on every line view (`CartLineSnapshot`); only `unitPriceOverride` is admin-only.
 
 ## Implementation Plan
 
