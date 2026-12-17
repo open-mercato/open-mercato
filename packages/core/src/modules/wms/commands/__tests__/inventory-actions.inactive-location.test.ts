@@ -38,12 +38,14 @@ const ORG = '22222222-2222-4222-8222-222222222222'
 const WAREHOUSE_ID = '55555555-5555-4555-8555-555555555555'
 const ACTIVE_LOCATION_ID = '66666666-6666-4666-8666-666666666666'
 const INACTIVE_LOCATION_ID = '67676767-6767-4767-8767-676767676767'
+const OTHER_ACTIVE_LOCATION_ID = '68686868-6868-4868-8868-686868686868'
 const VARIANT_ID = '77777777-7777-4777-8777-777777777777'
 const USER_ID = '99999999-9999-4999-8999-999999999999'
 const REFERENCE_ID = '88888888-8888-4888-8888-888888888888'
 const MOVEMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
 const INACTIVE_LOCATION_ERROR = { status: 422, body: { error: 'inactive_location' } }
+const INACTIVE_WAREHOUSE_ERROR = { status: 422, body: { error: 'inactive_warehouse' } }
 
 function createEm() {
   const em = {
@@ -81,7 +83,7 @@ function createCtx(em: ReturnType<typeof createEm>) {
   }
 }
 
-function mockLookups(options: { existingMovement: boolean }) {
+function mockLookups(options: { existingMovement: boolean; warehouseActive?: boolean }) {
   const balance = {
     id: 'balance-1',
     tenantId: TENANT,
@@ -96,7 +98,9 @@ function mockLookups(options: { existingMovement: boolean }) {
     quantityAllocated: '0',
   }
   findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: string }) => {
-    if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }
+    if (entity === Warehouse) {
+      return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null, isActive: options.warehouseActive ?? true }
+    }
     if (entity === WarehouseLocation) {
       return {
         id: where.id,
@@ -170,6 +174,44 @@ describe('wms inventory writes into an inactive location', () => {
     ['still replays a cycle count posted before the location was deactivated', 'wms.inventory.cycleCount', { ...count, countedQuantity: 8 }, true],
   ])('%s', async (_title, commandId, input, existingMovement) => {
     mockLookups({ existingMovement })
+    await expect(run(commandId, input)).resolves.toMatchObject({ movementId: existingMovement ? MOVEMENT_ID : 'generated-id' })
+  })
+})
+
+describe('wms inventory writes into a deactivated warehouse', () => {
+  const atActive = { locationId: ACTIVE_LOCATION_ID }
+  const countActive = { ...atActive, autoAdjust: true, reason: 'cycle_count' }
+
+  beforeAll(async () => {
+    await import('../inventory-actions')
+  })
+
+  beforeEach(() => {
+    findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
+  })
+
+  it.each([
+    ['rejects receiving into a deactivated warehouse', 'wms.inventory.receive', { ...atActive, quantity: 1 }],
+    ['rejects a positive adjustment in a deactivated warehouse', 'wms.inventory.adjust', { ...atActive, delta: 2, reason: 'found' }],
+    ['rejects a cycle count that raises stock in a deactivated warehouse', 'wms.inventory.cycleCount', { ...countActive, countedQuantity: 8 }],
+  ])('%s', async (_title, commandId, input) => {
+    const balance = mockLookups({ existingMovement: false, warehouseActive: false })
+    const em = createEm()
+    await expect(run(commandId, input, em)).rejects.toMatchObject(INACTIVE_WAREHOUSE_ERROR)
+    expect(em.create).not.toHaveBeenCalledWith(InventoryMovement, expect.anything())
+    expect(balance.quantityOnHand).toBe('5')
+  })
+
+  it.each([
+    ['still allows a negative adjustment in a deactivated warehouse', 'wms.inventory.adjust', { ...atActive, delta: -2, reason: 'drain' }, false],
+    ['still posts a cycle count that lowers stock in a deactivated warehouse', 'wms.inventory.cycleCount', { ...countActive, countedQuantity: 3 }, false],
+    ['still moves stock between locations of a deactivated warehouse', 'wms.inventory.move', { ...moveOut, fromLocationId: ACTIVE_LOCATION_ID, toLocationId: OTHER_ACTIVE_LOCATION_ID }, false],
+    ['still replays a receipt posted before the warehouse was deactivated', 'wms.inventory.receive', { ...atActive, quantity: 1 }, true],
+    ['still replays an adjustment posted before the warehouse was deactivated', 'wms.inventory.adjust', { ...atActive, delta: 2, reason: 'found' }, true],
+    ['still replays a cycle count posted before the warehouse was deactivated', 'wms.inventory.cycleCount', { ...countActive, countedQuantity: 8 }, true],
+  ])('%s', async (_title, commandId, input, existingMovement) => {
+    mockLookups({ existingMovement, warehouseActive: false })
     await expect(run(commandId, input)).resolves.toMatchObject({ movementId: existingMovement ? MOVEMENT_ID : 'generated-id' })
   })
 })

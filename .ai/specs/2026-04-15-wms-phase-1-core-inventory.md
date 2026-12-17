@@ -420,6 +420,7 @@ Command rules:
 - `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_stock` while any live balance in the location has non-zero on-hand, reserved or allocated quantity; checked after the child-location check, under the same locks
 - `wms.locations.update`: refused with `409 location_has_children` or `409 location_has_stock` when moving a location with live children or live stock to another warehouse, with `422 location_parent_warehouse_mismatch` when `parentId` belongs to another warehouse, and with `422 location_parent_cycle` when `parentId` is the location itself or one of its descendants; undoing a location update or archive restores the location at the root instead of closing a loop
 - `wms.inventory.receive`, `wms.inventory.move` (target), `wms.inventory.adjust` (`delta > 0`) and `wms.inventory.cycleCount` (positive variance): refused with `422 inactive_location` when the location has `isActive: false`; checked after the idempotent-replay lookup
+- `wms.inventory.receive` (including ASN line receipts), `wms.inventory.adjust` (`delta > 0`) and `wms.inventory.cycleCount` (positive variance): refused with `422 inactive_warehouse` when the warehouse has `isActive: false`; checked after the idempotent-replay lookup. Moves within the warehouse, negative adjustments and lowering counts still work so its stock can be drained
 
 ### Catalog Integration Contracts
 
@@ -516,6 +517,7 @@ UI patterns:
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can also return `409 location_has_stock`; `PUT /api/wms/locations` can return `409 location_has_children`, `409 location_has_stock`, `422 location_parent_warehouse_mismatch`, or `422 location_parent_cycle`; undo of a location update or archive re-roots the location instead of closing a loop (added 2026-12-16); pre-existing loops or archived stocked locations are not repaired.
 - `POST /api/wms/inventory/receive`, `/move`, `/adjust` and `/cycle-count` return `422 inactive_location` when the write would add stock to an inactive location (added 2026-12-16); stock already in such a location can still be moved out or adjusted down.
+- `POST /api/wms/inventory/receive`, `/adjust` and `/cycle-count` return `422 inactive_warehouse` when the write would add stock to a deactivated warehouse (added 2026-12-18); inventory CSV import preview flags such rows with `inactive_warehouse`.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -613,6 +615,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | TC-WMS-IMPORT-SEP-001 | API/UI | Validate quoted semicolon CSV and apply a UTF-8 upload through the Polish import dialog | six columns map, one row posts, and the balance reflects the imported quantity |
 | TC-WMS-IMPORT-RETRY-001 | UI/API | Download the import template, upload a comma file, and retry after a location moves during the batch | partial apply stays open, revalidation keeps the original batch ID, and each movement and balance change occurs once |
 | TC-WMS-INACTIVE-LOC-001 | API/UI | Receive, move in, positive adjust and a raising cycle count into an inactive location | each returns `422 inactive_location` and on-hand is unchanged; moving out and a negative adjust still work; the Move dialog shows the translated message |
+| TC-WMS-INACTIVE-WH-001 | API/UI | Receive, positive adjust and a raising cycle count in a deactivated warehouse | each returns `422 inactive_warehouse` and on-hand is unchanged; a negative adjust still works; the Adjust dialog shows the translated message |
 
 ### Unit Coverage
 
@@ -710,6 +713,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-18
+- Deactivating a warehouse did not stop new stock from entering it. `wms.inventory.receive` (and ASN line receipts), positive `wms.inventory.adjust` and positive-variance `wms.inventory.cycleCount` now refuse with `422 inactive_warehouse` after the idempotent-replay lookup, and CSV import preview flags such rows. Coverage: `inventory-actions.inactive-location.test.ts`, `inventoryImportService.test.ts`, `TC-WMS-INACTIVE-WH-001`.
 
 ### 2026-12-16
 - The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.

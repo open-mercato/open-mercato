@@ -66,10 +66,14 @@ function createCtx() {
   }
 }
 
-function mockWarehouseLocationVariant(currentOnHand = 0, options?: { locationActive?: boolean }) {
+function mockWarehouseLocationVariant(currentOnHand = 0, options?: { locationActive?: boolean; warehouseActive?: boolean }) {
   findOneWithDecryption.mockImplementation(async (_em, entity) => {
     if (entity === Warehouse) {
-      return { id: WAREHOUSE_ID, code: 'WH-MAIN' }
+      return {
+        id: WAREHOUSE_ID,
+        code: 'WH-MAIN',
+        ...(options?.warehouseActive !== undefined ? { isActive: options.warehouseActive } : {}),
+      }
     }
     if (entity === WarehouseLocation) {
       return {
@@ -505,6 +509,28 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.status).toBe('error')
     expect(result.rows[0]?.errors).toContain('inactive_location')
     expect(result.rows[0]?.resolved).toBeUndefined()
+  })
+
+  it.each([
+    ['additive', '5', 0, 'error'],
+    ['reconcile', '5', 3, 'error'],
+    ['reconcile', '1', 3, 'ok'],
+  ] as const)('flags %s rows that would add stock to a deactivated warehouse (quantity %s, on hand %s)', async (mode, quantity, onHand, expected) => {
+    mockWarehouseLocationVariant(onHand, { warehouseActive: false })
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode,
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity }],
+    })
+
+    if (expected === 'error') {
+      expect(result.rows[0]?.status).toBe('error')
+      expect(result.rows[0]?.errors).toEqual(['inactive_warehouse'])
+    } else {
+      expect(result.rows[0]?.errors).toHaveLength(0)
+      expect(result.rows[0]?.resolved?.delta).toBe(-2)
+    }
   })
 
   it('skips zero-quantity additive rows on an inactive location instead of failing (#12067)', async () => {
