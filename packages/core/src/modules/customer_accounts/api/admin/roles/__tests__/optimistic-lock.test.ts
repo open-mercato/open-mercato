@@ -20,6 +20,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 const mockEm = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
   findOne: jest.fn(),
   count: jest.fn(async () => 0),
   nativeUpdate: jest.fn(async () => undefined),
@@ -141,6 +142,19 @@ describe('customer_accounts admin role optimistic locking', () => {
     expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
   })
 
+  it('PUT accepts a matching legacy-role creation version and returns its next version', async () => {
+    const createdAt = new Date(CURRENT_VERSION)
+    mockEm.findOne.mockResolvedValue({ id: ROLE_ID, createdAt, updatedAt: null })
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(createdAt.getTime())
+    try {
+      const response = await PUT(request('PUT', CURRENT_VERSION, { name: 'Fresh' }), params)
+      expect(response.status).toBe(200)
+      expect((await response.json()).updatedAt).toBe(new Date(createdAt.getTime() + 1).toISOString())
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('DELETE localizes the default-role refusal without mutating the role', async () => {
     mockEm.findOne.mockResolvedValueOnce({ id: ROLE_ID, isDefault: true })
 
@@ -183,15 +197,12 @@ describe('customer_accounts admin role optimistic locking', () => {
     const res = await invoke()
 
     expect(res.status).toBe(404)
-    expect(mockEm.findOne).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual(expect.objectContaining({
         id: ROLE_ID,
         tenantId: TENANT_ID,
         organizationId: ORGANIZATION_ID,
         deletedAt: null,
-      }),
-    )
+      }))
     expect(mockEm.count).not.toHaveBeenCalled()
     expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
   })

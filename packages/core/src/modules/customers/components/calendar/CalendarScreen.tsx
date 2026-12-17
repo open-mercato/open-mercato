@@ -116,11 +116,6 @@ export type CalendarScreenProps = {
 
 export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }: CalendarScreenProps = {}) {
   const t = useT()
-<<<<<<< HEAD
-  const [view, setView] = React.useState<CalendarView>('week')
-  const [anchor, setAnchor] = React.useState<Date>(() => new Date())
-=======
-  const activeOrganizationId = useCurrentOrganization()?.id ?? null
   const [view, setCurrentView] = React.useState<CalendarView>('week')
   const setView = React.useCallback((next: CalendarView) => {
     const url = new URL(window.location.href)
@@ -128,10 +123,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     window.history.replaceState(null, '', url)
     setCurrentView(next)
   }, [])
-  const timeZone = useDisplayTimeZone()
-  const [anchorInstant, setAnchor] = React.useState<Date>(() => new Date())
-  const anchor = React.useMemo(() => new TZDate(anchorInstant.getTime(), timeZone), [anchorInstant, timeZone])
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
+  const [anchor, setAnchor] = React.useState<Date>(() => new Date())
   const [agendaHorizonDays, setAgendaHorizonDays] = React.useState(DEFAULT_AGENDA_HORIZON_DAYS)
   const [preset, setPreset] = React.useState<CalendarRangePreset | null>('thisWeek')
 

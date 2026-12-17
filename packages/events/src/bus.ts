@@ -234,6 +234,12 @@ type EventJobData = {
    * existed, which keeps their behavior unchanged.
    */
   persistentDeliveredInline?: boolean
+  /**
+   * When present and non-empty, dispatch only the named persistent subscriber IDs.
+   * Used when isolating partial fan-out failures so already-succeeded sibling
+   * subscribers (webhooks, workflows, etc.) are not replayed on retry.
+   */
+  targetSubscriberIds?: string[]
 }
 
 // Process-wide cache of the async (BullMQ) persistent-events producer queue.
@@ -479,16 +485,19 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
    * had single-delivery on, or the emit was enqueue-only (`deliverInline: false`,
    * documented as "every subscriber to the event is persistent").
    */
-  function selectQueuedSubscribers(event: string): RegisteredSubscriber[] {
+  function selectQueuedSubscribers(event: string, targetSubscriberIds?: string[]): RegisteredSubscriber[] {
+    const targetSet = Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0
+      ? new Set(targetSubscriberIds)
+      : null
     const matched: RegisteredSubscriber[] = []
     for (const [pattern, handlers] of listeners) {
       if (!matchEventPattern(event, pattern)) {
         continue
       }
       for (const subscriber of handlers) {
-        if (subscriber.persistent) {
-          matched.push(subscriber)
-        }
+        if (!subscriber.persistent) continue
+        if (targetSet && !targetSet.has(subscriber.id ?? subscriber.event)) continue
+        matched.push(subscriber)
       }
     }
     return matched
@@ -515,8 +524,9 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     payload: EventPayload,
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
+    targetSubscriberIds?: string[],
   ): Promise<QueuedDispatchResult[]> {
-    const subscribers = selectQueuedSubscribers(event)
+    const subscribers = selectQueuedSubscribers(event, targetSubscriberIds)
     if (subscribers.length === 0) {
       return []
     }
@@ -696,6 +706,23 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     }
   }
 
+  async function enqueueQueuedRetry(
+    event: string,
+    payload: EventPayload,
+    options?: EmitOptions,
+    targetSubscriberIds?: string[],
+  ): Promise<void> {
+    const jobData: EventJobData = {
+      event,
+      payload,
+      options,
+      persistentDeliveredInline: false,
+      ...(Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0 ? { targetSubscriberIds } : {}),
+    }
+    const q = getQueue()
+    await q.enqueue(jobData)
+  }
+
   /**
    * Clears all events from the persistent queue.
    */
@@ -713,6 +740,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     on,
     registerModuleSubscribers,
     dispatchQueued,
+    enqueueQueuedRetry,
     clearQueue,
   }
 }

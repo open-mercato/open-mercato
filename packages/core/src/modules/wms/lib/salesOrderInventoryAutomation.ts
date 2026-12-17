@@ -130,7 +130,7 @@ async function isInventoryAutomationEnabled(ctx: EventContext, tenantId: string)
   }
 }
 
-async function loadOrderViaQueryEngine(
+export async function loadOrderViaQueryEngine(
   ctx: EventContext,
   orderId: string,
   scope: Scope,
@@ -145,7 +145,7 @@ async function loadOrderViaQueryEngine(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     filters: { id: { $eq: orderId } },
-    fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
+    fields: ['id', 'order_number', 'status', 'fulfillment_status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
   })
   return result.items[0] ?? null
@@ -302,7 +302,7 @@ export async function reserveInventoryForConfirmedOrder(
   const commandCtx = buildCommandContext(ctx, scope)
   const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
   if (!order || typeof order.id !== 'string') return
-  if (isCancelledOrderStatus(order.status)) return
+  if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
 
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null

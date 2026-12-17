@@ -23,7 +23,7 @@ import { createPaymentSession } from './helpers/fixtures'
  * from organization B therefore can never read or mutate organization A's transaction:
  *   - GET /transactions/[id] and GET /status → 404 (scoped lookup returns null)
  *   - POST /capture | /refund | /cancel      → 502 (service throws 'Transaction not found',
- *                                                    which the route maps to a gateway error)
+ *                                                    which the route maps to a sanitized gateway error)
  * The owning user is unaffected and can still read and capture their own transaction.
  */
 const PASSWORD = 'Qa!2026Pgwys'
@@ -97,7 +97,8 @@ test.describe('TC-PGWY-016: Cross-organization isolation', () => {
       })
       expect(captureAsB.status(), 'cross-org capture cannot resolve the transaction').toBe(502)
       const captureAsBBody = await readJsonSafe<{ error?: string }>(captureAsB)
-      expect(captureAsBBody?.error, 'capture reports transaction not found').toMatch(/not found/i)
+      expect(captureAsBBody?.error, 'capture reports a sanitized gateway error').toBeTruthy()
+      expect(captureAsBBody?.error, 'capture does not leak the internal error message').not.toMatch(/transaction/i)
 
       const refundAsB = await apiRequest(request, 'POST', '/api/payment_gateways/refund', {
         token: tokenB,

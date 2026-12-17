@@ -69,7 +69,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
       query: jest
         .fn()
         .mockResolvedValueOnce({
-          items: [{ id: 'order-1', order_number: 'SO-1' }],
+          items: [{ id: 'order-1', order_number: 'SO-1', status: 'confirmed' }],
         })
         .mockResolvedValueOnce({
           items: [
@@ -145,7 +145,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     const queryEngine = {
       query: jest
         .fn()
-        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-STG' }] })
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-STG', status: 'confirmed' }] })
         .mockResolvedValueOnce({
           items: [
             {
@@ -232,7 +232,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     const queryEngine = {
       query: jest
         .fn()
-        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-2' }] })
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-2', status: 'confirmed' }] })
         .mockResolvedValueOnce({
           items: [
             {
@@ -348,6 +348,36 @@ describe('cancelled sales orders (issue #4521)', () => {
   it('never reserves stock for a cancelled order', async () => {
     const { ctx, queryEngine } = buildCtx('canceled')
     await reserveInventoryForConfirmedOrder(payload, ctx)
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['on_hold', 'draft', 'pending'])('never reserves stock for a non-confirmed %p order', async (status) => {
+    const { ctx, queryEngine } = buildCtx(status)
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('never reserves stock for a confirmed order that is already fulfilled', async () => {
+    const queryEngine = {
+      query: jest.fn().mockResolvedValue({
+        items: [{ id: 'order-1', order_number: 'SO-9', status: 'confirmed', fulfillment_status: 'fulfilled' }],
+      }),
+    }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+    await reserveInventoryForConfirmedOrder(payload, {
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => ({}) }
+        if (name === 'commandBus') return { execute }
+        if (name === 'queryEngine') return queryEngine
+        if (name === 'featureTogglesService') return featureTogglesService
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    })
     expect(queryEngine.query).toHaveBeenCalledTimes(1)
     expect(execute).not.toHaveBeenCalled()
   })

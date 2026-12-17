@@ -56,7 +56,7 @@ async function createMultiOrgAdmin(request: APIRequestContext, input: { features
 test('TC-CAL-12726: calendar events and activity labels follow the organization switcher', async ({ page, request }) => {
   test.slow()
   const actor = await createMultiOrgAdmin(request, {
-    features: ['customers.interactions.view', 'customers.interactions.manage', 'customers.settings.manage'],
+    features: ['customers.interactions.view', 'customers.interactions.manage', 'customers.settings.manage', 'customers.companies.view', 'customers.companies.manage'],
     label: 'calendar-scope',
   })
   const cleanups: (() => Promise<unknown>)[] = []
@@ -88,9 +88,18 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
         },
       }))
 
+      const company = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+        ...options,
+        data: { displayName: `QA Calendar Company ${stamp}` },
+      })
+      expect(company.status()).toBe(201)
+      const companyId = expectId((await readJsonSafe<{ id?: string }>(company))?.id, 'company id')
+      cleanups.push(() => apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${companyId}`, options))
+
       const interaction = await apiRequestWithSelectedOrg(request, 'POST', INTERACTIONS_PATH, {
         ...options,
         data: {
+          entityId: companyId,
           interactionType: type,
           title: entry.title,
           scheduledAt: localTimeAt(1, 10, 0).toISOString(),

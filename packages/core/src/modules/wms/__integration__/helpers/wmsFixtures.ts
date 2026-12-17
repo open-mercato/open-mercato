@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { expect } from '@playwright/test'
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
+import { deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import {
   createFeatureToggleFixture,
   deleteFeatureToggleIfExists,
 } from '@open-mercato/core/helpers/integration/featureTogglesFixtures'
 import {
+  deleteGeneralEntityIfExists,
   expectId,
+  getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 

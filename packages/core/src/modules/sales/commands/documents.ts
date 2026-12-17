@@ -1176,6 +1176,15 @@ async function applyDocumentUpdate({
     typeof (entity as any).status === "string" ? (entity as any).status : null;
   const { translate } = await resolveTranslations();
 
+  const hasCustomerInput = input.customerEntityId !== undefined;
+  const previousCustomerId = entity.customerEntityId ?? null;
+  const nextCustomerEntityId = hasCustomerInput
+    ? (input.customerEntityId ?? null)
+    : previousCustomerId;
+  const customerChanged =
+    hasCustomerInput &&
+    (nextCustomerEntityId?.toLowerCase() ?? null) !==
+      (previousCustomerId?.toLowerCase() ?? null);
   const wantsCustomerChange =
     input.customerEntityId !== undefined ||
     input.customerContactId !== undefined ||
@@ -1185,7 +1194,12 @@ async function applyDocumentUpdate({
     input.shippingAddressId !== undefined ||
     input.billingAddressId !== undefined ||
     input.shippingAddressSnapshot !== undefined ||
-    input.billingAddressSnapshot !== undefined;
+    input.billingAddressSnapshot !== undefined ||
+    (customerChanged &&
+      (entity.billingAddressId != null ||
+        entity.shippingAddressId != null ||
+        entity.billingAddressSnapshot != null ||
+        entity.shippingAddressSnapshot != null));
 
   let settings: SalesSettings | null = null;
   if (kind === "order" && (wantsCustomerChange || wantsAddressChange)) {
@@ -1228,11 +1242,7 @@ async function applyDocumentUpdate({
     (entity as SalesQuote).quoteNumber = input.quoteNumber;
   }
 
-  if (input.customerEntityId !== undefined) {
-    const nextCustomerEntityId = input.customerEntityId ?? null;
-    const customerChanged =
-      (nextCustomerEntityId?.toLowerCase() ?? null) !==
-      (entity.customerEntityId?.toLowerCase() ?? null);
+  if (hasCustomerInput) {
     const snapshotContactId =
       input.customerContactId !== undefined
         ? input.customerContactId
