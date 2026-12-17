@@ -49,6 +49,13 @@ async function expectFooterContainedWithoutOverlap(popover: Locator, viewportLab
     measured.push({ label: item.label, box: rect })
   }
 
+  const statusBox = measured.find((item) => item.label === 'Zakres ustawiony')!.box
+  const cancelBox = measured.find((item) => item.label === 'Anuluj')!.box
+  expect(
+    cancelBox.x - (statusBox.x + statusBox.width),
+    `${viewportLabel}: Zakres ustawiony keeps visible horizontal clearance from Anuluj`,
+  ).toBeGreaterThanOrEqual(4)
+
   for (let firstIndex = 0; firstIndex < measured.length; firstIndex += 1) {
     for (let secondIndex = firstIndex + 1; secondIndex < measured.length; secondIndex += 1) {
       const first = measured[firstIndex]
@@ -84,6 +91,7 @@ test('TC-CRM-11463: Polish close-date filter keeps Clear, Cancel, and Apply insi
 
       const closeDateTrigger = page.getByRole('button', { name: /^Zamknięcie:/ })
       await expect(closeDateTrigger).toBeVisible({ timeout: 30_000 })
+      await closeDateTrigger.scrollIntoViewIfNeeded()
       await closeDateTrigger.click()
 
       const popover = page
