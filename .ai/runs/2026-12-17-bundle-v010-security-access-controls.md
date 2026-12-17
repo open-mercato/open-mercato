@@ -83,3 +83,8 @@ The earlier checked 3.3 records two historical rounds, not the three fresh round
 - [ ] 3.9 Complete three substantive fresh review/autofix rounds and three managed native headless API/UI QA rounds with raw logs, screenshots and exact source heads.
 - [ ] 3.10 Publish ordinary non-force commits to existing PR12984, record current-head CI and all finding dispositions; preserve credits/backports/human-QA requirements and changes-requested while the human exception is pending.
 - [ ] 3.11 Stop only owned resources, deliver durable artifacts to parent, release only own claim/ref last.
+
+
+#### F5 bounded canonical RBAC scope (parent authorization, 2026-12-17)
+
+Root explicitly authorized `auth/services/rbacService.ts`'s existing canonical recipient batch helper plus focused tests to add nullable organization support. Preserve concrete-org behavior and canonical single-user parity for null/concrete scopes, restricted grants, direct ACL overrides, superadmins, disabled features and tenant isolation. No new RBAC policy or broad refactor. The authorization is recorded in tree inbox `root-null-org-batch-scope.md`; privacy request/access scope remains excluded.

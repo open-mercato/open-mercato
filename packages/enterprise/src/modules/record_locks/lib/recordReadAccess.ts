@@ -1,8 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import type { EntityName } from '@mikro-orm/core'
 import { z } from 'zod'
 import { createRecordAccess, type RecordAccess } from '@open-mercato/shared/lib/access/facade'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { RoleAcl, User } from '@open-mercato/core/modules/auth/data/entities'
 import { isRoleEffectivelySuperAdmin, listSuperAdminUserIds } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -167,11 +169,105 @@ async function classifyCustomEntity(
   return { kind: 'unknown', restricted: false }
 }
 
+type ReadAcl = Awaited<ReturnType<RbacService['loadAclWithEntityManager']>>
+
+type ReadBatchContext = {
+  em: EntityManager
+  principals: Map<string, { id: string; organizationId?: string | null }>
+  acls: Map<string, ReadAcl>
+  scopes: Map<string, Promise<OrganizationScope>>
+  targets: Map<string, Promise<boolean>>
+  access: RecordAccess
+  scopeEm: EntityManager
+  members: Map<string, string>
+  checks: Map<string, Promise<boolean>>
+  superAdminUsers?: Promise<Set<string>>
+  leaveTarget?: Promise<Record<string, unknown> | null>
+}
+
+export async function filterRecordLockTargetReaders(
+  em: EntityManager,
+  rbac: Pick<RbacService, 'loadAclWithEntityManager' | 'loadAclsForUsersWithEntityManager'> | null,
+  input: Omit<ReadTarget, 'userId'>,
+  userIds: readonly string[],
+  resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
+): Promise<string[]> {
+  const ids = [...new Set(userIds)].filter((id) => uuid.safeParse(id).success)
+  if (!rbac || !ids.length || !policies.has(input.resourceKind)) return []
+  if (![input.tenantId, input.resourceId].every((id) => uuid.safeParse(id).success)) return []
+  const organizationId = input.organizationId ?? null
+  if (organizationId !== null && !uuid.safeParse(organizationId).success) return []
+  try {
+    const readEm = em.fork()
+    const principals = await findWithDecryption(readEm, User, {
+      id: { $in: ids }, tenantId: input.tenantId, deletedAt: null, isConfirmed: true,
+    }, { fields: ['id', 'organizationId'] }, { tenantId: input.tenantId, organizationId })
+    const acls = await rbac.loadAclsForUsersWithEntityManager(readEm, principals.map((principal) => principal.id), {
+      tenantId: input.tenantId,
+      organizationId: input.resourceKind === 'directory.organization' ? input.resourceId : organizationId,
+    })
+    const candidateOrganizationIds = [...new Set([
+      organizationId, input.resourceKind === 'directory.organization' ? input.resourceId : null,
+      ...principals.map((principal) => principal.organizationId),
+      ...[...acls.values()].flatMap((acl) => acl.organizations ?? []),
+    ].filter((id): id is string => typeof id === 'string' && uuid.safeParse(id).success))]
+    const organizations = candidateOrganizationIds.length ? await findWithDecryption(readEm, Organization, {
+      id: { $in: candidateOrganizationIds }, tenant: input.tenantId, deletedAt: null,
+    }, {}, { tenantId: input.tenantId, organizationId: null }) : []
+    const scopeEm = new Proxy(readEm, {
+      get(manager, key) {
+        if (key !== 'find') return Reflect.get(manager, key, manager)
+        return (entity: unknown, where: { id?: { $in?: string[] } }) => {
+          if (entity !== Organization || !Array.isArray(where.id?.$in)) {
+            throw new Error('[internal] unexpected record-lock organization-scope query')
+          }
+          const ids = new Set(where.id.$in)
+          return Promise.resolve(organizations.filter((organization) => ids.has(organization.id)))
+        }
+      },
+    })
+    const members = new Map<string, string>()
+    if (policies.get(input.resourceKind)?.ownerFeatures) {
+      const metadata = readEm.getMetadata().getByClassName('StaffTeamMember', false)
+      if (!metadata || !organizationId) return []
+      const rows = await findWithDecryption(readEm, metadata.class as EntityName<Record<string, unknown>>, {
+        userId: { $in: principals.map((principal) => principal.id) },
+        tenantId: input.tenantId, organizationId, deletedAt: null,
+      }, { fields: ['id', 'userId'] }, { tenantId: input.tenantId, organizationId })
+      for (const member of rows) {
+        if (typeof member.id === 'string' && typeof member.userId === 'string') members.set(member.userId, member.id)
+      }
+    }
+    const batch: ReadBatchContext = {
+      em: readEm, principals: new Map(principals.map((principal) => [principal.id, principal])),
+      acls, scopes: new Map(), targets: new Map(), access: resolveRecordAccess(readEm),
+      scopeEm, members, checks: new Map(),
+    }
+    const allowed = await Promise.all(ids.map(async (userId) => (
+      await canReadTarget(em, rbac, { ...input, userId }, resolveRecordAccess, batch) ? userId : null
+    )))
+    return allowed.filter((userId): userId is string => userId !== null)
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'record_locks', code: 'record_locks.read_access_failed' })
+    return []
+  }
+}
+
 export async function canReadRecordLockTarget(
   em: EntityManager,
   rbac: Pick<RbacService, 'loadAclWithEntityManager'> | null,
   input: ReadTarget,
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
+): Promise<boolean> {
+  return canReadTarget(em, rbac, input, resolveRecordAccess)
+}
+
+async function canReadTarget(
+  em: EntityManager,
+  rbac: Pick<RbacService, 'loadAclWithEntityManager'> | null,
+  input: ReadTarget,
+  resolveRecordAccess: RecordLockReadAccessFactory,
+  batch?: ReadBatchContext,
 ): Promise<boolean> {
   const policy = policies.get(input.resourceKind)
   const { tenantId, resourceId, userId } = input
@@ -181,41 +277,44 @@ export async function canReadRecordLockTarget(
 
   try {
     // Isolated read EM avoids mutating or leaking into the caller's unit of work.
-    const readEm = em.fork()
+    const readEm = batch?.em ?? em.fork()
     const metadata = readEm.getMetadata().getByClassName(policy.entity, false)
     if (!metadata) return false
     const entity = metadata.class as EntityName<Record<string, unknown>>
 
-    const principal = await findOneWithDecryption(readEm, User, {
+    const principal = batch ? batch.principals.get(userId) : await findOneWithDecryption(readEm, User, {
       id: userId, tenantId, deletedAt: null, isConfirmed: true,
     }, { fields: ['id', 'organizationId'] }, { tenantId, organizationId })
     if (!principal) return false
 
     const targetScope = { tenantId, organizationId: policy.entity === 'Organization' ? resourceId : organizationId }
-    const acl = await rbac.loadAclWithEntityManager(readEm, userId, targetScope)
+    const acl = batch ? batch.acls.get(userId) : await rbac.loadAclWithEntityManager(readEm, userId, targetScope)
+    if (!acl) return false
     const grants = { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }
     if (!authorizeFeatures(['record_locks.view'], grants)) return false
     const canManage = authorizeFeatures([policy.feature], grants)
     if (!canManage && !policy.ownerFeatures?.some((feature) => authorizeFeatures([feature], grants))) return false
 
-    const scope = await resolveOrganizationScope({
-      em: readEm,
-      rbac: { loadAcl: async () => acl },
-      auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
-      selectedId: targetScope.organizationId ?? undefined,
-    })
+    const resolveScope = (selectedId: string | null) => {
+      const key = JSON.stringify([selectedId, principal.organizationId, acl.isSuperAdmin, acl.organizations])
+      const existing = batch?.scopes.get(key)
+      if (existing) return existing
+      const pending = resolveOrganizationScope({
+        em: batch?.scopeEm ?? readEm, rbac: { loadAcl: async () => acl },
+        auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
+        selectedId: selectedId ?? undefined,
+      })
+      batch?.scopes.set(key, pending)
+      return pending
+    }
+    const scope = await resolveScope(targetScope.organizationId)
     if (scope.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) return false
     if (policy.entity === 'Organization' && organizationId !== null && organizationId !== resourceId) {
-      const viewScope = await resolveOrganizationScope({
-        em: readEm,
-        rbac: { loadAcl: async () => acl },
-        auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
-        selectedId: organizationId,
-      })
+      const viewScope = await resolveScope(organizationId)
       if (viewScope.selectionRejected || !viewScope.filterIds?.includes(resourceId)) return false
     }
 
-    const recordAccess = resolveRecordAccess(readEm)
+    const recordAccess = batch?.access ?? resolveRecordAccess(readEm)
     const subject = buildAccessSubject({
       auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
       effectiveOrganizationId: targetScope.organizationId,
@@ -245,11 +344,20 @@ export async function canReadRecordLockTarget(
     if (policy.ownerFeatures && !canManage) {
       const memberMetadata = readEm.getMetadata().getByClassName('StaffTeamMember', false)
       if (!memberMetadata || !organizationId) return false
-      const member = await findOneWithDecryption(readEm, memberMetadata.class as EntityName<Record<string, unknown>>, {
+      const member = batch ? { id: batch.members.get(userId) } : await findOneWithDecryption(readEm, memberMetadata.class as EntityName<Record<string, unknown>>, {
         userId, tenantId, organizationId, deletedAt: null,
       }, { fields: ['id'] }, targetScope)
-      if (!member) return false
-      where.member = member.id
+      if (!member?.id) return false
+      if (batch) {
+        batch.leaveTarget ??= findOneWithDecryption(readEm, entity, where, { fields: ['id', 'member'] }, targetScope)
+        const record = await batch.leaveTarget
+        const owner = record?.member
+        const memberId = typeof owner === 'string' ? owner
+          : owner && typeof owner === 'object' && 'id' in owner ? owner.id : null
+        if (memberId !== member.id) return false
+      } else {
+        where.member = member.id
+      }
     }
 
     if (policy.entity === 'CustomerInteraction') {
@@ -268,10 +376,15 @@ export async function canReadRecordLockTarget(
 
     if (!acl.isSuperAdmin && policy.entity === 'Role') {
       where.name = { $ne: 'superadmin' }
-      if (await isRoleEffectivelySuperAdmin(readEm, resourceId)) return false
+      const key = `role:${resourceId}`
+      const check = batch?.checks.get(key) ?? isRoleEffectivelySuperAdmin(readEm, resourceId)
+      batch?.checks.set(key, check)
+      if (await check) return false
     }
     if (!acl.isSuperAdmin && policy.entity === 'User') {
-      if ((await listSuperAdminUserIds(readEm, tenantId)).has(resourceId)) return false
+      const check = batch?.superAdminUsers ?? listSuperAdminUserIds(readEm, tenantId)
+      if (batch) batch.superAdminUsers = check
+      if ((await check).has(resourceId)) return false
     }
     if (policy.entity === 'RoleAcl') {
       const target = await findOneWithDecryption(readEm, RoleAcl, {
@@ -281,8 +394,13 @@ export async function canReadRecordLockTarget(
         && await recordAccess.assertReadable(entityId, subject, [resourceId])
     }
 
-    return Boolean(await findOneWithDecryption(readEm, entity, where, { fields: ['id'] }, targetScope))
-      && await recordAccess.assertReadable(entityId, subject, [resourceId])
+    const targetKey = JSON.stringify([policy.entity, where])
+    let targetExists = batch?.targets.get(targetKey)
+    if (!targetExists) {
+      targetExists = findOneWithDecryption(readEm, entity, where, { fields: ['id'] }, targetScope).then(Boolean)
+      batch?.targets.set(targetKey, targetExists)
+    }
+    return await targetExists && await recordAccess.assertReadable(entityId, subject, [resourceId])
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'record_locks', code: 'record_locks.read_access_failed' })
     return false

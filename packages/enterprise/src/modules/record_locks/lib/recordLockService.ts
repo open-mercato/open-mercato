@@ -46,7 +46,7 @@ import {
   type RecordLockStrategy,
 } from './config'
 import { isRecordValue, valuesEqual } from './conflictValues'
-import { canReadRecordLockTarget, type RecordLockReadAccessFactory } from './recordReadAccess'
+import { canReadRecordLockTarget, filterRecordLockTargetReaders, type RecordLockReadAccessFactory } from './recordReadAccess'
 
 const ACTIVE_LOCK_STATUS: RecordLockStatus = 'active'
 const ACTIVE_SCOPE_UNIQUE_CONSTRAINTS = new Set([
@@ -1311,6 +1311,10 @@ export class RecordLockService {
     return canReadRecordLockTarget(this.em, this.rbacService, input, this.resolveRecordAccess)
   }
 
+  filterTargetReaders(input: Omit<RecordLockScope, 'userId'> & RecordLockResource, userIds: readonly string[]): Promise<string[]> {
+    return filterRecordLockTargetReaders(this.em, this.rbacService, input, userIds, this.resolveRecordAccess)
+  }
+
   async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {
     method: 'PUT' | 'DELETE'
   }): Promise<void> {
@@ -1372,10 +1376,7 @@ export class RecordLockService {
       organizationId = auditOrganizationId
     }
     const notificationScope = { ...input, organizationId }
-    const authorizedRecipients: string[] = []
-    for (const userId of recipientUserIds) {
-      if (await this.canReadTarget({ ...notificationScope, userId })) authorizedRecipients.push(userId)
-    }
+    const authorizedRecipients = await this.filterTargetReaders(notificationScope, [...recipientUserIds])
     if (!authorizedRecipients.length) return
 
     const changedFields = incomingLog

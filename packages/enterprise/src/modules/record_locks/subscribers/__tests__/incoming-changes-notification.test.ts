@@ -11,7 +11,7 @@ jest.mock('../../lib/notificationsAvailability', () => ({
 }))
 
 test('rechecks each distinct recipient before persisting queued field changes', async () => {
-  const canReadTarget = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const filterTargetReaders = jest.fn().mockResolvedValue(['reader-current'])
   const payload = {
     resourceKind: 'customers.person',
     resourceId: 'person-id',
@@ -23,17 +23,14 @@ test('rechecks each distinct recipient before persisting queued field changes', 
   }
 
   await handle(payload, {
-    resolve: <Value>() => ({ canReadTarget }) as Value,
+    resolve: <Value>() => ({ filterTargetReaders }) as Value,
   })
 
   const scope = {
     resourceKind: payload.resourceKind, resourceId: payload.resourceId,
     tenantId: payload.tenantId, organizationId: payload.organizationId,
   }
-  expect(canReadTarget.mock.calls).toEqual([
-    [{ ...scope, userId: 'reader-revoked' }],
-    [{ ...scope, userId: 'reader-current' }],
-  ])
+  expect(filterTargetReaders.mock.calls).toEqual([[scope, ['reader-revoked', 'reader-current']]])
   expect(mockCreateNotification).toHaveBeenCalledTimes(1)
   expect(mockCreateNotification).toHaveBeenCalledWith(
     expect.objectContaining({

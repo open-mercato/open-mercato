@@ -65,6 +65,10 @@ function createService(
     rbacService,
   })
   const canReadTarget = jest.spyOn(service, 'canReadTarget').mockResolvedValue(true)
+  jest.spyOn(service, 'filterTargetReaders').mockImplementation(async (input, ids) => {
+    const allowed = await Promise.all(ids.map(async (userId) => await service.canReadTarget({ ...input, userId }) ? userId : null))
+    return allowed.filter((userId): userId is string => userId !== null)
+  })
   return {
     service,
     canReadTarget,

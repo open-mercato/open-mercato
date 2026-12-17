@@ -46,15 +46,14 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
     ? payload.changedFields
     : '-'
 
-  for (const recipientUserId of recipientUserIds) {
-    if (!await recordLockService.canReadTarget({
-      userId: recipientUserId,
-      resourceKind: payload.resourceKind,
-      resourceId: payload.resourceId,
-      tenantId: payload.tenantId,
-      organizationId: payload.organizationId ?? null,
-    })) continue
+  const authorizedRecipientIds = await recordLockService.filterTargetReaders({
+    resourceKind: payload.resourceKind,
+    resourceId: payload.resourceId,
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId ?? null,
+  }, recipientUserIds)
 
+  for (const recipientUserId of authorizedRecipientIds) {
     const notificationInput = buildNotificationFromType(typeDef, {
       recipientUserId,
       bodyVariables: {

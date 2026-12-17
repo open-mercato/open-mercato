@@ -6,7 +6,7 @@ import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/u
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
-import { canReadRecordLockTarget } from '../lib/recordReadAccess'
+import { canReadRecordLockTarget, filterRecordLockTargetReaders } from '../lib/recordReadAccess'
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScope: jest.fn(),
@@ -230,4 +230,31 @@ test.each(['staff.leaveRequest', 'staff.leave_request'])('limits self-service %s
     { fields: ['id'] }, { tenantId, organizationId })
   jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: userId, organizationId } as never).mockResolvedValueOnce(null)
   await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(false)
+})
+
+
+test('batches principals, ACLs, scopes and target lookup while rechecking queued recipients freshly', async () => {
+  const { em, rbac } = fixture(['*'])
+  const ids = Array.from({ length: 12 }, (_, index) => `40000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`)
+  const snapshots = new Map(ids.map((id) => [id, { features: ['*'], organizations: [organizationId], isSuperAdmin: false }]))
+  const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(snapshots) }
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? ids.map((id) => ({ id, organizationId })) : [{ id: organizationId }]
+  ) as never)
+  const revoked = new Set<string>()
+  const decide = jest.fn(async (_entityId, subject) => revoked.has(subject.userId)
+    ? { kind: 'deny' as const, reason: 'revoked' }
+    : { kind: 'unrestricted' as const })
+  const access = () => createRecordAccess({ queryHook: { governs: () => true, decide } })
+  expect(await filterRecordLockTargetReaders(em, batchRbac, target, ids, access)).toEqual(ids)
+  expect(batchRbac.loadAclsForUsersWithEntityManager).toHaveBeenCalledTimes(1)
+  expect(rbac.loadAclWithEntityManager).not.toHaveBeenCalled()
+  expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+  expect(findWithDecryption).toHaveBeenCalledTimes(2)
+  expect(resolveOrganizationScope).toHaveBeenCalledTimes(1)
+  revoked.add(ids[2])
+  revoked.add(ids[7])
+  expect(await filterRecordLockTargetReaders(em, batchRbac, target, ids, access)).toEqual(ids.filter((id) => !revoked.has(id)))
+  expect(decide).toHaveBeenCalledTimes(24)
+  expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
 })
