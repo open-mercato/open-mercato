@@ -81,8 +81,8 @@ describe('the staged Vercel build profile', () => {
     expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(next)
   })
 
-  it('preserves the prior staged settings byte-for-byte for scaffolds without the CI cache gate', async () => {
-    await writeFile(join(appDir, 'next.config.ts'), next.replace('turbopackFileSystemCacheForBuild: false', 'turbopackFileSystemCacheForBuild: true'))
+  it('uses one page-data worker on older scaffolds while retaining their build command', async () => {
+    await writeFile(join(appDir, 'next.config.ts'), next.split('\n').filter(line => !line.includes('isCiGateBuild')).join('\n'))
     await prepareVercelBuildProfile(appDir)
     const previous = JSON.stringify({
       regions: ['iad1'], framework: 'nextjs', installCommand: 'corepack yarn install --immutable',
@@ -90,7 +90,8 @@ describe('the staged Vercel build profile', () => {
     }, null, 2) + '\n'
     expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(previous)
     const previousNext = await readFile(join(appDir, 'next.config.ts'), 'utf8')
-    expect(previousNext).not.toContain('cpus: 1')
+    expect(previousNext).toContain('experimental: { ...nextConfig.experimental, cpus: 1 },')
+    expect(previousNext).toContain("ignoreBuildErrors: process.env.OM_TYPES_VERIFIED === '1'")
     await prepareVercelBuildProfile(appDir)
     expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(previous)
     expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(previousNext)

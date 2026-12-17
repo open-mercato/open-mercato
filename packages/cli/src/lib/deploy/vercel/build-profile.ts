@@ -26,12 +26,12 @@ const hostedNextConfig = `  if (process.env.VERCEL === '1' && phase !== PHASE_DE
     }
   }`
 
-function withNextProfile(source: string, useCiProfile: boolean): string {
+function withNextProfile(source: string): string {
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   const resolver = (...lines: string[]) => [resolverStart, ...lines, productionReturn, ''].join('\n').replaceAll('\n', newline)
   const legacyResolver = resolver(hostedNextConfig)
-  const upgraded = useCiProfile ? resolver(hostedNextConfig.replace('      ...nextConfig,',
-    '      ...nextConfig,\n      experimental: { ...nextConfig.experimental, cpus: 1 },')) : legacyResolver
+  const upgraded = resolver(hostedNextConfig.replace('      ...nextConfig,',
+    '      ...nextConfig,\n      experimental: { ...nextConfig.experimental, cpus: 1 },'))
   if (!/^\s*distDir:\s*['"]\.mercato\/next['"],?\s*$/m.test(source)) {
     throw new Error('The Vercel profile requires .mercato/next as the Next.js distDir. Review next.config.ts.')
   }
@@ -149,7 +149,7 @@ export async function prepareVercelBuildProfile(appDir: string, withWorker = fal
   if (manifest === null) throw new Error('The standalone Vercel profile requires package.json.')
   const original: (string | null)[] = [next, vercel, ignore, manifest]
   const useCiProfile = supportsCiBuildProfile(next)
-  const updated = [withNextProfile(next, useCiProfile), withVercelSettings(vercel, useCiProfile, withWorker), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
+  const updated = [withNextProfile(next), withVercelSettings(vercel, useCiProfile, withWorker), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
   if (withWorker) {
     const managed = [workerDockerfile, workerDockerfile + '.dockerignore']
     for (const name of managed) {
