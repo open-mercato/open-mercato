@@ -150,6 +150,10 @@ function makeCartFixture(overrides: FakeRow = {}): FakeRow {
     lockedAt: null,
     lockExpiresAt: null,
     checkoutSessionId: null,
+    checkoutAttempt: null,
+    convertedCheckoutAttempt: null,
+    convertedDocumentId: null,
+    convertedDocumentKind: null,
     resolvedAt: null,
     expiresAt: new Date('2026-03-08T00:00:00.000Z'),
     createdAt: now,
@@ -1243,5 +1247,139 @@ describe('cart.lock purpose (TC-CART-LOCK-07, D-R5-CA3)', () => {
     const attempt = await attemptLock({ purpose: 'order' })
     expect(attempt.result!.extended).toBe(true)
     expect(row.lockPurpose).toBe('quote')
+  })
+})
+
+describe('attempt fence (TC-CART-LOCK-13 unit half, D-R5-CA14)', () => {
+  it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, '2'])(
+    'answers 400 for checkoutAttempt %p before any read, on lock, unlock and markConverted',
+    async (checkoutAttempt) => {
+      const lock = await attemptLock({ checkoutAttempt: checkoutAttempt as number })
+      expect(lock.error?.status).toBe(400)
+      seedHeldLock()
+      const unlock = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', {
+        checkoutSessionId: 'checkout-session-1',
+        checkoutAttempt: checkoutAttempt as number,
+      })
+      expect(unlock.error?.status).toBe(400)
+      const convert = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
+        checkoutSessionId: 'checkout-session-1',
+        checkoutAttempt: checkoutAttempt as number,
+      })
+      expect(convert.error?.status).toBe(400)
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    },
+  )
+
+  it('writes checkout_attempt with the session on a fresh lock, and null when omitted', async () => {
+    await attemptLock({ checkoutAttempt: 2 })
+    expect(seededCarts[0]).toMatchObject({ status: 'locked', checkoutSessionId: 'checkout-session-1', checkoutAttempt: 2 })
+    seededCarts = [makeCartFixture()]
+    await attemptLock()
+    expect(seededCarts[0]).toMatchObject({ status: 'locked', checkoutAttempt: null })
+  })
+
+  it('extends only the same pair and never changes the attempt', async () => {
+    const row = seedLockedCart({ checkoutAttempt: 2 })
+    const attempt = await attemptLock({ checkoutAttempt: 2, extendOnly: true })
+    expect(attempt.result!.extended).toBe(true)
+    expect(row.checkoutAttempt).toBe(2)
+    expect(attempt.em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ checkoutSessionId: 'checkout-session-1', checkoutAttempt: 2 }),
+      expect.not.objectContaining({ checkoutAttempt: expect.anything() }),
+    )
+  })
+
+  it.each([
+    ['another attempt', { checkoutAttempt: 1 }],
+    ['an omitted attempt', {}],
+  ])('leaves an attempt-scoped lock intact for %s: 409 cart_lock_lost on extendOnly, 423 on a fresh lock', async (_label, input) => {
+    const row = seedLockedCart({ checkoutAttempt: 2 })
+    const snapshot = { ...row }
+    const extend = await attemptLock({ ...input, extendOnly: true })
+    expect(extend.error?.status).toBe(409)
+    expect(extend.error?.body).toMatchObject({ code: 'cart_lock_lost' })
+    const fresh = await attemptLock(input)
+    expect(fresh.error?.status).toBe(423)
+    expect(fresh.error?.body).toMatchObject({ code: 'cart_locked', checkoutSessionId: 'checkout-session-1' })
+    expect(row).toEqual(snapshot)
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 423 to a present attempt on an unversioned lock of the same session', async () => {
+    const row = seedLockedCart()
+    const snapshot = { ...row }
+    const attempt = await attemptLock({ checkoutAttempt: 1 })
+    expect(attempt.error?.status).toBe(423)
+    expect(row).toEqual(snapshot)
+  })
+
+  it.each([
+    ['another attempt', { checkoutSessionId: 'checkout-session-1', checkoutAttempt: 1 }],
+    ['an omitted attempt', { checkoutSessionId: 'checkout-session-1' }],
+    ['an omitted session and attempt', {}],
+    ['an omitted session with an attempt', { checkoutAttempt: 2 }],
+  ])('answers the uniform 404 to unlock and markConverted for %s on an attempt-scoped lock, with nothing written', async (_label, input) => {
+    const row = seedHeldLock({ checkoutAttempt: 2 })
+    const snapshot = { ...row }
+    const unlock = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', input)
+    expect(unlock.error?.status).toBe(404)
+    const convert = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', input)
+    expect(convert.error?.status).toBe(404)
+    expect(row).toEqual(snapshot)
+    expect(unlock.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(convert.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('answers the uniform 404 to a present attempt on an unversioned lock', async () => {
+    const row = seedHeldLock()
+    const snapshot = { ...row }
+    const attempt = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', {
+      checkoutSessionId: 'checkout-session-1',
+      checkoutAttempt: 1,
+    })
+    expect(attempt.error?.status).toBe(404)
+    expect(row).toEqual(snapshot)
+  })
+
+  it('unlocks with the matching pair and clears checkout_attempt with the other lock columns', async () => {
+    const row = seedHeldLock({ checkoutAttempt: 2 })
+    const attempt = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', {
+      checkoutSessionId: 'checkout-session-1',
+      checkoutAttempt: 2,
+    })
+    expect(attempt.result!.cart.status).toBe('active')
+    expect(row).toMatchObject({ checkoutSessionId: null, checkoutAttempt: null, lockPurpose: null, lockExpiresAt: null })
+    expect(attempt.em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ status: 'locked', checkoutSessionId: 'checkout-session-1', checkoutAttempt: 2 }),
+      expect.objectContaining({ checkoutAttempt: null }),
+    )
+  })
+
+  it('keeps the omitted-session bridge on an unversioned lock', async () => {
+    const row = seedHeldLock()
+    const attempt = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock')
+    expect(attempt.result!.cart.status).toBe('active')
+    expect(row.checkoutAttempt).toBeNull()
+  })
+
+  it('copies the attempt to converted_checkout_attempt and clears checkout_attempt on conversion, keeping the session', async () => {
+    const row = seedHeldLock({ checkoutAttempt: 2 })
+    const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
+      checkoutSessionId: 'checkout-session-1',
+      checkoutAttempt: 2,
+      salesOrderId: 'order-1',
+    })
+    expect(attempt.result!.cart.status).toBe('converted')
+    expect(row).toMatchObject({
+      status: 'converted',
+      checkoutSessionId: 'checkout-session-1',
+      checkoutAttempt: null,
+      convertedCheckoutAttempt: 2,
+      lockPurpose: 'order',
+    })
   })
 })

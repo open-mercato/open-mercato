@@ -70,15 +70,36 @@ export function resolveLockTtlMs(lockTtlMs: number | undefined): number {
 }
 
 /**
- * §9.1: the lock holder. Release 5 matches the checkout session alone; the attempt fence
- * (D-R5-CA14) adds `checkoutAttempt` here and in `lockHolderWhere`.
+ * §9.1 attempt fence (rev 10.2 — D-R5-CA14): the lock holder is the pair
+ * `(checkout_session_id, checkout_attempt)`. An omitted attempt is `null` and matches only an
+ * unversioned lock; a present attempt matches only a lock carrying that attempt.
  */
-function isLockHeldBy(cart: Pick<Cart, 'status' | 'checkoutSessionId'>, checkoutSessionId: string): boolean {
-  return cart.status === 'locked' && cart.checkoutSessionId === checkoutSessionId
+export type CartLockHolder = { checkoutSessionId: string; checkoutAttempt: number | null }
+
+function toLockHolder(input: { checkoutSessionId: string; checkoutAttempt?: number }): CartLockHolder {
+  return { checkoutSessionId: input.checkoutSessionId, checkoutAttempt: input.checkoutAttempt ?? null }
 }
 
-function lockHolderWhere(checkoutSessionId: string) {
-  return { status: 'locked' as const, checkoutSessionId }
+export function isLockHeldBy(
+  cart: Pick<Cart, 'status' | 'checkoutSessionId' | 'checkoutAttempt'>,
+  holder: CartLockHolder,
+): boolean {
+  return (
+    cart.status === 'locked'
+    && cart.checkoutSessionId === holder.checkoutSessionId
+    && (cart.checkoutAttempt ?? null) === holder.checkoutAttempt
+  )
+}
+
+function lockHolderWhere(holder: CartLockHolder) {
+  return { status: 'locked' as const, checkoutSessionId: holder.checkoutSessionId, checkoutAttempt: holder.checkoutAttempt }
+}
+
+/** §9.1: `checkoutAttempt` is checkout's `submit_attempt`, a positive safe integer when present. */
+export function assertCheckoutAttemptInput(checkoutAttempt: unknown): void {
+  if (checkoutAttempt === undefined) return
+  if (typeof checkoutAttempt === 'number' && Number.isSafeInteger(checkoutAttempt) && checkoutAttempt > 0) return
+  throw new CrudHttpError(400, { error: '[internal] checkoutAttempt must be a positive safe integer' })
 }
 
 function isLockLive(cart: Pick<Cart, 'lockExpiresAt'>, now: Date): boolean {
@@ -110,6 +131,11 @@ export type CartLockInput = {
   /** Opaque id supplied by the lock caller (§4.1/§9) — persisted as `Cart.checkoutSessionId`
    * and returned in every subsequent `423 cart_locked` body until the lock clears. */
   checkoutSessionId: string
+  /**
+   * §9.1 attempt fence (rev 10.2 — D-R5-CA14): checkout's `submit_attempt`, persisted as
+   * `checkout_attempt` by a fresh lock. Omitted, the lock is unversioned.
+   */
+  checkoutAttempt?: number
   /**
    * The route-edge-resolved buyer context, when the caller has one on hand — forwarded
    * verbatim to `cart.reprice`'s own dispatch below, exactly like `cart.merge`'s own
@@ -168,18 +194,18 @@ function cartLockConflict(): CrudHttpError {
  * `409 cart_not_active`, another holder's lock `423 cart_locked`, and this holder's live lock
  * `409 cart_lock_conflict` (a concurrent twin of this call won).
  */
-function assertFreshLockable(cart: Cart, checkoutSessionId: string, now: Date): void {
+function assertFreshLockable(cart: Cart, holder: CartLockHolder, now: Date): void {
   if (TERMINAL_LOCK_STATUSES.has(cart.status)) throw cartNotActive(cart.status)
   if (cart.status !== 'locked') return
-  if (!isLockHeldBy(cart, checkoutSessionId)) assertCartNotLocked(cart)
+  if (!isLockHeldBy(cart, holder)) assertCartNotLocked(cart)
   if (isLockLive(cart, now)) throw cartLockConflict()
 }
 
 /** §9.1 losing acquisition (rev 10.4 — D-R5-CA17): answered by the row the re-read finds. */
-async function refuseLostLockAcquisition(em: EntityManager, cart: Cart, checkoutSessionId: string): Promise<never> {
+async function refuseLostLockAcquisition(em: EntityManager, cart: Cart, holder: CartLockHolder): Promise<never> {
   if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
   if (TERMINAL_LOCK_STATUSES.has(cart.status)) throw cartNotActive(cart.status)
-  if (cart.status === 'locked' && !isLockHeldBy(cart, checkoutSessionId)) assertCartNotLocked(cart)
+  if (cart.status === 'locked' && !isLockHeldBy(cart, holder)) assertCartNotLocked(cart)
   throw cartLockConflict()
 }
 
@@ -192,7 +218,7 @@ async function extendLiveLock(
   em: EntityManager,
   cart: Cart,
   scope: CartLockScope,
-  checkoutSessionId: string,
+  holder: CartLockHolder,
   lockTtlMs: number,
 ): Promise<boolean> {
   let extended = false
@@ -203,14 +229,14 @@ async function extendLiveLock(
       async () => {
         const now = new Date()
         if (!(await em.refresh(cart))) return
-        if (!isLockHeldBy(cart, checkoutSessionId) || !isLockLive(cart, now)) return
+        if (!isLockHeldBy(cart, holder) || !isLockLive(cart, now)) return
         const affected = await em.nativeUpdate(
           Cart,
           {
             id: cart.id,
             tenantId: scope.tenantId,
             organizationId: scope.organizationId,
-            ...lockHolderWhere(checkoutSessionId),
+            ...lockHolderWhere(holder),
             lockExpiresAt: { $gt: now },
           },
           { lockExpiresAt: new Date(now.getTime() + lockTtlMs), updatedAt: now },
@@ -242,18 +268,20 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
   async execute(input, ctx) {
     const scope: CartLockScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const lockTtlMs = resolveLockTtlMs(input.lockTtlMs)
+    assertCheckoutAttemptInput(input.checkoutAttempt)
+    const holder = toLockHolder(input)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const cart = await loadBasketCart(em, scope, input.cartId)
     if (!cart) throw notFound('[internal] cart not found')
     if (input.extendOnly) {
-      if (await extendLiveLock(em, cart, scope, input.checkoutSessionId, lockTtlMs)) return extendedLockResult(cart)
+      if (await extendLiveLock(em, cart, scope, holder, lockTtlMs)) return extendedLockResult(cart)
       throw cartLockLost()
     }
-    if (isLockHeldBy(cart, input.checkoutSessionId) && isLockLive(cart, new Date())) {
-      if (await extendLiveLock(em, cart, scope, input.checkoutSessionId, lockTtlMs)) return extendedLockResult(cart)
+    if (isLockHeldBy(cart, holder) && isLockLive(cart, new Date())) {
+      if (await extendLiveLock(em, cart, scope, holder, lockTtlMs)) return extendedLockResult(cart)
     }
-    assertFreshLockable(cart, input.checkoutSessionId, new Date())
+    assertFreshLockable(cart, holder, new Date())
     const purpose: CartLockPurpose = input.purpose === 'quote' ? 'quote' : 'order'
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const expectedCurrencyCode = cart.currencyCode
@@ -285,12 +313,12 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
         async () => {
           now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
-          assertFreshLockable(cart, input.checkoutSessionId, now)
+          assertFreshLockable(cart, holder, now)
           assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
           if (cart.status === 'abandoned') await recordBasketMutationActivity(em, cart, now)
           lockedFrom =
             cart.status === 'locked'
-              ? { ...lockHolderWhere(input.checkoutSessionId), lockExpiresAt: { $lte: now } }
+              ? { ...lockHolderWhere(holder), lockExpiresAt: { $lte: now } }
               : { status: 'active' }
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input: repriceInput, now, currencyDecimalPlaces })
@@ -311,9 +339,16 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
           const affected = await em.nativeUpdate(
             Cart,
             { id: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, ...lockedFrom },
-            { status: 'locked', lockedAt: now, lockExpiresAt, checkoutSessionId: input.checkoutSessionId, lockPurpose: purpose },
+            {
+              status: 'locked',
+              lockedAt: now,
+              lockExpiresAt,
+              checkoutSessionId: holder.checkoutSessionId,
+              checkoutAttempt: holder.checkoutAttempt,
+              lockPurpose: purpose,
+            },
           )
-          if (affected === 0) await refuseLostLockAcquisition(em, cart, input.checkoutSessionId)
+          if (affected === 0) await refuseLostLockAcquisition(em, cart, holder)
           await em.refresh(cart)
         },
       ],
@@ -347,14 +382,25 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
 // Session binding (§9.1, D-R5-CA1, D-R5-CA13)
 // ---------------------------------------------------------------------------
 
+type ReleasableHolderWhere = { status: 'locked'; checkoutSessionId: string | null; checkoutAttempt: number | null }
+
 /**
- * The holder a release or conversion may act on: a present id must hold the lock; an omitted
- * id keeps the Release 4 behaviour and acts on whatever session holds it.
+ * The holder a release or conversion may act on: a present id must hold the lock with the given
+ * attempt (§9.1 pair); an omitted id keeps the Release 4 behaviour only on an unversioned lock and
+ * acts on whatever session holds it. An omitted id on an attempt-scoped lock is the uniform `404`.
  */
-function resolveReleasableHolder(cart: Cart, checkoutSessionId: string | undefined): { status: 'locked'; checkoutSessionId: string | null } {
+function resolveReleasableHolder(
+  cart: Cart,
+  input: { checkoutSessionId?: string; checkoutAttempt?: number },
+): ReleasableHolderWhere {
   if (cart.status !== 'locked') throw notFound('[internal] cart not found')
-  if (checkoutSessionId !== undefined && !isLockHeldBy(cart, checkoutSessionId)) throw notFound('[internal] cart not found')
-  return { status: 'locked', checkoutSessionId: cart.checkoutSessionId ?? null }
+  if (input.checkoutSessionId === undefined) {
+    if (input.checkoutAttempt !== undefined || cart.checkoutAttempt != null) throw notFound('[internal] cart not found')
+    return { status: 'locked', checkoutSessionId: cart.checkoutSessionId ?? null, checkoutAttempt: null }
+  }
+  const holder = toLockHolder({ checkoutSessionId: input.checkoutSessionId, checkoutAttempt: input.checkoutAttempt })
+  if (!isLockHeldBy(cart, holder)) throw notFound('[internal] cart not found')
+  return lockHolderWhere(holder)
 }
 
 type CartSessionBindingInput = {
@@ -367,6 +413,11 @@ type CartSessionBindingInput = {
    * `404` in a later minor release. earliest-removal=0.13.0
    */
   checkoutSessionId?: string
+  /**
+   * §9.1 attempt fence (rev 10.2 — D-R5-CA14): the holder's checkout attempt. Omitted, it matches
+   * only an unversioned lock.
+   */
+  checkoutAttempt?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -386,6 +437,7 @@ const unlockCartCommand: CommandHandler<CartUnlockInput, CartUnlockResult> = {
   isUndoable: false,
   async execute(input, ctx) {
     const scope: CartLockScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    assertCheckoutAttemptInput(input.checkoutAttempt)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const cart = await loadBasketCart(em, scope, input.cartId)
@@ -400,11 +452,19 @@ const unlockCartCommand: CommandHandler<CartUnlockInput, CartUnlockResult> = {
         async () => {
           const now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
-          const holder = resolveReleasableHolder(cart, input.checkoutSessionId)
+          const holder = resolveReleasableHolder(cart, input)
           const affected = await em.nativeUpdate(
             Cart,
             { id: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, ...holder },
-            { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null, updatedAt: now },
+            {
+              status: 'active',
+              lockedAt: null,
+              lockExpiresAt: null,
+              checkoutSessionId: null,
+              checkoutAttempt: null,
+              lockPurpose: null,
+              updatedAt: now,
+            },
           )
           if (affected === 0) throw notFound('[internal] cart not found')
           await em.refresh(cart)
@@ -462,6 +522,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
   isUndoable: false,
   async execute(input, ctx) {
     const scope: CartLockScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    assertCheckoutAttemptInput(input.checkoutAttempt)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const cart = await loadBasketCart(em, scope, input.cartId)
@@ -477,7 +538,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
         async () => {
           const now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
-          const holder = resolveReleasableHolder(cart, input.checkoutSessionId)
+          const holder = resolveReleasableHolder(cart, input)
           const requireLive = input.checkoutSessionId !== undefined
           if (requireLive && !isLockLive(cart, now)) throw notFound('[internal] cart not found')
           assertConversionMatchesPurpose(cart, input)
@@ -490,7 +551,13 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
               ...holder,
               ...(requireLive ? { lockExpiresAt: { $gt: now } } : {}),
             },
-            { status: 'converted', resolvedAt: now, updatedAt: now },
+            {
+              status: 'converted',
+              resolvedAt: now,
+              updatedAt: now,
+              convertedCheckoutAttempt: holder.checkoutAttempt,
+              checkoutAttempt: null,
+            },
           )
           if (affected === 0) throw notFound('[internal] cart not found')
           await em.refresh(cart)
