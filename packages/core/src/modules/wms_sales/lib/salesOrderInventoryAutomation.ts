@@ -142,7 +142,7 @@ export async function loadOrderViaQueryEngine(
     organizationId: scope.organizationId,
     accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
     filters: { id: { $eq: orderId } },
-    fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
+    fields: ['id', 'order_number', 'status', 'fulfillment_status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
   })
   return result.items[0] ?? null
@@ -252,7 +252,7 @@ export async function reserveInventoryForConfirmedOrder(
   const commandCtx = buildCommandContext(ctx, scope)
   const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
   if (!order || typeof order.id !== 'string') return
-  if (isCancelledOrderStatus(order.status)) return
+  if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
 
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
@@ -481,7 +481,7 @@ export async function releaseInventoryForCancelledOrder(
     organizationId: payload.organizationId,
   }
   const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
-  if (order && !isCancelledOrderStatus(order.status)) return
+  if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)

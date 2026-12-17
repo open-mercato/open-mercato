@@ -45,6 +45,7 @@ export type RecordConsentResult = {
 export type EraseConsentSubjectInput = {
   userId: string
   tenantId: string | null
+  tx?: EntityManager
 }
 
 export type EraseConsentSubjectResult = {
@@ -356,17 +357,14 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
     return deriveConsentSubjectRef(subject.subjectSalt, userId)
   }
 
-  const eraseConsentSubject: ConsentLogService['eraseConsentSubject'] = async ({ userId, tenantId }) => {
-    const workEm = typeof (em as { fork?: unknown }).fork === 'function'
-      ? (em.fork({ useContext: false }) as EntityManager)
-      : em
-
-    return runNestedOrDirect(workEm, async (txEm) => {
-      await lockConsentSubject(txEm, userId, tenantId)
+  const eraseConsentSubject: ConsentLogService['eraseConsentSubject'] = async ({ userId, tenantId, tx }) => {
+    const normalizedUserId = userId.toLowerCase()
+    const executeErase = async (txEm: EntityManager): Promise<EraseConsentSubjectResult> => {
+      await lockConsentSubject(txEm, normalizedUserId, tenantId)
       const subject = await findOneWithDecryption(
         txEm,
         ConsentSubject,
-        { userId, tenantId } as FilterQuery<ConsentSubject>,
+        { userId: normalizedUserId, tenantId } as FilterQuery<ConsentSubject>,
         undefined,
         { tenantId, organizationId: null },
       )
@@ -379,7 +377,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         }
       }
 
-      const subjectRef = deriveConsentSubjectRef(subject.subjectSalt, userId)
+      const subjectRef = deriveConsentSubjectRef(subject.subjectSalt, normalizedUserId)
       const now = new Date()
 
       // Clear ONLY unsealed columns on retained ledger rows; NEVER modify sealed columns or integrity_hash.
@@ -391,7 +389,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       // Hard-delete projection rows carrying the raw user_id.
       const projectionsDeleted = await txEm.nativeDelete(
         UserConsent,
-        { userId, tenantId } as FilterQuery<UserConsent>,
+        { userId: normalizedUserId, tenantId } as FilterQuery<UserConsent>,
       )
       // Hard-delete the salt row so subject_ref becomes permanently unlinkable from user_id.
       const deletedSubjects = await txEm.nativeDelete(
@@ -405,7 +403,17 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         projectionsDeleted,
         subjectDeleted: deletedSubjects > 0,
       }
-    })
+    }
+
+    if (tx) {
+      return executeErase(tx)
+    }
+
+    const workEm = typeof (em as { fork?: unknown }).fork === 'function'
+      ? (em.fork({ useContext: false }) as EntityManager)
+      : em
+
+    return runNestedOrDirect(workEm, executeErase)
   }
 
   return {

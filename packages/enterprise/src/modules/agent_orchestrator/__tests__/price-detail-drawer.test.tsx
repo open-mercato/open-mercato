@@ -11,9 +11,16 @@ import type { CatalogItemView, PriceVersionView } from '../backend/settings/mode
 
 const mockApiCall = jest.fn()
 const mockDeleteCrud = jest.fn()
+const mockScopedHeaders = jest.fn((_headers: Record<string, string>, run: () => Promise<unknown>) => run())
+const mockSurfaceConflict = jest.fn(() => false)
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, run: () => Promise<unknown>) => mockScopedHeaders(headers, run),
+}))
+
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({
+  surfaceRecordConflict: (...args: unknown[]) => mockSurfaceConflict(...(args as [])),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
@@ -51,6 +58,7 @@ function version(id: string, source: PriceVersionView['source'], input: string, 
     notes: null,
     retiredAt,
     tenantScoped: source === 'override',
+    updatedAt: source === 'override' ? '2026-12-12T09:00:00.000Z' : null,
   }
 }
 
@@ -90,6 +98,9 @@ beforeAll(() => {
 beforeEach(() => {
   mockApiCall.mockReset()
   mockDeleteCrud.mockReset()
+  mockScopedHeaders.mockClear()
+  mockSurfaceConflict.mockReset()
+  mockSurfaceConflict.mockReturnValue(false)
 })
 
 describe('PriceDetailDrawer after retiring the override in force', () => {
@@ -139,5 +150,49 @@ describe('PriceDetailDrawer after retiring the override in force', () => {
     expect(onAddVersion).toHaveBeenCalledWith(
       expect.objectContaining({ rules: expect.arrayContaining([expect.objectContaining({ meter: 'input', usdPerMillion: '1' })]) }),
     )
+  })
+})
+
+describe('PriceDetailDrawer retire', () => {
+  it('sends the version it retires as the optimistic-lock version', async () => {
+    mockApiCall.mockResolvedValue(historyResponse([version(OVERRIDE_ID, 'override', '0.25', null)]))
+    mockDeleteCrud.mockResolvedValue({ ok: true })
+    renderWithProviders(
+      <PriceDetailDrawer item={catalogItem(OVERRIDE_ID, 'override')} canManage onOpenChange={jest.fn()} onAddVersion={jest.fn()} onChanged={jest.fn()} />,
+      { dict },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] }))
+
+    await waitFor(() => expect(mockDeleteCrud).toHaveBeenCalledWith('agent_orchestrator/pricing/overrides', OVERRIDE_ID))
+    expect(mockScopedHeaders.mock.calls[0][0]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-12-12T09:00:00.000Z' })
+  })
+
+  it('surfaces a stale retire as a record conflict', async () => {
+    mockApiCall.mockResolvedValue(historyResponse([version(OVERRIDE_ID, 'override', '0.25', null)]))
+    const conflict = Object.assign(new Error('conflict'), { status: 409 })
+    mockDeleteCrud.mockRejectedValue(conflict)
+    mockSurfaceConflict.mockReturnValue(true)
+    renderWithProviders(
+      <PriceDetailDrawer item={catalogItem(OVERRIDE_ID, 'override')} canManage onOpenChange={jest.fn()} onAddVersion={jest.fn()} onChanged={jest.fn()} />,
+      { dict },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] }))
+
+    await waitFor(() => expect(mockSurfaceConflict).toHaveBeenCalledTimes(1))
+    expect((mockSurfaceConflict.mock.calls[0] as unknown[])[0]).toBe(conflict)
+  })
+
+  it('offers neither retire nor a new version without tenant-wide override authority', async () => {
+    mockApiCall.mockResolvedValue(historyResponse([version(OVERRIDE_ID, 'override', '0.25', null)]))
+    renderWithProviders(
+      <PriceDetailDrawer item={catalogItem(OVERRIDE_ID, 'override')} canManage={false} onOpenChange={jest.fn()} onAddVersion={jest.fn()} onChanged={jest.fn()} />,
+      { dict },
+    )
+
+    await screen.findByText(dict['agent_orchestrator.pricing.inForce'])
+    expect(screen.queryByRole('button', { name: dict['agent_orchestrator.pricing.retire'] })).toBeNull()
+    expect(screen.queryByRole('button', { name: new RegExp(dict['agent_orchestrator.pricing.addVersion']) })).toBeNull()
   })
 })

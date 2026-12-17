@@ -98,3 +98,23 @@ it('masks a just-saved key so a subsequent URL edit requires credential re-entry
   })
   expect(mockFlash).toHaveBeenCalledWith('Re-enter credentials when changing an adapter URL.', 'error')
 })
+
+it('renders read-only with the tenant-wide notice when the server answers canWrite false', async () => {
+  const settings = {
+    policy: { ...DEFAULT_POLICY, adapters: [] },
+    guardrails: { allowDomains: [], denyDomains: [], allowPrivateHosts: [], searchesPerRun: 20, fetchesPerRun: 40, callsPerTenantPerMinute: 120, maxFetchBytes: 65536 },
+    installed: [],
+    source: 'tenant',
+    canWrite: false,
+  }
+  mockApiCall.mockImplementation(async (url: string) => ({
+    ok: true,
+    result: url.includes('/health') ? { adapters: [] } : settings,
+  }))
+  render(<WebSearchSettingsPage />)
+  const label = await screen.findByText('Concurrent adapters')
+  expect(screen.getByTestId('tenant-wide-read-only-notice')).toBeTruthy()
+  expect(label.parentElement?.querySelector('input')?.closest('fieldset')?.disabled).toBe(true)
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  for (const toggle of screen.getAllByRole('switch')) expect(toggle.hasAttribute('disabled')).toBe(true)
+})
