@@ -1,13 +1,13 @@
 import { asValue, createContainer } from 'awilix'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi'
 import { makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { openApi } from '../route'
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({ makeCrudRoute: jest.fn(() => ({})) }))
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn(), findWithDecryption: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   buildCustomFieldFiltersFromQuery: jest.fn(async () => ({})),
 }))
@@ -55,6 +55,34 @@ describe('company list hierarchy', () => {
     expect(list.joins).toContainEqual(hierarchyJoin)
     expect(filters).toEqual({ $and: [childFilters, { status: { $eq: 'active' } }] })
     expect(queryEngine.query).not.toHaveBeenCalled()
+  })
+
+  it.each([['accessible organizations', ['org', 'other']], ['all organizations', null]] as const)(
+    'matches the child and profile to the parent organization across %s', async (_label, ids) => {
+      const organizationIds = ids ? [...ids] : null
+      jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: parentId, organizationId: 'other' })
+      const filters = await list.buildFilters!(list.schema.parse({ parentCompanyId: parentId }), { ...ctx, organizationIds })
+      expect(findOneWithDecryption).toHaveBeenLastCalledWith(
+        expect.anything(), expect.anything(), {
+          id: parentId, kind: 'company', deletedAt: null, tenantId: 'tenant',
+          ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
+        }, expect.anything(), { tenantId: 'tenant' },
+      )
+      expect(filters).toEqual({
+        ...childFilters,
+        organization_id: { $eq: 'other' },
+        'company_hierarchy.organization_id': { $eq: 'other' },
+      })
+    },
+  )
+
+  it('keeps a missing parent or a different exact organization from broadening the result', async () => {
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null).mockResolvedValueOnce({ id: parentId, organizationId: 'other' })
+    for (const exactOrganizationId of [undefined, childId]) {
+      const query = list.schema.parse({ parentCompanyId: parentId, exactOrganizationId })
+      const filters = await list.buildFilters!(query, { ...ctx, organizationIds: null })
+      expect(filters).toMatchObject({ id: { $eq: '00000000-0000-0000-0000-000000000000' } })
+    }
   })
 
   it('decorates rows with the parent entity ID, null for roots', async () => {

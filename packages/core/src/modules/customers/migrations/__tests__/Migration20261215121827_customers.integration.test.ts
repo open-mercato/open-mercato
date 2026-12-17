@@ -25,7 +25,7 @@ import {
   restoreCompanyIdentifiers,
   stageInitialIdentifiers,
 } from '../../commands/companyIdentifierRecords'
-import { loadCompanyListBatch } from '../../lib/companyRelationshipTypes'
+import { loadCompanyListBatch, rewriteCompanyRelationshipTypeFilterRules } from '../../lib/companyRelationshipTypes'
 import { initialCompanyIdentifiers } from '../../lib/companyIdentifierValues'
 import { defaultEncryptionMaps } from '../../encryption'
 import { backfillCompanyIdentifierDigests, backfillCompanyIdentifiers } from '../../lib/backfillCompanyIdentifiers'
@@ -150,6 +150,7 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
       const deleted = em.create(customers.CustomerEntity, {
         ...scope, kind: 'company', displayName: 'Deleted', deletedAt: new Date(),
       })
+      em.create(customers.CustomerCompanyRelationshipType, { ...scope, company: deleted, relationshipType: 'reseller' })
       await em.flush()
       const companyIds = [profileId, company.id, deleted.id]
       for (const organizationIds of [[scope.organizationId], [scope.organizationId, otherOrg.organizationId], null]) {
@@ -161,6 +162,19 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
         expect(withProfile?.relationshipTypes).toEqual([])
         expect(withTypes?.profile).toBeNull()
         expect(withTypes?.relationshipTypes).toEqual(['partner'])
+        const filter = await rewriteCompanyRelationshipTypeFilterRules({
+          root: {
+            id: 'group', type: 'group', combinator: 'and',
+            children: [
+              { id: 'resellers', type: 'rule', field: 'relationship_type', operator: 'has_any_of', value: ['reseller'] },
+              { id: 'untyped', type: 'rule', field: 'relationship_type', operator: 'is_empty', value: null },
+            ],
+          },
+        }, { em, tenantId: scope.tenantId, organizationIds })
+        expect(filter.root.children).toMatchObject([
+          { field: 'id', operator: 'is_empty', value: null },
+          { field: 'id', operator: 'is_none_of', value: [company.id] },
+        ])
       }
     } finally {
       registerEntityIds(previous)

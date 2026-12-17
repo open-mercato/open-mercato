@@ -25,7 +25,7 @@ import {
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
@@ -210,7 +210,22 @@ const crud = makeCrudRoute({
       if (query.id) filters.id = { $eq: query.id }
       if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
       if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
-      if (query.parentCompanyId) filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
+      if (query.parentCompanyId) {
+        filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
+        if (ctx.organizationIds?.length !== 1) {
+          const { em, tenantId, organizationIds } = await resolveCompanyListScope(ctx)
+          const parent = await findOneWithDecryption(em, CustomerEntity, {
+            id: query.parentCompanyId, tenantId, kind: 'company', deletedAt: null,
+            ...(organizationIds === null ? {} : { organizationId: { $in: organizationIds } }),
+          }, { fields: ['id', 'tenantId', 'organizationId'] }, { tenantId })
+          if (!parent || (query.exactOrganizationId && query.exactOrganizationId.toLowerCase() !== parent.organizationId)) {
+            applyEntityIdRestriction(filters, [])
+          } else {
+            filters.organization_id = { $eq: parent.organizationId }
+            filters['company_hierarchy.organization_id'] = { $eq: parent.organizationId }
+          }
+        }
+      }
       if (query.search) {
         const matchingIds = ctx
           ? await resolveListSearchEntityIds({

@@ -320,8 +320,15 @@ async function rewriteRule(
     ? sql`group by company_entity_id having count(distinct relationship_type) = ${tokens.length}`
     : sql`group by company_entity_id`
   const { rows } = await sql<{ company_entity_id: string }>`
-    select company_entity_id from customer_company_relationship_types
+    select company_entity_id from customer_company_relationship_types as assignment
     where ${sql.join(conditions, sql` and `)}
+      and exists (
+        select 1 from customer_entities as company
+        where company.id = assignment.company_entity_id
+          and company.tenant_id = assignment.tenant_id
+          and company.organization_id = assignment.organization_id
+          and company.kind = 'company' and company.deleted_at is null
+      )
     ${matchCompanies}
     limit ${budget.remaining + 1}
   `.execute(em.getKysely())
