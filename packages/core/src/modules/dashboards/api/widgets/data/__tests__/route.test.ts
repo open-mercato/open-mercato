@@ -483,6 +483,19 @@ describe('widget data organization scope', () => {
     )
   })
 
+
+  test.each(['eq', 'neq'])('preserves scalar %s arrays without a trusted set predicate', async (operator) => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
+      const result = await interceptors[0].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const filters = [{ field: 'status', operator, value: ['win', ...Array.from({ length: 200 }, (_, index) => `Review ${index}`)] }]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    expect((await POST(buildRequest({ entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters }))).status).toBe(200)
+    expect(fetchWidgetData.mock.calls[0][0]).toMatchObject({ filters })
+    expect(fetchWidgetData.mock.calls[0][0]).not.toHaveProperty('authorizationPredicate')
+  })
+
   test('accepts a full mixed status set through bounded normalization', async () => {
     jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
       const result = await interceptors[0].before!(args.request, args.context)

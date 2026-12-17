@@ -69,3 +69,10 @@ it.each(interceptors)('retains the public 200-member limit with bounded normaliz
     sql: expect.stringContaining(' OR status IN ('), params: ['signed', ...values.slice(1)],
   })
 })
+
+it.each(interceptors.flatMap((interceptor) => ['eq', 'neq'].map((operator) => ({ interceptor, operator }))))('leaves scalar $operator arrays outside trusted normalization for $interceptor.targetRoute', async ({ interceptor, operator }) => {
+  const values = ['Signed', ...Array.from({ length: 200 }, (_, index) => `Arbitrary ${index}`)]
+  const original = request([{ field: 'status', operator, value: values }])
+  expect(widgetDataRequestSchema.safeParse(original.body).success).toBe(true)
+  expect(await interceptor.before!(original, context)).toEqual({ ok: true })
+})

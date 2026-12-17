@@ -432,6 +432,24 @@ describe('widget data batch route error mapping', () => {
       authorizationPredicate: { sql: expect.stringContaining('NOT ('), params: ['win'] } }))
   })
 
+
+  test.each(['eq', 'neq'])('preserves scalar %s arrays without trusted set predicates in a batch', async (operator) => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
+      const result = await interceptors[1].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const filters = [{ field: 'status', operator, value: ['win', ...Array.from({ length: 200 }, (_, index) => `Review ${index}`)] }]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    const response = await POST(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requests: [{
+        id: 'scalar', request: { entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters },
+      }] }),
+    }))
+    expect(await readResults(response)).toEqual([{ id: 'scalar', ok: true, data: { value: 1 } }])
+    expect(fetchWidgetData.mock.calls[0][0]).toMatchObject({ filters })
+    expect(fetchWidgetData.mock.calls[0][0]).not.toHaveProperty('authorizationPredicate')
+  })
+
   test('accepts a full mixed status set through bounded normalization in a batch', async () => {
     jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
       const result = await interceptors[1].before!(args.request, args.context)

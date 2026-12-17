@@ -7,11 +7,18 @@ import { NORMALIZED_DEAL_STATUS_SQL } from '../lib/dealStatusSql'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 
-const statusFilterSchema = z.object({
-  field: z.literal('status'),
-  operator: z.enum(['eq', 'neq', 'in', 'not_in']),
-  value: z.union([z.string(), z.array(z.string())]),
-}).passthrough()
+const statusFilterSchema = z.union([
+  z.object({
+    field: z.literal('status'),
+    operator: z.enum(['eq', 'neq']),
+    value: z.string(),
+  }).passthrough(),
+  z.object({
+    field: z.literal('status'),
+    operator: z.enum(['in', 'not_in']),
+    value: z.array(z.string()).max(200),
+  }).passthrough(),
+])
 
 function buildStatusLiteralPredicate(values: string[], vocabulary: DealStatusVocabulary, excluded: boolean) {
   const terminal = Array.from(new Set(values.filter((value) => isClosedDealStatus(value, vocabulary)).map((value) => value.trim().toLowerCase())))
