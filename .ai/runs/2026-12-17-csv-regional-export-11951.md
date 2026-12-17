@@ -93,9 +93,22 @@ This continuation does not merge the PR, reopen #11951, change defaults/dependen
 
 Authorized scope: integrate fresh actual main, port only reviewed CLI cache commit `b3ea8f975959f5f510784e77d59e56bf3e185431` via credited cherry-pick, then correct the newly registered Sales creation-key command in the exact ordered test inventory if demonstrated red. Existing CSV runtime, fixtures, parser, 133/147 unit evidence, three reviews and historical native QA at943a remain attributed and unchanged. No full-suite/build/install/native QA, heap-cap changes, workflow edits, waiver or PR/base merge.
 
-- [ ] 4.1 Merge validated latest actual main into this uniquely owned CSV branch normally, preserving upstream13002.
-- [ ] 4.2 Carry the reviewed bounded AST cache patch with exact author/date and both source trailers; prove the scoped37 tests under Node24 and a1024MiB heap in this source-fenced worktree.
-- [ ] 4.3 Prove the exact Sales registration test red before adding only `sales.documents.retire_creation_key` in actual registration order, then green afterward; publish its standalone test-only commit to root for coordination.
-- [ ] 4.4 Review current-head diff/checks, prove CSV functional blobs unchanged, publish exact evidence and limits, stop own processes and release only this run's lease last.
+- [x] 4.1 Merge validated latest actual main into this uniquely owned CSV branch normally, preserving upstream13002.
+- [x] 4.2 Carry the reviewed bounded AST cache patch with exact author/date and both source trailers; prove the scoped37 tests under Node24 and a1024MiB heap in this source-fenced worktree.
+- [x] 4.3 Prove the exact Sales registration test red before adding only `sales.documents.retire_creation_key` in actual registration order, then green afterward; publish its standalone test-only commit to root for coordination.
+- [x] 4.4 Review current-head diff/checks, prove CSV functional blobs unchanged, publish exact evidence and limits, stop own processes and release only this run's lease last.
 
 Conditional harness repair requires demonstrated same failures, root coordination and only accepted credited commits5d7322/934fb7/23b9. No substitute edits or new certification claims. Current-head CI and root independent acceptance remain external gates.
+
+
+### Phase 4 repair evidence
+
+- Fresh complete ownership/reset history: no live foreign claim or reset; normalized author `member`, same repository, actual head6f2 and base2bcc. Unique run33ef1919 owns atomic lease5677337a plus its own candidate; retained pkarw assignment acknowledged.
+- Plan7fdbdb5e precedes clean merge `b182827ecc038ace05028ba20226f363e252b096` (parents7fdb and actualmain2bcc). Reviewed patch carried as `525141908ddc4fdbacaee22b7348efb400610af6`; Bernard van der Esch author/email/date unchanged, both342dde andb3ea source trailers retained. Original CSV bot name/email/author epoch and credited ancestry remain.
+- Actual Node24.22.3 source-fenced scoped generator target:37/37 PASS under `NODE_OPTIONS=--max-old-space-size=1024`,15.4seconds, peakRSS784912KiB (766.52MiB). Exact existing test suite performs full-repository fact extraction; no heap/config/workflow cap was changed.
+- Exact Sales registration test reproduced red (9pass/1fail, only received extra `sales.documents.retire_creation_key`), then green10/10 after the single expected-array insertion, preserving equality/assertions/order/runtime. Standalone test-only commit `c4973b612349df88d809dfadf1b1687a5289ee54` sent root for independent review and coordinated ports.
+- Scoped strict CLI source typecheck passes; its own1024MiB V8 heap run peakRSS1191704KiB (RSS includes native/compiler overhead). This is separate from the requested37-test memory proof.
+- All14 existing CSV functional source/test/locale blobs are byte-identical to6f2. Original133/147 proof counts and three actual native QA rounds remain historical at their recorded heads; no current native/Excel execution claimed. Upstream13002 remains an ancestor.
+- No harness port: no same eight failures demonstrated on CSV current head so far; accepted source commits retained as conditional reference only. No full-suite/build/install/generate/devserver/DB/browser. New-head hosted CI, root independent acceptance and human spreadsheet QA remain unwaived.
+
+- Current-head source review finds no actionable source defect within the authorized repair or unchanged CSV feature. All original parser/authorization assertions remain. Public repair headc497 follows6f2 by ordinary fast-forward. This plan-only checkpoint records local delivery; actual exact-head checks, review/outcome links, root acceptance and final owner-aware cleanup are recorded in parent Assets `csv-generator-ci-followup-final.md/json` after publication. Pending hosted gates, independent review and human QA remain outstanding; ready for review does not mean merge-ready. Root owns further CI follow-up; this task runs no optional watcher.
