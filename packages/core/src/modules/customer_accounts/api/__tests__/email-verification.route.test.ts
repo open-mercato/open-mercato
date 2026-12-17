@@ -77,7 +77,7 @@ test('email verification without a new password clears the prior digest and sess
   expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
   expect(mockEmit).toHaveBeenCalledWith('customer_accounts.email.verified', expect.objectContaining({
     userId: identity.userId, tenantId: identity.tenantId, organizationId,
-  }))
+  }), { tenantId: identity.tenantId, organizationId })
 })
 
 test('email verification installs the credential chosen by the token holder', async () => {

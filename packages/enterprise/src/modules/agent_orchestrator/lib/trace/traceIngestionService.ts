@@ -272,7 +272,12 @@ export async function ingestTrace(
   if (run.costMinor == null && run.cost == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
     const usage = normalizeTotalsUsage(run.inputTokens, run.outputTokens)
     const cost = usage
-      ? await computeRunCost(em, { model: run.model, tenantId: run.tenantId, requests: [usage] })
+      ? await computeRunCost(em, {
+          model: run.model,
+          tenantId: run.tenantId,
+          organizationId: run.organizationId ?? organizationId ?? null,
+          requests: [usage],
+        })
       : null
     if (cost && cost.costMicros != null) {
       run.costMinor = cost.costMinor

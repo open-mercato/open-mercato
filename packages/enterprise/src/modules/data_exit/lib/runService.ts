@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -9,7 +11,6 @@ import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/a
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
-import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { DataExitRun, DataExitRunItem } from '../data/entities'
 import { emitDataExitEvent } from '../events'
 import { estimatePlan } from './estimator'
@@ -70,7 +71,12 @@ type StorageFactory = {
 export async function ensureDataExitPartition(em: EntityManager): Promise<void> {
   const fork = em.fork()
   const existing = await fork.findOne(AttachmentPartition, { code: DATA_EXIT_STORAGE_PARTITION, tenantId: null, organizationId: null })
-  if (existing) return
+  if (existing) {
+    if (existing.isPublic === true) {
+      throw new DataExitError('storage_unavailable', 'Data exit storage partition must remain private')
+    }
+    return
+  }
   fork.persist(
     fork.create(AttachmentPartition, {
       code: DATA_EXIT_STORAGE_PARTITION,
@@ -81,7 +87,20 @@ export async function ensureDataExitPartition(em: EntityManager): Promise<void> 
       requiresOcr: false,
     }),
   )
-  await fork.flush()
+  try {
+    await fork.flush()
+  } catch (error) {
+    if (error instanceof UniqueConstraintViolationException || isUniqueViolation(error)) {
+      const raced = await em.fork().findOne(AttachmentPartition, { code: DATA_EXIT_STORAGE_PARTITION, tenantId: null, organizationId: null })
+      if (raced) {
+        if (raced.isPublic === true) {
+          throw new DataExitError('storage_unavailable', 'Data exit storage partition must remain private')
+        }
+        return
+      }
+    }
+    throw error
+  }
 }
 
 export function createContainerPartStorage(container: AwilixContainer): PartStorage {
@@ -89,15 +108,14 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
   let partitionReady = false
   return createPartStorage({
     warn: (message) => logger.warn(message),
-    async resolveDriver(scope: DataExitScope) {
+    async resolveDriver() {
       const factory = tryResolve<StorageFactory>(container, 'storageDriverFactory')
       if (!factory) throw new DataExitError('storage_unavailable')
       if (!partitionReady) {
         await ensureDataExitPartition(em)
         partitionReady = true
       }
-      const storageScope = scope.organizationId ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : undefined
-      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION, storageScope)
+      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
     },
   })
 }

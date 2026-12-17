@@ -9,7 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Attachment, AttachmentPartition } from '../../data/entities'
-import { ensureDefaultPartitions, DEFAULT_ATTACHMENT_PARTITIONS, FORM_LOGO_PARTITION_CODE, sanitizePartitionCode, isPartitionSettingsLocked } from '../../lib/partitions'
+import { ensureDefaultPartitions, DEFAULT_ATTACHMENT_PARTITIONS, DATA_EXIT_PARTITION_CODE, RESERVED_SYSTEM_PARTITION_CODES, sanitizePartitionCode, isPartitionSettingsLocked } from '../../lib/partitions'
 import { attachmentPartitionVisibility } from '../../lib/partitionScope'
 import { resolvePartitionEnvKey } from '../../lib/partitionEnv'
 import { getDeclaredAttachmentAccessRequirements } from '../../lib/access-protection'
@@ -175,7 +175,7 @@ export async function POST(req: Request) {
   const conflict = () => {
     return NextResponse.json({ error: 'Partition code already exists.' }, { status: 409 })
   }
-  if (DEFAULT_CODES.has(code) || code === FORM_LOGO_PARTITION_CODE) return conflict()
+  if (DEFAULT_CODES.has(code) || RESERVED_SYSTEM_PARTITION_CODES.has(code)) return conflict()
   try {
     return await em.transactional(async (tx) => {
       await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`attachment-partition:${scope.tenantId}:${code}`])
@@ -245,6 +245,10 @@ export async function PUT(req: Request) {
   if (sanitizePartitionCode(parsed.data.code) !== entry.code) {
     return NextResponse.json({ error: 'Partition code cannot be changed.' }, { status: 400 })
   }
+  if (entry.code === DATA_EXIT_PARTITION_CODE && parsed.data.isPublic === true) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('attachments.errors.dataExitPrivate') }, { status: 400 })
+  }
   const nextDocumentStructureFlags = {
     extractDocumentStructure: parsed.data.extractDocumentStructure ?? entry.extractDocumentStructure ?? false,
     indexDocumentSections: parsed.data.indexDocumentSections ?? entry.indexDocumentSections ?? false,
@@ -311,8 +315,9 @@ export async function DELETE(req: Request) {
   if (!entry || !canManagePartition(auth, organizationId, entry)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
-  if (DEFAULT_CODES.has(entry.code)) {
-    return NextResponse.json({ error: 'Default partitions cannot be removed.' }, { status: 400 })
+  if (DEFAULT_CODES.has(entry.code) || (RESERVED_SYSTEM_PARTITION_CODES.has(entry.code) && entry.tenantId == null)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('attachments.errors.reservedDelete') }, { status: 400 })
   }
   const usageFilter: Record<string, unknown> = { partitionCode: entry.code }
   if (entry.tenantId) usageFilter.tenantId = entry.tenantId

@@ -10,7 +10,7 @@ import { AgentRun, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, Age
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
 import { buildIntegritySummary, findRawOutputKey } from '../../../lib/guardrails/integrity/summary'
 import { findRunManifestView } from '../../../lib/trace/runManifestView'
-import { displayNameOf, loadUserDisplayNames } from '../../../lib/identity/userDisplayNames'
+import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../lib/identity/userDisplayNames'
 
 /**
  * Full run detail for the trace inspector: the run plus its ordered spans and
@@ -84,10 +84,19 @@ export async function GET(req: Request, ctx: RouteContext) {
     manifest?.['om.principal']?.agentUserId,
     manifest?.['om.principal']?.onBehalfOfUserId,
   ]
-  const userNames = await loadUserDisplayNames(em, { tenantId: run.tenantId, organizationId: run.organizationId }, [
-    ...proposals.map((proposal) => proposal.dispositionBy),
-    ...manifestUserIds,
-  ])
+  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, {
+    tenantId: auth.tenantId,
+    organizationId: run.organizationId ?? null,
+  })
+  const userNames =
+    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
+      ? await loadUserDisplayNames(
+          em,
+          { tenantId: run.tenantId, organizationId: run.organizationId },
+          [...proposals.map((proposal) => proposal.dispositionBy), ...manifestUserIds],
+          displayNameAccess,
+        )
+      : {}
   const manifestUserNames = Object.fromEntries(
     manifestUserIds.flatMap((userId) => {
       const name = displayNameOf(userNames, userId)

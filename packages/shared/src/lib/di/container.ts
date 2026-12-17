@@ -19,6 +19,8 @@ import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
 import { isKmsDriverError } from '../encryption/kms-driver'
+import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
+import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
@@ -724,7 +726,14 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
+        if (
+          isCacheProviderError(error)
+          || isKmsDriverError(error)
+          || isRateLimitProviderError(error)
+          || isRateLimitAdmissionProviderError(error)
+        ) {
+          throw error
+        }
       }
     }
   }
