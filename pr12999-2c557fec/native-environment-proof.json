@@ -1,0 +1,10 @@
+{
+  "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+  "node": "v24.22.3",
+  "ownerPid": 1090462,
+  "startedAt": "2026-12-17T18:43:29.839Z",
+  "baseUrl": "http://127.0.0.1:32923",
+  "databaseFingerprint": "dd840e6edfa853931ef5f29f04d269831e1a2af9f70de1bd77b37accae821da0",
+  "dbContainerId": "515c714ef2b4",
+  "privateDisposable": true
+}
