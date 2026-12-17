@@ -285,3 +285,4 @@ This catalog indexes 211 focused lessons. Route the task first, then read only r
 - [Full spec requests require full delivery](lessons/full-spec-requests-require-full-delivery.md) — area:architecture,testing; module:platform; topic:spec-implementation,scope-management,completion-evidence
 - [Choose a JSON reader for the response type](lessons/choose-a-json-reader-for-the-response-type.md) — area:testing,integration; module:documents; topic:testing,type-normalization
 - [Route URL-bearing test fixtures by exact structured values](lessons/url-fixture-routing-needs-exact-structured-values.md) — area:testing; module:agent_orchestrator; topic:network-security,codeql,fixtures
+- [Keep transaction and profile SQL test mocks distinct](lessons/transaction-and-profile-sql-test-mocks.md) — area:testing; module:wms,wms_sales; topic:sql-mocks,merge-conflicts,negative-controls
