@@ -2131,6 +2131,7 @@
   "staff.timesheets.errors.projectsKpis": "Failed to load project KPIs.",
   "staff.timesheets.errors.savePreference": "Failed to save timesheet preference.",
   "staff.timesheets.errors.segmentCreate": "Failed to create time entry segment.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "A segment cannot end before it starts.",
   "staff.timesheets.errors.selectSingleOrganization": "Select a single organization to view your own time entries.",
   "staff.timesheets.errors.staffMemberNotFound": "Staff member not found or not accessible.",
   "staff.timesheets.errors.taskAlreadyClaimed": "Someone else already took this task.",
