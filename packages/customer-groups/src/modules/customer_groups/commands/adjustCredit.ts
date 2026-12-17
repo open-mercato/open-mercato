@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getTransactionLifetime, onTransactionLifetimeComplete, registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -228,6 +229,21 @@ const adjustCreditCommand: CommandHandler<CustomerCreditAdjustCommandInput, Cred
   isUndoable: true,
   atomicWrite: true,
   atomicReplay: true,
+  async authorizeReplay({ ctx, logEntry }) {
+    const { translate } = await resolveTranslations()
+    if (!ctx.auth?.sub || !logEntry.tenantId || !logEntry.organizationId) {
+      throw new CrudHttpError(403, { error: translate('customer_groups.errors.creditAdjustForbidden') })
+    }
+    ensureTenantScope(ctx, logEntry.tenantId)
+    ensureOrganizationScope(ctx, logEntry.organizationId)
+    const rbac = ctx.container.resolve('rbacService') as RbacService
+    if (!await rbac.userHasAllFeatures(ctx.auth.sub, ['customer_groups.credit.adjust'], {
+      tenantId: logEntry.tenantId,
+      organizationId: logEntry.organizationId,
+    })) {
+      throw new CrudHttpError(403, { error: translate('customer_groups.errors.creditAdjustForbidden') })
+    }
+  },
   async execute(rawInput, ctx) {
     return postAdjustment(rawInput, ctx, 'execute')
   },

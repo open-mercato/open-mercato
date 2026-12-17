@@ -17,6 +17,7 @@
   "customer_groups.errors.deleteMembersOutsideScope": "Diese Gruppe hat Mitglieder in Organisationen, auf die Sie keinen Zugriff haben. Sie können sie daher nicht löschen.",
   "customer_groups.errors.group_not_found": "Kundengruppe nicht gefunden",
   "customer_groups.errors.idempotency_key_mismatch": "Dieser Idempotenzschlüssel wurde bereits für eine andere Anfrage verwendet.",
+  "customer_groups.errors.creditAdjustForbidden": "Sie haben keine Berechtigung, Guthaben anzupassen.",
   "customer_groups.errors.invalid_amount": "Geben Sie einen gültigen Betrag in der Kontowährung an, mit nicht mehr Nachkommastellen, als die Währung zulässt. Ein Kreditlimit darf nicht negativ und eine Anpassung nicht null sein.",
   "customer_groups.errors.invalid_buyer": "Der Käufer ist kein Kunde dieser Organisation.",
   "customer_groups.errors.invalid_input": "Ungültige Eingabe",

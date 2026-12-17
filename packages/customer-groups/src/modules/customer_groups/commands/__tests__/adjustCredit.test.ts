@@ -221,6 +221,29 @@ beforeEach(() => {
 })
 
 describe('customer_groups.credit.adjust', () => {
+  it.each(['undo', 'redo'] as const)('checks current adjustment authority before %s', async (operation) => {
+    const harness = makeHarness()
+    const rbac = { userHasAllFeatures: jest.fn(async () => false) }
+    const resolve = harness.ctx.container.resolve.bind(harness.ctx.container)
+    harness.ctx.container.resolve = ((name: string) => name === 'rbacService' ? rbac : resolve(name)) as typeof harness.ctx.container.resolve
+    const replay = {
+      operation,
+      input: adjustInput({ amount: '10', currencyCode: 'EUR' }),
+      ctx: harness.ctx,
+      logEntry: { tenantId: TENANT_ID, organizationId: ORG_ID },
+    } as Parameters<NonNullable<typeof adjustCreditCommand.authorizeReplay>>[0]
+    await expect(adjustCreditCommand.authorizeReplay!(replay)).rejects.toMatchObject({ status: 403 })
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith(USER_ID, ['customer_groups.credit.adjust'], {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    expect(harness.ledger.calls).toHaveLength(0)
+    expect(emitEventMock).not.toHaveBeenCalled()
+    expect(invalidateCrudCacheMock).not.toHaveBeenCalled()
+    rbac.userHasAllFeatures.mockResolvedValue(true)
+    await expect(adjustCreditCommand.authorizeReplay!(replay)).resolves.toBeUndefined()
+  })
+
   it('is an undoable, atomic command with a redo handler', () => {
     expect(adjustCreditCommand.id).toBe('customer_groups.credit.adjust')
     expect(adjustCreditCommand.isUndoable).toBe(true)

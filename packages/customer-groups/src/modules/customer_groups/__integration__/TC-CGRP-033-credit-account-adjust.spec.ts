@@ -134,6 +134,14 @@ test.describe('TC-CGRP-033: credit account adjust', () => {
         currencyCode: currency.code,
       })).id;
 
+      noAdjustActor = await createScopedActor(request, adminToken, {
+        tenantId,
+        organizationId: orgA,
+        features: ['customer_groups.credit.view', 'customer_groups.credit.manage', 'audit_logs.view_self', 'audit_logs.view_tenant', 'audit_logs.undo_self', 'audit_logs.undo_tenant', 'audit_logs.redo_self', 'audit_logs.redo_tenant'],
+        label: '033 No Adjust',
+        stamp,
+      });
+
       // --- +150 ---
       const upResponse = await postAdjust(request, adminToken, accountAId, {
         amount: money('150.00'),
@@ -163,6 +171,13 @@ test.describe('TC-CGRP-033: credit account adjust', () => {
       ]);
 
       // --- undo appends the inverse entry, deletes nothing ---
+      const deniedUndo = await apiRequest(request, 'POST', UNDO_PATH, {
+        token: noAdjustActor.token,
+        data: { undoToken: operation?.undoToken },
+      });
+      expect(deniedUndo.status(), 'audit replay does not grant credit.adjust').toBe(403);
+      expect((await readLedger(request, adminToken, accountAId)).total).toBe(1);
+      expect((await accountRow(request, adminToken, accountAId)).exposure).toEqual(money('150'));
       const undoResponse = await apiRequest(request, 'POST', UNDO_PATH, {
         token: adminToken,
         data: { undoToken: operation?.undoToken },
@@ -178,6 +193,13 @@ test.describe('TC-CGRP-033: credit account adjust', () => {
       expect((await accountRow(request, adminToken, accountAId)).exposure).toEqual(money('0'));
 
       // --- redo posts a new entry, and its own undo reverses it ---
+      const deniedRedo = await apiRequest(request, 'POST', REDO_PATH, {
+        token: noAdjustActor.token,
+        data: { logId: operation?.id },
+      });
+      expect(deniedRedo.status(), 'audit redo does not grant credit.adjust').toBe(403);
+      expect((await readLedger(request, adminToken, accountAId)).total).toBe(2);
+      expect((await accountRow(request, adminToken, accountAId)).exposure).toEqual(money('0'));
       const redoResponse = await apiRequest(request, 'POST', REDO_PATH, {
         token: adminToken,
         data: { logId: operation?.id },
@@ -265,13 +287,6 @@ test.describe('TC-CGRP-033: credit account adjust', () => {
       expect((await readLedger(request, adminToken, accountBId)).total).toBe(0);
 
       // --- credit.view + credit.manage without credit.adjust ---
-      noAdjustActor = await createScopedActor(request, adminToken, {
-        tenantId,
-        organizationId: orgA,
-        features: ['customer_groups.credit.view', 'customer_groups.credit.manage'],
-        label: '033 No Adjust',
-        stamp,
-      });
       const noAdjust = await postAdjust(request, noAdjustActor.token, accountAId, { amount: money('10'), note: 'x' });
       expect(noAdjust.status(), 'credit.adjust is required').toBe(403);
 

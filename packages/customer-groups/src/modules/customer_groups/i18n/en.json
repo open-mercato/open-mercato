@@ -17,6 +17,7 @@
   "customer_groups.errors.deleteMembersOutsideScope": "This group has members in organizations you cannot access, so you cannot delete it.",
   "customer_groups.errors.group_not_found": "Customer group not found",
   "customer_groups.errors.idempotency_key_mismatch": "This idempotency key was already used for a different request.",
+  "customer_groups.errors.creditAdjustForbidden": "You do not have permission to adjust credit.",
   "customer_groups.errors.invalid_amount": "Enter a valid amount in the account's currency, with no more decimal places than the currency allows. A credit limit cannot be negative and an adjustment cannot be zero.",
   "customer_groups.errors.invalid_buyer": "The buyer is not a customer of this organization.",
   "customer_groups.errors.invalid_input": "Invalid input",

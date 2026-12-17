@@ -12,3 +12,5 @@ New staff route `POST /api/customer_groups/customer-groups/credit-accounts/:id/a
 - Exposure may go below zero after an adjustment; `available` then exceeds the credit limit.
 
 Payments are not settled automatically. Without an integration that calls `settleCredit`, an operator records a received payment as a negative adjustment on the customer's credit account.
+
+Adjustment undo and redo also require the current `customer_groups.credit.adjust` grant in the logged account scope; audit replay privileges alone do not grant financial adjustment authority.

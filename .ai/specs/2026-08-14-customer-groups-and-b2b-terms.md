@@ -1569,3 +1569,5 @@ Also recorded the `PricingContext` ownership split with [Pricing Engine](./2026-
 - Initial specification.
 - Grounded in a survey of `customer_group_id` consumers: `catalog/lib/pricing.ts` (lines 65–66 matching, 83–84 scoring), `catalog/api/prices/route.ts`, `catalog/commands/prices.ts`, `catalog/commands/variants.ts`, `catalog/ai-tools/prices-offers-pack.ts`, `catalog/data/entities.ts`, `sales/data/entities.ts` (`SalesTaxRate`) — none of which is backed by an owning table.
 - Existing B2B surface reused rather than replaced: `CustomerCompanyProfile`, `CustomerCompanyBilling.payment_terms`, `CustomerEntityRole`, `CustomerPersonCompanyRole`.
+
+- 2026-12-17: Independent review requires current `customer_groups.credit.adjust` authority for adjustment undo/redo as well as POST; replay authorization uses the stored account tenant/organization. TC-CGRP-033 now denies audit-privileged actors lacking the financial feature without changing balances.

@@ -17,6 +17,7 @@
   "customer_groups.errors.deleteMembersOutsideScope": "Este grupo tiene miembros en organizaciones a las que no tienes acceso, por lo que no puedes eliminarlo.",
   "customer_groups.errors.group_not_found": "Grupo de clientes no encontrado",
   "customer_groups.errors.idempotency_key_mismatch": "Esta clave de idempotencia ya se utilizó para otra solicitud.",
+  "customer_groups.errors.creditAdjustForbidden": "No tienes permiso para ajustar el crédito.",
   "customer_groups.errors.invalid_amount": "Introduce un importe válido en la moneda de la cuenta, sin más decimales de los que permite la moneda. Un límite de crédito no puede ser negativo y un ajuste no puede ser cero.",
   "customer_groups.errors.invalid_buyer": "El comprador no es cliente de esta organización.",
   "customer_groups.errors.invalid_input": "Entrada no válida",
