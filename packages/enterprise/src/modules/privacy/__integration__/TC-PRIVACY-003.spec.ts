@@ -305,6 +305,37 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     await testInfo.attach('privacy-all-organizations-list-request-cost', {
       body: JSON.stringify(allOrganizationsCost), contentType: 'application/json',
     })
+    for (const scopeInput of [{}, { tenantScopeWide: false }, { organizationId: null }]) {
+      const implicitTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+        token,
+        headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
+        data: { requestedRight: 'access_export', controllerReference: randomUUID(), ...scopeInput },
+      })
+      if (implicitTenantIntake.status() === 201) {
+        ids.push((await implicitTenantIntake.json() as PrivacyCase).id)
+      }
+      expect(implicitTenantIntake.status()).toBe(403)
+      expect(await readJsonSafe(implicitTenantIntake)).toMatchObject({ code: 'scope_forbidden' })
+    }
+    const explicitTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+      token,
+      headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
+      data: { requestedRight: 'access_export', controllerReference: randomUUID(), tenantScopeWide: true },
+    })
+    expect(explicitTenantIntake.status()).toBe(201)
+    const tenantCase = await explicitTenantIntake.json() as PrivacyCase
+    ids.push(tenantCase.id)
+    const tenantCaseScope = await withClient((client) => client.query<{ organization_id: string | null }>(
+      'select organization_id from privacy_requests where id = $1', [tenantCase.id],
+    ))
+    expect(tenantCaseScope.rows).toEqual([{ organization_id: null }])
+    const unauthorizedTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+      token: actor.token,
+      headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
+      data: { requestedRight: 'access_export', controllerReference: randomUUID(), tenantScopeWide: true },
+    })
+    expect(unauthorizedTenantIntake.status()).toBe(403)
+
     const deniedIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
       token: actor.token,
       headers: { Cookie: `om_selected_org=${forbiddenOrgId}`, 'Idempotency-Key': randomUUID() },
