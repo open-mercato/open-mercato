@@ -12995,6 +12995,7 @@ __metadata:
   resolution: "@open-mercato/sync-akeneo@workspace:packages/sync-akeneo"
   dependencies:
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
     "@open-mercato/core": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"

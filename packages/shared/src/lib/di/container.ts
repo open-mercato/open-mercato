@@ -20,6 +20,8 @@ import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
 import { isFulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
+import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
+import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
@@ -726,7 +728,15 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error) || isKmsDriverError(error) || isFulltextProviderError(error)) throw error
+        if (
+          isCacheProviderError(error)
+          || isKmsDriverError(error)
+          || isFulltextProviderError(error)
+          || isRateLimitProviderError(error)
+          || isRateLimitAdmissionProviderError(error)
+        ) {
+          throw error
+        }
       }
     }
   }

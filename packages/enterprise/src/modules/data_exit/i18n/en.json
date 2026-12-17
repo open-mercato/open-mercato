@@ -214,6 +214,7 @@
   "data_exit.errors.tenant_required": "Select a tenant first.",
   "data_exit.errors.unauthorized": "Sign in to continue.",
   "data_exit.errors.unknown_identifier_kind": "This identifier kind is not supported by any enabled module.",
+  "data_exit.errors.unknown_subject_kind": "No enabled module supports this subject kind.",
   "data_exit.errors.validation_failed": "Check the highlighted fields.",
   "data_exit.export.cli.conflictingModes": "Use either --preview or --apply.",
   "data_exit.export.cli.missingActor": "--apply requires --actor <userUuid>.",
