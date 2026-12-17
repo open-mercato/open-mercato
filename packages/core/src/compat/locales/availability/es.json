@@ -1,6 +1,8 @@
 {
   "availability.audit.create": "Crear política de disponibilidad",
   "availability.audit.delete": "Eliminar política de disponibilidad",
+  "availability.audit.reservations.release": "Liberar la reserva de stock del checkout",
+  "availability.audit.reservations.reserve": "Reservar stock para el checkout",
   "availability.audit.update": "Actualizar política de disponibilidad",
   "availability.check.action.run": "Ejecutar comprobación",
   "availability.check.action.running": "Ejecutando…",
@@ -91,6 +93,7 @@
   "availability.policies.list.success.deleted": "Política de disponibilidad eliminada",
   "availability.policies.list.title": "Políticas de disponibilidad",
   "availability.policies.nav.title": "Políticas de disponibilidad",
+  "availability.reservations.errors.duplicateLine": "Cada producto y variante solo puede aparecer una vez. Combina las líneas duplicadas en una sola cantidad.",
   "availability.states.backorder": "Pedido pendiente",
   "availability.states.in_stock": "En stock",
   "availability.states.low_stock": "Stock bajo",
