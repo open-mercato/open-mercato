@@ -4,6 +4,7 @@ import {
   InventoryBalance,
   InventoryLot,
   InventoryMovement,
+  ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
 } from '../../data/entities'
@@ -88,6 +89,13 @@ function mockWarehouseLocationVariant(currentOnHand = 0, options?: { locationAct
   queryEngine.query.mockResolvedValue({
     items: [{ id: VARIANT_ID, sku: 'SKU-001' }],
   })
+}
+
+function mockTrackingProfile(profile: { trackLot: boolean; trackSerial: boolean }) {
+  const lookup = findOneWithDecryption.getMockImplementation()
+  findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, ...rest: unknown[]) =>
+    entity === ProductInventoryProfile ? profile : lookup?.(em, entity, ...rest),
+  )
 }
 
 describe('validateInventoryImport', () => {
@@ -384,6 +392,96 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.status).toBe('valid')
     expect(result.rows[0]?.errors).toHaveLength(0)
     expect(result.rows[0]?.resolved?.delta).toBe(2.5)
+  })
+
+  it.each([
+    ['lot_required', { trackLot: true, trackSerial: false }],
+    ['serial_required', { trackLot: false, trackSerial: true }],
+  ] as const)('flags %s when the row would create an untracked bucket for a tracked variant', async (error, profile) => {
+    mockWarehouseLocationVariant(0)
+    mockTrackingProfile(profile)
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3' }],
+    })
+
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toEqual([error])
+    expect(result.ok).toBe(false)
+  })
+
+  it('flags lot_required when increasing an untracked bucket that already exists for a tracked variant', async () => {
+    mockWarehouseLocationVariant(4)
+    mockTrackingProfile({ trackLot: true, trackSerial: false })
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3' }],
+    })
+
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toEqual(['lot_required'])
+  })
+
+  it('still accepts a reconcile-mode row that corrects an untracked bucket down for a tracked variant', async () => {
+    mockWarehouseLocationVariant(4)
+    mockTrackingProfile({ trackLot: true, trackSerial: false })
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '1' }],
+    })
+
+    expect(result.rows[0]?.status).toBe('warning')
+    expect(result.rows[0]?.errors).toHaveLength(0)
+    expect(result.rows[0]?.resolved?.delta).toBe(-3)
+  })
+
+  it('reads the tracking profile once per distinct variant instead of once per row', async () => {
+    mockWarehouseLocationVariant(0)
+    mockTrackingProfile({ trackLot: true, trackSerial: false })
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [
+        { warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3', serialNumber: 'A' },
+        { warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3', serialNumber: 'B' },
+      ],
+    })
+
+    expect(result.rows[0]?.errors).toEqual(['lot_required'])
+    expect(result.rows[1]?.errors).toEqual(['lot_required'])
+    const profileLookups = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === ProductInventoryProfile)
+    expect(profileLookups).toHaveLength(1)
+  })
+
+  it('falls back to a product-level tracking profile when no variant-level profile exists', async () => {
+    mockWarehouseLocationVariant(0)
+    queryEngine.query.mockResolvedValue({
+      items: [{ id: VARIANT_ID, sku: 'SKU-001', product_id: 'product-1' }],
+    })
+    const lookup = findOneWithDecryption.getMockImplementation()
+    findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, where: Record<string, unknown>, ...rest: unknown[]) => {
+      if (entity === ProductInventoryProfile) {
+        if (where.catalogProductId === 'product-1' && where.catalogVariantId === null) {
+          return { trackLot: true, trackSerial: false }
+        }
+        return null
+      }
+      return lookup?.(em, entity, where, ...rest)
+    })
+
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3' }],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toEqual(['lot_required'])
   })
 
   it('flags additive rows that would add stock to an inactive location (#12067)', async () => {
