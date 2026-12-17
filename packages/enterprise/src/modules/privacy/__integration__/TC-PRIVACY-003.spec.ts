@@ -216,6 +216,7 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
   const ids: string[] = []
   let forbiddenOrgId: string | null = null
   let foreignTenantId: string | null = null
+  let foreignOrganizationId: string | null = null
   try {
     const selectedOrgId = actor.otherOrgId!
     const home = await createCase(request, token, { organizationId: actor.homeOrgId })
@@ -310,7 +311,7 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     await testInfo.attach('privacy-all-organizations-list-request-cost', {
       body: JSON.stringify(allOrganizationsCost), contentType: 'application/json',
     })
-    for (const scopeInput of [{}, { tenantScopeWide: false }, { organizationId: null }]) {
+    for (const scopeInput of [{}, { tenantScopeWide: false }]) {
       const implicitTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
         token,
         headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
@@ -322,24 +323,40 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
       expect(implicitTenantIntake.status()).toBe(403)
       expect(await readJsonSafe(implicitTenantIntake)).toMatchObject({ code: 'scope_forbidden' })
     }
-    const explicitTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
-      token,
-      headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
-      data: { requestedRight: 'access_export', controllerReference: randomUUID(), tenantScopeWide: true },
-    })
-    expect(explicitTenantIntake.status()).toBe(201)
-    const tenantCase = await explicitTenantIntake.json() as PrivacyCase
-    ids.push(tenantCase.id)
-    const tenantCaseScope = await withClient((client) => client.query<{ organization_id: string | null }>(
-      'select organization_id from privacy_requests where id = $1', [tenantCase.id],
-    ))
-    expect(tenantCaseScope.rows).toEqual([{ organization_id: null }])
-    const unauthorizedTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+    for (const scopeInput of [{ organizationId: null }, { organizationId: null, tenantScopeWide: false }, { tenantScopeWide: true }]) {
+      const explicitTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+        token,
+        headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
+        data: { requestedRight: 'access_export', controllerReference: randomUUID(), ...scopeInput },
+      })
+      expect(explicitTenantIntake.status()).toBe(201)
+      const tenantCase = await explicitTenantIntake.json() as PrivacyCase
+      ids.push(tenantCase.id)
+      const tenantCaseScope = await withClient((client) => client.query<{ organization_id: string | null; tenant_id: string }>(
+        'select organization_id, tenant_id from privacy_requests where id = $1', [tenantCase.id],
+      ))
+      expect(tenantCaseScope.rows).toEqual([{ organization_id: null, tenant_id: actor.tenantId }])
+      const unauthorizedTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+        token: actor.token,
+        headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
+        data: { requestedRight: 'access_export', controllerReference: randomUUID(), ...scopeInput },
+      })
+      expect(unauthorizedTenantIntake.status()).toBe(403)
+      expect(await readJsonSafe(unauthorizedTenantIntake)).toMatchObject({ code: 'scope_forbidden' })
+    }
+    const explicitOrganizationIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
       token: actor.token,
       headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`, 'Idempotency-Key': randomUUID() },
-      data: { requestedRight: 'access_export', controllerReference: randomUUID(), tenantScopeWide: true },
+      data: { requestedRight: 'access_export', controllerReference: randomUUID(), organizationId: selectedOrgId },
     })
-    expect(unauthorizedTenantIntake.status()).toBe(403)
+    expect(explicitOrganizationIntake.status()).toBe(201)
+    const explicitOrganizationCase = await explicitOrganizationIntake.json() as PrivacyCase
+    ids.push(explicitOrganizationCase.id)
+    const explicitOrganizationScope = await withClient((client) => client.query<{ organization_id: string; tenant_id: string }>(
+      'select organization_id, tenant_id from privacy_requests where id = $1', [explicitOrganizationCase.id],
+    ))
+    expect(explicitOrganizationScope.rows).toEqual([{ organization_id: selectedOrgId, tenant_id: actor.tenantId }])
+    await page.screenshot({ path: testInfo.outputPath('privacy-all-organizations-no-intake.png'), fullPage: true })
 
     const deniedIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
       token: actor.token,
@@ -353,6 +370,16 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     })
     expect(tenantResponse.status()).toBe(201)
     foreignTenantId = (await tenantResponse.json() as { id: string }).id
+    foreignOrganizationId = await createOrganizationFixture(request, token, {
+      name: `Privacy foreign org ${randomUUID()}`, tenantId: foreignTenantId,
+    })
+    const crossTenantIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
+      token: actor.token,
+      headers: { ...actor.selectedOrgHeaders, 'Idempotency-Key': randomUUID() },
+      data: { requestedRight: 'access_export', controllerReference: randomUUID(), organizationId: foreignOrganizationId },
+    })
+    expect(crossTenantIntake.status()).toBe(403)
+    expect(await readJsonSafe(crossTenantIntake)).toMatchObject({ code: 'scope_forbidden' })
     const crossTenant = await createCase(request, token, { organizationId: actor.homeOrgId })
     ids.push(crossTenant.id)
     await withClient((client) => client.query(
@@ -365,6 +392,7 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
   } finally {
     await clearCases(request, token, ids)
     await deleteOrganizationIfExists(request, token, forbiddenOrgId)
+    await deleteOrganizationIfExists(request, token, foreignOrganizationId)
     if (foreignTenantId) await apiRequest(request, 'DELETE', '/api/directory/tenants', { token, data: { id: foreignTenantId } })
     await actor.cleanup()
   }
