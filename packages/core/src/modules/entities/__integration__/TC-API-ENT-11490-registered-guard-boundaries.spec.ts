@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test as base } from '@playwright/test'
 import type { MutationGuard, MutationGuardAfterInput, MutationGuardInput } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
@@ -83,6 +83,44 @@ test('registered metadata guard persists its restriction in the authenticated da
     await withClient(client => client.query('delete from custom_entities where entity_id = $1 and tenant_id = $2 and organization_id = $3', [entityId, scope.tenantId, scope.organizationId]))
   }
 })
+
+for (const existing of [false, true]) {
+  test(`cleared metadata guard restriction preserves the effective policy (existing=${existing})`, async ({ request, runtime }) => {
+    const token = await getAuthToken(request)
+    const scope = getTokenScope(token)
+    const entityId = `regression:guard_clear_${randomUUID().replaceAll('-', '')}`
+    const settings = await apiRequest(request, 'GET', '/api/entities/entity-settings', { token })
+    expect(settings.status()).toBe(200)
+    const policy = await readJsonSafe<{ newEntitiesRestrictedByDefault: boolean }>(settings)
+    expect(typeof policy?.newEntitiesRestrictedByDefault).toBe('boolean')
+    let version: string | undefined
+    try {
+      if (existing) {
+        const initial = await runtime.batch.POST(routeRequest(token, '/api/entities/definitions.batch', {
+          entityId, definitions: [], entityMetadata: { label: 'Restricted fixture', accessRestricted: true },
+        }))
+        expect(initial.status).toBe(200)
+        version = (await readJsonSafe<{ metadataVersion: string }>(initial))?.metadataVersion
+      }
+      await withGuard(runtime, {
+        id: 'regression_11490.clear_restriction', targetEntity: 'entities.entity', operations: ['create', 'update'],
+        async validate() { return { ok: true, modifiedPayload: { accessRestricted: undefined } } },
+      }, async () => {
+        const response = await runtime.batch.POST(routeRequest(token, '/api/entities/definitions.batch', {
+          entityId, definitions: [], entityMetadata: { label: 'Preserved restriction', accessRestricted: false, expectedUpdatedAt: version },
+        }))
+        expect(response.status, await response.text()).toBe(200)
+        const persisted = await withClient(client => client.query(
+          'select access_restricted from custom_entities where entity_id = $1 and tenant_id = $2 and organization_id = $3',
+          [entityId, scope.tenantId, scope.organizationId],
+        ))
+        expect(persisted.rows).toEqual([{ access_restricted: existing ? true : policy!.newEntitiesRestrictedByDefault }])
+      })
+    } finally {
+      await withClient(client => client.query('delete from custom_entities where entity_id = $1 and tenant_id = $2 and organization_id = $3', [entityId, scope.tenantId, scope.organizationId]))
+    }
+  })
+}
 
 test('registered reply rewrite cannot attach another person’s email history', async ({ request, runtime }) => {
   const token = await getAuthToken(request)

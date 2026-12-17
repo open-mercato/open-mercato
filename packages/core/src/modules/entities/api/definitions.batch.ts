@@ -43,13 +43,15 @@ export const metadata = {
 
 const MAX_DEFINITIONS_PER_BATCH = 1000
 
+const entityMetadataWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
+
 const batchSchema = z
   .object({
     entityId: z.string().regex(/^[a-z0-9_]+:[a-z0-9_]+$/),
     preserveOrder: z.boolean().optional().describe(
       'Keep existing priorities, append new definitions, and leave unchanged visible definitions untouched.',
     ),
-    entityMetadata: upsertCustomEntitySchema.omit({ entityId: true }).extend({
+    entityMetadata: entityMetadataWriteSchema.omit({ entityId: true }).extend({
       accessRestricted: z.boolean().optional(),
       expectedUpdatedAt: z.iso.datetime().nullish(),
     }).optional(),
@@ -216,7 +218,7 @@ export async function POST(req: Request) {
         await em.rollback()
         return metadataGuard.blockedResponse
       }
-      const guardedMetadata = upsertCustomEntitySchema.safeParse({
+      const guardedMetadata = entityMetadataWriteSchema.safeParse({
         ...(metadataGuard.modifiedPayload ?? input),
         entityId,
       })
@@ -225,7 +227,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Validation failed', details: guardedMetadata.error.flatten() }, { status: 400 })
       }
       const savedEntity = await persistCustomEntityMetadata(
-        em, container, metadataScope, entity, guardedMetadata.data, metadataInput.accessRestricted !== undefined || metadataGuard.modifiedPayload?.accessRestricted !== undefined,
+        em, container, metadataScope, entity, guardedMetadata.data, guardedMetadata.data.accessRestricted !== undefined,
       )
       await em.flush()
       metadataVersion = savedEntity.updatedAt.toISOString()
