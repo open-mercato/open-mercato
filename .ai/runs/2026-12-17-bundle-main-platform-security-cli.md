@@ -263,3 +263,22 @@ They verify the existing environment URL/owner first, and assert the entire
 probe plus quota sequence finishes inside the configured quota window. This
 prevents a short fixture window from hiding readiness consumption by expiring
 before the assertions. No second app or database is provisioned.
+
+### Accepted hosted-harness repair integration
+
+Root independently accepted `repair/5b7b19a8-harness-ci` at
+`23b9eff1a05dc5c4c1cf24b3dfe975270f3d677f`, based on this PR's `72c4991858`.
+The five-path patch compacts canonical/fallback instruction bodies without
+changing their obligations, restores their complete privacy union, strengthens
+privacy parity coverage, and reconciles stale inventory pins with the existing
+privacy-example topic. Original byte ceilings, catalog, routing rows, registries,
+inventories, rejection checks, runtime and dependencies remain unchanged.
+Root independently reran the eight-file Node24 gate: 245 passed, zero failed or
+skipped. Own integration will use a non-fast-forward merge on this feature
+branch, re-run the exact affected gate and instruction budget, then rebuild the
+final managed app and execute three native rounds. No hosted-green, native
+approval, packed-preset/certified-lane or human-QA claim follows from that gate.
+
+- [ ] 6.1 Integrate accepted harness branch and revalidate the exact eight-file gate.
+- [ ] 6.2 Record final head, rebuild the owned native environment, and verify three distinct complete rounds.
+- [ ] 6.3 Reconcile three source-engine reports at that head, publish evidence, and perform owned cleanup/claim handback.
