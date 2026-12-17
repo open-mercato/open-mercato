@@ -619,3 +619,142 @@ describe('resolveBasketByToken', () => {
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
 })
+
+const proposalInput = { tenantId: 'tenant-1', organizationId: 'org-1', proposalCartId: 'proposal-cart-1' }
+
+function makeProposalCart(overrides: FakeRow = {}): FakeRow {
+  return {
+    id: 'proposal-cart-1',
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    kind: 'proposal',
+    currencyCode: 'USD',
+    status: 'active',
+    expiresAt: new Date('2026-11-01T00:00:00.000Z'),
+    ...overrides,
+  }
+}
+
+function makeProposalLine(overrides: FakeRow = {}): FakeRow {
+  return {
+    id: 'line-1',
+    cartId: 'proposal-cart-1',
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    lineNumber: 1,
+    productId: 'product-1',
+    variantId: null,
+    sku: 'SKU-1',
+    name: 'Widget',
+    optionValues: null,
+    quantity: '2.0000',
+    quantityUnit: null,
+    unitPriceNet: '19.9900',
+    unitPriceGross: '24.5877',
+    taxRate: '0.2300',
+    priceKindId: 'price-kind-1',
+    priceRowId: 'price-row-1',
+    priceTierMinQuantity: null,
+    pricedAt: new Date(),
+    lineTotals: { grandTotalGrossAmount: 49.1754 },
+    discountTotalNet: null,
+    promotionId: null,
+    origin: 'customer',
+    configuration: null,
+    addedByActorType: 'rep',
+    addedByActorId: null,
+    metadata: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+    ...overrides,
+  }
+}
+
+describe('getProposalCartLines', () => {
+  it('reads the proposal cart by kind, then its live lines in line order, in the proposal-create line shape', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeProposalCart())
+    mockFindWithDecryption.mockResolvedValueOnce([
+      makeProposalLine({ id: 'line-1', lineNumber: 1, productId: 'product-1', variantId: undefined, configuration: undefined }),
+      makeProposalLine({ id: 'line-2', lineNumber: 2, productId: 'product-2', variantId: 'variant-2', quantity: '1', configuration: { engraving: 'A' } }),
+    ])
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getProposalCartLines(proposalInput)
+
+    expect(result).toEqual([
+      { productId: 'product-1', variantId: null, quantity: '2.0000', configuration: null },
+      { productId: 'product-2', variantId: 'variant-2', quantity: '1', configuration: { engraving: 'A' } },
+    ])
+    expect(findOneWhere()).toEqual({ id: 'proposal-cart-1', tenantId: 'tenant-1', organizationId: 'org-1', kind: 'proposal' })
+    const [, , linesWhere, linesOptions, linesScope] = mockFindWithDecryption.mock.calls[0] as unknown as [unknown, unknown, unknown, unknown, unknown]
+    expect(linesWhere).toEqual({ cartId: 'proposal-cart-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null })
+    expect(linesOptions).toEqual({ orderBy: { lineNumber: 'ASC' } })
+    expect(linesScope).toEqual({ tenantId: 'tenant-1', organizationId: 'org-1' })
+  })
+
+  it('returns [] without reading lines when no proposal cart matches (a basket id, another scope or a purged proposal)', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getProposalCartLines(proposalInput)
+
+    expect(result).toEqual([])
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('dispatches no command', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeProposalCart())
+    mockFindWithDecryption.mockResolvedValueOnce([])
+    const { container, commandBus } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    await service.getProposalCartLines(proposalInput)
+
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('getProposalCartPricedLines', () => {
+  it('returns null when the proposal cart no longer exists or is not a proposal', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getProposalCartPricedLines(proposalInput)
+
+    expect(result).toBeNull()
+    expect(findOneWhere()).toMatchObject({ kind: 'proposal', id: 'proposal-cart-1' })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('reads the pricing columns back verbatim, never recomputed', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeProposalCart())
+    mockFindWithDecryption.mockResolvedValueOnce([makeProposalLine()])
+    const { container, commandBus } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getProposalCartPricedLines(proposalInput)
+
+    expect(result).toMatchObject({ currencyCode: 'USD', status: 'active', expiresAt: new Date('2026-11-01T00:00:00.000Z') })
+    expect(result?.lines).toEqual([
+      {
+        id: 'line-1',
+        productId: 'product-1',
+        variantId: null,
+        sku: 'SKU-1',
+        name: 'Widget',
+        quantity: '2.0000',
+        unitPriceNet: '19.9900',
+        unitPriceGross: '24.5877',
+        taxRate: '0.2300',
+        priceKindId: 'price-kind-1',
+        priceRowId: 'price-row-1',
+        lineTotals: { grandTotalGrossAmount: 49.1754 },
+      },
+    ])
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
