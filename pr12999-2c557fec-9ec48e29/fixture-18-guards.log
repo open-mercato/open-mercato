@@ -1,0 +1,7 @@
+14:04:35.003 WARN  [shared:commands] Command registered more than once; keeping the first registration. Move code shared with di.ts, cli.ts or setup.ts out of commands/ into lib/ (#8634) commandId=example.qa_recovery.create
+14:04:35.003 WARN  [shared:commands] Command registered more than once; keeping the first registration. Move code shared with di.ts, cli.ts or setup.ts out of commands/ into lib/ (#8634) commandId=example.qa_recovery.create_non_undoable
+Test Suites: 1 passed, 1 total
+Tests:       18 passed, 18 total
+Snapshots:   0 total
+Time:        0.62 s, estimated 1 s
+Ran all test suites within paths "apps/mercato/src/modules/example/api/command-recovery-fixture/__tests__/route.test.ts".
