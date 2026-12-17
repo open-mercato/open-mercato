@@ -1,5 +1,6 @@
 import { LockMode, type EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { RateProviderError, type ProviderSelectionMode, type RateProvider, type RateProviderResult, type RateType } from './providers/base'
 import { Currency, ExchangeRate } from '../data/entities'
 import { lockBaseCurrencyScope } from '../lib/baseCurrencyFence'
@@ -236,11 +237,20 @@ export class RateFetchingService {
       // match currency-command lock order and ensure rates are only persisted
       // for currency codes that are still live after any concurrent rename.
       await lockBaseCurrencyScope(em as unknown as PgEntityManager, scope)
-      const liveCurrencies = await em.find(Currency, {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        deletedAt: null,
-      })
+      const liveCurrencies = await findWithDecryption(
+        em as unknown as PgEntityManager,
+        Currency,
+        {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          deletedAt: null,
+        },
+        undefined,
+        {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        },
+      )
       const liveCodes = new Set(liveCurrencies.map((currency) => currency.code))
       const liveRates = rates.filter(
         (rate) => liveCodes.has(rate.fromCurrencyCode) && liveCodes.has(rate.toCurrencyCode),
