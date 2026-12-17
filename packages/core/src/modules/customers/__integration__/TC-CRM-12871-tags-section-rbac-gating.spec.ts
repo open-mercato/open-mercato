@@ -103,12 +103,13 @@ async function exercisePermittedTagEditing(
   route: string,
   opts: {
     assignedTagLabel: string
+    existingAssignableTagId: string
     existingAssignableTagLabel: string
     newTagLabel: string
     onCreatedTagId: (id: string) => void
   },
 ): Promise<void> {
-  const { assignedTagLabel, existingAssignableTagLabel, newTagLabel, onCreatedTagId } = opts
+  const { assignedTagLabel, existingAssignableTagId, existingAssignableTagLabel, newTagLabel, onCreatedTagId } = opts
 
   const tagsLoadResponsePromise = page.waitForResponse(
     (res) => {
@@ -131,17 +132,37 @@ async function exercisePermittedTagEditing(
   await expect(input, `Permitted role should see tag input on ${route}`).toBeVisible({ timeout: 20_000 })
   await expect(tagsSection.getByText(assignedTagLabel, { exact: true })).toBeVisible({ timeout: 15_000 })
 
-  // 1. Assign an existing tag and verify persistence across reload
-  const assignExistingPromise = page.waitForResponse(
-    (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/customers/tags/assign',
+  // 1. Assign an existing tag from the matching suggestion and verify persistence across reload
+  const suggestionLookupPromise = page.waitForResponse(
+    (res) => {
+      if (res.request().method() !== 'GET') return false
+      try {
+        const url = new URL(res.url())
+        return url.pathname === '/api/customers/tags' && url.searchParams.get('search') === existingAssignableTagLabel
+      } catch {
+        return false
+      }
+    },
     { timeout: 20_000 },
   )
   await input.click()
   await input.fill(existingAssignableTagLabel)
-  await input.press('Enter')
+  const suggestionLookupRes = await suggestionLookupPromise
+  expect(suggestionLookupRes.ok(), `Tag suggestion lookup should succeed on ${route}`).toBe(true)
+
+  const suggestion = tagsSection.getByRole('button', { name: existingAssignableTagLabel, exact: true })
+  await expect(suggestion, `Existing tag suggestion should appear on ${route}`).toBeVisible({ timeout: 15_000 })
+
+  const assignExistingPromise = page.waitForResponse(
+    (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/customers/tags/assign',
+    { timeout: 20_000 },
+  )
+  await suggestion.click()
   const assignExistingRes = await assignExistingPromise
   expect(assignExistingRes.ok(), `Assign existing tag should succeed on ${route}`).toBe(true)
-  await expect(tagsSection.getByText(existingAssignableTagLabel, { exact: true })).toBeVisible({ timeout: 10_000 })
+  const assignExistingPayload = assignExistingRes.request().postDataJSON() as { tagId?: string } | null
+  expect(assignExistingPayload?.tagId, `Assign existing tag should use fixture tag id on ${route}`).toBe(existingAssignableTagId)
+  await expect(tagsSection.getByRole('button', { name: `Remove ${existingAssignableTagLabel}`, exact: true })).toBeVisible({ timeout: 10_000 })
 
   // 2. Create and assign a brand-new tag
   const createTagPromise = page.waitForResponse(
@@ -275,6 +296,7 @@ test.describe('TC-CRM-12871: customers TagsSection RBAC gating on person and com
 
         await exercisePermittedTagEditing(page, personRoute, {
           assignedTagLabel: assignedTag.label,
+          existingAssignableTagId: assignableTag.id,
           existingAssignableTagLabel: assignableTag.label,
           newTagLabel: `qa-new-person-${suffix}`,
           onCreatedTagId: (id) => createdTagIds.push(id),
@@ -282,6 +304,7 @@ test.describe('TC-CRM-12871: customers TagsSection RBAC gating on person and com
 
         await exercisePermittedTagEditing(page, companyRoute, {
           assignedTagLabel: assignedTag.label,
+          existingAssignableTagId: assignableTag.id,
           existingAssignableTagLabel: assignableTag.label,
           newTagLabel: `qa-new-company-${suffix}`,
           onCreatedTagId: (id) => createdTagIds.push(id),
