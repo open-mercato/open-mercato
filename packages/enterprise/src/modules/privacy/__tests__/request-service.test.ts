@@ -10,7 +10,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
-import { ALL_ORGANIZATIONS_COOKIE_VALUE, SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 import {
   DATA_EXIT_SUBJECT_SERVICE_DI_KEY,
   DataExitSubjectError,
@@ -330,13 +330,13 @@ describe('PrivacyRequestService', () => {
 
     function selectOrganization(selection: string) {
       jest.mocked(cookies).mockResolvedValue({
-        get: (name: string) => name === SELECTED_ORGANIZATION_COOKIE ? { name, value: selection } : undefined,
+        get: (name: string) => name === 'om_selected_org' ? { name, value: selection } : undefined,
       } as Awaited<ReturnType<typeof cookies>>)
     }
 
     function list(selection: string, query = '') {
       return listPrivacyRequests(new Request(`https://app.example.com/api/privacy/requests?${query}`, {
-        headers: { cookie: `${SELECTED_ORGANIZATION_COOKIE}=${selection}` },
+        headers: { cookie: `om_selected_org=${selection}` },
       }))
     }
 

@@ -10,7 +10,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
-import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/shared/lib/scope/cookies'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget'
 import { cleanupRun } from '../../data_exit/__integration__/helpers/dataExit'
 

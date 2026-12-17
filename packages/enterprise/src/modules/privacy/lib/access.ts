@@ -14,7 +14,7 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getSelectedOrganizationFromRequest, resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { isAllOrganizationsSelection } from '@open-mercato/shared/lib/scope/cookies'
+import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { PRIVACY_RESOURCE_KIND } from './constants'
 import { PrivacyRequest } from '../data/entities'
 import { resolveTrustedProxyDepth } from './ip'
