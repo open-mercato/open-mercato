@@ -46,7 +46,7 @@ import {
   type RecordLockStrategy,
 } from './config'
 import { isRecordValue, valuesEqual } from './conflictValues'
-import { canReadRecordLockTarget } from './recordReadAccess'
+import { canReadRecordLockTarget, type RecordLockReadAccessFactory } from './recordReadAccess'
 
 const ACTIVE_LOCK_STATUS: RecordLockStatus = 'active'
 const ACTIVE_SCOPE_UNIQUE_CONSTRAINTS = new Set([
@@ -212,6 +212,7 @@ export type RecordLockServiceDeps = {
   actionLogService?: ActionLogService | null
   resolveAuditHistory?: () => ActionLogHistoryService | undefined
   rbacService?: RbacService | null
+  resolveRecordAccess?: RecordLockReadAccessFactory
 }
 
 export class RecordLockHistoryUnavailableError extends CrudHttpError {
@@ -440,7 +441,10 @@ export class RecordLockService {
 
   private readonly rbacService: RbacService | null
 
+  private readonly resolveRecordAccess: RecordLockReadAccessFactory | undefined
+
   constructor(deps: RecordLockServiceDeps) {
+    this.resolveRecordAccess = deps.resolveRecordAccess
     this.em = deps.em
     this.moduleConfigService = deps.moduleConfigService ?? null
     this.resolveAuditHistory = deps.resolveAuditHistory ?? (() => {
@@ -1304,7 +1308,7 @@ export class RecordLockService {
   }
 
   canReadTarget(input: RecordLockScope & RecordLockResource): Promise<boolean> {
-    return canReadRecordLockTarget(this.em, this.rbacService, input)
+    return canReadRecordLockTarget(this.em, this.rbacService, input, this.resolveRecordAccess)
   }
 
   async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {

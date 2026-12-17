@@ -1,3 +1,5 @@
+import { createRecordAccess } from '@open-mercato/shared/lib/access/facade'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -169,4 +171,63 @@ test('enforces per-entity view access for restricted custom entities without imp
 
   jest.mocked(isOrmBackedSystemEntityId).mockReturnValueOnce(true)
   await expect(canReadRecordLockTarget(em, allowedRbac, { ...target, resourceKind: 'entities.record' })).resolves.toBe(false)
+})
+
+
+test('enforces a real shared row deny even for wildcard users and refreshes revocations', async () => {
+  const { em, rbac } = fixture(['*'])
+  const decide = jest.fn().mockResolvedValue({ kind: 'unrestricted' })
+  const hook: AccessScopeQueryHook = { governs: (entityId) => entityId === 'customers:customer_entity', decide }
+  const access = () => createRecordAccess({ queryHook: hook })
+  await expect(canReadRecordLockTarget(em, rbac, target, access)).resolves.toBe(true)
+  decide.mockResolvedValue({ kind: 'deny', reason: 'revoked' })
+  await expect(canReadRecordLockTarget(em, rbac, target, access)).resolves.toBe(false)
+  expect(decide).toHaveBeenLastCalledWith('customers:customer_entity', {
+    kind: 'principal', userId, tenantId, apiKeyId: null,
+    effectiveOrganizationId: organizationId, requiredFeatures: ['customers.people.view'],
+  })
+})
+
+test('uses canonical row terms rather than only testing the coarse feature', async () => {
+  const { em, rbac } = fixture(['*'])
+  const runIdQuery = jest.fn().mockResolvedValue([])
+  const access = () => createRecordAccess({
+    queryHook: { governs: () => true, decide: async () => ({
+      kind: 'terms', terms: [{ op: 'eq', column: 'owner_user_id', value: userId }], fingerprint: 'owner',
+    }) }, runIdQuery,
+  })
+  await expect(canReadRecordLockTarget(em, rbac, target, access)).resolves.toBe(false)
+  runIdQuery.mockResolvedValue([resourceId])
+  await expect(canReadRecordLockTarget(em, rbac, target, access)).resolves.toBe(true)
+  expect(runIdQuery).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'customers:customer_entity', ids: [resourceId] }))
+})
+
+test.each([
+  ['business_rules.ruleSet', 'RuleSet', 'business_rules.view'],
+  ['data_sync.schedule', 'SyncSchedule', 'data_sync.configure'],
+  ['staff.teamMember', 'StaffTeamMember', 'staff.view'],
+  ['staff.teamRole', 'StaffTeamRole', 'staff.view'],
+])('preserves the live %s host and rejects lock-only access', async (resourceKind, entity, feature) => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', feature])
+  findMetadata.mockReturnValue({ class: entity, properties: { deletedAt: {} } })
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(true)
+  rbac.loadAclWithEntityManager.mockResolvedValue({ features: ['record_locks.view'], organizations: [organizationId], isSuperAdmin: false })
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(false)
+})
+
+test.each(['staff.leaveRequest', 'staff.leave_request'])('limits self-service %s to the caller own member', async (resourceKind) => {
+  const { em, readEm, rbac, findMetadata } = fixture(['record_locks.view', 'staff.my_leave_requests.view'])
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  const memberId = '80000000-0000-4000-8000-000000000001'
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, where) => {
+    if (entity === User) return { id: userId, organizationId } as never
+    if (entity === 'StaffTeamMember') return { id: memberId } as never
+    return (where as Record<string, unknown>).member === memberId ? { id: resourceId } as never : null
+  })
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(true)
+  expect(findOneWithDecryption).toHaveBeenLastCalledWith(readEm, 'StaffLeaveRequest',
+    { id: resourceId, tenantId, organizationId, deletedAt: null, member: memberId },
+    { fields: ['id'] }, { tenantId, organizationId })
+  jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: userId, organizationId } as never).mockResolvedValueOnce(null)
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(false)
 })
