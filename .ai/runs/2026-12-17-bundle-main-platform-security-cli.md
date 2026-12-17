@@ -427,3 +427,36 @@ not claimed. They remain with root/maintainers; this PR remains open and
 unmerged. This final change is progress documentation only. Terminal outcome
 publication, normalized guarded labels, parent acceptance and exact owned
 claim release occur after source publication and are recorded externally.
+
+## Commissioned latest-main CLI cache reconciliation — 2026-12-17
+
+Owner: run `37864397-5939-45f9-8c8c-d549f1c41c4a`. Starting public head
+`5243d46e958c18d615672e43c85e195d5319f6ac`; freshly verified actual main
+`bff920de6b1f9dc46d4f070ab35c031fa4583bd8`. Prior run `2c557fec` is
+terminal and root-accepted, including its external final actions in 5.3/6.3/7.3/9.3;
+its exact lease was released at 19:52:55 UTC. This is a new claim and isolated
+checkout, not same-login reentry or age-based recovery.
+
+### Phase 10: Resolve only the new actual-main CLI conflict
+
+- [ ] 10.1 Commit this bounded continuation plan, then normally merge verified actual main; resolve only `module-extension-facts.ts` to the exact upstream blob and retain its new LRU regression plus all nonconflicting upstream work.
+- [ ] 10.2 Run exactly `module-extension-facts.test.ts` and `module-facts.example-fact-coverage.test.ts` on own source with Node24 and the actual1024MiB V8 heap cap; prove all33 other previously owned changed blobs and named native/helper/config/lock blobs unchanged.
+- [ ] 10.3 Update the existing single outcome/body/current-head triage through guards, publish ordinary non-force existing-head update, record provenance/current CI/cleanup, and release only this exact owned lease last.
+
+Both generator versions already implement the same bounded256-entry LRU,
+hit promotion, oldest-entry eviction, parse and missing-path semantics. The
+upstream explicit cache guard replaces the existing optional-chaining guard;
+no second cache port or new runtime implementation is needed. Upstream adds
+a meaningful257-file eviction/hot-promotion/reparse/fact-equality regression.
+Preserve Bernard's original `b3ea8f975959f5f510784e77d59e56bf3e185431`
+(342dde provenance, identity/date) and upstream kmrosiek history.
+
+Historical source/autofix rounds and the15 actual native passes remain tied
+to `9ec48e290b4c6f097e11b695090fc106b230b07c`, with scoped blob identity
+and the generator's semantic equivalence explicitly stated. No live execution
+at this new merge head is claimed or required for this bounded cache repair.
+The full hosted nine-command gate, independent native approval and human QA
+remain pending and unwaived. No install/build/service/full-suite/CLI borrowing,
+new feature/dependency/governance/runtime-permission change, history rewrite,
+base push or PR merge is authorized. Unexpected relevant deltas or failing
+targets stop this repair and go to root without a broader fix or waiver.
