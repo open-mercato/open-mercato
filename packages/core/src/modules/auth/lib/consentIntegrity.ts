@@ -23,6 +23,8 @@ export type ConsentStateHashInput = ConsentHashInput & {
 }
 
 export type ConsentEventHashInput = {
+  labelKey?: string | null
+  labelHash?: string | null
   subjectRef: string
   tenantId?: string | null
   consentType: string
@@ -145,8 +147,13 @@ export function buildConsentEventV1Payload(input: ConsentEventHashInput): string
 }
 
 export function computeConsentEventIntegrityHash(input: ConsentEventHashInput): string {
-  const payload = buildConsentEventV1Payload(input)
-  return `${EVENT_V1_PREFIX}${createHmac('sha256', getSecret()).update(payload).digest('hex')}`
+  const legacyPayload = buildConsentEventV1Payload(input)
+  const hasLabel = input.labelKey != null || input.labelHash != null
+  const payload = hasLabel
+    ? JSON.stringify(['om-consent-event.v2', legacyPayload, input.labelKey ?? null, input.labelHash ?? null])
+    : legacyPayload
+  const prefix = hasLabel ? 'cev2:' : EVENT_V1_PREFIX
+  return `${prefix}${createHmac('sha256', getSecret()).update(payload).digest('hex')}`
 }
 
 export function verifyConsentIntegrityHash(
@@ -173,7 +180,6 @@ export function verifyConsentEventIntegrityHash(
 ): boolean {
   if (!hash) return false
   getSecret()
-  if (!hash.startsWith(EVENT_V1_PREFIX)) return false
   const expected = computeConsentEventIntegrityHash(input)
   return safeCompare(expected, hash)
 }

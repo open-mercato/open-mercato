@@ -20,9 +20,13 @@ Set unique, high-entropy values per environment for every secret:
 - `MEILISEARCH_API_KEY` (and `MEILISEARCH_MASTER_KEY` in Compose)
 - PostgreSQL and Redis credentials
 
-:::caution Runtime published-key refusal guard — prerequisites shipped, startup enforcement pending review
-The migration and classification prerequisites are shipped: a passive key-policy classifier (`packages/shared/src/lib/encryption/keyPolicy.ts`), historical key backfill rotation with vector reindex notices (`mercato entities backfill-system-encryption` / `rotate-encryption-key` in `packages/core/src/modules/entities/cli.ts`), and the Forms master-key rewrap CLI (`mercato forms rewrap-master-key` in `packages/core/src/modules/forms/cli.ts:179`). However, **automated production startup refusal** of known published repository/example values for `TENANT_DATA_ENCRYPTION_*` and `FORMS_ENCRYPTION_MASTER_KEY` — and removing insecure Compose defaults — are **not yet active** pending the compatibility-contract / maintainer review. **Manual procedure (OSS):** verify every production secret with the [Readiness Scanner](../readiness-scanner) (`npx --yes mercato-readiness-scanner@0.2.2 scan . --fail-on high`) and confirm in your secret manager that no example or development value from `.env.example` or `docker-compose.fullapp.yml` is deployed in production.
+:::caution Published encryption keys block production startup
+Production refuses effective tenant encryption secrets and Forms master keys published in the repository. Follow the [key replacement runbook](../../user-guide/encryption#replace-a-published-key) before upgrading an affected deployment.
 :::
+
+Before upgrading a deployment that used a published key, use the [key replacement runbook](../../user-guide/encryption#replace-a-published-key) to preserve access to existing encrypted records. Keep `OM_ALLOW_PUBLISHED_DEV_KEY` out of production configuration. The managed `mercato server start` command pins the development override off in production before Next.js loads dotenv files.
+
+The audit history cleanup migration clears replay payloads and undo tokens from affected historical staff, security, checkout, device and cart entries. Stripped entries preserve audit evidence and permanently lose undo and redo. Include restored copies in your [backup and erasure replay procedures](./backups-and-restore).
 
 ## 2. Keep tenant field encryption enabled (OSS)
 
@@ -93,3 +97,11 @@ Multi-factor authentication for administrative accounts is strongly recommended 
 
 - Encrypt all database and attachment backups at rest, restrict access to backup archives and key material separately, and set a maximum backup retention window.
 - Follow [Backups and restore](./backups-and-restore) so erased personal data is never silently reintroduced during recovery.
+
+## 11. Configure staff sign-in activity (Enterprise)
+
+Set `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_SECURITY=true` when generating and running the app. Keep `OM_SECURITY_SIGN_IN_ACTIVITY=true` (the default) and explicitly set `OM_AUTH_SIGN_IN_DURABLE_EVENTS=true` on every app instance handling staff password sign-in. This producer flag defaults to false. Run the `events` queue worker with the Enterprise security subscribers loaded. Enterprise security owns the persisted history.
+
+Enable tenant data encryption and configure the same managed `LOOKUP_HASH_PEPPER` on the app and workers. Before enabling the producer, review login event consumers, including wildcard webhook subscriptions, because the expanded payload can contain personal data. Apply access and expiry controls to queue jobs and downstream copies. See [Staff login events](../../framework/events/overview#staff-login-events) and [Retention](./retention).
+
+On a disposable deployment, make a failed password attempt for a known staff user and complete a successful sign-in with MFA where enforced. Allow time for the worker to process both, then verify the outcomes in **Security → Sign-in activity** and the user's **Recent sign-ins**. Verify that staff without the admin feature cannot read the admin list and that admins cannot read another tenant's rows. The gated sign-in activity and scope specs (`TC-SEC-016/017`) cover these checks.

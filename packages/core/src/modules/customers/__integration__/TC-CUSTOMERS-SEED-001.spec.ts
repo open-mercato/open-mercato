@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
@@ -52,9 +53,7 @@ const appDir = path.join(repoRoot, 'apps', 'mercato');
 
 const ENCRYPTION_ENV = {
   TENANT_DATA_ENCRYPTION: 'yes',
-  // Selects the derived-key KMS instead of the noop provider, so mapped columns are really
-  // encrypted. Test-only value; it never leaves this process.
-  TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'tc-customers-seed-001-derived-key',
+  TENANT_DATA_ENCRYPTION_FALLBACK_KEY: randomBytes(32).toString('hex'),
   ALLOW_DERIVED_KMS_FALLBACK: 'true',
 };
 

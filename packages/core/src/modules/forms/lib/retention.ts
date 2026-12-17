@@ -34,11 +34,12 @@ import {
   type RetentionPruneLogger,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   DAY_MS,
   readRetentionDays,
@@ -857,19 +858,13 @@ export async function registerFormsRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: FORMS_MODULE_ID,
-      queue: FORMS_RETENTION_PURGE_QUEUE,
-      key: FORMS_RETENTION_SCHEDULE_KEY,
-      name: 'Forms operational retention purge',
-      description:
-        'Erases expired form submissions past their form retention window and prunes aged form access-audit rows on an installation-wide daily schedule.',
-      targetPayload: {},
-    },
+    FORMS_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }
 
 /** Uniform module-level alias for `configs.register-retention-schedules`. */

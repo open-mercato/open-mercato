@@ -16,10 +16,10 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import type { DataExitSubjectActor } from '../../../lib/data-exit-subject-contract'
-import { GET as settingsGet, PUT as settingsPut, metadata as settingsMetadata } from '../api/settings/route'
+import { GET as settingsGet, PUT as settingsPut, metadata as settingsMetadata, openApi as settingsOpenApi } from '../api/settings/route'
+import { privacyRetentionSettingsResponseSchema } from '../lib/apiSchemas'
 import * as accessMod from '../lib/access'
 import {
-  PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS,
   PRIVACY_RETENTION_MANAGE_FEATURE,
   PRIVACY_RETENTION_QUEUE,
   PRIVACY_RETENTION_SETTINGS_RESOURCE_KIND,
@@ -30,7 +30,6 @@ import {
   assertRetentionTenantAccess,
   createPrivacyRetentionSettingsService,
   listRegisteredRetentionClasses,
-  resolveMinRetentionDays,
   resolveRetentionConfigName,
 } from '../lib/retentionSettingsService'
 import { metadata as retentionSweepWorkerMeta } from '../workers/retention-sweep'
@@ -42,7 +41,7 @@ import plLocale from '../i18n/pl.json'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: jest.requireActual('@open-mercato/shared/lib/i18n/translate').createFallbackTranslator({}),
   })),
 }))
 
@@ -67,7 +66,11 @@ const sampleModules: ReadonlyArray<Pick<Module, 'id' | 'privacy'>> = [
           tables: ['action_logs'],
           handler: 'auditLogsPrivacyHandler',
           eraseMode: 'anonymize',
+          capabilities: ['retention'],
           retentionSetting: 'audit_logs.retention.actionLogDays',
+          retentionMinDays: 90,
+          retentionRecommendedDays: 365,
+          labelKey: 'audit_logs.privacy.classes.action_logs',
         },
       ],
     },
@@ -82,6 +85,7 @@ const sampleModules: ReadonlyArray<Pick<Module, 'id' | 'privacy'>> = [
           tables: ['sales_orders'],
           handler: 'salesPrivacyHandler',
           eraseMode: 'anonymize',
+          capabilities: ['retention'],
           retentionSetting: 'sales.retention.commercialRecordsDays',
         },
       ],
@@ -276,7 +280,7 @@ describe('privacy retention settings service & helpers', () => {
         moduleId: 'audit_logs',
         settingKey: 'audit_logs.retention.actionLogDays',
         configName: 'retention.actionLogDays',
-        minDays: PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS,
+        minDays: 90,
         recommendedDays: 365,
       },
       {
@@ -290,7 +294,6 @@ describe('privacy retention settings service & helpers', () => {
     ])
     expect(resolveRetentionConfigName('audit_logs', 'audit_logs.retention.actionLogDays')).toBe('retention.actionLogDays')
     expect(resolveRetentionConfigName('custom', 'plain_key')).toBe('plain_key')
-    expect(resolveMinRetentionDays('audit_logs.action_log', 'audit_logs.action_log_retention_days')).toBe(90)
   })
 
   it('enforces feature, org-scoped token, all-org, and cross-tenant guards in assertRetentionTenantAccess', () => {
@@ -803,7 +806,26 @@ describe('resolvePrivacyRetentionAccess & /api/privacy/settings route', () => {
     } as unknown as AwilixContainer
     const service = createPrivacyRetentionSettingsService({
       container,
-      getModules: () => sampleModules,
+      getModules: () => [
+        ...sampleModules,
+        {
+          id: 'archive',
+          privacy: {
+            dataClasses: [{
+              id: 'archive.case_files',
+              subjectKinds: [],
+              tables: ['archive_case_files'],
+              handler: 'archivePrivacyHandler',
+              eraseMode: 'anonymize',
+              capabilities: ['retention'],
+              retentionSetting: 'archive.retention.caseFileDays',
+              retentionMinDays: 183,
+              retentionRecommendedDays: 365,
+              labelKey: 'archive.privacy.classes.case_files',
+            }],
+          },
+        },
+      ],
     })
 
     const staffCtx = {
@@ -824,7 +846,42 @@ describe('resolvePrivacyRetentionAccess & /api/privacy/settings route', () => {
     const getRes = await settingsGet(new Request('https://app.example.com/api/privacy/settings'))
     expect(getRes.status).toBe(200)
     expect(getRes.headers.get('cache-control')).toContain('no-store')
-    expect(await getRes.json()).toMatchObject({ updatedAt: null })
+    const responseBody = await getRes.json()
+    expect(responseBody).toMatchObject({
+      updatedAt: null,
+      classes: expect.arrayContaining([expect.objectContaining({
+        classId: 'archive.case_files',
+        minDays: 183,
+        recommendedDays: 365,
+        labelKey: 'archive.privacy.classes.case_files',
+      })]),
+    })
+
+    for (const method of ['GET', 'PUT'] as const) {
+      expect(settingsOpenApi.methods?.[method]?.responses?.find((response) => response.status === 200)?.schema)
+        .toBe(privacyRetentionSettingsResponseSchema)
+    }
+    expect(privacyRetentionSettingsResponseSchema.parse(responseBody)).toEqual(responseBody)
+
+    guardSpy.mockResolvedValueOnce({
+      ok: true,
+      payload: { days: { 'archive.retention.caseFileDays': 182 } },
+      afterSuccess,
+    })
+    const belowFloor = await settingsPut(new Request('https://app.example.com/api/privacy/settings', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      },
+      body: JSON.stringify({ days: { 'archive.retention.caseFileDays': 182 } }),
+    }))
+    expect(belowFloor.status).toBe(422)
+    expect(await belowFloor.json()).toMatchObject({
+      fieldErrors: {
+        'archive.retention.caseFileDays': ['Retention period must be at least 183 days or left unset.'],
+      },
+    })
 
     const putRes = await settingsPut(
       new Request('https://app.example.com/api/privacy/settings', {

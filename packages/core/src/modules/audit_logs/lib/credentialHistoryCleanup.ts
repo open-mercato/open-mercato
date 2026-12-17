@@ -3,10 +3,6 @@
  * envelopes in `action_logs`.
  *
  * See `.ai/specs/GDPR/2026-11-16-audit-snapshot-redaction.md` (§4).
- *
- * This helper is strictly additive and never runs automatically; it is intended
- * for disposable-fixture tests and a future maintainer-approved migration under
- * the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception.
  */
 
 export const CREDENTIAL_HISTORY_RESOURCE_KINDS = [

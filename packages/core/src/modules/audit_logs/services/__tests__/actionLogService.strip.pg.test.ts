@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
+import { MigrationRunner } from '@mikro-orm/migrations'
 import { MikroORM, ReflectMetadataProvider, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -9,6 +10,7 @@ import {
   createPgCredentialHistoryExecutor,
   stripCredentialHistory,
 } from '../../lib/credentialHistoryCleanup'
+import { Migration20261217120000_audit_logs_credential_cleanup } from '../../migrations/Migration20261217120000_audit_logs_credential_cleanup'
 import { ActionLogService } from '../actionLogService'
 
 const PG_URL = process.env.OM_AUDIT_STRIP_PG_URL
@@ -472,5 +474,41 @@ describeWithPostgres('ActionLogService stripped_at, stripForResources, and strip
     expect(toTimestampMs((await readRawRow(alreadyStrippedSameTenant))?.stripped_at)).toBe(priorStrippedAt.getTime())
     expect((await readRawRow(controlTenantAffected))?.stripped_at).toBeNull()
     expect((await readRawRow(controlTenantAffected))?.undo_token).toBeTruthy()
+  })
+
+  it('runs the non-transactional migration across tenant and null-tenant partitions and can rerun safely', async () => {
+    const ids = await Promise.all([randomUUID(), randomUUID(), null].map((tenantId) => seedRow({
+      tenantId,
+      resourceKind: 'auth.user',
+      commandPayload: { synthetic: true },
+      undoToken: randomUUID(),
+      snapshotBefore: { preserved: true },
+    })))
+    const controlId = await seedRow({
+      tenantId: randomUUID(),
+      resourceKind: 'customers.person',
+      commandPayload: { synthetic: true },
+    })
+    const controlBefore = await readRawRow(controlId)
+    const migration = new Migration20261217120000_audit_logs_credential_cleanup(orm.em.getDriver(), orm.config)
+
+    const runner = new MigrationRunner(orm.em.getDriver(), { transactional: true }, orm.config)
+
+    expect(migration.isTransactional()).toBe(false)
+    await runner.run(migration, 'up')
+
+    const strippedRows = await Promise.all(ids.map(readRawRow))
+    for (const row of strippedRows) {
+      expect(row).toMatchObject({
+        command_payload: null,
+        undo_token: null,
+        snapshot_before: { preserved: true },
+      })
+      expect(Number.isFinite(toTimestampMs(row?.stripped_at))).toBe(true)
+    }
+    expect(await readRawRow(controlId)).toEqual(controlBefore)
+
+    await runner.run(migration, 'up')
+    expect(await Promise.all(ids.map(readRawRow))).toEqual(strippedRows)
   })
 })

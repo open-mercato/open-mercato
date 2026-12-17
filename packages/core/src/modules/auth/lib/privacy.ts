@@ -475,6 +475,8 @@ export function createAuthPrivacyHandler(
             documentKind: entry.documentKind ?? null,
             documentVersion: entry.documentVersion ?? null,
             documentContentHash: entry.documentContentHash ?? null,
+            labelKey: entry.labelKey ?? null,
+            labelHash: entry.labelHash ?? null,
             anonymizedAt: toIso(entry.anonymizedAt),
             createdAt: toIso(entry.createdAt),
           })),

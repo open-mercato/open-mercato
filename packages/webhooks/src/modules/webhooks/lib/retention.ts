@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -231,15 +232,11 @@ export async function registerWebhooksRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: WEBHOOKS_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: WEBHOOKS_RETENTION_SCHEDULE_KEY,
-      name: 'Webhooks operational retention prune',
-      description: 'Prunes terminal webhook deliveries and inbound webhook ingestions past their retention window on an installation-wide daily schedule.',
-    },
+    WEBHOOKS_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

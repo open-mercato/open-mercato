@@ -142,14 +142,14 @@ function makeInMemoryHarness(options: {
     if (normalized.startsWith('select pg_advisory_xact_lock')) {
       return []
     }
-    if (normalized.startsWith('select id, deleted_at as "deletedat" from tenants where id = ?')) {
+    if (normalized.startsWith('select id, deleted_at as "deletedat" from only public.tenants where id = ?')) {
       const row = tenants.get(String(params[0]))
       return row ? [{ id: row.id, deletedAt: row.deletedAt }] : []
     }
-    if (normalized.startsWith('select id from organizations where tenant_id = ?')) {
+    if (normalized.startsWith('select id from only public.organizations where tenant_id = ?')) {
       return orgs.filter((o) => o.tenantId === String(params[0])).map((o) => ({ id: o.id }))
     }
-    if (normalized.includes('from attachments where tenant_id = ? group by partition_code')) {
+    if (normalized.includes('from only public.attachments where tenant_id = ? group by partition_code')) {
       const grouped = new Map<string, { partitionCode: string; organizationId: string; storageDriver: string; cnt: number }>()
       for (const att of attachments.filter((a) => a.tenantId === String(params[0]))) {
         const key = `${att.partitionCode}\0${att.organizationId}\0${att.storageDriver}`
@@ -173,58 +173,58 @@ function makeInMemoryHarness(options: {
           organizationId: a.organizationId,
         }))
     }
-    if (normalized.startsWith('select 1 as hit from attachments where partition_code = ?')) {
+    if (normalized.startsWith('select 1 as hit from only public.attachments where partition_code = ?')) {
       const [partitionCode, storagePath, tenantId] = params
       const found = attachments.some(
         (a) => a.partitionCode === partitionCode && a.storagePath === storagePath && a.tenantId !== tenantId,
       )
       return found ? [{ hit: 1 }] : []
     }
-    if (normalized.startsWith('delete from attachments where id = ? and tenant_id = ?')) {
+    if (normalized.startsWith('delete from only public.attachments where id = ? and tenant_id = ?')) {
       const [id, tenantId] = params
       attachments = attachments.filter((a) => !(a.id === id && a.tenantId === tenantId))
       return []
     }
-    if (normalized.startsWith('select count(*)::int as cnt from "attachments"')) {
+    if (normalized.startsWith('select count(*)::int as cnt from only public."attachments"')) {
       return [{ cnt: attachments.filter((a) => a.tenantId === String(params[0])).length }]
     }
-    if (normalized.startsWith('select count(*)::int as cnt from "customer_entities"')) {
+    if (normalized.startsWith('select count(*)::int as cnt from only public."customer_entities"')) {
       return [{ cnt: customers.filter((c) => c.tenantId === String(params[0])).length }]
     }
-    if (normalized.startsWith('select count(*)::int as cnt from "organizations"')) {
+    if (normalized.startsWith('select count(*)::int as cnt from only public."organizations"')) {
       return [{ cnt: orgs.filter((o) => o.tenantId === String(params[0])).length }]
     }
-    if (normalized.startsWith('select count(*)::int as cnt from "tenants"')) {
+    if (normalized.startsWith('select count(*)::int as cnt from only public."tenants"')) {
       return [{ cnt: tenants.has(String(params[0])) ? 1 : 0 }]
     }
-    if (normalized.startsWith('select count(*)::int as cnt from "vector_search"')) {
+    if (normalized.startsWith('select count(*)::int as cnt from only public."vector_search"')) {
       return [{ cnt: outsideRows.filter((r) => r.tenantId === String(params[0])).length }]
     }
-    if (normalized.includes('delete from "attachments" using batch')) {
+    if (normalized.includes('delete from only public."attachments" using batch')) {
       const tenantId = String(params[0])
       const before = attachments.length
       attachments = attachments.filter((a) => a.tenantId !== tenantId)
       return [{ cnt: before - attachments.length }]
     }
-    if (normalized.includes('delete from "customer_entities" using batch')) {
+    if (normalized.includes('delete from only public."customer_entities" using batch')) {
       const tenantId = String(params[0])
       const before = customers.length
       customers = customers.filter((c) => c.tenantId !== tenantId)
       return [{ cnt: before - customers.length }]
     }
-    if (normalized.includes('delete from "organizations" using batch')) {
+    if (normalized.includes('delete from only public."organizations" using batch')) {
       const tenantId = String(params[0])
       const before = orgs.length
       orgs = orgs.filter((o) => o.tenantId !== tenantId)
       return [{ cnt: before - orgs.length }]
     }
-    if (normalized.includes('delete from "vector_search" using batch')) {
+    if (normalized.includes('delete from only public."vector_search" using batch')) {
       const tenantId = String(params[0])
       const before = outsideRows.length
       outsideRows = outsideRows.filter((r) => r.tenantId !== tenantId)
       return [{ cnt: before - outsideRows.length }]
     }
-    if (normalized.includes('delete from tenants where id = ? and deleted_at is not null')) {
+    if (normalized.includes('delete from only public.tenants where id = ? and deleted_at is not null')) {
       const tenantId = String(params[0])
       const row = tenants.get(tenantId)
       if (row && row.deletedAt) {

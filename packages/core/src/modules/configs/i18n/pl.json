@@ -389,6 +389,6 @@
   "configs.upgrades.promotionsCodeReservationSweepSchedule.success": "Harmonogram mechanizmu porządkującego rezerwacje kodów został zarejestrowany.",
   "configs.upgrades.retentionSchedules.cta": "Zarejestruj harmonogramy retencji",
   "configs.upgrades.retentionSchedules.loading": "Rejestrowanie harmonogramów retencji…",
-  "configs.upgrades.retentionSchedules.message": "Wersja {{version}} dodaje codzienne harmonogramy retencji danych operacyjnych dla włączonych modułów rdzeniowych. Istniejące instalacje nie mają jeszcze zarejestrowanych tych harmonogramów. Uruchom to działanie, aby zarejestrować harmonogramy dla włączonych modułów bez ponownego włączania harmonogramów wyłączonych przez administratora.",
-  "configs.upgrades.retentionSchedules.success": "Harmonogramy retencji danych operacyjnych zostały zarejestrowane dla włączonych modułów rdzeniowych."
+  "configs.upgrades.retentionSchedules.message": "Wersja {{version}} dodaje codzienne harmonogramy retencji danych operacyjnych dla włączonych modułów. Istniejące instalacje nie mają jeszcze zarejestrowanych tych harmonogramów. Uruchom to działanie, aby zarejestrować harmonogramy dla włączonych modułów bez ponownego włączania harmonogramów wyłączonych przez administratora.",
+  "configs.upgrades.retentionSchedules.success": "Harmonogramy retencji danych operacyjnych zostały zarejestrowane dla włączonych modułów."
 }

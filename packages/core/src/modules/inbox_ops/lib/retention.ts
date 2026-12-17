@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -210,16 +211,11 @@ export async function registerInboxOpsRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: INBOX_OPS_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: INBOX_OPS_RETENTION_SCHEDULE_KEY,
-      name: 'Inbox ops email payload retention prune',
-      description:
-        'Clears raw email payloads on aged processed or failed inbox emails without open proposals on an installation-wide daily schedule.',
-    },
+    INBOX_OPS_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

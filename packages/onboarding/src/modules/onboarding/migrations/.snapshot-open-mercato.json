@@ -6,6 +6,16 @@
   "tables": [
     {
       "columns": {
+        "marketing_label_hash": {
+          "name": "marketing_label_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "mappedType": "text",
+          "default": null
+        },
         "id": {
           "name": "id",
           "type": "uuid",

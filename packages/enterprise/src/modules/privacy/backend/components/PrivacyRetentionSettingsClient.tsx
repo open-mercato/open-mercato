@@ -21,7 +21,6 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import {
-  PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS,
   PRIVACY_MAX_RETENTION_DAYS,
   PRIVACY_RETENTION_SETTINGS_RESOURCE_KIND,
 } from '../../lib/constants'
@@ -42,20 +41,12 @@ type RetentionFormValues = Record<string, number | string | null | undefined>
 
 const RETENTION_FORM_ID = 'privacy-retention-settings'
 
-const DEFAULT_CLASS_LABELS: Record<string, string> = {
-  'audit_logs.action_logs': 'Action logs',
-  'sales.documents': 'Sales commercial records',
-  'checkout.transactions': 'Completed checkout payments',
-  'ai_assistant.conversations': 'AI assistant conversations',
-}
-
 export function toRetentionFieldId(settingKey: string): string {
   return `days_${settingKey.replace(/[^a-zA-Z0-9_]/g, '__')}`
 }
 
 function formatFallbackClassLabel(item: PrivacyRetentionSettingItem): string {
-  if (DEFAULT_CLASS_LABELS[item.classId]) return DEFAULT_CLASS_LABELS[item.classId]
-  const [, suffix] = item.classId.split('.')
+  const suffix = item.classId.split('.').at(-1)
   const raw = suffix || item.classId
   return raw
     .split('_')
@@ -138,14 +129,15 @@ export function PrivacyRetentionSettingsClient({
   const fields = React.useMemo<CrudField[]>(() => {
     return classes.map((item) => {
       const fieldId = toRetentionFieldId(item.settingKey)
-      const label = t(`privacy.retention.classes.${item.classId}.label`, formatFallbackClassLabel(item))
+      const fallback = formatFallbackClassLabel(item)
+      const label = item.labelKey ? t(item.labelKey, fallback) : fallback
       const parts: string[] = [
         t('privacy.retention.fields.settingKeyHint', 'Key: {key}', { key: item.settingKey }),
       ]
-      if (item.minDays >= PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS) {
+      if (item.minDays > 1) {
         parts.push(
           t(
-            'privacy.retention.fields.actionLogMinimumHint',
+            'privacy.retention.fields.minimumHint',
             'Minimum {min} days when enabled. Leave empty to keep records.',
             { min: item.minDays },
           ),
@@ -208,16 +200,11 @@ export function PrivacyRetentionSettingsClient({
         }
         if (parsed.value !== null) {
           if (parsed.value < item.minDays) {
-            clientFieldErrors[fieldId] =
-              item.minDays >= PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS
-                ? t(
-                    'privacy.retention.errors.actionLogMinDays',
-                    'Action log retention must be at least 90 days or left unset.',
-                  )
-                : t(
-                    'privacy.retention.errors.minDays',
-                    'Retention period must be at least 1 day or left unset.',
-                  )
+            clientFieldErrors[fieldId] = t(
+              'privacy.retention.errors.minDaysWithFloor',
+              'Retention period must be at least {minDays} days or left unset.',
+              { minDays: item.minDays },
+            )
             continue
           }
           if (parsed.value > PRIVACY_MAX_RETENTION_DAYS) {
@@ -365,7 +352,7 @@ export function PrivacyRetentionSettingsClient({
             <AlertDescription>
               {t(
                 'privacy.retention.policyNotice',
-                'Retention is inactive for any class left unset. Action log retention enforces a 90-day minimum so the change-log view remains intact, and 365 days is recommended.',
+                'Retention is inactive for any class left unset.',
               )}
             </AlertDescription>
           </Alert>

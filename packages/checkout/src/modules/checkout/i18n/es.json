@@ -412,6 +412,7 @@
   "checkout.payPage.validation.priceSelectionRequired": "Elige una opción de pago para continuar.",
   "checkout.payPage.validation.requiredField": "Completa {field}.",
   "checkout.payPage.validation.thisField": "este campo",
+  "checkout.privacy.classes.transactions": "Pagos completados de checkout",
   "checkout.search.subtitle.linkTemplate": "Plantilla de enlace",
   "checkout.statusPage.backToPayment": "Volver a la página de pago",
   "checkout.statusPage.cancel.cancelled": "Pago cancelado",

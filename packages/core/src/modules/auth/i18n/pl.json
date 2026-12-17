@@ -630,6 +630,8 @@
   "auth.consents.types.marketing_email": "Marketing e-mailowy",
   "auth.consents.types.privacy": "Polityka prywatności",
   "auth.consents.types.terms": "Regulamin",
+  "auth.consents.withdrawal.error": "Nie udało się wczytać lub zaktualizować zgody na e-maile marketingowe.",
+  "auth.consents.withdrawal.record": "Zarejestruj wycofanie zgody",
   "auth.email": "Email",
   "auth.email.invite.body": "Administrator utworzył dla Ciebie konto. Kliknij poniższy link, aby ustawić swoje hasło. Link wygaśnie za 48 godzin.",
   "auth.email.invite.cta": "Ustaw hasło",

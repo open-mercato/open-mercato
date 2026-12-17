@@ -1,6 +1,18 @@
-# Privacy Declarations (`privacy.ts`)
+# Module Privacy and Tenant Data Return
 
-Every app module that defines database tables MUST ship `src/modules/<id>/privacy.ts` claiming every snapshot table in `dataClasses` (with a scoped DI handler registered in `di.ts`) or exempting it in `exemptTables` with an explicit non-empty `reason`.
+Create module-root `privacy.ts` and `data-exit.ts` for every new module, including tableless modules. Revisit and update both declarations when extending a module. Record the impact in the change summary when the existing declarations already cover an extension. A truly tableless starter with no derived stores or exportable data can export `privacy: PrivacyModuleDeclaration = { dataClasses: [] }` and `dataExit: DataExitModuleDeclaration = {}`, each with a matching default export. These empty declarations cover only the tableless starter. Never add blanket exemptions or placeholder handlers.
+
+Claim every newly owned snapshot table in `dataClasses` or `exemptTables`. Give each exemption a concrete, non-empty reason verified against stored fields, links, derived copies and tenant ownership. An exemption from subject handling does not authorize excluding a table from tenant purge or return. For personal data, declare actual `subjectKinds`, `identifierKinds`, capabilities and erasure phases, and register scoped DI handlers. Trace cached, indexed, attached and other derived data to the originating subject and implement exact-scope post-erase cleanup.
+
+## Retention and tenant purge
+
+- For each class declare `retentionSetting` with the `retention` capability, or `retentionPolicy` with `mode: 'operational' | 'controller_managed' | 'derived_cleanup'`. Configurable classes may explicitly declare `mode: 'configurable'` only with a setting. Document the reason for controller-managed and derived cleanup policies. Operational policies need non-empty `scheduleKeys` or a concrete reason for independent cleanup.
+- Declare recurring workers in `operationalRetention` with globally unique `<moduleId>:<schedule>` keys, a name and a non-empty list of owned snapshot tables. Link operational class policies to the module's actual schedule keys and verify idempotent pruning with scope and expiry fixtures.
+- Classify non-standard purge scope in the owning module's `tenantPurge`: `global` or `retained_evidence` with a concrete reason, `parent_links` or `nullable_tenant_fallback` with verified column links, or `discriminator_scope` with its exact discriminator and tenant columns. Verify dependent-table deletion order, tenant isolation and retained evidence. Never claim a foreign table or use an exception to cover unknown scope.
+
+## GDPR tenant return
+
+Author `dataExit: DataExitModuleDeclaration` (named and default export) using `@open-mercato/shared/modules/data-exit`. Review the standard export strategy, reasoned entity exclusions and denied fields separately from `gdprReturn`. Under `gdprReturn.entities`, use stable entity IDs with explicit `allowFields` and `allowNestedPaths` for approved JSON leaves. Keep secrets and unapproved fields out, and use the supported dynamic nested-path resolver when the allowlist depends on the row. For owned external data, use `gdprReturn.externalObjects` with a scope-aware enumerator. Test the `gdpr_return` profile for field projection and cross-tenant isolation as well as subject handling in `privacy.ts`.
 
 ## Strategy Rule
 
@@ -23,62 +35,11 @@ Erasure executes in three ordered phases (lower `eraseOrder` runs first inside e
 2. `root` — identity/root modules (`customers:person`, `auth:user`, `customer_accounts:user`). Runs only after all dependant handlers succeed so links are not orphaned prematurely.
 3. `post_erase` — cleanup-only `PrivacyPostEraseHandler` drivers (`capabilities: ['post_erase']`, no `exportSubject`) that scrub derived copies (custom-field values, attachments, search/query indexes, audit snapshots) using the exact scoped `PrivacyRecordRef[]` reported in `touched`.
 
-## Worked Example (`bookings` Module)
-
-Suppose `src/modules/bookings` owns two tables: `bookings` (`customer_entity_id`, `guest_name`, `guest_email`, `guest_email_hash`, `notes`, `room_id`, `total_amount`, `anonymized_at`) and `resources` (rooms).
-
-### 1. Declaration (`src/modules/bookings/privacy.ts`)
-
-```ts
-import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
-
-export const privacy: PrivacyModuleDeclaration = {
-  dataClasses: [
-    {
-      id: 'bookings.bookings',
-      subjectKinds: ['customers:person'],
-      tables: ['bookings'],
-      handler: 'bookingsPrivacyHandler',
-      eraseMode: 'anonymize',
-      erasePhase: 'dependant',
-      eraseOrder: 100,
-      supportedEraseModes: ['anonymize', 'hard_delete'],
-      capabilities: ['export', 'erase'],
-      identifierKinds: ['person_id', 'email'],
-    },
-  ],
-  exemptTables: {
-    resources: { reason: 'Rooms and equipment catalog; no personal data.' },
-  },
-}
-
-export default privacy
-```
-
-Add `guest_email` with a `hashField: 'guest_email_hash'` in `src/modules/bookings/encryption.ts` so guest bookings without a CRM `customer_entity_id` can be located via `lookupHashCandidates(email)` without scanning plaintext.
-
-### 2. DI Registration (`src/modules/bookings/di.ts`)
-
-```ts
-import { asFunction } from 'awilix'
-import { createBookingsPrivacyHandler } from './lib/privacy'
-
-// Inside register(container):
-container.register({
-  bookingsPrivacyHandler: asFunction(({ em }) => createBookingsPrivacyHandler(em)).scoped(),
-})
-```
-
-### 3. Scoped, Dry-Run Safe, Idempotent Handler (`src/modules/bookings/lib/privacy.ts`)
-
-- **Scope & decryption:** Always filter every query by `request.scope.tenantId` (and `request.scope.organizationId` when set) and read encrypted rows with `findWithDecryption(em, Booking, where, opts, decryptScope)`. Never import peer-module ORM entities; cross-module identity resolution comes from `request.subject` / `request.lookup`.
-- **Dry-run parity:** When `opts.dryRun` is `true`, compute exact `deleted` / `anonymized` / `retained` counts, `tableBreakdown`, and any `blockers` without writing to the database.
-- **Idempotence & durable retry:** Make `eraseSubject` safe to re-run after a partial failure (skip already-anonymized rows cleanly; return accurate `touched` `PrivacyRecordRef[]` with `{ entityType, recordId, organizationId }`). For `post_erase` drivers, return any refs whose external store failed under `pending` so retries re-run only the unfinished refs.
-- **Shipped reference:** Inspect `src/modules/example/privacy.ts`, `src/modules/example/lib/privacy.ts`, and `src/modules/example/di.ts` for a complete runnable reference handler in this app.
+See the [bookings implementation example](privacy-bookings-example.md) for a declaration, scoped DI registration, and handler behavior.
 
 ## Verification
 
-- Run `yarn generate` after adding or changing `privacy.ts` so generated module registries pick up the declaration.
+- Run `yarn generate` after adding or changing `privacy.ts` or `data-exit.ts` so generated module registries pick up the declaration.
 - Run `yarn test`: `src/__tests__/privacy-coverage.test.ts` runs `checkPrivacyCoverage({ moduleRoots: [APP_MODULES_ROOT], maxBaseline: 0 })` and fails immediately on any local snapshot table missing a `dataClasses` claim or reasoned `exemptTables` entry, stale table claims, or schema errors.
 
 ## Enterprise Caller Boundary

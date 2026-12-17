@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -165,15 +166,11 @@ export async function registerDataSyncRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: DATA_SYNC_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: DATA_SYNC_RETENTION_SCHEDULE_KEY,
-      name: 'Data sync operational retention prune',
-      description: 'Prunes terminal data sync runs past their retention window on an installation-wide daily schedule.',
-    },
+    DATA_SYNC_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

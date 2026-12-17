@@ -115,6 +115,7 @@ describe('auth data-exit GDPR return declaration', () => {
     expect(Object.keys(validated.exclude ?? {}).sort()).toEqual(EXPECTED_EXCLUDED_ENTITIES)
     expect(validated.denyFields).toEqual({
       'auth:user': ['email_hash', 'password_hash'],
+      'auth:consent_event': ['label_hash'],
     })
 
     // Preserve existing privacy/erasure registration unchanged.

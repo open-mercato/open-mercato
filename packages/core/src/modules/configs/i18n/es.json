@@ -389,6 +389,6 @@
   "configs.upgrades.promotionsCodeReservationSweepSchedule.success": "Code-reservation sweep schedule is registered.",
   "configs.upgrades.retentionSchedules.cta": "Registrar programaciones de retención",
   "configs.upgrades.retentionSchedules.loading": "Registrando programaciones de retención…",
-  "configs.upgrades.retentionSchedules.message": "La versión {{version}} añade programaciones diarias de retención de datos operativos para los módulos principales habilitados. Las instalaciones existentes aún no tienen estas programaciones registradas. Ejecute esta acción para registrar las programaciones de los módulos habilitados sin volver a activar ninguna programación deshabilitada por un administrador.",
-  "configs.upgrades.retentionSchedules.success": "Las programaciones de retención operativa se han registrado para los módulos principales habilitados."
+  "configs.upgrades.retentionSchedules.message": "La versión {{version}} añade programaciones diarias de retención de datos operativos para los módulos habilitados. Las instalaciones existentes aún no tienen estas programaciones registradas. Ejecute esta acción para registrar las programaciones de los módulos habilitados sin volver a activar ninguna programación deshabilitada por un administrador.",
+  "configs.upgrades.retentionSchedules.success": "Las programaciones de retención operativa se han registrado para los módulos habilitados."
 }

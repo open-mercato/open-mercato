@@ -19,6 +19,9 @@ export const dataExit: DataExitModuleDeclaration = {
   },
   denyFields: {
     'auth:user': ['email_hash', 'password_hash'],
+    // The label digest fingerprints rendered consent text. Keep this internal
+    // evidence in the consent ledger, with the paired label key omitted from GDPR return.
+    'auth:consent_event': ['label_hash'],
   },
   gdprReturn: {
     entities: {

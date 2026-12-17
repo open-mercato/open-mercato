@@ -536,6 +536,12 @@ export class ConsentEvent {
   @Property({ name: 'document_content_hash', type: 'text', nullable: true })
   documentContentHash?: string | null
 
+  @Property({ name: 'label_key', type: 'text', nullable: true })
+  labelKey?: string | null
+
+  @Property({ name: 'label_hash', type: 'text', nullable: true })
+  labelHash?: string | null
+
   @Property({ name: 'idempotency_key', type: 'text' })
   idempotencyKey!: string
 

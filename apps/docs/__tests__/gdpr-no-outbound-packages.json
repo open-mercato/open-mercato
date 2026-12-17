@@ -1,6 +1,6 @@
 {
   "apps/design": {
-    "reason": "Design-system examples and registry assets. External repository links are user-initiated."
+    "reason": "Design-system showcase with local assets, registry examples, and sample data. Its GitHub link is an explicit user navigation, and screenshot tooling runs against a supplied design app origin."
   },
   "apps/docs": {
     "reason": "Static Docusaurus documentation site with local search index; makes no runtime outbound network calls."
@@ -54,7 +54,7 @@
     "reason": "Pure Enterprise activation guard, abort/timeout helpers, and polling loop utilities with no network clients."
   },
   "enterprise-search-kit": {
-    "reason": "Search provider registration and shared configuration helpers. The concrete providers own network calls."
+    "reason": "Enterprise activation, document and scope mapping, identifier hashing, and error normalization helpers. The concrete search providers own network I/O."
   },
   "eslint-plugin-ds": {
     "reason": "Build and lint-time ESLint plugin enforcing design-system AST rules with no network calls."
@@ -66,7 +66,7 @@
     "reason": "In-app guided tour runtime and UI overlays backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
   },
   "ledger": {
-    "reason": "Ledger persistence and posting use the application database. The module does not own an external transport."
+    "reason": "Ledger services persist journals, postings, and balances through the application PostgreSQL connection. Business event delivery is delegated to the event bus."
   },
   "onboarding": {
     "reason": "Workspace onboarding module backed by local PostgreSQL/MikroORM; delegates email delivery to the registered channel transport (demo feedback goes to ADMIN_EMAIL)."
@@ -105,7 +105,7 @@
     "reason": "Shared utilities, types, crypto/email/KMS/OCR facades, and SSRF fetch helpers invoked by caller packages rather than initiating outbound calls itself."
   },
   "storage-provider-local": {
-    "reason": "Attachment storage on the operator filesystem using Node.js filesystem APIs."
+    "reason": "Stores attachment objects through local filesystem APIs under the configured storage root. No remote storage client is used."
   },
   "ui": {
     "reason": "React component library and backend UI primitives; issues only relative same-origin API requests via apiCall."

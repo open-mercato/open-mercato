@@ -48,6 +48,7 @@
  *   unwraps with the dev adapter, and likewise for the env adapter.
  */
 
+import { assertEncryptionKeyPolicy } from '@open-mercato/shared/lib/encryption/keyPolicy'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -250,6 +251,7 @@ export function setKmsAdapterFactory(factory: KmsAdapterFactory | null): void {
  * sharing a built-in key would make encrypted data recoverable by anyone.
  */
 export function resolveKmsAdapter(env: NodeJS.ProcessEnv = process.env): KmsAdapter {
+  assertEncryptionKeyPolicy(env)
   if (registeredKmsAdapterFactory) {
     return registeredKmsAdapterFactory(env)
   }

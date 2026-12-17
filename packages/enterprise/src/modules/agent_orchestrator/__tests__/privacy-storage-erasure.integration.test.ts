@@ -24,10 +24,12 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentGuardrailCheck,
   AgentProposal,
   AgentRun,
   AgentRunArtifact,
+  AgentRunReview,
   AgentRunSession,
   AgentSpan,
   AgentToolCall,
@@ -751,11 +753,13 @@ describeWithPostgres('agent_orchestrator real PostgreSQL + real S3 HTTP/disk era
         AgentGuardrailCheck,
         AgentProposal,
         AgentCorrection,
+        AgentRunReview,
         AgentRunSession,
         AgentRunArtifact,
         AgentEvalCase,
         AgentEvalCaseRun,
         AgentEvalResult,
+        AgentEvalSetSnapshot,
       ],
     })
     await orm.schema.create()
@@ -832,6 +836,37 @@ describeWithPostgres('agent_orchestrator real PostgreSQL + real S3 HTTP/disk era
     em.persist([procErased, procSurviving, runErased, runSurviving])
     await em.flush()
 
+    const runFixtures = [
+      { run: runErased, subjectId },
+      { run: runSurviving, subjectId: otherSubjectId },
+    ].map(({ run, subjectId: fixtureSubjectId }) => ({
+      review: em.create(AgentRunReview, {
+        ...scope,
+        agentRunId: run.id,
+        disposition: 'acknowledged',
+        reviewedBy: randomUUID(),
+        note: fixtureSubjectId,
+      }),
+      evalCase: em.create(AgentEvalCase, {
+        ...scope,
+        sourceType: 'golden_run',
+        sourceId: run.id,
+        agentDefinitionId: run.agentId,
+        input: { subjectId: fixtureSubjectId },
+      }),
+    }))
+    await em.flush()
+
+    const snapshots = runFixtures.map(({ evalCase }) => em.create(AgentEvalSetSnapshot, {
+      ...scope,
+      agentDefinitionId: evalCase.agentDefinitionId,
+      version: `sha256:${randomUUID()}`,
+      caseCount: 1,
+      assertionCount: 0,
+      caseIds: [evalCase.id],
+      manifest: { cases: [{ input: evalCase.input }] },
+    }))
+
     const now = new Date()
     em.persist([
       em.create(AgentSpan, {
@@ -903,7 +938,7 @@ describeWithPostgres('agent_orchestrator real PostgreSQL + real S3 HTTP/disk era
       { dryRun: false, mode: 'hard_delete' },
     )
 
-    expect(result.deleted).toBe(5)
+    expect(result.deleted).toBe(8)
     expect(result.retained).toEqual([
       {
         table: AGENT_TRACE_ARTIFACT_NAMESPACE,
@@ -937,5 +972,13 @@ describeWithPostgres('agent_orchestrator real PostgreSQL + real S3 HTTP/disk era
     expect(await verifyEm.count(ProcessInstance, { tenantId, id: procSurviving.id })).toBe(1)
     expect(await verifyEm.count(AgentRun, { tenantId, id: runErased.id })).toBe(0)
     expect(await verifyEm.count(AgentRun, { tenantId, id: runSurviving.id })).toBe(1)
+    const [erased, surviving] = runFixtures
+    const [erasedSnapshot, survivingSnapshot] = snapshots
+    expect(await verifyEm.count(AgentRunReview, { ...scope, id: erased.review.id })).toBe(0)
+    expect(await verifyEm.count(AgentRunReview, { ...scope, id: surviving.review.id })).toBe(1)
+    expect(await verifyEm.count(AgentEvalCase, { ...scope, id: erased.evalCase.id })).toBe(0)
+    expect(await verifyEm.count(AgentEvalCase, { ...scope, id: surviving.evalCase.id })).toBe(1)
+    expect(await verifyEm.count(AgentEvalSetSnapshot, { ...scope, id: erasedSnapshot.id })).toBe(0)
+    expect(await verifyEm.count(AgentEvalSetSnapshot, { ...scope, id: survivingSnapshot.id })).toBe(1)
   })
 })

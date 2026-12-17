@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -493,16 +494,11 @@ export async function registerAiAssistantRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: AI_ASSISTANT_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: AI_ASSISTANT_RETENTION_SCHEDULE_KEY,
-      name: 'AI assistant operational retention prune',
-      description:
-        'Prunes soft-deleted AI chat conversations (with participants and messages), standalone soft-deleted messages, terminal pending actions, and expired moderation flags on an installation-wide daily schedule.',
-    },
+    AI_ASSISTANT_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

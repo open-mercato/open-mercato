@@ -45,6 +45,9 @@ export class OnboardingRequest {
   @Property({ name: 'marketing_consent', type: 'boolean', default: false, nullable: true })
   marketingConsent?: boolean | null = false
 
+  @Property({ name: 'marketing_label_hash', type: 'text', nullable: true })
+  marketingLabelHash?: string | null
+
   @Property({ name: 'terms_document_id', type: 'uuid', nullable: true })
   termsDocumentId?: string | null
 

@@ -34,6 +34,7 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase', 'retention'],
       retentionSetting: 'sales.retention.commercialRecordsDays',
+      labelKey: 'sales.privacy.classes.documents',
     },
   ],
   exemptTables: {

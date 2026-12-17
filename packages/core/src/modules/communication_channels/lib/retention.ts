@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -242,16 +243,11 @@ export async function registerCommunicationChannelsRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: COMMUNICATION_CHANNELS_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: COMMUNICATION_CHANNELS_RETENTION_SCHEDULE_KEY,
-      name: 'Communication channels operational retention prune',
-      description:
-        'Prunes old channel ingest dead letters and clears expired message channel link payloads on an installation-wide daily schedule.',
-    },
+    COMMUNICATION_CHANNELS_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

@@ -28,6 +28,63 @@ function writeFile(filePath: string, content: string): void {
 }
 
 describe('module-facts privacy metadata extraction and rendering', () => {
+  it('exposes retention, tenant purge and data-exit declaration facts', () => {
+    const moduleRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'om-privacy-metadata-'))
+    try {
+      writeFile(path.join(moduleRoot, 'privacy.ts'), `
+        export default {
+          dataClasses: [{
+            id: 'records.entries',
+            labelKey: 'records.privacy.entries',
+            retentionMinDays: 30,
+            retentionRecommendedDays: null,
+            retentionSetting: 'records.days',
+            retentionPolicy: { mode: 'configurable' },
+          }],
+          operationalRetention: [{
+            key: 'records:prune',
+            name: 'Prune records',
+            tables: ['record_entries'],
+            targetPayload: { dryRun: false },
+          }],
+          tenantPurge: {
+            record_entries: {
+              kind: 'parent_links',
+              links: [{ column: 'record_id', parentTable: 'records', parentColumn: 'id' }],
+            },
+          },
+        }
+      `)
+      const extract = () => extractModuleFacts({ moduleId: 'records', moduleRoot, sourcePackage: '@app' })
+      expect(extract().dataExit).toEqual({ declared: false })
+      writeFile(path.join(moduleRoot, 'data-exit.ts'), 'export default {}')
+      const facts = extract()
+      const json = JSON.parse(renderModuleFactsJson({ records: facts })).records
+      expect(json.dataExit).toEqual({ declared: true, sourcePath: expect.stringContaining('data-exit.ts') })
+      expect(json.privacy.dataClasses[0]).toMatchObject({
+        labelKey: 'records.privacy.entries',
+        retentionMinDays: 30,
+        retentionRecommendedDays: null,
+        retentionPolicy: { mode: 'configurable' },
+      })
+      expect(json.privacy.operationalRetention).toEqual([{
+        key: 'records:prune',
+        name: 'Prune records',
+        tables: ['record_entries'],
+        targetPayload: { dryRun: false },
+      }])
+      expect(json.privacy.tenantPurge).toEqual({
+        record_entries: {
+          kind: 'parent_links',
+          links: [{ column: 'record_id', parentTable: 'records', parentColumn: 'id' }],
+        },
+      })
+      expect(renderModuleFactsMarkdown(facts)).toContain('data-exit.ts')
+    } finally {
+      fs.rmSync(moduleRoot, { recursive: true, force: true })
+    }
+  })
+
   it('extracts source-linked privacy data classes, exempt tables, and full owned metadata from customers/privacy.ts', () => {
     const facts = extractModuleFacts({
       moduleId: 'customers',

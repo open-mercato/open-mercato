@@ -389,6 +389,6 @@
   "configs.upgrades.promotionsCodeReservationSweepSchedule.success": "Code-reservation sweep schedule is registered.",
   "configs.upgrades.retentionSchedules.cta": "Aufbewahrungszeitpläne registrieren",
   "configs.upgrades.retentionSchedules.loading": "Aufbewahrungszeitpläne werden registriert…",
-  "configs.upgrades.retentionSchedules.message": "Version {{version}} fügt tägliche Zeitpläne zur Aufbewahrung operativer Daten für aktivierte Kernmodule hinzu. Bestehende Installationen haben diese Zeitpläne noch nicht registriert. Führen Sie dies aus, um Zeitpläne für aktivierte Module zu registrieren, ohne von Administratoren deaktivierte Zeitpläne wieder zu aktivieren.",
-  "configs.upgrades.retentionSchedules.success": "Zeitpläne zur operativen Datenaufbewahrung wurden für aktivierte Kernmodule registriert."
+  "configs.upgrades.retentionSchedules.message": "Version {{version}} fügt tägliche Zeitpläne zur Aufbewahrung operativer Daten für aktivierte Module hinzu. Bestehende Installationen haben diese Zeitpläne noch nicht registriert. Führen Sie dies aus, um Zeitpläne für aktivierte Module zu registrieren, ohne von Administratoren deaktivierte Zeitpläne wieder zu aktivieren.",
+  "configs.upgrades.retentionSchedules.success": "Zeitpläne zur operativen Datenaufbewahrung wurden für aktivierte Module registriert."
 }

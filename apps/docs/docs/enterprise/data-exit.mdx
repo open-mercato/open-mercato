@@ -3,7 +3,7 @@ title: Data exit
 description: Export all data of one organization or a whole tenant as standalone ZIP archives — from the backend or the CLI, with dry-run estimates, progress, cancel and resume, and time-limited downloads.
 ---
 
-Data exit is an Enterprise module, `data_exit`. It exports everything a tenant or one organization stores — every module's records and the stored attachment files — into a set of standalone ZIP archives you can keep, audit or import elsewhere.
+Data exit is an Enterprise module, `data_exit`. It exports scoped module records and eligible stored files into standalone ZIP archives. Available records and fields depend on the export profile, module declarations, and storage coverage.
 
 It is enabled by default whenever Enterprise modules are turned on. Enable Enterprise, regenerate module registries, apply migrations, and restart the app and workers:
 
@@ -120,7 +120,7 @@ Every download is recorded in the audit log as `data_exit.part.download`.
 
 ## Add your module to the export
 
-Every table that has a `tenant_id` column is exported automatically, one JSON Lines file per table. Add a `data-exit.ts` file to your module only when you need to change that:
+Maintain a module-root `data-exit.ts` alongside `privacy.ts` in every module. The standard profile discovers tenant-scoped tables and normally writes JSON Lines per table. The `gdpr_return` profile also requires owner-defined projections. See [Module privacy and Data Exit](../framework/modules/privacy-and-data-exit) for tableless modules, extensions, and the coverage checklist.
 
 ```ts title="src/modules/<module>/data-exit.ts"
 import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
@@ -132,6 +132,11 @@ export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
     'my_module:connection': ['api_secret'],
   },
+  gdprReturn: {
+    entities: {
+      'my_module:connection': { allowFields: ['id', 'display_name'] },
+    },
+  },
 }
 
 export default dataExit
@@ -142,4 +147,4 @@ export default dataExit
 - `denyFields` removes columns that hold secrets.
 - `strategies` replace the default table export for the listed entities with your own `estimate` and `export` functions, for example to write nested documents.
 
-Run `yarn generate` after adding the file.
+Use `gdprReturn.entities` to allowlist fields the controller should receive. Resolve all `missing_projection` entries before accepting the archive as complete. Run `yarn generate` after changing the declaration.

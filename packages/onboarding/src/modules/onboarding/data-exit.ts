@@ -4,9 +4,8 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * Data Exit declaration for the `@open-mercato/onboarding` (`onboarding`) module.
  *
  * Preserves standard Data Exit table-json behavior (no custom strategies, no
- * tenant-shared opt-in, and defense-in-depth `denyFields` only for
- * `email_hash`, `token_hash`, and `password_hash`, all three of which are
- * already globally denied by `DENIED_COLUMNS`).
+ * tenant-shared opt-in, and defense-in-depth `denyFields` for hashes already
+ * globally denied by `DENIED_COLUMNS`).
  *
  * Scoping & encryption notes:
  * - `onboarding_existing_account_notices` is excluded because it is an
@@ -35,6 +34,8 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  *   (denied in `denyFields` and global `DENIED_COLUMNS`).
  * - `password_hash`: encrypted password credential hash held prior to workspace
  *   completion (denied in `denyFields` and global `DENIED_COLUMNS`).
+ * - `marketing_label_hash`: SHA-256 digest of rendered marketing consent text
+ *   retained as internal consent evidence, paired with the consent ledger's label digest.
  *
  * Credential & external-files audit:
  * - Status polling authorization uses a short-lived signed HTTP-only cookie
@@ -50,7 +51,7 @@ export const dataExit: DataExitModuleDeclaration = {
     },
   },
   denyFields: {
-    'onboarding:onboarding_request': ['email_hash', 'token_hash', 'password_hash'],
+    'onboarding:onboarding_request': ['email_hash', 'token_hash', 'password_hash', 'marketing_label_hash'],
   },
   gdprReturn: {
     entities: {

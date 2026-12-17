@@ -413,6 +413,7 @@ const sidebars: SidebarsConfig = {
           label: "Modules",
           items: [
             "framework/modules/overview",
+            "framework/modules/privacy-and-data-exit",
             "framework/modules/reference-example-module",
             "framework/modules/publishing-custom-modules",
             {

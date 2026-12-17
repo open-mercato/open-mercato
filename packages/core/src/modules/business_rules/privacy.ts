@@ -1,6 +1,16 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'business_rules:retention-prune',
+      name: 'Business rules execution log retention prune',
+      description:
+        'Prunes business rule execution logs past their retention window on an installation-wide daily schedule.',
+      tables: ['rule_execution_logs'],
+      envVars: ['OM_BUSINESS_RULES_RULE_EXECUTION_LOGS_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [],
   exemptTables: {
     business_rules: {
