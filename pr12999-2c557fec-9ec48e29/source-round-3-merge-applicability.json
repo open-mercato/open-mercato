@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-17T19:42:37.803418+00:00",
+  "head": "e025d1897daf1131b6f07c231452e4f17260c9a9",
+  "normalMergeParents": [
+    "cd96912dfd8e3854af6a9b0475998e290e823d52",
+    "ec3f86a713571ff709b1664b3cd19914620891d4"
+  ],
+  "main": "ec3f86a713571ff709b1664b3cd19914620891d4",
+  "actualNativeQaHead": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "threeConflictResolutionBlobs": [
+    "packages/create-app/agentic/shared/AGENTS.md.template",
+    "packages/create-app/src/lib/source-link-inventory.test.ts",
+    "packages/create-app/template/AGENTS.md"
+  ],
+  "allThreeEqualAlreadyAcceptedStrongUnion": true,
+  "nonconflictingNewMainPathsExact": 168,
+  "nineteenProductionNativeHelperDependencyConfigBlobsExact": 19,
+  "thirtyFourPrChangedBlobsExceptProgressPlanExact": 34,
+  "diffCheckPassed": true,
+  "sourceFindings": [],
+  "reviewApplicability": "Three completed platform source passes and actual9ec native15PASS apply to unchanged relevant scope; this is not new execution at merge head. Configured full hosted CI and native independent approval remain unclaimed."
+}
