@@ -18,7 +18,7 @@
 | 1 | 1.1 | SPEC-055 amendments for RL-20, RL-21, the delete-undo revival and the order index | inline | done | 723605f38a |
 | 2 | 2.1 | Refusal fence supersedes only an order that is gone or no longer live | inline | done | 3f1df4635c |
 | 2 | 2.2 | One reinstate-blocked notification group per order | inline | done | c665658205 |
-| 2 | 2.3 | Real-Postgres cases for the live-status fence | inline | todo | — |
+| 2 | 2.3 | Real-Postgres cases for the live-status fence | inline | done | fdf65113bd |
 | 3 | 3.1 | promotion_usages order_id index with migration, snapshot and upgrade note | inline | todo | — |
 
 `Exec` is `inline` throughout: five small Steps that share one reading of the PR1c code, the spec and the owner decisions.
