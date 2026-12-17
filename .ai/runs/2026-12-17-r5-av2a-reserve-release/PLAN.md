@@ -18,7 +18,7 @@
 | 1 | 1.1 | Spec amendments: warehouse-first lock order, deferral rules, deleted-lot rule, RL-2 suite selection | inline | done | 0a4777ed81 |
 | 1 | 1.2 | wms: isLotEligible refuses a soft-deleted lot | inline | done | 59b21cbfc4 |
 | 1 | 1.3 | wms: move the low-stock check into lib/lowStockCheck.ts | inline | done | b32b4c0ba0 |
-| 1 | 1.4 | shared: selected availability provider helper in registry.ts | inline | todo | — |
+| 1 | 1.4 | shared: selected availability provider helper in registry.ts | inline | done | c3c2ad21ec |
 | 1 | 1.5 | wms: reserveLinesForCheckout gate and emitSideEffects on wmsReservationService | inline | todo | — |
 | 2 | 2.1 | availability: reserve/release input schemas, event ids and i18n keys | inline | todo | — |
 | 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | todo | — |
