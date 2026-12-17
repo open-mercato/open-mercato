@@ -83,4 +83,75 @@ PR: #13000
 ### Phase 5: Bundle validation, PR lifecycle, review & QA rounds
 
 - [x] 5.1 Run validation gate, finalize PR metadata/labels, and close superseded PRs — 63109eca45
-- [x] 5.2 Complete 2-3 rounds of om-auto-review-pr --autofix and om-auto-qa-pr on port 3106 — dfc182d264
+- [ ] 5.2 Complete 2-3 rounds of om-auto-review-pr --autofix and om-auto-qa-pr on port 3106 — dfc182d264
+
+
+## Continuation 2026-12-17 — PR13000 current-head qualification
+
+- Continuation run: `7ed23759-a370-4fef-8c9f-73c89ef23b9e`.
+- Public starting head: `1a682e41fe374721f482065c623bbb7d2d48478c`.
+- Pinned base: `b93d5dd9381c2382cddf2fcfbdb24d9dbf7bfcc1` (`main`).
+- Isolated feature branch: `work/commerce13000-7ed23759`; the administrative Cez fork is not an implementation source.
+- Preserve the four capabilities and the WMS cycle-count resolution from #13009.
+- Three substantive source/autofix rounds and three actual managed native QA rounds are required. The earlier self-authored source reports at `5e84e071` and `f404dbfd`, and QA reports at `dfc182d2` and `f404dbfd`, are historical evidence. Their raw managed CLI results and current runtime parity were not independently established, so step 5.2 is reopened. Collection, unit-only results, skipped cases and failed boots do not count as actual native QA.
+- The inherited external review at `f404dbfd` requested notification discovery, translated headings, locale bridges and a comparator fix. `44b59650` and its integration of main address those source findings; current hosted CI and independent review remain required.
+- This continuation adds a native label selection regression with a valid-write control, rejected body/cookie selections on all three write paths, and persisted-state assertions. The proposal integration scenario captures actual inbox/detail/denied/other-organization screenshots and verifies Polish and a 390px viewport.
+- Keep `needs-human-qa` for monetary credit lifecycle behavior. This run cannot supply native self-approval or waive hosted checks.
+
+### Original source provenance (immutable audit record)
+
+The existing basket ports source changes into four commits with the original bot credited by `Co-authored-by`. Original source commits are not ancestors of this branch; their original author dates are preserved below rather than misrepresented as the port commit dates. No history is rewritten, and original branches remain intact. Human review credit: `haxiorz` identified the missing real-path permission/scope coverage and the tooltip/key requirements on #12715.
+
+| Original PR | Source commit | Original author date | Port commit |
+|---|---|---|---|
+| #12715 | `87759dfbc1bb4626372fa50dde632d8d522e2fe2` | `2026-12-15T23:41:15Z` | `44579b117ac50c8b39cfca49adf65b0cb8b016a6` |
+| #12825 | `a842b8e70b40d70fa72ef9d4d9fcf3261f3665c7` | `2026-12-16T17:21:38Z` | `8cbec91a7c6998e24eb734d7a4fcce27e9255da1` |
+| #12901 | `9fc824953fe2a4153a242e39cec78a851f3532a1` | `2026-12-16T20:40:38Z` | `04ad546eb56f396f89697a8f025eea593c6e2820` |
+| #12901 | `a8ecfa0f57c13910b856252412509a7d39b8d6ff` | `2026-12-17T11:35:13Z` | `04ad546eb56f396f89697a8f025eea593c6e2820` |
+| #12901 | `f9104335928d020850db50719fdbec8262cb5a5d` | `2026-12-17T12:01:22Z` | `04ad546eb56f396f89697a8f025eea593c6e2820` |
+| #12924 | `bf741ddb2312db7bc1cc76be6a7c225c7053c384` | `2026-12-17T00:01:29Z` | `dbdc574ac87060996e098ce16b868b5b21a860a3` |
+| #12924 | `edb8669ac9de83352dfa8341453d27803f1f8b88` | `2026-12-17T01:14:05Z` | `dbdc574ac87060996e098ce16b868b5b21a860a3` |
+
+All seven source commits have original author `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>`. Full original messages follow, including the WMS merge-resolution commit.
+
+#### #12715 — `87759dfbc1bb4626372fa50dde632d8d522e2fe2`
+
+```text
+fix(agent_orchestrator): identify deals in proposal facts (#12059)
+```
+
+#### #12825 — `a842b8e70b40d70fa72ef9d4d9fcf3261f3665c7`
+
+```text
+fix(customers): reject unavailable organization selections on label writes
+```
+
+#### #12901 — `9fc824953fe2a4153a242e39cec78a851f3532a1`
+
+```text
+fix(wms): synchronize catalog deletes with stock writes (#12070)
+```
+
+#### #12901 — `a8ecfa0f57c13910b856252412509a7d39b8d6ff`
+
+```text
+Merge main and preserve catalog stock locks in cycle counts
+```
+
+#### #12901 — `f9104335928d020850db50719fdbec8262cb5a5d`
+
+```text
+test(wms_sales): seed scoped catalog variants for order hold lifecycle
+```
+
+#### #12924 — `bf741ddb2312db7bc1cc76be6a7c225c7053c384`
+
+```text
+fix(customer-groups): reconcile order credit on delete and restore (#8406)
+```
+
+#### #12924 — `edb8669ac9de83352dfa8341453d27803f1f8b88`
+
+```text
+fix(customer-groups): declare optional notification service boundary
+```

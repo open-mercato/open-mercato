@@ -64,7 +64,7 @@ test.describe('TC-AGENT-12059: proposal facts deal lookup enforces CRM permissio
   test('same-org viewer with deals.view sees title + tooltip; denied and cross-org viewers see short ref only', async ({
     browser,
     request,
-  }) => {
+  }, testInfo) => {
     test.slow()
     expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()
 
@@ -220,11 +220,22 @@ test.describe('TC-AGENT-12059: proposal facts deal lookup enforces CRM permissio
         const inboxDeal = page.getByText(secretDealTitle, { exact: true })
         await expect(inboxDeal).toBeVisible({ timeout: 15_000 })
         await expect(inboxDeal).toHaveAttribute('title', `${secretDealTitle} (${dealAId})`)
+        await testInfo.attach('caseload-inbox-allowed', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
 
         await page.goto(`/backend/caseload/${encodeURIComponent(proposalAId)}`, { waitUntil: 'domcontentloaded' })
         const detailDeal = page.getByText(secretDealTitle, { exact: true })
         await expect(detailDeal).toBeVisible({ timeout: 15_000 })
         await expect(detailDeal).toHaveAttribute('title', `${secretDealTitle} (${dealAId})`)
+        await testInfo.attach('proposal-detail-allowed', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
+        await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL(page.url()).origin }])
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await expect(page.getByText('Szansa sprzedaży', { exact: true })).toBeVisible()
+        await expect(page.getByText(secretDealTitle, { exact: true })).toBeVisible()
+        await testInfo.attach('proposal-detail-pl', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
+        await page.setViewportSize({ width: 390, height: 844 })
+        await expect(page.getByText(secretDealTitle, { exact: true })).toBeVisible()
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        await testInfo.attach('proposal-detail-mobile-pl', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
       })
 
       // 3. Viewer without CRM deal read access sees only short ref, never the deal title
@@ -239,6 +250,7 @@ test.describe('TC-AGENT-12059: proposal facts deal lookup enforces CRM permissio
         await expect(fallbackRef).toBeVisible({ timeout: 10_000 })
         await expect(fallbackRef).toHaveAttribute('title', dealAId!)
         await expect(page.getByText(secretDealTitle)).toHaveCount(0)
+        await testInfo.attach('proposal-detail-denied', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
       })
 
       // 4. Viewer in another organization sees only short ref, never orgA's deal title
@@ -253,6 +265,7 @@ test.describe('TC-AGENT-12059: proposal facts deal lookup enforces CRM permissio
         await expect(fallbackRef).toBeVisible({ timeout: 10_000 })
         await expect(fallbackRef).toHaveAttribute('title', dealAId!)
         await expect(page.getByText(secretDealTitle)).toHaveCount(0)
+        await testInfo.attach('proposal-detail-wrong-org', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
       })
     } finally {
       await deleteAgentOrchestratorRowsForOrganization(orgAId).catch(() => {})
