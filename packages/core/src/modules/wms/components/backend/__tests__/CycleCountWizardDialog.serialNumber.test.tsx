@@ -19,7 +19,7 @@ const UUID_OTHER_LOCATION = '66666666-6666-4666-8666-666666666666'
 const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
 const SERIAL_REQUIRED_PLACEHOLDER = 'Enter serial number'
-const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
+const REASON_PLACEHOLDER = 'Required for variances — auditor context'
 
 const mockT = (_key: string, fallback: string) => fallback ?? _key
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockT }))
