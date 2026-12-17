@@ -1,0 +1,52 @@
+[
+  {
+    "lang": "en",
+    "missingOld": [],
+    "missingMain": [],
+    "mainDifferingKeys": [],
+    "oldDifferingKeys": [],
+    "conflictingKeys": [],
+    "compatByteEqual": true,
+    "category": "Customer Groups"
+  },
+  {
+    "lang": "pl",
+    "missingOld": [],
+    "missingMain": [],
+    "mainDifferingKeys": [],
+    "oldDifferingKeys": [],
+    "conflictingKeys": [],
+    "compatByteEqual": true,
+    "category": "Grupy klient\u00f3w"
+  },
+  {
+    "lang": "de",
+    "missingOld": [],
+    "missingMain": [],
+    "mainDifferingKeys": [],
+    "oldDifferingKeys": [],
+    "conflictingKeys": [],
+    "compatByteEqual": true,
+    "category": "Kundengruppen"
+  },
+  {
+    "lang": "es",
+    "missingOld": [],
+    "missingMain": [],
+    "mainDifferingKeys": [],
+    "oldDifferingKeys": [],
+    "conflictingKeys": [],
+    "compatByteEqual": true,
+    "category": "Grupos de clientes"
+  },
+  {
+    "lang": "ko",
+    "missingOld": [],
+    "missingMain": [],
+    "mainDifferingKeys": [],
+    "oldDifferingKeys": [],
+    "conflictingKeys": [],
+    "compatByteEqual": true,
+    "category": "\uace0\uac1d \uadf8\ub8f9"
+  }
+]
