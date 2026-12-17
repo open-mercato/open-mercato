@@ -478,6 +478,35 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
         .toEqual([['capture-across-cancel', 'succeeded', 1]])
     })
 
+    it('persists reconciliation with the captured amount when a failure status was committed during capture', async () => {
+      const gate = deferred()
+      const started = deferred()
+      const txn = await seedTransaction('authorized', { captureGate: gate.promise, onCaptureStarted: started.resolve })
+      const operationId = randomUUID()
+      const capture = captureWithOperation(txn, operationId)
+      try {
+        await started.promise
+        await deliverWebhook(txn, 'failed', 'failureWebhookMarker')
+      } finally {
+        gate.resolve()
+      }
+
+      const first = await capture
+      expect(first).toMatchObject({ status: 'captured', capturedAmountExact: '100' })
+      expect(first).not.toHaveProperty('__reconciliationRequired')
+      await expect(captureWithOperation(txn, operationId)).resolves.toEqual(first)
+      expect(readSession(txn.providerSessionId).captureKeys).toHaveLength(1)
+      expect(await readTransaction(txn.id)).toMatchObject({ unifiedStatus: 'failed', capturedAmount: '100' })
+      expect(await readOperations(txn.id)).toEqual([
+        expect.objectContaining({
+          operationId,
+          status: 'succeeded',
+          result: { ...first, __settledTransactionStatus: 'failed', __reconciliationRequired: true },
+        }),
+      ])
+      expect(eventsFor(txn.id)).toEqual(['failed'])
+    })
+
     it('retries a capture whose completion failed with one provider effect and a consistent ledger', async () => {
       const txn = await seedTransaction('authorized', {})
       const session = readSession(txn.providerSessionId)

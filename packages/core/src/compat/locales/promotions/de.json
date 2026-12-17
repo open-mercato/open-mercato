@@ -245,6 +245,7 @@
   "promotions.list.empty.description": "Erstellen Sie Ihre erste Promotion, um Regeln und Vorteile zu konfigurieren.",
   "promotions.list.empty.title": "Noch keine Promotions",
   "promotions.list.errors.loadFailed": "Promotions konnten nicht geladen werden",
+  "promotions.list.filters.commaTagUnsupported": "Tags mit Kommas können nicht als Filter verwendet werden.",
   "promotions.list.filters.cumulative": "Kumulativ",
   "promotions.list.filters.cumulative.all": "Alle",
   "promotions.list.filters.cumulative.no": "Nicht kumulativ",

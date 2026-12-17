@@ -245,6 +245,7 @@
   "promotions.list.empty.description": "Utwórz swoją pierwszą promocję, aby skonfigurować reguły i korzyści.",
   "promotions.list.empty.title": "Brak promocji",
   "promotions.list.errors.loadFailed": "Nie udało się wczytać promocji",
+  "promotions.list.filters.commaTagUnsupported": "Tagów zawierających przecinki nie można używać jako filtrów.",
   "promotions.list.filters.cumulative": "Łączy się z innymi",
   "promotions.list.filters.cumulative.all": "Wszystkie",
   "promotions.list.filters.cumulative.no": "Nie łączy się",
