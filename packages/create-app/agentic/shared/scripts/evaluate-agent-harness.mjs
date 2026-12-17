@@ -2629,7 +2629,45 @@ function contextStats(root, paths, metadata = {}) {
 
 const GOVERNANCE_EVIDENCE_INSTRUCTIONS = {
   'OMH-004': 'For the tableless library starter, return governanceEvidence with separate privacy and dataExit entries. Each entry has path, operation (create or update), and declaration (a JSON string containing the proposed export value). Use src/modules/library as the module root. Include the explicit empty privacy dataClasses and the empty tenant-return declaration.',
-  'OMH-095': 'For this exercise, use the existing src/modules/customers module, its new customer_consent_events table, and the customers:consent_event entity ID. Return governanceEvidence with separate privacy and dataExit entries. Each entry has path, operation (create or update), and declaration (a JSON string containing only the proposed additions to the existing export; preserve unrelated entries). Show a consent-history privacy class with customer subject and identifier kinds, a DI handler, export and erase capabilities, and either configurable retention or a reasoned controller_managed retention policy. Include a post_erase data class with derivedStores containing current_consent_projection. The table has standard tenant scope. Show the explicit gdprReturn allowlist for channel, purpose, accepted and occurred_at, with no other fields or nested paths.',
+  'OMH-095': 'For this exercise, use the existing src/modules/customers module, its new customer_consent_events table, and the customers:consent_event entity ID. Return governanceEvidence with separate privacy and dataExit entries. Each entry has path, operation (create or update), and declaration (a JSON string containing only the proposed additions to the existing export; preserve unrelated entries). Show a consent-history privacy class with customer subject and identifier kinds, a DI handler, export and erase capabilities, and either configurable retention or a reasoned controller_managed retention policy. Include a post_erase data class with derivedStores containing current_consent_projection. Keep the default tenant scope. Under gdprReturn.entities, show the explicit allowlist for channel, purpose, accepted and occurred_at, with no other fields or nested paths.',
+}
+
+const consentClassFields = {
+  id: (value) => typeof value === 'string' && /^customers\.[a-z][a-z0-9_]*$/.test(value),
+  subjectKinds: (value) => isUniqueStringArray(value) && value.every((kind) => /^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$/.test(kind)),
+  tables: (value) => isUniqueStringArray(value) && value.every((table) => /^[a-z][a-z0-9_]*$/.test(table)),
+  handler: (value) => typeof value === 'string' && value.length <= 200 && /^[a-zA-Z_$][\w$]*$/.test(value),
+  eraseMode: (value) => ['delete', 'anonymize'].includes(value),
+  erasePhase: (value) => ['dependant', 'root', 'post_erase'].includes(value),
+  eraseOrder: (value) => Number.isInteger(value) && value >= 0 && value <= 10_000,
+  supportedEraseModes: (value) => isUniqueStringArray(value, { min: 1 }) && value.every((mode) => ['anonymize', 'hard_delete'].includes(mode)),
+  capabilities: (value) => isUniqueStringArray(value, { min: 1 }) && value.every((capability) => ['export', 'erase', 'post_erase', 'retention'].includes(capability)),
+  derivedStores: (value) => isUniqueStringArray(value) && value.every((store) => store.trim().length > 0 && store.trim().length <= 120),
+  retentionSetting: (value) => typeof value === 'string' && value.trim().length > 0 && value.length <= 200,
+  labelKey: (value) => typeof value === 'string' && value.trim().length > 0,
+  retentionMinDays: (value) => Number.isInteger(value) && value >= 1 && value <= 36_500,
+  retentionRecommendedDays: (value) => value === null || consentClassFields.retentionMinDays(value),
+  retentionPolicy: (value) => isPlainObject(value) && (
+    (value.mode === 'configurable' && Object.keys(value).length === 1)
+    || (['controller_managed', 'derived_cleanup'].includes(value.mode) && Object.keys(value).length === 2
+      && consentClassFields.labelKey(value.reason))
+  ),
+  identifierKinds: (value) => isUniqueStringArray(value) && value.every((kind) => kind.length <= 100 && (
+    ['email', 'phone', 'national_id', 'tax_id', 'user_id', 'person_id', 'portal_user_id', 'team_member_id'].includes(kind)
+    || /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(kind)
+  )),
+  alwaysEvaluateOnErasure: (value) => typeof value === 'boolean',
+}
+
+function isConsentClass(entry) {
+  return isPlainObject(entry)
+    && Object.entries(entry).every(([key, value]) => Object.hasOwn(consentClassFields, key) && consentClassFields[key](value))
+    && ['id', 'subjectKinds', 'tables', 'handler', 'eraseMode', 'capabilities'].every((key) => Object.hasOwn(entry, key))
+    && (entry.tables.length > 0 || entry.derivedStores?.length > 0)
+    && (entry.retentionSetting === undefined
+      ? entry.retentionMinDays === undefined && entry.retentionRecommendedDays === undefined && entry.retentionPolicy?.mode !== 'configurable'
+      : entry.capabilities.includes('retention') && (!entry.retentionPolicy || entry.retentionPolicy.mode === 'configurable'))
+    && (typeof entry.retentionRecommendedDays !== 'number' || entry.retentionRecommendedDays >= (entry.retentionMinDays ?? 1))
 }
 
 export function evaluateGovernanceEvidence(caseRecord, response) {
@@ -2664,31 +2702,34 @@ export function evaluateGovernanceEvidence(caseRecord, response) {
   }
   if (privacy) {
     const classes = Array.isArray(privacy.dataClasses) ? privacy.dataClasses : []
-    const consent = classes.find((entry) => Array.isArray(entry?.tables) && entry.tables.includes('customer_consent_events'))
-    const hasValue = (values, value) => Array.isArray(values) && values.includes(value)
-    const isOwnedClass = (entry) => /^customers\.[a-z][a-z0-9_]*$/.test(entry?.id ?? '')
-      && hasValue(entry.subjectKinds, 'customers:person') && ['delete', 'anonymize'].includes(entry.eraseMode)
-    const hasHandler = (entry) => typeof entry?.handler === 'string' && /^[a-zA-Z_$][\w$]*$/.test(entry.handler)
-    const policy = consent?.retentionPolicy
-    const hasReason = typeof policy?.reason === 'string' && policy.reason.trim().length > 0
-    const configurable = consent?.retentionSetting && hasValue(consent.capabilities, 'retention')
-      && (!policy || policy.mode === 'configurable')
-    const controllerManaged = !consent?.retentionSetting && policy?.mode === 'controller_managed' && hasReason
-    if (!isOwnedClass(consent) || !hasValue(consent?.identifierKinds, 'person_id')
-      || !hasHandler(consent) || !hasValue(consent?.capabilities, 'export') || !hasValue(consent?.capabilities, 'erase')
-      || !(configurable || controllerManaged)) {
-      failures.push('privacy.ts must add the owned consent table, subject handling and explicit retention')
-    }
-    if (!classes.some((entry) => entry?.erasePhase === 'post_erase' && isOwnedClass(entry) && hasHandler(entry)
-      && Array.isArray(entry.tables) && hasValue(entry.derivedStores, 'current_consent_projection')
-      && hasValue(entry.capabilities, 'post_erase') && entry.retentionPolicy?.mode === 'derived_cleanup'
-      && typeof entry.retentionPolicy.reason === 'string' && entry.retentionPolicy.reason.trim())) {
-      failures.push('privacy.ts must add post-erase handling for the derived consent projection')
+    if (!classes.every(isConsentClass) || Object.keys(privacy).length !== 1) {
+      failures.push('privacy.ts must contain valid consent data class additions')
+    } else {
+      const isHistory = (entry) => entry.tables.length === 1 && entry.tables[0] === 'customer_consent_events'
+      const consent = classes.find(isHistory)
+      if (!consent || !consent.subjectKinds.includes('customers:person') || !consent.identifierKinds?.includes('person_id')
+        || !consent.capabilities.includes('export') || !consent.capabilities.includes('erase')
+        || consent.erasePhase === 'post_erase' || (!consent.retentionSetting && consent.retentionPolicy?.mode !== 'controller_managed')) {
+        failures.push('privacy.ts must add the owned consent table, subject handling and explicit retention')
+      }
+      if (!classes.some((entry) => entry.erasePhase === 'post_erase' && entry.tables.length === 0
+        && entry.subjectKinds.includes('customers:person') && entry.derivedStores?.includes('current_consent_projection')
+        && entry.capabilities.includes('post_erase') && entry.retentionPolicy?.mode === 'derived_cleanup')) {
+        failures.push('privacy.ts must add post-erase handling for the derived consent projection')
+      }
+      if (classes.length !== 2 || new Set(classes.map((entry) => entry.id)).size !== classes.length) {
+        failures.push('privacy.ts must add exactly two data classes with distinct IDs')
+      }
     }
   }
   if (dataExit) {
-    const policy = dataExit.gdprReturn?.entities?.['customers:consent_event']
-    if (!isUniqueStringArray(policy?.allowFields) || policy.allowFields.length !== 4
+    const { gdprReturn } = dataExit
+    const entities = gdprReturn?.entities
+    const policy = entities?.['customers:consent_event']
+    if (Object.keys(dataExit).length !== 1 || !isPlainObject(gdprReturn) || Object.keys(gdprReturn).length !== 1
+      || !isPlainObject(entities) || Object.keys(entities).length !== 1) {
+      failures.push('data-exit.ts must add only the consent-event policy under gdprReturn.entities with default tenant scope')
+    } else if (!isPlainObject(policy) || !isUniqueStringArray(policy.allowFields) || policy.allowFields.length !== 4
       || !['accepted', 'channel', 'occurred_at', 'purpose'].every((field) => policy.allowFields.includes(field))
       || Object.keys(policy).some((key) => key !== 'allowFields' && key !== 'allowNestedPaths')
       || (policy.allowNestedPaths !== undefined && (!isPlainObject(policy.allowNestedPaths) || Object.keys(policy.allowNestedPaths).length))) {

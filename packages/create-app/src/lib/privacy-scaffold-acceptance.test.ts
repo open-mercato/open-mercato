@@ -565,10 +565,40 @@ test('standalone privacy guidance and create-app managed harness assets stay com
       assert.match(score({ privacy: { ...privacy, declaration: '{}' }, dataExit }).join(' '), /privacy\.ts/)
       assert.match(score({ privacy, dataExit: { ...dataExit, declaration: '{"allowFields":["email"]}' } }).join(' '), /data-exit\.ts/)
       if (!creating) {
+        const scorePrivacy = (declaration: unknown) =>
+          score({ privacy: { ...privacy, declaration: JSON.stringify(declaration) }, dataExit }).join(' ')
+        const scoreDataExit = (declaration: unknown) =>
+          score({ privacy, dataExit: { ...dataExit, declaration: JSON.stringify(declaration) } }).join(' ')
+        const configurable = JSON.parse(privacy.declaration)
+        const consent = configurable.dataClasses[0]
+        consent.retentionPolicy = { mode: 'configurable' }
+        consent.capabilities.push('retention')
+        consent.retentionSetting = 'customers.consent_retention_days'
+        assert.equal(scorePrivacy(configurable), '')
+        consent.retentionSetting = true
+        assert.match(scorePrivacy(configurable), /valid consent data class/)
+        consent.retentionSetting = ' '
+        assert.match(scorePrivacy(configurable), /valid consent data class/)
+
+        const duplicate = JSON.parse(privacy.declaration)
+        duplicate.dataClasses[1].id = duplicate.dataClasses[0].id
+        assert.match(scorePrivacy(duplicate), /distinct IDs/)
         const declaration = JSON.parse(privacy.declaration)
         declaration.dataClasses.pop()
         assert.match(score({ privacy: { ...privacy, declaration: JSON.stringify(declaration) }, dataExit }).join(' '), /derived consent projection/)
         const returnDeclaration = JSON.parse(dataExit.declaration)
+        assert.match(scoreDataExit({ ...returnDeclaration, includeTenantSharedRowsInOrgScope: true }), /default tenant scope/)
+        assert.match(scoreDataExit({ ...returnDeclaration, scope: 'global' }), /default tenant scope/)
+        assert.match(scoreDataExit({ gdprReturn: { ...returnDeclaration.gdprReturn, scope: 'global' } }), /default tenant scope/)
+        assert.match(scoreDataExit({
+          gdprReturn: { entities: {
+            ...returnDeclaration.gdprReturn.entities,
+            'sales:order': { allowFields: ['email'] },
+          } },
+        }), /only the consent-event policy/)
+        returnDeclaration.gdprReturn.entities['customers:consent_event'].scope = 'global'
+        assert.match(scoreDataExit(returnDeclaration), /GDPR return allowlist/)
+        delete returnDeclaration.gdprReturn.entities['customers:consent_event'].scope
         returnDeclaration.gdprReturn.entities['customers:consent_event'].allowFields.push('email')
         assert.match(score({ privacy, dataExit: { ...dataExit, declaration: JSON.stringify(returnDeclaration) } }).join(' '), /GDPR return allowlist/)
       }
