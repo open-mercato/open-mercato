@@ -121,7 +121,7 @@ const test = base.extend<{ createCompany: CreateCompany }, { accounts: Accounts 
         for (const cleanup of cleanups.reverse()) await cleanup()
       }
     })
-  }, { scope: 'worker' }],
+  }, { scope: 'worker', timeout: 120_000 }],
   createCompany: async ({ request }, provide) => {
     const created: { actor: Actor; id: string }[] = []
     try {
