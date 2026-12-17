@@ -10,8 +10,9 @@ import { Calendar } from './calendar'
 import { Button } from './button'
 import { LinkButton } from './link-button'
 import { TimeInput } from '../backend/inputs/TimeInput'
-import { formatWithPublicDateFormat, resolvePublicDateFormat, resolvePublicDateTimeFormat } from './date-format'
-import { useDateFnsLocale } from './date-locale'
+import { formatLocalDisplayValue } from './date-format'
+import { useDateLocaleSettings } from './date-locale-settings'
+import { resolveDateFnsLocale, useDateFnsLocale } from './date-locale'
 
 export type DatePickerFooter = 'apply-cancel' | 'today-clear' | 'none'
 
@@ -176,9 +177,7 @@ export function DatePicker({
     if (open) setDraft(valueTime === null ? null : new Date(valueTime))
   }, [open, valueTime])
 
-  const resolvedFormat = withTime
-    ? resolvePublicDateTimeFormat(locale, displayFormat)
-    : resolvePublicDateFormat(locale, displayFormat)
+  const dateLocaleSettings = useDateLocaleSettings()
   const placeholderText = placeholder ?? (
     withTime
       ? t('ui.dateTimePicker.placeholder', 'Pick date and time')
@@ -187,8 +186,9 @@ export function DatePicker({
 
   const formattedValue = React.useMemo(() => {
     if (!value) return null
-    return formatWithPublicDateFormat(value, resolvedFormat, locale)
-  }, [value, resolvedFormat, locale])
+    const patternLocale = dateLocaleSettings.locale ? resolveDateFnsLocale(dateLocaleSettings.locale) ?? locale : locale
+    return formatLocalDisplayValue(value, { withTime, locale: patternLocale, explicitFormat: displayFormat, settings: dateLocaleSettings })
+  }, [value, withTime, locale, displayFormat, dateLocaleSettings])
 
   const handleDaySelect = React.useCallback(
     (day: Date | undefined) => {
@@ -264,7 +264,7 @@ export function DatePicker({
     return matchers
   }, [minDate, maxDate])
 
-  const heightClass = size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm'
+  const heightClass = size === 'sm' ? 'h-8 px-3 text-xs' : 'h-9 px-3 text-sm'
   const selectedDate = useDraft ? draft : value
 
   return (
@@ -282,7 +282,7 @@ export function DatePicker({
           data-slot="date-picker-trigger"
           disabled={disabled}
           className={cn(
-            'w-full inline-flex items-center gap-2 rounded-md border border-input bg-background shadow-xs transition-colors text-left',
+            'w-full inline-flex items-center gap-2 rounded-field border border-input bg-control shadow-xs transition-colors text-left',
             'focus-visible:outline-none focus-visible:shadow-focus focus-visible:border-foreground',
             'disabled:bg-bg-disabled disabled:border-border-disabled disabled:shadow-none disabled:hover:bg-bg-disabled disabled:cursor-not-allowed',
             'aria-invalid:border-destructive',

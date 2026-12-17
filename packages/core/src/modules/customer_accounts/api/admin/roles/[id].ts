@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -10,6 +11,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { findRoleForUpdate, nextRoleVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleLock'
 
 export const metadata = {}
 
@@ -85,55 +87,45 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+  const { scope } = target
 
-  const role = await em.findOne(CustomerRole, {
-    id: params.id,
-    ...target.scope,
-    deletedAt: null,
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
+
+    if (role.isSystem && parsed.data.name !== undefined && parsed.data.name !== role.name) {
+      return NextResponse.json({ ok: false, error: 'Cannot change name of a system role' }, { status: 400 })
+    }
+
+    const currentVersion = role.updatedAt ?? role.createdAt ?? null
+    try {
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: 'customer_accounts.role',
+        resourceId: role.id,
+        current: currentVersion,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+
+    const updatedAt = nextRoleVersion(currentVersion)
+    await tx.nativeUpdate(CustomerRole, { ...scope, id: role.id }, { ...parsed.data, updatedAt })
+    return { role, updatedAt }
   })
-  if (!role) {
-    return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
-  }
-
-  if (role.isSystem && parsed.data.name !== undefined && parsed.data.name !== role.name) {
-    return NextResponse.json({ ok: false, error: 'Cannot change name of a system role' }, { status: 400 })
-  }
-
-  // Optimistic lock: refuse a stale overwrite so two admins editing the same role
-  // in parallel cannot silently clobber each other (#2055). Strictly additive.
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'customer_accounts.role',
-      resourceId: role.id,
-      current: role.updatedAt ?? role.createdAt ?? null,
-      request: req,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
-
-  // Always bump updated_at so the lock version advances on every save — `nativeUpdate`
-  // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
-  const nextUpdatedAt = new Date()
-  const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
-  if (parsed.data.name !== undefined) updates.name = parsed.data.name
-  if (parsed.data.description !== undefined) updates.description = parsed.data.description
-  if (parsed.data.isDefault !== undefined) updates.isDefault = parsed.data.isDefault
-  if (parsed.data.customerAssignable !== undefined) updates.customerAssignable = parsed.data.customerAssignable
-
-  await em.nativeUpdate(CustomerRole, {
-    id: role.id,
-    ...target.scope,
-  }, updates)
+  if (result instanceof Response) return result
+  const { role, updatedAt } = result
 
   void emitCustomerAccountsEvent('customer_accounts.role.updated', {
     id: role.id,
-    name: updates.name as string || role.name,
-    ...target.scope,
-  }).catch(() => undefined)
+    name: parsed.data.name ?? role.name,
+    ...scope,
+  }, organizationEventScope(scope)).catch(() => undefined)
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+  return NextResponse.json({ ok: true, updatedAt: updatedAt.toISOString() })
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
@@ -147,61 +139,63 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   if (!target.ok) return target.response
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-
-  const role = await em.findOne(CustomerRole, {
-    id: params.id,
-    ...target.scope,
-    deletedAt: null,
-  })
-  if (!role) {
-    return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
-  }
-
   const { translate } = await resolveTranslations()
+  const { scope } = target
 
-  // System roles are seed-provided defaults but may still be removed once they are no
-  // longer needed (#3556). Only the default role is hard-protected here because signup
-  // auto-assigns it to new portal users — reassign the default first, then delete.
-  if (role.isDefault) {
-    return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteDefault', 'Cannot delete the default role. Set another role as default first.') }, { status: 400 })
-  }
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
 
-  // Optimistic lock: refuse a stale delete. Strictly additive.
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'customer_accounts.role',
-      resourceId: role.id,
-      current: role.updatedAt ?? role.createdAt ?? null,
-      request: req,
+    // System roles are seed-provided defaults but may still be removed once they are no
+    // longer needed (#3556). Only the default role is hard-protected here because signup
+    // auto-assigns it to new portal users — reassign the default first, then delete.
+    if (role.isDefault) {
+      return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteDefault', 'Cannot delete the default role. Set another role as default first.') }, { status: 400 })
+    }
+
+    // Optimistic lock: refuse a stale delete. Strictly additive.
+    try {
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: 'customer_accounts.role',
+        resourceId: role.id,
+        current: role.updatedAt ?? role.createdAt ?? null,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+
+    const assignedUsersCount = await tx.count(CustomerUserRole, {
+      role: role.id,
+      deletedAt: null,
     })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
+    if (assignedUsersCount > 0) {
+      return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteAssigned', 'Cannot delete role with {count} assigned user(s). Reassign users first.', { count: assignedUsersCount }) }, { status: 400 })
+    }
 
-  const assignedUsersCount = await em.count(CustomerUserRole, {
-    role: role.id as any,
-    deletedAt: null,
+    await tx.nativeUpdate(CustomerRole, {
+      id: role.id,
+      ...scope,
+    }, { deletedAt: new Date() })
+    await tx.nativeUpdate(CustomerRoleAcl, {
+      role: role.id,
+      tenantId: scope.tenantId,
+    }, { deletedAt: new Date() })
+
+    return role
   })
-  if (assignedUsersCount > 0) {
-    return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteAssigned', 'Cannot delete role with {count} assigned user(s). Reassign users first.', { count: assignedUsersCount }) }, { status: 400 })
-  }
-
-  await em.nativeUpdate(CustomerRole, {
-    id: role.id,
-    ...target.scope,
-  }, { deletedAt: new Date() })
-  await em.nativeUpdate(CustomerRoleAcl, {
-    role: role.id as any,
-    tenantId: target.scope.tenantId,
-  }, { deletedAt: new Date() })
+  if (result instanceof Response) return result
+  const role = result
 
   void emitCustomerAccountsEvent('customer_accounts.role.deleted', {
     id: role.id,
     name: role.name,
     slug: role.slug,
-    ...target.scope,
-  }).catch(() => undefined)
+    ...scope,
+  }, organizationEventScope(scope)).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
 }

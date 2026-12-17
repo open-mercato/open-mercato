@@ -6,6 +6,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { applyResponseEnricherToRecord } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '../../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../../data/entities'
@@ -31,6 +32,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
   fieldErrors: z.record(z.string(), z.string()).optional(),
@@ -324,10 +326,18 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   const { ctx, scope } = await resolveMessageContext(req, params.id)
+  const rawBody = await req.text()
+  const parsed = updateDraftSchema.safeParse(await readJsonSafe(rawBody || '{}'))
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return Response.json(
+      { error: translate('messages.errors.invalidComposePayload', 'Invalid message payload'), details: parsed.error.issues },
+      { status: 400 },
+    )
+  }
+  const input = parsed.data
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
-  const body = await req.json().catch(() => ({}))
-  const input = updateDraftSchema.parse(body)
 
   const message = await em.findOne(Message, {
     id: params.id,
@@ -435,6 +445,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   } catch (error) {
     const budgetResponse = getExternalEmailBudgetErrorResponse(error)
     if (budgetResponse) return budgetResponse
+    const policyResponse = getOutboundPolicyErrorResponse(error)
+    if (policyResponse) return policyResponse
     if (isCrudHttpError(error)) {
       return Response.json(error.body, { status: error.status })
     }
@@ -603,6 +615,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Draft updated or accepted for sending', schema: okResponseSchema },
       ],
       errors: [
+        { status: 400, description: 'Invalid message payload', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
         { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
         { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },

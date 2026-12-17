@@ -7,6 +7,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { MessageComposer } from '../MessageComposer'
+import { useBackendChromePolicy } from '../../BackendChromeProvider'
+import { ForbiddenError } from '../../utils/api'
 import { apiCall, withScopedApiRequestHeaders } from '../../utils/apiCall'
 import { flash } from '../../FlashMessages'
 import { dismissRecordConflict, getRecordConflictForTest } from '../../conflicts'
@@ -20,6 +22,11 @@ jest.mock('../../FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
+jest.mock('../../BackendChromeProvider', () => ({
+  ...jest.requireActual('../../BackendChromeProvider'),
+  useBackendChromePolicy: jest.fn(),
+}))
+
 jest.mock('../../confirm-dialog', () => ({
   useConfirmDialog: () => ({
     confirm: jest.fn(),
@@ -28,7 +35,7 @@ jest.mock('../../confirm-dialog', () => ({
 }))
 
 jest.mock('../../detail/AttachmentsSection', () => ({
-  AttachmentsSection: () => null,
+  AttachmentsSection: ({ title }: { title: string }) => <div>{title}</div>,
 }))
 
 jest.mock('../../injection/useInjectionDataWidgets', () => ({
@@ -63,6 +70,7 @@ describe('MessageComposer draft flow', () => {
   beforeEach(() => {
     jest.resetAllMocks()
     dismissRecordConflict()
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready' })
     ;(withScopedApiRequestHeaders as jest.Mock).mockImplementation(
       (_headers: Record<string, string>, run: () => unknown) => run(),
     )
@@ -590,7 +598,15 @@ describe('MessageComposer draft flow', () => {
     expect(container.querySelector('a[href="/backend/messages"]')).toBeNull()
   })
 
-  it('submits reply payload with recipients when provided', async () => {
+  it('submits reply payload with recipients and staged attachments when provided', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose', 'attachments.view'],
+    })
+    jest.mocked(apiCall).mockImplementation(async (url) => {
+      const items = String(url).startsWith('/api/attachments') ? [{ id: 'attachment-1' }] : []
+      return { ok: true, status: 200, result: { items }, response: new Response(), cacheStatus: null }
+    })
     renderWithProviders(
       <MessageComposer
         inline
@@ -620,6 +636,59 @@ describe('MessageComposer draft flow', () => {
     )
     const payload = JSON.parse(replyRequest?.[1]?.body ?? '{}') as Record<string, unknown>
     expect(payload.recipients).toEqual([{ userId: '11111111-1111-4111-8111-111111111111', type: 'to' }])
+    expect(payload.attachmentIds).toEqual(['attachment-1'])
+  })
+
+  it.each(['pending', 'ready'] as const)('sends a text-only reply without listing attachments when policy is %s', async (state) => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue(
+      state === 'pending' ? { state } : { state, features: ['messages.compose'] },
+    )
+    const onSuccess = jest.fn()
+    jest.mocked(apiCall).mockImplementation(async (url) => {
+      if (String(url).startsWith('/api/attachments')) {
+        throw new ForbiddenError('Attachment access denied', { requiredFeatures: ['attachments.view'] })
+      }
+      return { ok: true, status: 200, result: { id: 'reply-1' }, response: new Response(), cacheStatus: null }
+    })
+
+    renderWithProviders(
+      <MessageComposer inline variant="reply" messageId="message-1" onSuccess={onSuccess} />,
+      { dict: {} },
+    )
+
+    expect(screen.queryByText('Attachments')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Write your reply...'), { target: { value: 'Reply body' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1))
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).startsWith('/api/attachments'))).toEqual([])
+    expect(apiCall).toHaveBeenCalledWith(
+      '/api/messages/message-1/reply',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ body: 'Reply body', bodyFormat: 'text', replyAll: false, sendViaEmail: false }),
+      }),
+    )
+  })
+
+  it('surfaces attachment listing errors if an open reply previously allowed attachments', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose', 'attachments.view'],
+    })
+    const reply = <MessageComposer inline variant="reply" messageId="message-1" defaultValues={{ body: 'Reply body' }} />
+    const { rerender } = renderWithProviders(reply, { dict: {} })
+    expect(screen.getByText('Attachments')).toBeInTheDocument()
+
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['messages.compose'] })
+    rerender(React.cloneElement(reply))
+    jest.mocked(apiCall).mockRejectedValueOnce(
+      new ForbiddenError('Attachment access denied', { requiredFeatures: ['attachments.view'] }),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Reply' }))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Attachment access denied', 'error'))
+    expect(apiCall).not.toHaveBeenCalledWith('/api/messages/message-1/reply', expect.anything())
   })
 
   it('does not load recipient suggestions on initial autofocus and loads them on input click', async () => {

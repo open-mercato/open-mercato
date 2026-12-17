@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 const numericQuantity = z.coerce.number().finite()
@@ -13,7 +14,7 @@ const scopedSchema = z.object({
 const warehouseLocationTypeSchema = z.enum(['zone', 'aisle', 'rack', 'bin', 'slot', 'dock', 'staging'])
 const inventoryStrategySchema = z.enum(['fifo', 'lifo', 'fefo'])
 const inventoryLotStatusSchema = z.enum(['available', 'hold', 'quarantine', 'expired'])
-const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual'])
+const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual', 'checkout'])
 const inventoryReservationStatusSchema = z.enum(['active', 'released', 'fulfilled'])
 const inventoryMovementTypeSchema = z.enum([
   'receipt',
@@ -324,6 +325,7 @@ export const inventoryCycleCountSchema = scopedSchema.extend({
   lotId: uuid().optional(),
   serialNumber: z.string().trim().max(120).optional(),
   countedQuantity: nonNegativeQuantity,
+  expectedOnHand: decimalStringSchema.optional(),
   autoAdjust: z.boolean().default(true),
   reason: z.string().trim().min(1).max(500),
   referenceId: uuid(),

@@ -17,8 +17,12 @@ import { getTelemetryRuntime } from '../telemetry/runtime'
 import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestScopeDisposal, runWithRequestScopeAcquisition } from './request-scope'
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
+import { isPublishedEncryptionKeyError } from '../encryption/keyPolicy'
 import { isCacheProviderError } from '../cache/providers'
+import { isFulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
+import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
+import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
@@ -53,6 +57,7 @@ const BOOTSTRAP_CACHE_KEYS = [
   'rateLimiterService',
   'searchModuleConfigs',
   'searchIndexer',
+  'activeFulltextProvider',
 ] as const
 
 type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & { eventBus?: Resolver<unknown> }
@@ -696,6 +701,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         reg(container)
       }
     } catch (error) {
+      if (isPublishedEncryptionKeyError(error)) throw error
       logger.error('Module DI registrar failed', { registrarIndex, err: error })
     }
   }
@@ -724,7 +730,16 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
+        if (
+          isPublishedEncryptionKeyError(error)
+          || isCacheProviderError(error)
+          || isKmsDriverError(error)
+          || isFulltextProviderError(error)
+          || isRateLimitProviderError(error)
+          || isRateLimitAdmissionProviderError(error)
+        ) {
+          throw error
+        }
       }
     }
   }
@@ -736,6 +751,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       getProcessRootState().registrarExecutions += 1
       await appDiRegistrar(container)
     } catch (error) {
+      if (isPublishedEncryptionKeyError(error)) throw error
       logger.error('App-level DI registrar failed', { err: error })
     }
   } else if (!isAppDiModuleUnresolvable()) {
@@ -749,6 +765,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           const maybe = appDi.register(container)
           if (maybe && typeof maybe.then === 'function') await maybe
         } catch (err) {
+          if (isPublishedEncryptionKeyError(err)) throw err
           warnAppDiFailureOnce(
             APP_DI_REGISTER_WARNING_KEY,
             'App-level DI override (src/di.ts register()) threw; its registrations are skipped',
@@ -757,6 +774,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       }
     } catch (err) {
+      if (isPublishedEncryptionKeyError(err)) throw err
       if (isAppDiModuleNotFound(err)) {
         markAppDiModuleUnresolvable()
         logger.debug('App-level DI override module (@/di) not resolvable; skipping', { err })

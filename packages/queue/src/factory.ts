@@ -1,4 +1,4 @@
-import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueJobScope, QueueOptions, QueueStrategyType } from './types'
+import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueJobScope, PruneFailedOptions, QueueOptions, QueueStrategyType } from './types'
 import { createLocalQueue } from './strategies/local'
 import { createAsyncQueue } from './strategies/async'
 import { resolveBullMQConnection } from '@open-mercato/queue-provider-bullmq'
@@ -58,6 +58,13 @@ function createLazyDefaultQueue<T, Strategy extends QueueStrategyType>(
       return (scope: QueueJobScope) => use(async (queue) => {
         if (!queue.removeQueuedJobsByScope) throw new QueueDriverError('unsupported_operation', { queueName: name })
         return queue.removeQueuedJobsByScope(scope)
+      })
+    },
+    get pruneFailed() {
+      if (resolved && !resolved.pruneFailed) return undefined
+      return (pruneOptions?: PruneFailedOptions) => use(async (queue) => {
+        if (!queue.pruneFailed) throw new QueueDriverError('unsupported_operation', { queueName: name })
+        return queue.pruneFailed(pruneOptions)
       })
     },
     close: () => {

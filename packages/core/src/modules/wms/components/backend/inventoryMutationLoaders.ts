@@ -1,5 +1,7 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 import {
   buildQuery,
   loadCatalogVariantOptions,
@@ -39,13 +41,30 @@ async function loadCrudOptionsByIds<T>(
     .filter((option): option is CrudFieldOption => option !== null)
 }
 
+const OPTIONAL_LOOKUP_HEADERS = { 'x-om-forbidden-redirect': '0' }
+
+function readStringList(value: unknown): string[] | null {
+  return Array.isArray(value) ? value.map((entry) => String(entry)) : null
+}
+
+function buildSilentForbiddenError(body: unknown): ForbiddenError {
+  const payload = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const message = typeof payload.error === 'string' ? payload.error : undefined
+  return new ForbiddenError(message, {
+    requiredFeatures: readStringList(payload.requiredFeatures),
+    requiredRoles: readStringList(payload.requiredRoles),
+  })
+}
+
 export async function resolveCatalogVariantLabel(catalogVariantId: string): Promise<string | null> {
   const id = catalogVariantId.trim()
   if (!id) return null
   const params = buildQuery({ page: 1, pageSize: 1, id })
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
     `/api/catalog/variants?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
   )
+  if (call.status === 403) throw buildSilentForbiddenError(call.result)
   if (!call.ok) return null
   const item = call.result?.items?.[0]
   if (!item) return null
@@ -530,6 +549,13 @@ export async function resolveZoneWarehouseId(zoneId: string): Promise<string | n
   return option?.label ?? null
 }
 
+function fetchAssigneeUsers(params: string) {
+  return apiCall<PagedResponse<AuthUserListRow>>(
+    `/api/auth/users?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
+  ).catch(() => null)
+}
+
 export async function loadAssigneeOptions(
   query?: string,
   fallback?: { userId: string; label: string },
@@ -546,8 +572,8 @@ export async function loadAssigneeOptions(
     pageSize: 50,
     search: query?.trim() || undefined,
   })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) {
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) {
     return {
       options: fallbackOption,
       canListUsers: false,
@@ -573,8 +599,8 @@ export async function loadAssigneeOptions(
 
 export async function resolveAssigneeLabel(userId: string): Promise<string | null> {
   const params = buildQuery({ page: 1, pageSize: 1, id: userId.trim() })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) return null
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) return null
   const item = call.result?.items?.[0]
   if (!item?.id) return null
   const email = item.email?.trim() || item.id
@@ -647,6 +673,7 @@ export async function fetchCycleCountScopeEstimate(input: {
 
 export type InventoryBalanceLookupRow = {
   lot_id?: string | null
+  serial_number?: string | null
   quantity_on_hand?: string | number | null
   quantity_available?: number | null
 }
@@ -1016,15 +1043,17 @@ export async function fetchLocationCapacitySnapshot(input: {
   return { capacityUnits, totalOnHand }
 }
 
-export async function fetchBalanceOnHand(input: {
+type BalanceOnHandScope = {
   warehouseId: string
   locationId: string
   catalogVariantId: string
   lotId?: string | null
-}): Promise<number> {
+}
+
+async function loadBalanceOnHandRows(input: BalanceOnHandScope, page = 1, pageSize = 20): Promise<InventoryBalanceLookupRow[]> {
   const params = buildQuery({
-    page: 1,
-    pageSize: 20,
+    page,
+    pageSize,
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
@@ -1036,8 +1065,41 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
-  if (!row) return 0
-  const onHand = Number(row.quantity_on_hand ?? 0)
+  return call.result?.items ?? []
+}
+
+export async function fetchBalanceOnHand(input: BalanceOnHandScope): Promise<number> {
+  const items = await loadBalanceOnHandRows(input)
+  const row = selectBalanceLookupRow(items, input.lotId)
+  const onHand = Number(row?.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0
+}
+
+export async function fetchCycleCountOnHand(input: BalanceOnHandScope): Promise<string> {
+  const lotId = normalizeBalanceLotId(input.lotId)
+  const candidateLotIds = new Set<string>()
+  const pageSize = 100
+  for (let page = 1; ; page += 1) {
+    const items = await loadBalanceOnHandRows(input, page, pageSize)
+    if (page === 1 && items.length === 0) return '0'
+
+    const exactRows = items.filter((row) => row.serial_number == null && normalizeBalanceLotId(row.lot_id) === lotId)
+    if (exactRows.length > 0) {
+      const onHand = decimalStringSchema.safeParse(exactRows[0].quantity_on_hand)
+      if (exactRows.length === 1 && onHand.success) return onHand.data
+      throw new BalanceLookupError()
+    }
+
+    if (!lotId) {
+      for (const row of items) {
+        const candidate = normalizeBalanceLotId(row.lot_id)
+        if (candidate) candidateLotIds.add(candidate)
+      }
+    }
+    if (items.length < pageSize) break
+  }
+  if (candidateLotIds.size > 0) {
+    throw new BalanceLookupError('[internal] Select the lot to count.', 'LOT_REQUIRED', [...candidateLotIds])
+  }
+  throw new BalanceLookupError()
 }

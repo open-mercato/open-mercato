@@ -14,6 +14,7 @@ import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatCostMicros, type LlmStepRow } from './llmStepRows'
 import {
   MESSAGE_PAGE_SIZE,
@@ -38,6 +39,8 @@ export type LlmStepPanelsProps = {
   runId: string
   row: LlmStepRow
   canViewContent: boolean | null
+  /** Render one content kind without the request/response tabs (the trace explorer owns its own tabs). */
+  kind?: LlmContentKind
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
@@ -339,9 +342,12 @@ function shouldFetch(row: LlmStepRow, kind: LlmContentKind, canViewContent: bool
   return key
 }
 
-export function LlmStepPanels({ runId, row, canViewContent }: LlmStepPanelsProps) {
+export function LlmStepPanels({ runId, row, canViewContent, kind }: LlmStepPanelsProps) {
   const t = useT()
-  const [activeTab, setActiveTab] = React.useState<LlmContentKind>('llm_request')
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const [selectedTab, setActiveTab] = React.useState<LlmContentKind>('llm_request')
+  const activeTab = kind ?? selectedTab
   const [states, setStates] = React.useState<FetchStates>({
     llm_request: { status: 'idle' },
     llm_response: { status: 'idle' },
@@ -355,6 +361,16 @@ export function LlmStepPanels({ runId, row, canViewContent }: LlmStepPanelsProps
   const activeKey = fetchKeys[activeTab]
 
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    if (scopeChanged) {
+      lastScopeVersionRef.current = scopeVersion
+      requestedRef.current.clear()
+      settledRef.current.clear()
+      setStates({
+        llm_request: { status: 'idle' },
+        llm_response: { status: 'idle' },
+      })
+    }
     const kind = activeTab
     const requested = requestedRef.current
     const settled = settledRef.current
@@ -375,7 +391,15 @@ export function LlmStepPanels({ runId, row, canViewContent }: LlmStepPanelsProps
       cancelled = true
       if (!settled.has(kind)) requested.delete(kind)
     }
-  }, [activeTab, activeKey, runId])
+  }, [activeTab, activeKey, runId, scopeVersion])
+
+  if (kind) {
+    return (
+      <div className="space-y-2" data-testid="llm-step-panels">
+        <ContentPanel kind={kind} row={row} state={states[kind]} canViewContent={canViewContent} />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-2" data-testid="llm-step-panels">

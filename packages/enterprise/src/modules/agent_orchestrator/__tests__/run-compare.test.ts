@@ -51,23 +51,27 @@ async function makeCurrencies(
 }
 
 describe('diffManifests', () => {
-  it('lists only changed manifest fields in key order', () => {
+  it('lists only changed run facts and manifest fields in key order', () => {
     const left: RunManifestView = {
       'om.agent.id': 'agent.a',
-      'om.agent.definition_hash': 'hash-1',
       'om.prompt.override': { id: 'override-1', version: 1 },
       'om.tools.names': ['search', 'lookup'],
     }
     const right: RunManifestView = {
       'om.agent.id': 'agent.a',
-      'om.agent.definition_hash': 'hash-2',
       'om.prompt.override': { id: 'override-1', version: 1 },
       'om.tools.names': ['search'],
       'om.provider': 'openai',
     }
 
-    expect(diffManifests(left, right)).toEqual([
-      { key: 'om.agent.definition_hash', left: 'hash-1', right: 'hash-2' },
+    expect(
+      diffManifests(
+        { run: { definitionHash: 'hash-1', entryPoint: 'run_api', captureLevel: 'full' }, manifest: left },
+        { run: { definitionHash: 'hash-2', entryPoint: 'run_api', captureLevel: 'metadata' }, manifest: right },
+      ),
+    ).toEqual([
+      { key: 'capture_level', left: 'full', right: 'metadata' },
+      { key: 'definition_hash', left: 'hash-1', right: 'hash-2' },
       { key: 'om.provider', left: null, right: 'openai' },
       { key: 'om.tools.names', left: ['search', 'lookup'], right: ['search'] },
     ])
@@ -76,14 +80,15 @@ describe('diffManifests', () => {
   it('treats object key order as equal and a missing manifest as empty', () => {
     expect(
       diffManifests(
-        { 'om.invoker': { kind: 'user', userId: 'u1' } },
-        { 'om.invoker': { userId: 'u1', kind: 'user' } },
+        { run: {}, manifest: { 'om.capture': { redactPii: true, source: 'tenant' } } },
+        { run: {}, manifest: { 'om.capture': { source: 'tenant', redactPii: true } } },
       ),
     ).toEqual([])
-    expect(diffManifests(null, { 'om.runtime': 'native' })).toEqual([
+    expect(diffManifests({ run: {}, manifest: null }, { run: { invokerKind: 'user' }, manifest: { 'om.runtime': 'native' } })).toEqual([
+      { key: 'invoker_kind', left: null, right: 'user' },
       { key: 'om.runtime', left: null, right: 'native' },
     ])
-    expect(diffManifests(null, null)).toEqual([])
+    expect(diffManifests({ run: {}, manifest: null }, { run: {}, manifest: null })).toEqual([])
   })
 })
 

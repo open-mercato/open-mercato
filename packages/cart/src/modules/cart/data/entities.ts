@@ -1,11 +1,15 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 
 export type CartChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 export type CartKind = 'basket' | 'proposal'
+export type CartLockPurpose = 'order' | 'quote'
+
 export type CartStatus = 'active' | 'locked' | 'converted' | 'abandoned' | 'expired' | 'merged'
 export type CartTaxMode = 'gross' | 'net'
+export type CartLineUnitPriceOverrideBasis = 'net' | 'gross'
 
 export type CartLineOrigin = 'customer' | 'promotion'
 export type CartLineFlagState = 'product_unavailable'
@@ -75,6 +79,7 @@ export class Cart {
     | 'lockedAt'
     | 'lockExpiresAt'
     | 'checkoutSessionId'
+    | 'lockPurpose'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -213,6 +218,11 @@ export class Cart {
   @Property({ name: 'checkout_session_id', type: 'text', nullable: true })
   checkoutSessionId?: string | null
 
+  // §4.1 (rev 10.1 — D-R5-CA3): set by a fresh `cart.lock`, cleared with the other lock
+  // columns on unlock and timeout; `cart.markConverted` checks the outcome against it.
+  @Property({ name: 'lock_purpose', type: 'text', nullable: true })
+  lockPurpose?: CartLockPurpose | null
+
   // (rev 9 — Q6/D-R4-20, C8) Set when a cart leaves `active` for any terminal-for-purge
   // reason; purge-expired-carts counts the 90-day retention window from here, not expires_at.
   @Property({ name: 'resolved_at', type: Date, nullable: true })
@@ -268,6 +278,8 @@ export class CartLine {
     | 'priceKindId'
     | 'priceRowId'
     | 'priceTierMinQuantity'
+    | 'unitPriceOverride'
+    | 'unitPriceOverrideBasis'
     | 'discountTotalNet'
     | 'promotionId'
     | 'origin'
@@ -341,6 +353,15 @@ export class CartLine {
 
   @Property({ name: 'price_tier_min_quantity', type: 'integer', nullable: true })
   priceTierMinQuantity?: number | null
+
+  // (rev 10.12 — D-R5-19, D-CA2b-1) A merchant-fixed unit price in the cart's currency, on
+  // `unitPriceOverrideBasis`. Written only by `cart.lines.add` on the trusted pay-link seeding
+  // path (§6a.4); catalog re-resolution never replaces it (§4.2).
+  @Embedded(() => MoneyColumns, { prefix: 'unit_price_override_', nullable: true })
+  unitPriceOverride?: MoneyColumns | null
+
+  @Property({ name: 'unit_price_override_basis', type: 'text', nullable: true })
+  unitPriceOverrideBasis?: CartLineUnitPriceOverrideBasis | null
 
   @Property({ name: 'priced_at', type: Date })
   pricedAt!: Date

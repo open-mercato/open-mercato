@@ -7,7 +7,7 @@ export type Publisher = {
   connection: ChannelModel
   channel: ConfirmChannel
   isOpen(): boolean
-  send(queue: string, encoded: string, signal: AbortSignal): Promise<void>
+  send(queue: string, encoded: string, signal: AbortSignal, onAttempt?: () => void): Promise<void>
 }
 
 export async function openPublisher(
@@ -34,12 +34,13 @@ export async function openPublisher(
       connection,
       channel,
       isOpen: () => open,
-      async send(queue, encoded, publishSignal) {
+      async send(queue, encoded, publishSignal, onAttempt) {
         if (!open || !writable || returned.size >= 64) throw error()
         const messageId = randomUUID()
         try {
           await withAbort(publishSignal, () => new Promise<void>((resolve, reject) => {
             returned.set(messageId, () => reject(error()))
+            onAttempt?.()
             writable = channel.sendToQueue(queue, Buffer.from(encoded), {
               contentType: 'application/json',
               mandatory: true,

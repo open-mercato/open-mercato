@@ -13,7 +13,7 @@ import {
   type PipelineStageDeleteInput,
   type PipelineStageReorderInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope, ensureDictionaryEntry, invalidateDictionaryKindCaches } from './shared'
+import { ensureOrganizationBelongsToTenant, ensureOrganizationScope, ensureTenantScope, ensureDictionaryEntry, invalidateDictionaryKindCaches } from './shared'
 import { CrudHttpError, badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -30,6 +30,7 @@ const createPipelineStageCommand: CommandHandler<PipelineStageCreateInput, { sta
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const pipeline = await findOneWithDecryption(
       em,
       CustomerPipeline,

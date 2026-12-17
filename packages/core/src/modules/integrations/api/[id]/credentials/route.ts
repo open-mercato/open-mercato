@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -23,7 +24,11 @@ import {
   isReservedOAuthGrantId,
   type CredentialsService,
 } from '../../../lib/credentials-service'
-import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-field-validation'
+import {
+  collectCredentialUrlValidationErrors,
+  integrationCredentialsValidatorKey,
+  type EffectiveCredentialsValidator,
+} from '../../../lib/credentials-field-validation'
 import { credentialsUnavailableResponse } from '../../../lib/credentials-unavailable-response'
 import {
   MASKED_SECRET_VALUE,
@@ -418,7 +423,15 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       existing ?? {},
       payloadData.unchangedSecretFields,
     )
-    await credentialsService.save(integration.id, credentialsToSave, scope)
+    const validatorKey = integrationCredentialsValidatorKey(integration.id)
+    const validated = container.hasRegistration?.(validatorKey)
+      ? container.resolve<EffectiveCredentialsValidator>(validatorKey)(credentialsToSave)
+      : undefined
+    if (validated && 'errorKey' in validated) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t(validated.errorKey) }, { status: 422 })
+    }
+    await credentialsService.save(integration.id, validated?.credentials ?? credentialsToSave, scope)
     if (replacedUndecryptable) reportedUndecryptableReads.delete(undecryptableReportKey(integration.id, scope))
   } catch (error) {
     if (error instanceof MaskedSecretDestinationChangedError) {
@@ -441,7 +454,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     tenantId: auth.tenantId,
     organizationId,
     userId: auth.sub,
-  })
+  }, organizationEventScope(scope))
 
   await runIntegrationMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
       tenantId: auth.tenantId,

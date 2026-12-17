@@ -21,7 +21,8 @@ import {
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
-import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { canResolveServiceReadDeks, resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
@@ -42,6 +43,12 @@ import {
   actionLogBelongsToSubject,
   canonicalizeActorSubject,
 } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+import {
+  type ActionLogPruneClassification,
+  isEncryptedActionLogEnvelope,
+  isProtectedActionLogCommandId,
+  isProtectedActionLogResourceKind,
+} from '@open-mercato/core/modules/audit_logs/lib/retentionEvidence'
 
 const logger = createLogger('audit_logs').child({ component: 'action-log-service' })
 
@@ -75,6 +82,8 @@ export const REPLAY_ENCRYPTED_SCAN_MAX_PAGES = 10
 export const CORRELATION_LIST_MAX_PAGE_SIZE = 100
 const CORRELATION_KEY_MAX_LENGTH = 300
 const CORRELATION_KEYS_MAX_COUNT = 100
+const PRUNE_SCAN_PAGE_MIN = 100
+const PRUNE_SCAN_PAGE_MAX = 1000
 
 type ApiKeyReplayEntryKind = 'canonical' | 'legacy' | 'invalid'
 
@@ -657,7 +666,11 @@ export class ActionLogService {
       if (parsed.resourceId) query = query.where('action_logs.resource_id', '=', parsed.resourceId)
     }
 
-    if (parsed.undoableOnly) query = query.where('action_logs.undo_token', 'is not', null)
+    if (parsed.undoableOnly) {
+      query = query
+        .where('action_logs.undo_token', 'is not', null)
+        .where('action_logs.stripped_at', 'is', null)
+    }
     if (parsed.before) query = query.where('action_logs.created_at', '<', parsed.before)
     if (parsed.after) query = query.where('action_logs.created_at', '>', parsed.after)
 
@@ -1073,6 +1086,55 @@ export class ActionLogService {
       })
       return { ...entry, changesJson: null, snapshotBefore: null, snapshotAfter: null }
     }
+  }
+
+  async findByOperationId(
+    operationId: string,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<ActionLog | null> {
+    const trimmed = typeof operationId === 'string' ? operationId.trim() : ''
+    if (!trimmed) return null
+    const db = this.em.getKysely<any>()
+    let query = db
+      .selectFrom('action_logs')
+      .select(['id'])
+      .where('deleted_at', 'is', null)
+      .where(sql`jsonb_typeof(context_json)`, '=', 'object')
+      .where(sql`context_json->>'operationId'`, '=', trimmed)
+    if (scope?.tenantId) query = query.where('tenant_id', '=', scope.tenantId)
+    if (scope?.organizationId) query = query.where('organization_id', '=', scope.organizationId)
+    const row = await query.orderBy('created_at', 'desc').limit(1).executeTakeFirst()
+    if (row?.id) {
+      const entry = await this.em.fork().findOne(ActionLog, { id: String(row.id), deletedAt: null })
+      if (!entry) return null
+      return this.decryptDetachedEntry(entry)
+    }
+
+    // Encrypted-at-rest fallback: when tenant encryption wraps `context_json` as a ciphertext
+    // JSONB string, SQL `->>'operationId'` cannot inspect it directly. Scan recent scoped
+    // entries in bounded batches and match against the decrypted `contextJson.operationId`.
+    const batchSize = 100
+    const maxScan = 500
+    const where: Record<string, unknown> = { deletedAt: null }
+    if (scope?.tenantId) where.tenantId = scope.tenantId
+    if (scope?.organizationId) where.organizationId = scope.organizationId
+    for (let offset = 0; offset < maxScan; offset += batchSize) {
+      const candidates = await this.em.fork().find(ActionLog, where as FilterQuery<ActionLog>, {
+        orderBy: { createdAt: 'DESC' },
+        limit: batchSize,
+        offset,
+      })
+      if (!candidates.length) break
+      for (const candidate of candidates) {
+        const decrypted = await this.decryptDetachedEntry(candidate)
+        const ctx = decrypted.contextJson
+        if (ctx && typeof ctx === 'object' && (ctx as Record<string, unknown>).operationId === trimmed) {
+          return decrypted
+        }
+      }
+      if (candidates.length < batchSize) break
+    }
+    return null
   }
 
   async latestUndoableForResource(params: {
@@ -1531,45 +1593,306 @@ export class ActionLogService {
     olderThan: Date,
     opts: { dryRun: boolean; limit: number },
   ): Promise<{ deleted: number; anonymized: number; done: boolean }> {
-    if (!scope.tenantId || opts.limit <= 0) {
+    if (
+      !scope.tenantId
+      || !(olderThan instanceof Date)
+      || Number.isNaN(olderThan.getTime())
+      || !Number.isFinite(opts.limit)
+      || opts.limit <= 0
+    ) {
       return { deleted: 0, anonymized: 0, done: true }
     }
-    const db = this.em.getKysely<PrivacyActionLogDatabase>()
-    const batchLimit = Math.min(Math.max(Math.trunc(opts.limit), 1), 1000)
 
-    let query = db
-      .selectFrom('action_logs')
-      .select(['action_logs.id'])
-      .where('action_logs.tenant_id', '=', scope.tenantId)
-      .where('action_logs.created_at', '<', olderThan)
-      .where('action_logs.execution_state', '!=', 'undoing')
-      .where(sql<boolean>`action_logs.command_id not like 'privacy.%'`)
-      .where(sql<boolean>`action_logs.command_id not like 'data_exit.subject.%'`)
-      .where(sql<boolean>`action_logs.command_id not like 'data_exit.subject_erasure.%'`)
-
-    if (scope.organizationId) {
-      query = query.where('action_logs.organization_id', '=', scope.organizationId)
+    type PruneCandidateRow = {
+      id: string
+      tenant_id?: string | null
+      organization_id?: string | null
+      command_id: string | null
+      resource_kind?: string | null
+      created_at?: Date | string | null
+      created_at_text?: string | null
     }
 
-    const rows: Array<{ id: string }> = await query
-      .orderBy('action_logs.created_at', 'asc')
-      .orderBy('action_logs.id', 'asc')
-      .limit(batchLimit + 1)
-      .execute()
+    type PruneCursor = {
+      createdAtText: string | null
+      createdAt: Date | null
+      id: string
+    }
 
-    const done = rows.length <= batchLimit
-    const targetIds = rows.slice(0, batchLimit).map((r) => r.id)
+    const db = this.em.getKysely<PrivacyActionLogDatabase>()
+    const batchLimit = Math.min(Math.max(Math.trunc(opts.limit), 1), PRUNE_SCAN_PAGE_MAX)
+    const scanPageSize = Math.min(Math.max(batchLimit + 1, PRUNE_SCAN_PAGE_MIN), PRUNE_SCAN_PAGE_MAX)
+
+    let readDeks: readonly TenantDek[] | null = null
+    let classificationErrorLogged = false
+    let unreadableWarningLogged = false
+
+    const loadReadDeks = async (): Promise<readonly TenantDek[]> => {
+      if (readDeks !== null) return readDeks
+      if (!this.tenantEncryptionService || !isEncryptedReadEnabled(this.tenantEncryptionService)) {
+        readDeks = []
+        return readDeks
+      }
+      if (!canResolveServiceReadDeks(this.tenantEncryptionService)) {
+        readDeks = []
+        return readDeks
+      }
+      readDeks = await resolveServiceReadDeks(this.tenantEncryptionService, scope.tenantId)
+      return readDeks
+    }
+
+    const decryptClassificationField = async (
+      row: PruneCandidateRow,
+      field: 'command_id' | 'resource_kind',
+      rawValue: string,
+    ): Promise<string | null> => {
+      if (!isEncryptedReadEnabled(this.tenantEncryptionService)) {
+        if (!unreadableWarningLogged) {
+          unreadableWarningLogged = true
+          logger.warn('Retaining encrypted action log row because tenant encryption reads are unavailable', {
+            tenantId: scope.tenantId,
+          })
+        }
+        return null
+      }
+
+      const deks = await loadReadDeks()
+      for (const dek of deks) {
+        const decrypted = decryptWithAesGcm(rawValue, dek.key, { requireValidUtf8: true })
+        if (decrypted !== null) return decrypted
+      }
+
+      if (deks.length === 0 && typeof this.tenantEncryptionService.decryptEntityPayload === 'function') {
+        const camelField = field === 'command_id' ? 'commandId' : 'resourceKind'
+        const decryptedPayload = await this.tenantEncryptionService.decryptEntityPayload(
+          'audit_logs:action_log',
+          {
+            tenantId: row.tenant_id ?? scope.tenantId,
+            organizationId: row.organization_id ?? null,
+            [field]: rawValue,
+            [camelField]: rawValue,
+          },
+          row.tenant_id ?? scope.tenantId,
+          row.organization_id ?? null,
+          { em: this.em },
+        )
+        const candidate = readString(decryptedPayload, camelField, field)
+        if (candidate && candidate !== rawValue && !isEncryptedActionLogEnvelope(candidate)) {
+          return candidate
+        }
+        return null
+      }
+
+      if (typeof this.tenantEncryptionService.assertSealedReadAllowed === 'function') {
+        this.tenantEncryptionService.assertSealedReadAllowed(scope.tenantId)
+      }
+      return null
+    }
+
+    const classifyRow = async (row: PruneCandidateRow): Promise<ActionLogPruneClassification> => {
+      if (row.tenant_id !== undefined && row.tenant_id !== scope.tenantId) {
+        return 'protected'
+      }
+
+      const rawResourceKind = typeof row.resource_kind === 'string' ? row.resource_kind.trim() : null
+      if (rawResourceKind) {
+        if (isProtectedActionLogResourceKind(rawResourceKind)) {
+          return 'protected'
+        }
+        if (isEncryptedActionLogEnvelope(rawResourceKind)) {
+          try {
+            const decryptedKind = await decryptClassificationField(row, 'resource_kind', rawResourceKind)
+            if (!decryptedKind || decryptedKind.trim().length === 0 || isEncryptedActionLogEnvelope(decryptedKind)) {
+              return 'unreadable'
+            }
+            if (isProtectedActionLogResourceKind(decryptedKind)) {
+              return 'protected'
+            }
+          } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
+            if (!classificationErrorLogged) {
+              classificationErrorLogged = true
+              logger.warn('Failed to classify encrypted action log resource kind during retention pruning; retaining row', {
+                tenantId: scope.tenantId,
+                err,
+              })
+              reportTelemetryError(err, {
+                module: 'audit_logs',
+                code: 'audit_logs.prune_classification_failed',
+              })
+            }
+            return 'unreadable'
+          }
+        }
+      }
+
+      if (typeof row.command_id !== 'string' || row.command_id.trim().length === 0) {
+        return 'unreadable'
+      }
+
+      const rawCommandId = row.command_id.trim()
+      if (!isEncryptedActionLogEnvelope(rawCommandId)) {
+        return isProtectedActionLogCommandId(rawCommandId) ? 'protected' : 'prunable'
+      }
+
+      try {
+        const decryptedCommandId = await decryptClassificationField(row, 'command_id', rawCommandId)
+        if (
+          !decryptedCommandId
+          || decryptedCommandId.trim().length === 0
+          || isEncryptedActionLogEnvelope(decryptedCommandId)
+        ) {
+          return 'unreadable'
+        }
+        return isProtectedActionLogCommandId(decryptedCommandId) ? 'protected' : 'prunable'
+      } catch (err) {
+        if (isEncryptionUnavailableError(err)) throw err
+        if (!classificationErrorLogged) {
+          classificationErrorLogged = true
+          logger.warn('Failed to classify encrypted action log command during retention pruning; retaining row', {
+            tenantId: scope.tenantId,
+            err,
+          })
+          reportTelemetryError(err, {
+            module: 'audit_logs',
+            code: 'audit_logs.prune_classification_failed',
+          })
+        }
+        return 'unreadable'
+      }
+    }
+
+    const prunableIds: string[] = []
+    const seenRowIds = new Set<string>()
+    let cursor: PruneCursor | null = null
+    let hasMore = false
+
+    for (;;) {
+      let query = db
+        .selectFrom('action_logs')
+        .select([
+          'action_logs.id',
+          'action_logs.tenant_id',
+          'action_logs.organization_id',
+          'action_logs.command_id',
+          'action_logs.resource_kind',
+          'action_logs.created_at',
+          sql<string>`action_logs.created_at::text`.as('created_at_text'),
+        ])
+        .where('action_logs.tenant_id', '=', scope.tenantId)
+        .where('action_logs.created_at', '<', olderThan)
+        .where('action_logs.execution_state', '!=', 'undoing')
+        .where(sql<boolean>`action_logs.command_id not like 'privacy.%' escape '\\'`)
+        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject.%' escape '\\'`)
+        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject\\_erasure.%' escape '\\'`)
+        .where(sql<boolean>`(
+          action_logs.resource_kind is null
+          or (
+            action_logs.resource_kind not like 'privacy.%' escape '\\'
+            and action_logs.resource_kind != 'data_exit.subject_export'
+            and action_logs.resource_kind != 'data_exit.subject_erasure'
+            and action_logs.resource_kind not like 'data\\_exit.subject.%' escape '\\'
+            and action_logs.resource_kind not like 'data\\_exit.subject\\_export.%' escape '\\'
+            and action_logs.resource_kind not like 'data\\_exit.subject\\_erasure.%' escape '\\'
+          )
+        )`)
+
+      if (scope.organizationId) {
+        query = query.where('action_logs.organization_id', '=', scope.organizationId)
+      }
+
+      if (cursor) {
+        const activeCursor = cursor
+        if (activeCursor.createdAtText) {
+          const cursorTs = sql<Date>`${activeCursor.createdAtText}::timestamptz`
+          query = query.where((eb) =>
+            eb.or([
+              eb('action_logs.created_at', '>', cursorTs),
+              eb.and([
+                eb('action_logs.created_at', '=', cursorTs),
+                eb('action_logs.id', '>', activeCursor.id),
+              ]),
+            ]),
+          )
+        } else if (activeCursor.createdAt) {
+          const cursorDate = activeCursor.createdAt
+          query = query.where((eb) =>
+            eb.or([
+              eb('action_logs.created_at', '>', cursorDate),
+              eb.and([
+                eb('action_logs.created_at', '=', cursorDate),
+                eb('action_logs.id', '>', activeCursor.id),
+              ]),
+            ]),
+          )
+        } else {
+          query = query.where('action_logs.id', '>', activeCursor.id)
+        }
+      }
+
+      const rows: PruneCandidateRow[] = await query
+        .orderBy('action_logs.created_at', 'asc')
+        .orderBy('action_logs.id', 'asc')
+        .limit(scanPageSize)
+        .execute()
+
+      if (rows.length === 0) break
+
+      for (const row of rows) {
+        if (seenRowIds.has(row.id)) continue
+        seenRowIds.add(row.id)
+        const classification = await classifyRow(row)
+        if (classification !== 'prunable') continue
+        prunableIds.push(row.id)
+        if (prunableIds.length > batchLimit) {
+          hasMore = true
+          break
+        }
+      }
+
+      if (hasMore || rows.length < scanPageSize) break
+
+      const lastRow = rows[rows.length - 1]
+      const nextCursor: PruneCursor = {
+        createdAtText: typeof lastRow.created_at_text === 'string' && lastRow.created_at_text.length > 0
+          ? lastRow.created_at_text
+          : null,
+        createdAt: lastRow.created_at instanceof Date
+          ? lastRow.created_at
+          : typeof lastRow.created_at === 'string' && lastRow.created_at.length > 0
+            ? new Date(lastRow.created_at)
+            : null,
+        id: lastRow.id,
+      }
+      if (
+        cursor
+        && nextCursor.id === cursor.id
+        && nextCursor.createdAtText === cursor.createdAtText
+        && nextCursor.createdAt?.getTime() === cursor.createdAt?.getTime()
+      ) {
+        break
+      }
+      cursor = nextCursor
+    }
+
+    const done = !hasMore
+    const targetIds = prunableIds.slice(0, batchLimit)
 
     if (opts.dryRun || targetIds.length === 0) {
       return { deleted: targetIds.length, anonymized: 0, done }
     }
 
-    const deleteResult = await db
+    let deleteQuery = db
       .deleteFrom('action_logs')
       .where('id', 'in', targetIds)
       .where('tenant_id', '=', scope.tenantId)
-      .executeTakeFirst()
+      .where('execution_state', '!=', 'undoing')
 
+    if (scope.organizationId) {
+      deleteQuery = deleteQuery.where('organization_id', '=', scope.organizationId)
+    }
+
+    const deleteResult = await deleteQuery.executeTakeFirst()
     const numDeleted = Number(deleteResult?.numDeletedRows ?? targetIds.length)
     return {
       deleted: Number.isFinite(numDeleted) ? numDeleted : targetIds.length,

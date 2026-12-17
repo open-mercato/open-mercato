@@ -1,16 +1,54 @@
 import { NextRequest } from 'next/server'
-
 const userId = '33333333-3333-4333-8333-333333333333'
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const scheduleId = '44444444-4444-4444-8444-444444444444'
 const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const findOneMock = jest.fn()
+const executeMock = jest.fn()
+const mockGetActiveProvider = jest.fn()
+const mockResolveSelection = jest.fn()
+const mockListExecutions = jest.fn()
+const mockGetCompleted = jest.fn()
+const mockGetFailed = jest.fn()
+const mockGetActive = jest.fn()
+const mockGetWaiting = jest.fn()
+const mockClose = jest.fn()
+
+jest.mock('@open-mercato/queue', () => jest.requireActual('@open-mercato/queue/factory'), { virtual: true })
+jest.mock('@open-mercato/queue/factory', () => ({
+  ...jest.requireActual('@open-mercato/queue/factory'),
+  resolveQueueRedisConnection: () => ({ host: 'localhost', port: 6379 }),
+}))
+
+jest.mock('../../../../../trigger-provider/runtime.js', () => ({
+  ...jest.requireActual('../../../../../trigger-provider/runtime.js'),
+  getActiveSchedulerTriggerProvider: () => mockGetActiveProvider(),
+  resolveSchedulerTriggerSelection: () => mockResolveSelection(),
+  resolveSchedulerTriggerProviderForOperations: async () => null,
+}))
+
+jest.mock('bullmq', () => ({
+  Queue: jest.fn().mockImplementation(() => ({
+    getCompleted: mockGetCompleted,
+    getFailed: mockGetFailed,
+    getActive: mockGetActive,
+    getWaiting: mockGetWaiting,
+    close: mockClose,
+  })),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
-      if (token === 'em') return { findOne: findOneMock }
+      if (token === 'em') {
+        return {
+          findOne: findOneMock,
+          getConnection: () => ({ execute: executeMock }),
+          getTransactionContext: () => undefined,
+        }
+      }
       return {}
     },
   })),
@@ -28,19 +66,34 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { GET } from '../[id]/executions/route'
 
-function request(id: string): NextRequest {
-  return new NextRequest(`http://localhost/api/scheduler/jobs/${id}/executions`)
+function request(id: string, query = ''): NextRequest {
+  return new NextRequest(`http://localhost/api/scheduler/jobs/${id}/executions${query}`)
 }
 
 describe('GET /api/scheduler/jobs/[id]/executions', () => {
+  const originalQueueStrategy = process.env.QUEUE_STRATEGY
+
   beforeEach(() => {
     jest.clearAllMocks()
+    executeMock.mockReset()
+    process.env.QUEUE_STRATEGY = 'async'
+    mockGetActiveProvider.mockReturnValue(null)
+    mockResolveSelection.mockReturnValue({ providerId: 'open-mercato/bullmq' })
+    mockGetCompleted.mockResolvedValue([])
+    mockGetFailed.mockResolvedValue([])
+    mockGetActive.mockResolvedValue([])
+    mockGetWaiting.mockResolvedValue([])
     findOneMock.mockImplementation(async (_entity: unknown, where: { id: string }) => {
       if (!guidPattern.test(where.id)) {
         throw new Error(`invalid input syntax for type uuid: "${where.id}"`)
       }
       return null
     })
+  })
+
+  afterEach(() => {
+    if (originalQueueStrategy === undefined) delete process.env.QUEUE_STRATEGY
+    else process.env.QUEUE_STRATEGY = originalQueueStrategy
   })
 
   it('answers a translated 400 for a malformed schedule id without querying the database', async () => {
@@ -61,5 +114,208 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
 
     expect(response.status).toBe(404)
     expect(findOneMock).toHaveBeenCalledWith(expect.anything(), { id: scheduleId, deletedAt: null })
+  })
+
+  it('pages scoped durable history and keeps the total independent of the items returned', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockResolvedValue([{ items: [], total: '11' }])
+    const response = await GET(
+      request(scheduleId, '?view=durable&page=3&pageSize=10'),
+      { params: { id: scheduleId } },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 11, page: 3, pageSize: 10 })
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining('order by started_at desc, sort_id desc limit ? offset ?'), [
+      scheduleId, 'organization', tenantId, organizationId,
+      scheduleId, 'organization', tenantId, organizationId, '30 days', 10, 20,
+    ])
+    expect(mockGetActiveProvider).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+
+  it('uses durable history by default for PostgreSQL timing with an async execution queue', async () => {
+    mockResolveSelection.mockReturnValue({ providerId: 'open-mercato/postgres' })
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockResolvedValue([{ items: [], total: '12' }])
+
+    const response = await GET(request(scheduleId, '?page=2&pageSize=10'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 12, page: 2, pageSize: 10 })
+    expect(mockGetActiveProvider).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+
+  it('retains readable pre-upgrade BullMQ failures, active jobs and waiting jobs by default', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    const timestamp = Date.parse('2026-12-11T10:00:00Z')
+    const failedState = jest.fn(async () => 'failed')
+    const scrubbedState = jest.fn(async () => 'completed')
+    mockGetCompleted.mockResolvedValue([{
+      id: `repeat:schedule-${scheduleId}:${timestamp}`,
+      data: {},
+      timestamp,
+      getState: scrubbedState,
+    }])
+    mockGetFailed.mockResolvedValue([
+      {
+        id: 'legacy-failure',
+        data: { payload: { scheduleId, triggerType: 'manual', triggeredByUserId: userId } },
+        processedOn: timestamp + 500,
+        finishedOn: timestamp + 1000,
+        getState: failedState,
+        failedReason: 'Previous failed execution',
+        stacktrace: ['Failure stack'],
+        attemptsMade: 2,
+      },
+      { id: 'another-schedule', data: { scheduleId: tenantId }, getState: failedState },
+    ])
+    mockGetActive.mockResolvedValue([{
+      id: 'legacy-active',
+      data: { scheduleId },
+      processedOn: timestamp + 2000,
+      getState: async () => 'active',
+    }])
+    mockGetWaiting.mockResolvedValue([{
+      id: 'legacy-waiting',
+      data: { scheduleId },
+      timestamp: timestamp + 3000,
+      getState: async () => 'waiting',
+    }])
+
+    const response = await GET(request(scheduleId, '?page=2&pageSize=10'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      items: [
+        expect.objectContaining({ id: 'legacy-waiting', scheduleId, status: 'waiting', finishedAt: null, result: null }),
+        expect.objectContaining({ id: 'legacy-active', scheduleId, status: 'running', finishedAt: null, result: null }),
+        expect.objectContaining({
+          id: 'legacy-failure', scheduleId, status: 'failed', triggerType: 'manual', triggeredByUserId: userId,
+          errorMessage: 'Previous failed execution', errorStack: 'Failure stack', durationMs: 500, attemptsMade: 2,
+        }),
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 10,
+    })
+    expect(mockGetFailed).toHaveBeenCalledWith(0, 9)
+    expect(failedState).toHaveBeenCalledTimes(1)
+    expect(scrubbedState).not.toHaveBeenCalled()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the existing trigger-provider hook and its execution DTO', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    const providerItem = {
+      id: 'provider-record',
+      scheduleId,
+      startedAt: '2026-12-11T10:00:00.000Z',
+      finishedAt: '2026-12-11T10:00:01.000Z',
+      status: 'completed',
+      triggerType: 'scheduled',
+      triggeredByUserId: null,
+      errorMessage: null,
+      errorStack: null,
+      durationMs: 1000,
+      queueJobId: 'provider-job',
+      queueName: 'provider-queue',
+      attemptsMade: 1,
+      result: { reference: 'provider-result' },
+    }
+    mockGetActiveProvider.mockReturnValue({ listExecutions: mockListExecutions })
+    mockListExecutions.mockResolvedValue([providerItem, { ...providerItem, id: 'foreign-record', scheduleId: tenantId }])
+
+    const response = await GET(request(scheduleId, '?pageSize=7'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(mockListExecutions).toHaveBeenCalledWith({ scheduleId, limit: 7 })
+    expect(await response.json()).toEqual({ items: [providerItem], total: 1, page: 1, pageSize: 7 })
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+
+  it('returns a retryable failure when the history read fails', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockRejectedValueOnce(new Error('database connection closed'))
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 't:scheduler.error.fetch_executions_failed:Failed to fetch execution history' })
+  })
+
+  it('does not read history for an out-of-scope schedule', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId: userId })
+    expect((await GET(request(scheduleId), { params: { id: scheduleId } })).status).toBe(404)
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(mockGetActiveProvider).not.toHaveBeenCalled()
+  })
+
+  it('serves PostgreSQL occurrence history without BullMQ when scheduler-execution is externally routed', async () => {
+    const prevStrategy = process.env.QUEUE_STRATEGY
+    const prevRoutes = process.env.QUEUE_ROUTES
+    process.env.QUEUE_STRATEGY = 'npm:@open-mercato/enterprise-queue-kafka'
+    process.env.QUEUE_ROUTES = JSON.stringify({
+      baseline: 'local',
+      queues: { 'scheduler-execution': { topic: 'sched.work', deadLetterTopic: 'sched.dlt' } },
+    })
+
+    const occId = '55555555-5555-4555-8555-555555555555'
+    findOneMock.mockResolvedValueOnce({
+      id: scheduleId,
+      scopeType: 'organization',
+      tenantId,
+      organizationId,
+    })
+    executeMock.mockResolvedValueOnce([{ total: '1', items: [{
+      id: occId,
+      started_at: '2026-12-12T10:00:01.000Z',
+      finished_at: '2026-12-12T10:00:02.000Z',
+      outcome: null,
+      legacy_completed: true,
+      trigger_source: 'manual',
+      triggered_by_user_id: userId,
+      reason: null,
+      queue_job_id: `occ-${occId}`,
+      attempts_made: 1,
+      has_started: true,
+    }] }])
+
+    try {
+      const response = await GET(request(scheduleId), { params: { id: scheduleId } })
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(body).toEqual({
+        items: [
+          {
+            id: occId,
+            scheduleId,
+            startedAt: '2026-12-12T10:00:01.000Z',
+            finishedAt: '2026-12-12T10:00:02.000Z',
+            status: 'completed',
+            outcome: null,
+            reasonCode: null,
+            triggerType: 'manual',
+            triggeredByUserId: userId,
+            errorMessage: null,
+            errorStack: null,
+            durationMs: 1000,
+            queueJobId: `occ-${occId}`,
+            queueName: 'scheduler-execution',
+            attemptsMade: 1,
+            result: null,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+    } finally {
+      if (prevStrategy === undefined) delete process.env.QUEUE_STRATEGY
+      else process.env.QUEUE_STRATEGY = prevStrategy
+      if (prevRoutes === undefined) delete process.env.QUEUE_ROUTES
+      else process.env.QUEUE_ROUTES = prevRoutes
+    }
   })
 })
