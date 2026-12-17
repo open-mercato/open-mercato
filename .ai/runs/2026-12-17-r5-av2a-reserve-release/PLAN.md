@@ -21,7 +21,7 @@
 | 1 | 1.4 | shared: selected availability provider helper in registry.ts | inline | done | c3c2ad21ec |
 | 1 | 1.5 | wms: reserveLinesForCheckout gate and emitSideEffects on wmsReservationService | inline | done | 274ef58fde |
 | 2 | 2.1 | availability: reserve/release input schemas, event ids and i18n keys | inline | done | a8956efee8 |
-| 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | todo | — |
+| 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | done | 2be4d65327 |
 | 2 | 2.3 | wms: real-Postgres gate race and concurrent double release | dispatch:capable | todo | — |
 | 2 | 2.4 | availability: real-Postgres reserve/release suites (concurrency, product pool, pool exhaustion) | dispatch:capable | todo | — |
 | 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
