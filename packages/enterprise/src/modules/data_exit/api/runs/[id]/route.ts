@@ -37,7 +37,16 @@ export async function GET(req: Request, route: RouteContext) {
       : null
   const interimErasureSummary =
     isErasure && run.status === 'incomplete'
-      ? buildInterimErasureSummary(run, items, buildSubjectPrivacyRegistry().notCovered, now)
+      ? buildInterimErasureSummary(
+          run,
+          items,
+          buildSubjectPrivacyRegistry(undefined, undefined, {
+            orm: ctx.em,
+            container: ctx.container,
+            requireOrmMetadata: true,
+          }).notCovered,
+          now,
+        )
       : null
 
   return NextResponse.json({
