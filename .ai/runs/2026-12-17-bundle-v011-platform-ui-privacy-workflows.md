@@ -55,8 +55,8 @@ Bundle 8 open `backport release/v0.11.x` maintenance-bot PRs (#12740, #12881, #1
 
 ### Phase 1: Privacy & System Email Diagnostics (#12740, #12881)
 
-- [ ] 1.1 Port #12740 (privacy requests inbox scope & explicit tenant-wide intake)
-- [ ] 1.2 Port #12881 (queued system email diagnostics) and fix HTTP tenant-wide upgrade-action authorization
+- [x] 1.1 Port #12740 (privacy requests inbox scope & explicit tenant-wide intake) — 0926950fbf
+- [x] 1.2 Port #12881 (queued system email diagnostics) and fix HTTP tenant-wide upgrade-action authorization — 8ac6d7aed2
 
 ### Phase 2: Mutation Guards & Workflows (#12884, #12888)
 
