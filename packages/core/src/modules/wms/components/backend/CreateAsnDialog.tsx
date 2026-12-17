@@ -31,6 +31,7 @@ import {
   resolveLocationLabel,
   resolveWarehouseLabel,
 } from './inventoryMutationLoaders'
+import { StagingLocationMissingHint, useStagingLocationsMissing } from './StagingLocationMissingHint'
 import type { WmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
 import { todayInZone } from '@open-mercato/ui/primitives/date-format'
 
@@ -91,6 +92,7 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [submitting, setSubmitting] = React.useState(false)
   const [labelCache, setLabelCache] = React.useState<Record<string, string>>({})
+  const stagingLocationsMissing = useStagingLocationsMissing(warehouseId, open)
 
   const clearFieldError = React.useCallback((key: string) => {
     setFieldErrors((current) => {
@@ -448,6 +450,7 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                   </FormField>
                 </div>
               ))}
+              {stagingLocationsMissing ? <StagingLocationMissingHint /> : null}
               {fieldErrors.lines ? (
                 <p className="text-sm text-status-error-text">{fieldErrors.lines}</p>
               ) : null}
