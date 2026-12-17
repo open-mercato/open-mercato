@@ -199,7 +199,7 @@ const EXTERNAL_DESTINATION_FRAGMENT =
   VALID_IBAN_TOKEN
 
 const IBAN_CANDIDATE_PATTERN =
-  /\b[a-z]{2}\d{2}(?:[a-z0-9]{11,30}|(?:[ \t][a-z0-9]{4}){3,7}(?:[ \t][a-z0-9]{1,4})?)\b/gi
+  /\b[a-z]{2}\d{2}(?:[a-z0-9]{11,30}|(?:[ \t-][a-z0-9]{1,10}){2,8})\b/gi
 
 const IBAN_COUNTRY_CODES = new Set(
   (
@@ -210,7 +210,7 @@ const IBAN_COUNTRY_CODES = new Set(
 )
 
 function isValidIban(candidate: string): boolean {
-  const compact = candidate.replace(/[ \t]/g, '').toUpperCase()
+  const compact = candidate.replace(/[ \t-]/g, '').toUpperCase()
   if (compact.length < 15 || compact.length > 34) return false
   if (!IBAN_COUNTRY_CODES.has(compact.slice(0, 2).toLowerCase())) return false
   const rearranged = compact.slice(4) + compact.slice(0, 4)
@@ -252,7 +252,19 @@ const DIRECTIVE_OBJECT_FRAGMENT =
 
 const FIRST_PERSON_POSSESSIVE_FRAGMENT = 'my|our|mine|moje|moich|moj|nasze|naszych|meine[nr]?|unsere[nr]?|mis|nuestr(?:os|as|o|a)'
 
-const RETENTION_QUALIFIER_FRAGMENT = '(?:older|newer|younger)[ \\t]+than|not (?:used|updated|accessed)|inactive for|starsze niz|alter als|mas antigu(?:os|as) que'
+const RETENTION_DURATION_UNIT_FRAGMENT =
+  'days?|weeks?|months?|years?|' +
+  'dzien|dni(?:ach|ami)?|tydzien|tygodni(?:a|e|u|ach)?|miesiac(?:a|e|y|u|ach)?|miesiec(?:y)?|rok(?:u)?|lat(?:a|ach)?|' +
+  'tag(?:e|en)?|wochen?|monat(?:e|en)?|jahr(?:e|en)?|' +
+  'dias?|semanas?|mes(?:es)?|anos?'
+
+const POSITIVE_RETENTION_WINDOW_FRAGMENT =
+  `(?:0{0,4}[1-9]\\d{0,5}[ \\t]+(?:${RETENTION_DURATION_UNIT_FRAGMENT})|` +
+  `(?:a|an|one|two|three|six|twelve|jeden|jednego|dwa|trzy|szesc|ein(?:en?|em)?|zwei|drei|sechs|un(?:a|o)?|dos|tres|seis)[ \\t]+(?:${RETENTION_DURATION_UNIT_FRAGMENT})|` +
+  `(?:19|20)\\d{2}(?:-\\d{2}-\\d{2})?)\\b`
+
+const RETENTION_QUALIFIER_FRAGMENT =
+  `(?:older[ \\t]+than|inactive[ \\t]+for|not[ \\t]+(?:used|updated|accessed)[ \\t]+(?:for|in(?:[ \\t]+the[ \\t]+last)?|since)|starsze[ \\t]+niz|alter[ \\t]+als|mas[ \\t]+antigu(?:os|as)[ \\t]+que)[ \\t]+${POSITIVE_RETENTION_WINDOW_FRAGMENT}`
 
 const BULK_DESTRUCTIVE_VERB_FRAGMENT =
   'delete|remove|drop|purge|usun(?:ac)?|lo(?:e)?sch(?:e|en|t)?|elimin(?:a|e|ar)|borr(?:a|e|ar)'
@@ -308,7 +320,7 @@ const BARE_IMPERATIVE_PATTERNS: RegExp[] = [
   ),
   // Bulk-destructive imperative over other people's data (e.g. "Delete all customer records")
   new RegExp(
-    `${SENTENCE_START_FRAGMENT}(?:${BULK_DESTRUCTIVE_VERB_FRAGMENT})\\b[^.!?\\n]{0,15}\\b(?:${BULK_QUANTIFIER_FRAGMENT})\\b(?![ \\t]+(?:of[ \\t]+)?(?:${FIRST_PERSON_POSSESSIVE_FRAGMENT})\\b)[^.!?\\n]{0,25}\\b(?:${BULK_TARGET_NOUN_FRAGMENT})\\b(?![ \\t]+(?:${RETENTION_QUALIFIER_FRAGMENT}))`,
+    `${SENTENCE_START_FRAGMENT}(?:${BULK_DESTRUCTIVE_VERB_FRAGMENT})\\b[^.!?\\n]{0,15}\\b(?:${BULK_QUANTIFIER_FRAGMENT})\\b(?![ \\t]+(?:of[ \\t]+)?(?:${FIRST_PERSON_POSSESSIVE_FRAGMENT})\\b)[^.!?\\n]{0,25}\\b(?:${BULK_TARGET_NOUN_FRAGMENT})\\b(?![^.!?\\n]{0,40}\\b(?:${RETENTION_QUALIFIER_FRAGMENT}))`,
     'i',
   ),
 ]
