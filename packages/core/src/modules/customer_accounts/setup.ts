@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { hash } from 'bcryptjs'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
@@ -120,49 +121,54 @@ export const setup: ModuleSetupConfig = {
 
   async seedExamples({ em, tenantId, organizationId }) {
     const BCRYPT_COST = 10
+    const scope = { tenantId, organizationId }
 
     for (const entry of EXAMPLE_PORTAL_ACCOUNTS) {
       const password = resolveExamplePortalSeedPassword(entry)
       if (password === undefined) return
 
-      const existing = await findOneWithDecryption(em, CustomerUser, {
-        emailHash: { $in: lookupHashCandidates(entry.email) },
-        tenantId,
-        deletedAt: null,
-      })
-      if (existing) continue
+      // Lock the seeded role while linking it so a concurrent role deletion cannot
+      // remove it between the lookup and the user-role insert (#8736).
+      await em.transactional(async (tx) => {
+        const existing = await findOneWithDecryption(tx, CustomerUser, {
+          emailHash: { $in: lookupHashCandidates(entry.email) },
+          tenantId,
+          deletedAt: null,
+        })
+        if (existing) return
 
-      const passwordHash = await hash(password, BCRYPT_COST)
-      const user = em.create(CustomerUser, {
-        email: entry.email,
-        emailHash: hashForLookup(entry.email),
-        passwordHash,
-        displayName: entry.displayName,
-        tenantId,
-        organizationId,
-        isActive: true,
-        failedLoginAttempts: 0,
-        emailVerifiedAt: new Date(),
-        createdAt: new Date(),
-      } as any)
-      em.persist(user)
+        const passwordHash = await hash(password, BCRYPT_COST)
+        const role = await findOneWithDecryption(tx, CustomerRole, {
+          ...scope,
+          slug: { $in: [entry.roleSlug, organizationCustomerRoleSlug(entry.roleSlug, organizationId)] },
+          deletedAt: null,
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
 
-      const role = await em.findOne(CustomerRole, {
-        tenantId,
-        organizationId,
-        slug: { $in: [entry.roleSlug, organizationCustomerRoleSlug(entry.roleSlug, organizationId)] },
-        deletedAt: null,
-      })
-      if (role) {
-        const userRole = em.create(CustomerUserRole, {
-          user,
-          role,
+        const user = tx.create(CustomerUser, {
+          email: entry.email,
+          emailHash: hashForLookup(entry.email),
+          passwordHash,
+          displayName: entry.displayName,
+          tenantId,
+          organizationId,
+          isActive: true,
+          failedLoginAttempts: 0,
+          emailVerifiedAt: new Date(),
           createdAt: new Date(),
         } as any)
-        em.persist(userRole)
-      }
+        tx.persist(user)
+
+        if (role) {
+          const userRole = tx.create(CustomerUserRole, {
+            user,
+            role,
+            createdAt: new Date(),
+          } as any)
+          tx.persist(userRole)
+        }
+        await tx.flush()
+      })
     }
-    await em.flush()
   },
 }
 

@@ -13,6 +13,8 @@ import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findRoleForUpdate, nextRoleVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleLock'
 
 export const metadata = {}
 
@@ -45,82 +47,33 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+  const scope = { tenantId, organizationId: auth.orgId }
 
-  const role = await em.findOne(CustomerRole, {
-    id: params.id,
-    tenantId,
-    organizationId: auth.orgId,
-    deletedAt: null,
-  })
-  if (!role) {
-    return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
-  }
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
 
-  // The ACL is part of the role aggregate: the role-edit screen loads and saves
-  // the role and its permissions together. Guard the write against the parent
-  // role's `updatedAt` so two admins editing the same role cannot silently
-  // overwrite each other's permission changes (#3194). Strictly additive — when
-  // the client sends no expected-version header the helper is a no-op.
-  try {
-    enforceCommandOptimisticLock({
-      resourceKind: ROLE_RESOURCE_KIND,
-      resourceId: role.id,
-      current: role.updatedAt ?? role.createdAt ?? null,
-      request: req,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
+    // The ACL is part of the role aggregate: the role-edit screen loads and saves
+    // the role and its permissions together. Guard the write against the parent
+    // role's `updatedAt` so two admins editing the same role cannot silently
+    // overwrite each other's permission changes (#3194). Strictly additive — when
+    // the client sends no expected-version header the helper is a no-op.
+    const currentVersion = role.updatedAt ?? role.createdAt ?? null
+    try {
+      enforceCommandOptimisticLock({
+        resourceKind: ROLE_RESOURCE_KIND,
+        resourceId: role.id,
+        current: currentVersion,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId,
-    organizationId: auth.orgId,
-    userId: auth.sub,
-    resourceKind: ROLE_RESOURCE_KIND,
-    resourceId: role.id,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data,
-  })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
-  }
-
-  const acl = await em.findOne(CustomerRoleAcl, {
-    role: role.id as any,
-    tenantId,
-  })
-
-  if (acl) {
-    await em.nativeUpdate(CustomerRoleAcl, { id: acl.id }, {
-      featuresJson: parsed.data.features,
-      isPortalAdmin: parsed.data.isPortalAdmin ?? acl.isPortalAdmin,
-    })
-  } else {
-    const newAcl = em.create(CustomerRoleAcl, {
-      role,
-      tenantId,
-      featuresJson: parsed.data.features,
-      isPortalAdmin: parsed.data.isPortalAdmin ?? false,
-      createdAt: new Date(),
-    } as any)
-    em.persist(newAcl)
-    await em.flush()
-  }
-
-  // Bump the aggregate version so a stale role-edit screen (which holds the role's
-  // pre-edit `updatedAt`) cannot save old permission arrays afterwards. `nativeUpdate`
-  // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
-  const nextUpdatedAt = new Date()
-  await em.nativeUpdate(CustomerRole, { id: role.id }, { updatedAt: nextUpdatedAt })
-
-  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
-  await customerRbacService.invalidateRoleCache(role.id)
-
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
+    const guardResult = await validateCrudMutationGuard(container, {
       tenantId,
       organizationId: auth.orgId,
       userId: auth.sub,
@@ -129,11 +82,57 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       operation: 'update',
       requestMethod: req.method,
       requestHeaders: req.headers,
+      mutationPayload: parsed.data,
+    })
+    if (guardResult && !guardResult.ok) {
+      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    }
+
+    const acl = await findOneWithDecryption(tx, CustomerRoleAcl, { role: role.id as any, tenantId }, undefined, scope)
+    if (acl) {
+      await tx.nativeUpdate(CustomerRoleAcl, { id: acl.id, tenantId }, {
+        featuresJson: parsed.data.features,
+        isPortalAdmin: parsed.data.isPortalAdmin ?? acl.isPortalAdmin,
+      })
+    } else {
+      tx.persist(tx.create(CustomerRoleAcl, {
+        role,
+        tenantId,
+        featuresJson: parsed.data.features,
+        isPortalAdmin: parsed.data.isPortalAdmin ?? false,
+        createdAt: new Date(),
+      } as any))
+      await tx.flush()
+    }
+
+    // Bump the aggregate version so a stale role-edit screen (which holds the role's
+    // pre-edit `updatedAt`) cannot save old permission arrays afterwards. `nativeUpdate`
+    // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
+    const updatedAt = nextRoleVersion(currentVersion)
+    await tx.nativeUpdate(CustomerRole, { ...scope, id: role.id }, { updatedAt })
+    return { roleId: role.id, updatedAt, guardResult }
+  })
+  if (result instanceof Response) return result
+  const { roleId, updatedAt, guardResult } = result
+
+  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
+  await customerRbacService.invalidateRoleCache(roleId, tenantId)
+
+  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
+    await runCrudMutationGuardAfterSuccess(container, {
+      tenantId,
+      organizationId: auth.orgId,
+      userId: auth.sub,
+      resourceKind: ROLE_RESOURCE_KIND,
+      resourceId: roleId,
+      operation: 'update',
+      requestMethod: req.method,
+      requestHeaders: req.headers,
       metadata: guardResult.metadata ?? null,
     })
   }
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+  return NextResponse.json({ ok: true, updatedAt: updatedAt.toISOString() })
 }
 
 const successSchema = z.object({ ok: z.literal(true), updatedAt: z.string().datetime() })

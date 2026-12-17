@@ -46,6 +46,14 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import { PUT } from '../users/[id]/roles'
 
+function assignRole() {
+  return PUT(new Request(`http://localhost/api/customer_accounts/portal/users/${targetUserId}/roles`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roleIds: [roleId] }),
+  }), { params: { id: targetUserId } })
+}
+
 describe('portal role assignment organization scope', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -71,14 +79,7 @@ describe('portal role assignment organization scope', () => {
         : [{ id: roleId, tenantId, organizationId: foreignOrganizationId, customerAssignable: true }]
     ))
 
-    const res = await PUT(new Request(
-      `http://localhost/api/customer_accounts/portal/users/${targetUserId}/roles`,
-      {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ roleIds: [roleId] }),
-      },
-    ), { params: { id: targetUserId } })
+    const res = await assignRole()
 
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ ok: false, error: 'Role not found or not assignable' })
@@ -88,7 +89,8 @@ describe('portal role assignment organization scope', () => {
       organizationId,
       deletedAt: null,
     }))
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
     expect(mockInvalidateUserCache).not.toHaveBeenCalled()
   })
 })

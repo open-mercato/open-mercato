@@ -1,5 +1,6 @@
 import { TILLIO_INTEGRATION_ID } from '../integration'
 import { TillioOperatorLimitError } from '../lib/operators'
+import type { TillioLockRunner } from '../lib/locking'
 import { TILLIO_OPERATORS_INTEGRATION_ID, type TillioCredentialsService } from '../lib/operators-store'
 import { applyTillioEnvPreset, readTillioEnvPreset, TILLIO_ENV_VARS } from '../lib/preset'
 
@@ -285,10 +286,25 @@ describe('applyTillioEnvPreset', () => {
       [TILLIO_OPERATORS_INTEGRATION_ID]: { operators: [attachedOperator], defaultOperatorId: attachedOperator.id },
     })
 
+    let lockHeld = false
+    const withLock: TillioLockRunner = async (run) => {
+      lockHeld = true
+      try {
+        return await run()
+      } finally {
+        lockHeld = false
+      }
+    }
+    detachOperator.mockImplementationOnce(async () => {
+      expect(lockHeld).toBe(true)
+      return { ok: true, detached: true, revoked: true }
+    })
+
     const result = await applyTillioEnvPreset({
       credentialsService: service,
       ...fakeServices(),
       scope,
+      withLock,
       appUrl: 'https://app.example.com',
       env: {
         ...completeEnv,

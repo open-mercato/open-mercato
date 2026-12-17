@@ -13,6 +13,7 @@ const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 
 const mockEm = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
   nativeUpdate: jest.fn(async () => undefined),
   nativeDelete: jest.fn(async () => undefined),
   create: jest.fn(() => ({})),
