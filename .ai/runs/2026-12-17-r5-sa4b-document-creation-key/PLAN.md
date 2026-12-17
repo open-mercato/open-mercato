@@ -20,8 +20,8 @@
 | 1 | 1.5 | Command sales.documents.retire_creation_key | inline | done | 33becb8a16 |
 | 2 | 2.1 | salesDocumentLookupService.findDocumentByCreationKey | inline | done | 80f3b181f2 |
 | 2 | 2.2 | Real-Postgres proofs: races, undo/redo/delete, convert, erase, scope, migration, lookup | inline | done | c77e3e1463 |
-| 2 | 2.3 | Playwright API spec TC-SALES-R5-SA4b | inline | done | this commit |
-| 2 | 2.4 | Upgrade note fragment and spec changelog entry | inline | todo | — |
+| 2 | 2.3 | Playwright API spec TC-SALES-R5-SA4b | inline | done | 01a7723930 |
+| 2 | 2.4 | Upgrade note fragment and spec changelog entry | inline | done | this commit |
 
 ## Goal
 

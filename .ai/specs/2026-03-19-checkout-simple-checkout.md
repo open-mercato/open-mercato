@@ -1852,6 +1852,14 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 
 ## 21) Changelog
 
+### 2026-12-17 — SA4b implemented: the document creation key in `sales` (#12969)
+
+- §7.2 "Document creation key", §3.3, §14a row 26: implemented as specified, opt-in. `orderCreateSchema` and `quoteCreateSchema` accept `creationKey` (trimmed, 1–191 characters; `null` means no key), so `POST /api/sales/orders` and `POST /api/sales/quotes` accept it too. The ledger `sales_document_creation_keys` is unique on `(tenant_id, organization_id, creation_key)` (`sales_document_creation_keys_scope_key_unique`) and, partially, on `(document_kind, document_id) where document_id is not null` (`sales_document_creation_keys_document_unique`). `sales.documents.retire_creation_key` and `salesDocumentLookupService.findDocumentByCreationKey` ship with it.
+- Clarification (where the key is decided): a fast-path ledger read runs after the input parse and before a document number is allocated; the guard is the ledger insert, made in the document's own transaction right after the header is written and before lines, totals or any event. A concurrent create waits on the unique key and, once the first commits, answers from the ledger. A replay answers `201` with the existing `id` and `duplicate: true`, compares only the document kind, and writes, emits, notifies and logs nothing.
+- Clarification (more removal and restoration paths): besides the undo of a create and the document delete, `sales.quotes.convert_to_order` (which hard-deletes its source quote) and the GDPR erase set the key to `removed`; the convert-to-order undo restores the quote's key like an undo of a delete. The undo of a document update leaves the key untouched. A redo whose log entry has no snapshot runs a fresh create and answers `409 document_creation_key_retired`.
+- Clarification (`sales.documents.retire_creation_key`): it commits in its own transactions and never joins the caller's. A row of the other document kind answers `409 document_creation_key_conflict`, reported like the create's. The command has no undo and writes no audit entry; the ledger row is the record.
+- Clarification (`findDocumentByCreationKey`): the key is trimmed as the create schemas trim it; `document` is the §3.3 shape (SA4a's projection, with `currencyCode`) only for `created`, and null for `removed` and `retired`; a `created` row whose document cannot be loaded also returns `document: null`.
+
 ### 2026-12-16 — SA4a implemented: `salesDocumentLookupService` in `sales` (#12742)
 
 - §3.3, §14a row 6: the DI service `salesDocumentLookupService` ships `resolveOrderStatusEntryId`, `findOrderByExternalReference`, `findQuoteByExternalReference` and `findPaymentByOperationKey`, read-only and scoped by tenant and organization; a call without either throws. `findDocumentByCreationKey` follows with the creation-key ledger (SA4b) and returns the same document shape.
