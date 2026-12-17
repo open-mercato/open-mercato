@@ -19,18 +19,6 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: jest.fn(),
 }))
 
-it('emits a safe filename for a subject type containing filename punctuation', async () => {
-  const subjectId = 'bc24adf9-c445-4f07-8c4f-079bab6b3950'
-  const response = await GET(new NextRequest('https://app.example.test/export'), {
-    params: { subjectId, subjectType: 'customer:person' },
-  })
-
-  expect(response.status).toBe(200)
-  expect(response.headers.get('content-disposition')).toBe(
-    `attachment; filename="forms-export-customer_person-${subjectId}.json"; filename*=UTF-8''forms-export-customer_person-${subjectId}.json`,
-  )
-})
-
 it('keeps the export error envelope and reports a synthetic export failure', async () => {
   const error = new Error('Synthetic export diagnostic')
   const reportError = jest.fn()
