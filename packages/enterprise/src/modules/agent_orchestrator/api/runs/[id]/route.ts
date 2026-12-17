@@ -9,7 +9,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { AgentRun, AgentRunReview, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
 import { buildIntegritySummary } from '../../../lib/guardrails/integrity/summary'
-import { displayNameOf, loadUserDisplayNames } from '../../../lib/identity/userDisplayNames'
+import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../lib/identity/userDisplayNames'
 
 /**
  * Full run detail for the trace inspector: the run plus its ordered spans and
@@ -84,11 +84,19 @@ export async function GET(req: Request, ctx: RouteContext) {
   ])
   const otel = await resolveRunOtelLink({ container, em, run })
   const manifestUserIds = [run.invokerUserId, run.invokerOwnerUserId, run.principalUserId, run.onBehalfOfUserId]
-  const userNames = await loadUserDisplayNames(em, { tenantId: run.tenantId, organizationId: run.organizationId }, [
-    ...proposals.map((proposal) => proposal.dispositionByUserId),
-    ...manifestUserIds,
-    review?.reviewedBy,
-  ])
+  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, {
+    tenantId: auth.tenantId,
+    organizationId: run.organizationId ?? null,
+  })
+  const userNames =
+    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
+      ? await loadUserDisplayNames(
+          em,
+          { tenantId: run.tenantId, organizationId: run.organizationId },
+          [...proposals.map((proposal) => proposal.dispositionByUserId), ...manifestUserIds, review?.reviewedBy],
+          displayNameAccess,
+        )
+      : {}
   const manifestUserNames = Object.fromEntries(
     manifestUserIds.flatMap((userId) => {
       const name = displayNameOf(userNames, userId)
