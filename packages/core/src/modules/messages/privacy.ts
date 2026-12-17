@@ -12,6 +12,7 @@ export const privacy: PrivacyModuleDeclaration = {
         'message_objects',
         'message_confirmations',
         'message_access_tokens',
+        'message_external_participants',
       ],
       handler: 'messagesPrivacyHandler',
       eraseMode: 'anonymize',

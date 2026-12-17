@@ -2,8 +2,8 @@
 
 import { useRouter } from 'next/navigation'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
-import { MessageComposer } from '@open-mercato/ui/backend/messages'
-import { useComposeSenderOptions } from './useComposeSenderOptions'
+import { MessageComposer, useComposeScheduling } from '@open-mercato/ui/backend/messages'
+import { useComposeSenderOptions } from '@open-mercato/core/modules/messages/components/useComposeSenderOptions'
 // UMES extension surface — compose page injection spot (SPEC-045d §9.3a).
 // Channel provider packages inject "composer capabilities" widgets here
 // (character limit warnings, channel format selector, attachment scoping, etc.).
@@ -12,6 +12,7 @@ import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 export function ComposeMessagePageClient() {
   const router = useRouter()
   const senderOptions = useComposeSenderOptions()
+  const scheduling = useComposeScheduling()
 
   return (
     <div className="space-y-4">
@@ -32,6 +33,7 @@ export function ComposeMessagePageClient() {
         inline
         variant="compose"
         senderOptions={senderOptions}
+        scheduling={scheduling}
         onCancel={() => {
           router.push('/backend/messages')
         }}

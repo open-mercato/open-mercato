@@ -30,9 +30,21 @@ export type ComposeSenderResult =
   | { ok: true; messageId: string; threadId: string; deliveryEnqueueStatus?: 'unconfirmed' }
   | { ok: false; status: number; error: string; fieldErrors: Record<string, string>; headers?: Record<string, string> }
 
+type SendAsUserFailure = {
+  ok: false
+  status: number
+  error: string
+  fieldErrors?: Record<string, string>
+  /** `already_linked`, `channel_unavailable`, or an attachment refusal such as `attachments_unsupported`. */
+  code?: string
+  headers?: Record<string, string>
+}
+
 type SendAsUserResult =
   | (Extract<ComposeSenderResult, { ok: true }> & { channelId: string; providerKey: string })
-  | { ok: false; status: number; error: string; fieldErrors?: Record<string, string>; headers?: Record<string, string> }
+  | SendAsUserFailure
+
+type SendAsUserActor = { userId: string; tenantId: string; organizationId: string | null; auth?: unknown }
 
 type DraftDelivery = {
   em: EntityManager
@@ -42,18 +54,28 @@ type DraftDelivery = {
 
 type SendAsUserService = (
   container: ContainerLike,
-  actor: { userId: string; tenantId: string; organizationId: string | null; auth?: unknown },
-  input: {
-    userChannelId: string
-    to: string[]
-    subject: string
-    body: { plain?: string; html?: string; bodyFormat?: 'text' | 'markdown' }
-    parentMessageId?: string
-    channelMetadata?: Record<string, unknown>
-    composerPayload?: MailboxComposePayload
-  },
+  actor: SendAsUserActor,
+  input:
+    | {
+        userChannelId: string
+        to: string[]
+        subject: string
+        body: { plain?: string; html?: string; bodyFormat?: 'text' | 'markdown' }
+        parentMessageId?: string
+        channelMetadata?: Record<string, unknown>
+        sendSeparately?: boolean
+        composerPayload?: MailboxComposePayload
+      }
+    | { userChannelId: string; messageId: string; expectedReleaseAttempts?: number },
+  /** @deprecated earliest-removal=0.13.0 */
   options?: { draft?: DraftDelivery },
 ) => Promise<SendAsUserResult>
+
+type ValidateSenderChannelService = (
+  container: ContainerLike,
+  actor: SendAsUserActor,
+  channelId: string,
+) => Promise<{ ok: true; supportsAttachments?: boolean } | SendAsUserFailure>
 
 /** The composer field the selector renders, so a failure lands on that control. */
 export const COMPOSE_SENDER_FIELD = 'senderChannelId'
@@ -68,11 +90,24 @@ export function tryResolveSendAsUserService(
   }
 }
 
+function tryResolveValidateSenderChannelService(
+  container: ContainerLike,
+): ValidateSenderChannelService | undefined {
+  try {
+    return container.resolve<ValidateSenderChannelService>('communicationChannelsValidateSenderChannel')
+  } catch {
+    return undefined
+  }
+}
+
 export type ComposeSenderRequest = {
   senderChannelId?: string
+  scheduledAt?: Date | null
   visibility?: string | null
   type?: string
   externalEmail?: string
+  externalEmails?: string[]
+  sendSeparately?: boolean
   subject?: string
   body?: string
   bodyFormat?: string
@@ -83,9 +118,13 @@ export type ComposeSenderRequest = {
   objects?: MailboxComposePayload['objects']
 }
 
-/** Whether this compose asked to be routed through one of the caller's mailboxes. */
+export function hasSenderAttachments(input: ComposeSenderRequest): boolean {
+  return (input.attachmentIds?.length ?? 0) > 0 || Boolean(input.attachmentRecordId)
+}
+
+/** Whether this compose asked to be routed through one of the caller's mailboxes now (a scheduled one is handed off at release). */
 export function requiresSenderDelegation(input: ComposeSenderRequest): boolean {
-  return Boolean(input.senderChannelId) && input.isDraft !== true
+  return Boolean(input.senderChannelId) && input.isDraft !== true && !input.scheduledAt
 }
 
 /**
@@ -108,6 +147,93 @@ export async function buildSenderBody(
   return { plain: body, html: await renderMarkdownEmailBody(body), bodyFormat: format }
 }
 
+function senderFailure(status: number, error: string, fieldMessage?: string): Extract<ComposeSenderResult, { ok: false }> {
+  return { ok: false, status, error, fieldErrors: { [COMPOSE_SENDER_FIELD]: fieldMessage ?? error } }
+}
+
+async function refuseSenderRequest(input: ComposeSenderRequest): Promise<Extract<ComposeSenderResult, { ok: false }> | null> {
+  const { t } = await resolveTranslations()
+  const toAddresses = input.externalEmails ?? (input.externalEmail ? [input.externalEmail] : [])
+  if (input.visibility !== 'public' || toAddresses.length === 0) {
+    return senderFailure(
+      422,
+      t(
+        'messages.errors.senderRequiresExternalRecipient',
+        'A sender mailbox can only be used for a message addressed to an external recipient.',
+      ),
+    )
+  }
+  return null
+}
+
+async function senderUnavailable(): Promise<Extract<ComposeSenderResult, { ok: false }>> {
+  const { t } = await resolveTranslations()
+  return senderFailure(422, t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.'))
+}
+
+/**
+ * Checks a stored message's mailbox up front (ownership, channel connected,
+ * payload the mailbox can carry): a scheduled message is handed off only at
+ * release, a sent draft only after it was flipped to sent.
+ */
+export async function validateMessageSender(
+  container: ContainerLike,
+  actor: ComposeSenderActor,
+  input: ComposeSenderRequest,
+): Promise<{ ok: true } | Extract<ComposeSenderResult, { ok: false }>> {
+  const refusal = await refuseSenderRequest(input)
+  if (refusal) return refusal
+  const validate = tryResolveValidateSenderChannelService(container)
+  if (!validate) return senderUnavailable()
+  const result = await validate(
+    container,
+    { userId: actor.userId, tenantId: actor.tenantId, organizationId: actor.organizationId },
+    input.senderChannelId as string,
+  )
+  if (!result.ok) return senderFailure(result.status, result.error, Object.values(result.fieldErrors ?? {})[0])
+  if (hasSenderAttachments(input) && result.supportsAttachments !== true) return senderAttachmentsUnsupported()
+  return { ok: true }
+}
+
+async function senderAttachmentsUnsupported(): Promise<Extract<ComposeSenderResult, { ok: false }>> {
+  const { t } = await resolveTranslations()
+  return senderFailure(
+    422,
+    t(
+      'messages.errors.senderAttachmentsUnsupported',
+      'The selected mailbox cannot send attachments. Remove the attachments or choose another sender.',
+    ),
+  )
+}
+
+export type MessageHandOffResult =
+  | { ok: true }
+  | { ok: false; status: number; error: string; fieldErrors: Record<string, string>; code?: string }
+
+/**
+ * Deliver an existing, already sent message through the author's mailbox
+ * (`sendAsUser` existing-message mode). The `communication_channels` module
+ * being absent reads as an unavailable channel.
+ */
+export async function handOffMessageToSender(
+  container: ContainerLike,
+  actor: ComposeSenderActor,
+  target: { senderChannelId: string; messageId: string; expectedReleaseAttempts?: number },
+): Promise<MessageHandOffResult> {
+  const sendAsUser = tryResolveSendAsUserService(container)
+  if (!sendAsUser) return { ...(await senderUnavailable()), code: 'channel_unavailable' }
+  const result = await sendAsUser(
+    container,
+    { userId: actor.userId, tenantId: actor.tenantId, organizationId: actor.organizationId, auth: actor.auth },
+    { userChannelId: target.senderChannelId, messageId: target.messageId, expectedReleaseAttempts: target.expectedReleaseAttempts },
+  )
+  if (result.ok) return { ok: true }
+  return {
+    ...senderFailure(result.status, result.error, Object.values(result.fieldErrors ?? {})[0]),
+    ...(result.code ? { code: result.code } : {}),
+  }
+}
+
 /**
  * Send through the caller's mailbox, or explain why it cannot be done.
  *
@@ -118,30 +244,18 @@ export async function delegateComposeToSender(
   container: ContainerLike,
   actor: ComposeSenderActor,
   input: ComposeSenderRequest,
+  /** @deprecated earliest-removal=0.13.0 No caller passes it: a sent draft is handed off through `handOffMessageToSender`. */
   draft?: DraftDelivery,
 ): Promise<ComposeSenderResult> {
   const senderChannelId = input.senderChannelId as string
-  const { t } = await resolveTranslations()
-  const fail = (status: number, error: string): ComposeSenderResult => ({
-    ok: false,
-    status,
-    error,
-    fieldErrors: { [COMPOSE_SENDER_FIELD]: error },
-  })
-
-  if (input.visibility !== 'public' || !input.externalEmail) {
-    return fail(
-      422,
-      t(
-        'messages.errors.senderRequiresExternalRecipient',
-        'A sender mailbox can only be used for a message addressed to an external recipient.',
-      ),
-    )
-  }
-  const hasAttachments = Boolean(input.attachmentIds?.length || input.attachmentRecordId)
+  const refusal = await refuseSenderRequest(input)
+  if (refusal) return refusal
+  const toAddresses = input.externalEmails ?? (input.externalEmail ? [input.externalEmail] : [])
+  const hasAttachments = hasSenderAttachments(input)
   const uploadRecordId = input.attachmentRecordId
   if (draft && (hasAttachments || input.objects?.length)) {
-    return fail(
+    const { t } = await resolveTranslations()
+    return senderFailure(
       422,
       t(
         'messages.errors.senderPayloadUnsupported',
@@ -150,26 +264,20 @@ export async function delegateComposeToSender(
     )
   }
   if (hasAttachments && (!uploadRecordId || !isMessageComposerUploadRecordId(uploadRecordId))) {
-    return fail(
+    const { t } = await resolveTranslations()
+    return senderFailure(
       422,
-      t(
-        'communication_channels.errors.attachments.notFound',
-        'One of the attached files is not available.',
-      ),
+      t('communication_channels.errors.attachments.notFound', 'One of the attached files is not available.'),
     )
   }
 
   const sendAsUser = tryResolveSendAsUserService(container)
-  if (!sendAsUser) {
-    return fail(
-      422,
-      t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.'),
-    )
-  }
+  if (!sendAsUser) return senderUnavailable()
 
   const sendInput = {
     userChannelId: senderChannelId,
-    to: [input.externalEmail],
+    to: toAddresses,
+    sendSeparately: input.sendSeparately,
     subject: input.subject ?? '',
     body: await buildSenderBody(input.body ?? '', input.bodyFormat),
     parentMessageId: input.parentMessageId,
@@ -183,9 +291,10 @@ export async function delegateComposeToSender(
         }
       : {}),
   }
+  const actorInput = { userId: actor.userId, tenantId: actor.tenantId, organizationId: actor.organizationId, auth: actor.auth }
   const result = draft
-    ? await sendAsUser(container, actor, sendInput, { draft })
-    : await sendAsUser(container, actor, sendInput)
+    ? await sendAsUser(container, actorInput, sendInput, { draft })
+    : await sendAsUser(container, actorInput, sendInput)
 
   if (result.ok) {
     return {
@@ -196,16 +305,10 @@ export async function delegateComposeToSender(
     }
   }
 
-  if (draft && result.status === 503) {
-    return fail(503, t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.'))
-  }
+  if (draft && result.status === 503) return senderUnavailable()
 
-  const fieldMessage = Object.values(result.fieldErrors ?? {})[0] ?? result.error
   return {
-    ok: false,
-    status: result.status,
-    error: result.error,
-    fieldErrors: { [COMPOSE_SENDER_FIELD]: fieldMessage },
+    ...senderFailure(result.status, result.error, Object.values(result.fieldErrors ?? {})[0]),
     ...(result.headers ? { headers: result.headers } : {}),
   }
 }

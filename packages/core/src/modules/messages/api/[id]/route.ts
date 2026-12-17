@@ -8,7 +8,7 @@ import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/opti
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '../../../auth/data/entities'
-import { Message, MessageObject, MessageRecipient } from '../../data/entities'
+import { Message, MessageExternalParticipant, MessageObject, MessageRecipient } from '../../data/entities'
 import { updateDraftSchema } from '../../data/validators'
 import { buildResolvedMessageActions } from '../../lib/actions'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
@@ -16,12 +16,16 @@ import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
+  buildValidationFieldErrors,
   canPostToChannelThread,
   canUseMessageEmailFeature,
   hasOrganizationAccess,
+  refuseUnsupportedSchedule,
   resolveMessageContext,
   resolveMessageReadAccess,
 } from '../../lib/routeHelpers'
+import { validateMessageSender } from '../../lib/composeSenderDelegation'
+import { getMessageAttachments } from '../../lib/attachments'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../guards'
 import {
   errorResponseSchema,
@@ -222,12 +226,27 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     })
   }
 
+  const externalParticipants = await findWithDecryption(
+    em,
+    MessageExternalParticipant,
+    {
+      messageId: message.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
+    { orderBy: { createdAt: 'asc' } },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+
   const detail: Record<string, unknown> = {
     id: message.id,
     updatedAt: message.updatedAt ?? null,
     type: message.type,
     isDraft: message.isDraft,
-    canEditDraft: message.isDraft && message.senderUserId === scope.userId,
+    status: message.status,
+    scheduledAt: message.scheduledAt ? message.scheduledAt.toISOString() : null,
+    senderChannelId: message.senderUserId === scope.userId ? message.senderChannelId ?? null : null,
+    canEditDraft: message.isDraft && message.status !== 'releasing' && message.senderUserId === scope.userId,
     canArchive: Boolean(recipient),
     isArchived: recipient?.status === 'archived',
     visibility: message.visibility,
@@ -235,6 +254,20 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     sourceEntityId: message.sourceEntityId,
     externalEmail: message.externalEmail,
     externalName: message.externalName,
+    emailSendSeparately: message.emailSendSeparately ?? false,
+    canResendFailed: message.senderUserId === scope.userId && !message.isDraft,
+    // Blind copies stay with the author: other thread viewers must not learn who was copied.
+    externalParticipants: externalParticipants
+      .filter((participant) => participant.role !== 'bcc' || message.senderUserId === scope.userId)
+      .map((participant) => ({
+      id: participant.id,
+      role: participant.role,
+      email: participant.email,
+      name: participant.name ?? null,
+      deliveryStatus: participant.deliveryStatus ?? null,
+      deliveryError: participant.deliveryError ?? null,
+      sentAt: participant.sentAt ? participant.sentAt.toISOString() : null,
+    })),
     typeDefinition: {
       labelKey: messageType.labelKey,
       icon: messageType.icon,
@@ -327,7 +360,19 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
   const body = await req.json().catch(() => ({}))
-  const input = updateDraftSchema.parse(body)
+  const parsed = updateDraftSchema.safeParse(body)
+  if (!parsed.success) {
+    const { t } = await resolveTranslations()
+    return Response.json(
+      {
+        error: t('messages.errors.invalidComposePayload', 'Invalid message payload'),
+        details: parsed.error.issues,
+        fieldErrors: buildValidationFieldErrors(parsed.error),
+      },
+      { status: 400 },
+    )
+  }
+  const input = parsed.data
 
   const message = await em.findOne(Message, {
     id: params.id,
@@ -351,7 +396,14 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Only draft messages can be edited' }, { status: 409 })
   }
 
-  if (input.isDraft === false && input.senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
+  if (input.scheduledAt) {
+    const scheduleRefusal = await refuseUnsupportedSchedule(ctx.container, message.organizationId)
+    if (scheduleRefusal) return scheduleRefusal
+  }
+
+  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
+  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
     return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
@@ -359,11 +411,29 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
   if (
     input.isDraft === false &&
-    input.senderChannelId &&
+    senderChannelId &&
     !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
   ) {
     const { t } = await resolveTranslations()
     return Response.json({ error: t('messages.errors.accessDenied', 'Access denied') }, { status: 403 })
+  }
+  if (senderChannelId && (input.isDraft === false || input.scheduledAt instanceof Date)) {
+    const senderCheck = await validateMessageSender(
+      ctx.container,
+      { userId: scope.userId, tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+      {
+        senderChannelId,
+        visibility: finalVisibility,
+        externalEmails: input.externalEmails
+          ?? (input.externalEmail ? [input.externalEmail] : message.externalEmail ? [message.externalEmail] : []),
+        attachmentIds: input.attachmentIds
+          ?? (await getMessageAttachments(em, message.id, message.organizationId ?? null, message.tenantId)).map((attachment) => attachment.id),
+        objects: input.objects,
+      },
+    )
+    if (!senderCheck.ok) {
+      return Response.json({ error: senderCheck.error, fieldErrors: senderCheck.fieldErrors }, { status: senderCheck.status })
+    }
   }
 
   const guardResult = await runMessageMutationGuards(
@@ -605,8 +675,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
         { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
+        { status: 400, description: 'Payload failed validation (e.g. scheduledAt in the past, too far ahead or not a whole minute)', schema: draftErrorResponseSchema },
         { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },
-        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: draftErrorResponseSchema },
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery, or scheduledAt given while scheduling is unavailable', schema: draftErrorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
         { status: 503, description: 'External email budget or mailbox delivery is temporarily unavailable', schema: draftErrorResponseSchema },
       ],

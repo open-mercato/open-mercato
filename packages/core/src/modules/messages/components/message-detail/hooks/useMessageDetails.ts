@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -10,10 +10,13 @@ import type { MessageDetail, MessageDetailDeletion } from '../types'
 import { useMessageDetailsQueries } from './useMessageDetailsQueries'
 import { useMessageDetailsActions } from './useMessageDetailsActions'
 import { useMessageDetailsConversation } from './useMessageDetailsConversation'
+import { messageListHref, parseMessageFolder } from '../../messageFolderRoutes'
 
 export function useMessageDetails(id: string, sharedDeletion?: MessageDetailDeletion) {
   const t = useT()
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const listHref = messageListHref(parseMessageFolder(searchParams?.get('folder')))
   const scopeVersion = useOrganizationScopeVersion()
   const queryClient = useQueryClient()
 
@@ -106,8 +109,8 @@ export function useMessageDetails(id: string, sharedDeletion?: MessageDetailDele
     attachments: queryState.attachments,
     isArchived,
     runDelete: deletion.runDelete,
-    onDeleted: () => router.push('/backend/messages'),
-    onMarkedUnread: () => router.push('/backend/messages'),
+    onDeleted: () => router.push(listHref),
+    onMarkedUnread: () => router.push(listHref),
     refreshDetailWithoutAutoMarkRead: queryState.refreshDetailWithoutAutoMarkRead,
     suppressAutoMarkRead: queryState.suppressAutoMarkRead,
   })
@@ -118,13 +121,14 @@ export function useMessageDetails(id: string, sharedDeletion?: MessageDetailDele
   })
 
   const backToList = React.useCallback(() => {
-    router.push('/backend/messages')
-  }, [router])
+    router.push(listHref)
+  }, [router, listHref])
 
   return {
     t,
     router,
     backToList,
+    listHref,
     deletion,
     ...queryState,
     ...conversationState,

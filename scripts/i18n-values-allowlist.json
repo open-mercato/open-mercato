@@ -23,6 +23,7 @@
     "design_system.gallery.screens.recordDetail.fields.addressValue": "18 Quarry Lane, Riverton",
     "directory.legalEntity.placeholders.email": "privacy@example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "messages.compose.toLimit": "{count} / {max}",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
@@ -52,6 +53,9 @@
       "content.legalDocuments.columns.version": "Version",
       "content.legalDocuments.filters.status": "Status",
       "content.legalDocuments.publicAccess.hostnameLabel": "Hostname",
+      "customers.email.compose.addBcc": "+ Bcc",
+      "customers.email.compose.bcc": "Bcc",
+      "customers.email.compose.bccPlaceholder": "bcc@example.com",
       "data_exit.list.columns.status": "Status",
       "design_system.foundations.spacing.sample.name": "Name",
       "design_system.foundations.typeset.status": "Status",
@@ -93,6 +97,13 @@
       "design_system.gallery.variantTitles.Editable": "Editable",
       "ui.blocks.entityHeader.count": "Total: {count}"
     },
+    "ko": {
+      "agent_orchestrator.costs.col.p50": "p50",
+      "agent_orchestrator.costs.col.p95": "p95",
+      "agent_orchestrator.costs.col.p99": "p99",
+      "agent_orchestrator.kpi.statistic.p95": "p95",
+      "customers.email.compose.bccPlaceholder": "bcc@example.com"
+    },
     "pl": {
       "agent_orchestrator.costs.col.p50": "p50",
       "agent_orchestrator.costs.col.p95": "p95",
@@ -122,12 +133,6 @@
       "finance_previews.screen.dashboardPlan": "Plan",
       "finance_previews.summary.bank": "Bank",
       "security.admin.portalMfa.fields.status": "Status"
-    },
-    "ko": {
-      "agent_orchestrator.costs.col.p50": "p50",
-      "agent_orchestrator.costs.col.p95": "p95",
-      "agent_orchestrator.costs.col.p99": "p99",
-      "agent_orchestrator.kpi.statistic.p95": "p95"
     }
   }
 }

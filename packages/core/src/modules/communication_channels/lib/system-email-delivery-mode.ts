@@ -26,10 +26,11 @@ export function resolveConfiguredSystemEmailDeliveryMode(): EmailDeliveryMode {
 
 /**
  * Delivery mode for one send. A tenantless send is always synchronous: a queued row must be encrypted
- * with a tenant key, and system-scoped keys are not available for this entity.
+ * with a tenant key, and system-scoped keys are not available for this entity. A joint multi-recipient
+ * send is synchronous too: a queued row holds a single recipient.
  */
 export function resolveSystemEmailDeliveryMode(payload: ResolvedEmailPayload): EmailDeliveryMode {
-  if (!payload.tenantId) return 'sync'
+  if (!payload.tenantId || payload.recipients) return 'sync'
   return payload.delivery ?? resolveConfiguredSystemEmailDeliveryMode()
 }
 

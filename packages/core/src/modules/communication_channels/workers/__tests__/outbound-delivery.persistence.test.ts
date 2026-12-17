@@ -1,8 +1,9 @@
 import { createContainer } from 'awilix'
 import type { QueuedJob } from '@open-mercato/queue'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message } from '../../../messages/data/entities'
+import { recordExternalDeliverySummary, settleExternalParticipants } from '../../../messages/lib/externalParticipants'
 import deliverOutboundMessage, { type DeliverOutboundMessageInput } from '../../commands/deliver-outbound-message'
 import { ChannelThreadMapping, CommunicationChannel, ExternalConversation, ExternalMessage, MessageChannelLink } from '../../data/entities'
 import { emitCommunicationChannelsEvent } from '../../events'
@@ -10,8 +11,14 @@ import handle from '../outbound-delivery'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(async () => []),
 }))
 jest.mock('../../events', () => ({ emitCommunicationChannelsEvent: jest.fn() }))
+jest.mock('../../../messages/lib/externalParticipants', () => ({
+  ...jest.requireActual('../../../messages/lib/externalParticipants'),
+  settleExternalParticipants: jest.fn(async () => ({ finished: true })),
+  recordExternalDeliverySummary: jest.fn(async () => undefined),
+}))
 jest.mock('../../lib/thread-token', () => ({
   getOrCreateThreadToken: jest.fn(async () => ({ token: null })),
 }))
@@ -25,6 +32,9 @@ jest.mock('../../lib/queue', () => ({
 }))
 
 const mockFindOne = jest.mocked(findOneWithDecryption)
+const mockFindMany = jest.mocked(findWithDecryption)
+const mockSettle = jest.mocked(settleExternalParticipants)
+const mockSummary = jest.mocked(recordExternalDeliverySummary)
 const mockEmit = jest.mocked(emitCommunicationChannelsEvent)
 type WorkerPayload = Parameters<typeof handle>[0]['payload']
 type PersistencePayload = Extract<WorkerPayload, { acceptedDelivery: unknown }>
@@ -47,12 +57,14 @@ function makeDelivery({
   linkStatus = 'pending',
   providerConversationId = 'provider-conversation',
   providerMessageIdHeader = '<sent@example.com>',
+  participants = [],
 }: {
   writeErrors?: string[]
   status?: 'sent' | 'queued'
   linkStatus?: 'pending' | 'failed'
   providerConversationId?: string
   providerMessageIdHeader?: string
+  participants?: Array<{ id: string; email: string; role: 'to' | 'cc' | 'bcc' }>
 } = {}) {
   const sendMessage = jest.fn(async () => ({
     externalMessageId: 'provider-message',
@@ -77,7 +89,7 @@ function makeDelivery({
     externalConversationId: conversationId,
     providerKey: channel.providerKey,
     channelType: channel.channelType,
-    channelMetadata: { subject: 'private-subject' },
+    channelMetadata: { subject: 'private-subject', ...(participants.length ? { bcc: ['hidden@example.com'] } : {}) } as Record<string, unknown>,
     deliveryStatus: linkStatus as string,
   }
   const persistedMessages: Record<string, unknown>[] = []
@@ -95,6 +107,8 @@ function makeDelivery({
         return row
       }),
       persist: jest.fn((row: Record<string, unknown>) => { externalMessage = row }),
+      nativeUpdate: jest.fn(async () => participants.length),
+      count: jest.fn(async () => 0),
       flush: jest.fn(async () => {
         if (externalMessage && writes.length) {
           throw Object.assign(new Error('write failed with private database context'), { code: writes.shift() })
@@ -119,6 +133,7 @@ function makeDelivery({
     }
     throw new Error(`[internal] No fixture for ${name}`)
   }
+  mockFindMany.mockResolvedValue(participants as never)
   mockFindOne.mockImplementation(async (em, entity, filters) => {
     if (!filters || typeof filters !== 'object' || !('tenantId' in filters) || !('organizationId' in filters)) {
       throw new Error('[internal] Fixture requires explicit outbound query scope')
@@ -191,6 +206,39 @@ it.each([
   expect(mockEmit).toHaveBeenCalledWith(sentEvent, expect.objectContaining({
     ...scope, providerTimestamp: enqueueMock.mock.calls[0][0].acceptedDelivery.providerTimestamp,
   }), { persistent: true })
+})
+
+it('settles claimed participants from the receipt when resuming persistence without sending again', async () => {
+  const participants = [
+    { id: '550e8400-e29b-41d4-a716-446655440071', email: 'to@example.com', role: 'to' as const },
+    { id: '550e8400-e29b-41d4-a716-446655440072', email: 'cc@example.com', role: 'cc' as const },
+    { id: '550e8400-e29b-41d4-a716-446655440073', email: 'bcc@example.com', role: 'bcc' as const },
+  ]
+  const externalParticipantId = '550e8400-e29b-41d4-a716-446655440070'
+  const delivery = makeDelivery({ writeErrors: ['57P01'], participants })
+
+  await delivery.run({ messageId, scope, externalParticipantId })
+  const [retry] = enqueueMock.mock.calls[0]
+  expect(retry.externalParticipantId).toBe(externalParticipantId)
+  expect(retry.acceptedDelivery.participants).toEqual({
+    claimedUntil: expect.any(String),
+    to: ['to@example.com'],
+    cc: ['cc@example.com'],
+    sent: participants.map((participant) => participant.id),
+    failed: [],
+    retry: [],
+  })
+
+  await delivery.run(JSON.parse(JSON.stringify(retry)))
+
+  expect(delivery.sendMessage).toHaveBeenCalledTimes(1)
+  expect(mockSettle).toHaveBeenCalledTimes(2)
+  expect(mockSettle.mock.calls[1].slice(1)).toEqual(mockSettle.mock.calls[0].slice(1))
+  expect(mockSettle.mock.calls[1][3]).toEqual({ claimedUntil: new Date(retry.acceptedDelivery.participants!.claimedUntil!) })
+  expect(mockSummary).toHaveBeenCalledTimes(2)
+  expect(delivery.link().deliveryStatus).toBe('sent')
+  expect(delivery.link().channelMetadata).toEqual(expect.objectContaining({ to: ['to@example.com'], cc: ['cc@example.com'] }))
+  expect(delivery.link().channelMetadata).not.toHaveProperty('bcc')
 })
 
 it('retries persistence after a committed draft send without sending again', async () => {

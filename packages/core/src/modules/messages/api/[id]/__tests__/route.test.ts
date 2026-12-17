@@ -1,5 +1,5 @@
 import { GET, PATCH, DELETE } from '@open-mercato/core/modules/messages/api/[id]/route'
-import { Message, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+import { Message, MessageExternalParticipant, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { LockMode } from '@mikro-orm/core'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -315,6 +315,93 @@ describe('messages /api/messages/[id] GET', () => {
     }))
   })
 
+  it.each([
+    ['the author', true],
+    ['a recipient who is not the author', false],
+  ])('shows blind-copy recipients only to the author (viewer: %s)', async (_viewer, viewerIsAuthor) => {
+    const authorUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const recipientUserId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const actorUserId = viewerIsAuthor ? authorUserId : recipientUserId
+    const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    const messageId = '22222222-2222-4222-8222-222222222222'
+    const message = {
+      id: messageId,
+      threadId: messageId,
+      senderUserId: authorUserId,
+      organizationId,
+      tenantId,
+      deletedAt: null,
+      isDraft: false,
+      type: 'default',
+      visibility: 'public',
+      sourceEntityType: null,
+      sourceEntityId: null,
+      externalEmail: 'to@example.com',
+      externalName: null,
+      parentMessageId: null,
+      subject: 'Quote',
+      body: 'Body',
+      bodyFormat: 'markdown',
+      priority: 'normal',
+      sentAt: new Date('2026-02-24T10:00:00.000Z'),
+      actionData: null,
+      actionTaken: null,
+      actionTakenAt: null,
+      actionTakenByUserId: null,
+    }
+    const recipientRow = {
+      messageId,
+      recipientUserId,
+      status: 'read',
+      readAt: new Date('2026-02-24T10:05:00.000Z'),
+      archivedAt: null,
+      deletedAt: null,
+    }
+    const em = {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => (
+        entity === MessageRecipient && where.recipientUserId === actorUserId && !viewerIsAuthor ? recipientRow : null
+      )),
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => (
+        entity === MessageRecipient && where.recipientUserId === actorUserId && !viewerIsAuthor ? [recipientRow] : []
+      )),
+    }
+    findWithDecryptionMock.mockImplementation(async (_entityManager: unknown, entity: unknown) => {
+      if (entity === Message) return [message]
+      if (entity === User) return [{ id: authorUserId, name: 'Author', email: 'author@example.com' }]
+      if (entity === MessageExternalParticipant) {
+        return [
+          { id: 'p-to', role: 'to', email: 'to@example.com', deliveryStatus: 'sent' },
+          { id: 'p-cc', role: 'cc', email: 'cc@example.com', deliveryStatus: 'sent' },
+          { id: 'p-bcc', role: 'bcc', email: 'hidden@example.com', deliveryStatus: 'sent' },
+        ]
+      }
+      return []
+    })
+    findOneWithDecryptionMock.mockImplementation(async (_entityManager: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Message) return message
+      if (entity === User) return { id: authorUserId, name: 'Author', email: 'author@example.com' }
+      if (entity === MessageRecipient && where.recipientUserId === actorUserId && !viewerIsAuthor) return recipientRow
+      return null
+    })
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve: (name: string) => (name === 'em' ? em : null) } },
+      scope: { tenantId, organizationId, userId: actorUserId },
+    })
+
+    const response = await GET(
+      new Request(`http://localhost/api/messages/${messageId}?skipMarkRead=1`),
+      { params: { id: messageId } },
+    )
+
+    expect(response.status).toBe(200)
+    const body = await response.json() as { externalParticipants: Array<{ email: string }> }
+    const emails = body.externalParticipants.map((participant) => participant.email)
+    expect(emails).toEqual(viewerIsAuthor
+      ? ['to@example.com', 'cc@example.com', 'hidden@example.com']
+      : ['to@example.com', 'cc@example.com'])
+  })
+
   async function getDetailWithRecipientStatus(status: 'archived' | 'unread' | 'read') {
     const actorUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -612,74 +699,131 @@ describe('messages /api/messages/[id] PATCH', () => {
     }))
   })
 
-  it.each([
-    { emailGranted: true, threadAccess: true, status: 200 },
-    { emailGranted: false, threadAccess: true, status: 403 },
-    { emailGranted: true, threadAccess: false, status: 403 },
-  ])('checks both grants for a mailbox draft send ($emailGranted, $threadAccess)', async ({ emailGranted, threadAccess, status }) => {
+  describe('sending a saved draft through a connected mailbox', () => {
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
     const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
     const userId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     const messageId = '22222222-2222-4222-8222-222222222222'
     const channelId = '33333333-3333-4333-8333-333333333333'
 
-    const draftMessage = {
-      id: messageId,
-      tenantId,
-      organizationId,
-      senderUserId: userId,
-      isDraft: true,
-      visibility: 'internal',
-      deletedAt: null,
-    }
-
-    const em = {
-      fork: jest.fn().mockReturnThis(),
-      findOne: jest.fn().mockResolvedValue(draftMessage),
-    }
-    const commandBus = {
-      execute: jest.fn().mockResolvedValue({ result: { ok: true, id: messageId }, logEntry: null }),
-    }
-    const container = {
-      resolve: (name: string) => {
-        if (name === 'em') return em
-        if (name === 'commandBus') return commandBus
-        if (name === 'rbacService') return { userHasAllFeatures: async () => emailGranted }
-        if (name === 'communicationChannelsResolveChannelThreadAccess' && !threadAccess) return async () => ({ canAccess: false })
-        return null
-      },
-    }
-
-    resolveMessageContextMock.mockResolvedValue({
-      ctx: { container, auth: null },
-      scope: { tenantId, organizationId, userId },
-    })
-
-    const request = new Request('https://example.test/api/messages/22222222-2222-4222-8222-222222222222', {
-      method: 'PATCH',
-      body: JSON.stringify({
-        subject: 'Send from my mailbox',
-        body: 'Hello',
-        isDraft: false,
-        senderChannelId: channelId,
-      }),
-    })
-
-    const response = await PATCH(request, { params: { id: messageId } })
-
-    expect(response.status).toBe(status)
-    if (status === 200) {
-      expect(await response.json()).toEqual({ ok: true, id: messageId })
-      expect(commandBus.execute).toHaveBeenCalledWith(
-        'messages.messages.update_draft',
-        expect.objectContaining({ input: expect.objectContaining({ isDraft: false, messageId, senderChannelId: channelId }) }),
-      )
-    } else {
-      expect(commandBus.execute).not.toHaveBeenCalled()
-      if (emailGranted && !threadAccess) {
-        expect(await response.json()).toEqual({ error: 'Translated channel denial' })
+    function setup(options: {
+      storedChannelId?: string | null
+      validation?: { ok: true; supportsAttachments?: boolean } | { ok: false; status: number; error: string }
+      storedAttachmentIds?: string[]
+      emailGranted?: boolean
+      threadAccess?: boolean
+    }) {
+      const draftMessage = {
+        id: messageId,
+        tenantId,
+        organizationId,
+        senderUserId: userId,
+        isDraft: true,
+        visibility: 'public',
+        externalEmail: 'client@example.com',
+        senderChannelId: options.storedChannelId ?? null,
+        deletedAt: null,
       }
+      const em = {
+        fork: jest.fn().mockReturnThis(),
+        findOne: jest.fn().mockResolvedValue(draftMessage),
+        find: jest.fn().mockResolvedValue((options.storedAttachmentIds ?? []).map((id) => ({ id }))),
+      }
+      const commandBus = {
+        execute: jest.fn().mockResolvedValue({ result: { ok: true, id: messageId }, logEntry: null }),
+      }
+      const validateSenderChannel = jest.fn(async () => options.validation ?? { ok: true })
+      const container = {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'commandBus') return commandBus
+          if (name === 'communicationChannelsValidateSenderChannel') return validateSenderChannel
+          if (name === 'rbacService') return { userHasAllFeatures: async () => options.emailGranted ?? true }
+          if (name === 'communicationChannelsResolveChannelThreadAccess' && options.threadAccess === false) return async () => ({ canAccess: false })
+          return null
+        },
+      }
+      resolveMessageContextMock.mockResolvedValue({
+        ctx: { container, auth: null },
+        scope: { tenantId, organizationId, userId },
+      })
+      return { commandBus, validateSenderChannel }
     }
+
+    function sendDraft(extra: Record<string, unknown> = {}) {
+      return PATCH(new Request(`https://example.test/api/messages/${messageId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ subject: 'Send from my mailbox', body: 'Hello', isDraft: false, ...extra }),
+      }), { params: { id: messageId } })
+    }
+
+    it('checks the chosen mailbox and hands the send to the command', async () => {
+      const { commandBus, validateSenderChannel } = setup({})
+
+      const response = await sendDraft({ senderChannelId: channelId })
+
+      expect(response.status).toBe(200)
+      expect(validateSenderChannel).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId }, channelId)
+      expect(commandBus.execute.mock.calls[0][1].input).toEqual(expect.objectContaining({ senderChannelId: channelId, isDraft: false }))
+    })
+
+    it('uses the mailbox stored on the draft when the request omits it', async () => {
+      const { validateSenderChannel } = setup({ storedChannelId: channelId })
+
+      const response = await sendDraft()
+
+      expect(response.status).toBe(200)
+      expect(validateSenderChannel).toHaveBeenCalledWith(expect.anything(), expect.anything(), channelId)
+    })
+
+    it('refuses a mailbox that cannot deliver as a field error on the sender control', async () => {
+      const { commandBus } = setup({ validation: { ok: false, status: 422, error: 'Channel requires re-authentication' } })
+
+      const response = await sendDraft({ senderChannelId: channelId })
+
+      expect(response.status).toBe(422)
+      const body = await response.json()
+      expect(body.fieldErrors?.senderChannelId).toBe('Channel requires re-authentication')
+      expect(commandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it('refuses a draft whose stored attachments the mailbox cannot send', async () => {
+      const { commandBus } = setup({
+        validation: { ok: true, supportsAttachments: false },
+        storedAttachmentIds: ['44444444-4444-4444-8444-444444444444'],
+      })
+
+      const response = await sendDraft({ senderChannelId: channelId })
+
+      expect(response.status).toBe(422)
+      const body = await response.json()
+      expect(body.fieldErrors?.senderChannelId).toBe('The selected mailbox cannot send attachments. Remove the attachments or choose another sender.')
+      expect(commandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it('sends a draft with stored attachments through a mailbox that can carry them', async () => {
+      const { commandBus } = setup({
+        validation: { ok: true, supportsAttachments: true },
+        storedAttachmentIds: ['44444444-4444-4444-8444-444444444444'],
+      })
+
+      const response = await sendDraft({ senderChannelId: channelId })
+
+      expect(response.status).toBe(200)
+      expect(commandBus.execute).toHaveBeenCalledWith('messages.messages.update_draft', expect.anything())
+    })
+
+    it.each([
+      { emailGranted: false, threadAccess: true },
+      { emailGranted: true, threadAccess: false },
+    ])('refuses a mailbox send without both grants ($emailGranted, $threadAccess)', async ({ emailGranted, threadAccess }) => {
+      const { commandBus } = setup({ emailGranted, threadAccess })
+
+      const response = await sendDraft({ senderChannelId: channelId })
+
+      expect(response.status).toBe(403)
+      expect(commandBus.execute).not.toHaveBeenCalled()
+    })
   })
 })
 
@@ -709,6 +853,7 @@ describe('messages /api/messages/[id] PATCH send on a channel thread (#6432)', (
       organizationId,
       senderUserId: userId,
       isDraft: true,
+      status: 'draft',
       visibility: options.visibility === undefined ? 'internal' : options.visibility,
       subject: 'Draft',
       body: 'Draft content',
@@ -1518,5 +1663,110 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
         )
       })
     })
+  })
+})
+
+describe('messages /api/messages/[id] PATCH scheduled send', () => {
+  const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  const userId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const messageId = '22222222-2222-4222-8222-222222222222'
+  const currentUpdatedAt = new Date('2026-02-24T10:00:00.000Z')
+
+  function inMinutes(minutes: number): string {
+    const date = new Date(Date.now() + minutes * 60_000)
+    date.setUTCSeconds(0, 0)
+    return date.toISOString()
+  }
+
+  function setup(message: Record<string, unknown>, options: { scheduler?: boolean } = {}) {
+    const em = {
+      fork: jest.fn().mockReturnThis(),
+      findOne: jest.fn().mockResolvedValue({
+        id: messageId,
+        tenantId,
+        organizationId,
+        senderUserId: userId,
+        deletedAt: null,
+        updatedAt: currentUpdatedAt,
+        visibility: 'internal',
+        ...message,
+      }),
+    }
+    const commandBus = {
+      execute: jest.fn().mockResolvedValue({ result: { ok: true, id: messageId }, logEntry: null }),
+    }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'commandBus') return commandBus
+        return null
+      },
+      hasRegistration: (name: string) => name === 'schedulerService' && options.scheduler !== false,
+    }
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container, auth: null },
+      scope: { tenantId, organizationId, userId },
+    })
+    return { commandBus }
+  }
+
+  function patch(body: Record<string, unknown>, expectedUpdatedAt = currentUpdatedAt.toISOString()) {
+    return PATCH(new Request(`https://example.test/api/messages/${messageId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', [OPTIMISTIC_LOCK_HEADER_NAME]: expectedUpdatedAt },
+      body: JSON.stringify(body),
+    }), { params: { id: messageId } })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    hasOrganizationAccessMock.mockReturnValue(true)
+  })
+
+  it('reschedules a scheduled message through update_draft', async () => {
+    const { commandBus } = setup({ isDraft: true, status: 'scheduled' })
+    const scheduledAt = inMinutes(90)
+    const response = await patch({ scheduledAt })
+    expect(response.status).toBe(200)
+    expect(commandBus.execute).toHaveBeenCalledWith('messages.messages.update_draft', expect.objectContaining({
+      input: expect.objectContaining({ scheduledAt: new Date(scheduledAt), messageId }),
+    }))
+  })
+
+  it('cancels a schedule (scheduledAt: null) and sends now (with isDraft: false)', async () => {
+    const { commandBus } = setup({ isDraft: true, status: 'scheduled' })
+    expect((await patch({ scheduledAt: null })).status).toBe(200)
+    expect((await patch({ scheduledAt: null, isDraft: false })).status).toBe(200)
+    expect(commandBus.execute.mock.calls.map(([, args]) => (args as { input: Record<string, unknown> }).input))
+      .toEqual([
+        expect.objectContaining({ scheduledAt: null }),
+        expect.objectContaining({ scheduledAt: null, isDraft: false }),
+      ])
+  })
+
+  it('rejects a stale edit of a scheduled message with 409', async () => {
+    const { commandBus } = setup({ isDraft: true, status: 'scheduled' })
+    const response = await patch({ subject: 'Edit' }, '2026-02-24T09:00:00.000Z')
+    expect(response.status).toBe(409)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 409 once the release already sent the message', async () => {
+    const { commandBus } = setup({ isDraft: false, status: 'sent' })
+    expect((await patch({ scheduledAt: null })).status).toBe(409)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 with fieldErrors for an invalid schedule and 422 without the scheduler', async () => {
+    setup({ isDraft: true, status: 'draft' })
+    const invalid = await patch({ scheduledAt: inMinutes(-5) })
+    expect(invalid.status).toBe(400)
+    expect((await invalid.json()).fieldErrors).toEqual({ scheduledAt: 'messages.errors.scheduleInPast' })
+
+    const { commandBus } = setup({ isDraft: true, status: 'draft' }, { scheduler: false })
+    const unavailable = await patch({ scheduledAt: inMinutes(30) })
+    expect(unavailable.status).toBe(422)
+    expect(commandBus.execute).not.toHaveBeenCalled()
   })
 })
