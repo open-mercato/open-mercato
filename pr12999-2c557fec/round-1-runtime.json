@@ -1,0 +1,11 @@
+{
+  "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+  "round": 1,
+  "ownerPid": 1090462,
+  "baseUrl": "http://127.0.0.1:32923",
+  "bind": "LISTEN 0      511                                 127.0.0.1:32923      0.0.0.0:*    users:((\"next-server (v1\",pid=1109867,fd=21))",
+  "vite": "8.2.6",
+  "rolldown": "1.2.19",
+  "chunks": 1,
+  "result": "PASS"
+}
