@@ -32,6 +32,7 @@ import { formatCost } from '../../../components/types'
 import { PriceDetailDrawer } from './PriceDetailDrawer'
 import { PriceOverrideDrawer, type OverridePrefill } from './PriceOverrideDrawer'
 import { DISCREPANCIES_URL, PriceDiscrepanciesDrawer } from './PriceDiscrepanciesDrawer'
+import { TenantWideReadOnlyNotice } from '../../../components/TenantWideReadOnlyNotice'
 import { SOURCE_TAG_VARIANT, formatRate, formatTokens, type CatalogItemView, type CatalogResponse } from './pricingView'
 
 const CATALOG_URL = '/api/agent_orchestrator/pricing/models'
@@ -47,6 +48,8 @@ export default function ModelPricingPage() {
   const chrome = useBackendChrome()
   const canManage = hasFeature(chrome.payload?.grantedFeatures ?? [], 'agent_orchestrator.pricing.manage')
   const [data, setData] = React.useState<CatalogResponse | null>(null)
+  const lacksTenantWideAuthority = canManage && data?.canWriteOverrides === false
+  const canManageOverrides = canManage && data != null && !lacksTenantWideAuthority
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
@@ -290,7 +293,7 @@ export default function ModelPricingPage() {
                 {syncing ? t('agent_orchestrator.pricing.sync.running', 'Syncing…') : t('agent_orchestrator.pricing.sync.action', 'Sync now')}
               </Button>
             ) : null}
-            {canManage ? (
+            {canManageOverrides ? (
               <Button onClick={() => openOverride(null)}>
                 <Plus className="size-4" />
                 {t('agent_orchestrator.pricing.addOverride')}
@@ -301,6 +304,14 @@ export default function ModelPricingPage() {
       />
       <PageBody className="space-y-4">
         {error ? <ErrorMessage label={error} /> : null}
+        {lacksTenantWideAuthority ? (
+          <TenantWideReadOnlyNotice
+            message={t(
+              'agent_orchestrator.pricing.overridesTenantWideReadOnly',
+              'Price overrides apply to every organization in this tenant. Only an administrator with access to all of its organizations can add or retire them.',
+            )}
+          />
+        ) : null}
         {!data && loading ? <LoadingMessage label={t('agent_orchestrator.pricing.loading')} /> : null}
         {data ? (
           <>
@@ -342,7 +353,7 @@ export default function ModelPricingPage() {
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
                 <TriangleAlert className="size-4 shrink-0" />
                 <span>{t('agent_orchestrator.pricing.unpriced', '{count} provider models have no price', { count: unpriced.length })}</span>
-                {canManage
+                {canManageOverrides
                   ? unpriced.slice(0, 6).map((entry) => (
                       <Button
                         key={`${entry.provider}/${entry.model}`}
@@ -412,7 +423,7 @@ export default function ModelPricingPage() {
 
       <PriceDetailDrawer
         item={selected}
-        canManage={canManage}
+        canManage={canManageOverrides}
         onOpenChange={(open) => { if (!open) setSelected(null) }}
         onAddVersion={(value) => openOverride(value)}
         onChanged={() => void load()}

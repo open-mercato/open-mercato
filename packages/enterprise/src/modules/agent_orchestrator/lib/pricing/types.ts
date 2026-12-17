@@ -50,6 +50,7 @@ export type PriceSchedule = {
   currency: string
   rules: PriceRule[]
   contextWindow?: number | null
+  organizationId?: string | null
 }
 
 /**

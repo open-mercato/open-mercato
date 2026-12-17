@@ -3,6 +3,9 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { resolveNativeRunTimeoutMs, resolveOpenCodeRunTimeoutMs } from '../runtime/runTimeouts'
 import {
   AgentEvalAssertion,
   AgentEvalCase,
@@ -424,6 +427,8 @@ export async function executeCaseRun(
   unresolvedVersions?: Set<string>,
   options: EvalReplayOptions = {},
 ): Promise<ReplayCaseOutcome> {
+  const claimed = await claimCaseRun(container, caseRunId, scope)
+  if (!claimed.ok) return claimed.outcome
   const result = await runCase(container, caseRunId, scope, userId, unresolvedVersions, options)
 
   // Emitted on EVERY terminal path — including the error ones — so a failing case
@@ -441,6 +446,93 @@ export async function executeCaseRun(
     await emitCaseProgress('completed', finished, agentDefinitionId, scope)
   }
   return result
+}
+
+type CaseRunClaim = { ok: true } | { ok: false; outcome: ReplayCaseOutcome }
+
+/**
+ * Atomically moves a case run `pending → running` before any inference spend. A
+ * redelivered job, a second worker replica or a cancel that skipped the case makes
+ * the conditional UPDATE match nothing, and this caller leaves the case alone: it
+ * neither runs nor re-scores it, and emits no progress for it.
+ */
+async function claimCaseRun(
+  container: AwilixContainer,
+  caseRunId: string,
+  scope: EvalScope,
+): Promise<CaseRunClaim> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const claimed = await em.nativeUpdate(
+    AgentEvalCaseRun,
+    { id: caseRunId, ...scope, status: 'pending' },
+    { status: 'running', updatedAt: new Date() },
+  )
+  if (claimed > 0) return { ok: true }
+  const current = await em.findOne(
+    AgentEvalCaseRun,
+    { id: caseRunId, ...scope },
+    { fields: ['id', 'status', 'passed', 'score'] },
+  )
+  if (!current) throw new Error('[internal] eval case run not found')
+  return {
+    ok: false,
+    outcome: {
+      caseRunId: current.id,
+      status: current.status,
+      passed: current.passed ?? null,
+      score: current.score ?? null,
+    },
+  }
+}
+
+export const EVAL_CASE_WORKER_LOST = 'eval_case_worker_lost'
+const ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER = 3
+
+/**
+ * How long a case run may stay `running` before it counts as abandoned. A run
+ * past its deadline is aborted and finishes as `error`, so three run deadlines
+ * (the run, its scoring and a margin) cannot be reached by a live worker.
+ */
+export function resolveAbandonedCaseRunLimitMs(): number {
+  return ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER * Math.max(resolveNativeRunTimeoutMs(), resolveOpenCodeRunTimeoutMs())
+}
+
+type CaseRunEncryption = Pick<TenantDataEncryptionService, 'encryptEntityPayload'>
+
+/**
+ * Marks the suite's case runs left `running` by a worker that died mid-case as
+ * `error`, so the suite can complete with them counted. They are never reset to
+ * `pending`: a re-run would charge inference and start an agent run a second
+ * time. One conditional UPDATE: a worker that finishes the case concurrently
+ * holds the row and commits a terminal status first, so the sweep matches nothing.
+ */
+export async function markAbandonedCaseRuns(
+  container: AwilixContainer,
+  suiteRunId: string,
+  scope: EvalScope,
+  now: Date = new Date(),
+): Promise<number> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const errorMessage = `[internal] ${EVAL_CASE_WORKER_LOST}`
+  const encryption = tryResolve<CaseRunEncryption>(container, 'tenantEncryptionService')
+  const sealed = typeof encryption?.encryptEntityPayload === 'function'
+    ? await encryption.encryptEntityPayload(
+        'agent_orchestrator:agent_eval_case_run',
+        { errorMessage },
+        scope.tenantId,
+        scope.organizationId,
+      )
+    : { errorMessage }
+  return em.nativeUpdate(
+    AgentEvalCaseRun,
+    {
+      suiteRunId,
+      ...scope,
+      status: 'running',
+      updatedAt: { $lt: new Date(now.getTime() - resolveAbandonedCaseRunLimitMs()) },
+    },
+    { status: 'error', errorMessage: sealed.errorMessage as string, updatedAt: now },
+  )
 }
 
 async function runCase(
@@ -627,16 +719,13 @@ async function runCase(
         }
       }
 
-      let scored = await scoreCaseRun(em, caseRun, source, topLevelRunId, scope)
+      const scored = await scoreCaseRun(em, caseRun, source, topLevelRunId, scope)
       const requiredUnused = mockResolver ? requiredUnusedMockIds(mockResolver.usage()) : []
       if (requiredUnused.length && scored.status !== 'error') {
-        caseRun.status = 'failed'
-        caseRun.passed = false
-        caseRun.errorMessage = `[internal] ${MOCK_REQUIRED_UNUSED}: ${requiredUnused.join(', ')}`
-        await em.flush()
-        scored = { ...scored, status: 'failed', passed: false }
+        scored.status = 'failed'
+        scored.passed = false
+        scored.errorMessage = `[internal] ${MOCK_REQUIRED_UNUSED}: ${requiredUnused.join(', ')}`
       }
-      const outcome = withTools(scored, unsupportedRuntime)
 
       // Judge assertions run on their own async path AFTER the deterministic tier,
       // because a verdict needs a model round-trip. The suite's stored policy decides
@@ -664,7 +753,7 @@ async function runCase(
         })
       }
 
-      return outcome
+      return withTools(await finishCaseRun(em, caseRun, scored), unsupportedRuntime)
     })
     return caseModelMode ? { ...result, modelMode: caseModelMode } : result
   } catch (error) {
@@ -675,16 +764,27 @@ async function runCase(
   }
 }
 
+type CaseRunResult = {
+  status: AgentEvalCaseRun['status']
+  agentRunId?: string | null
+  passed?: boolean | null
+  score?: number | null
+  latencyMs?: number | null
+  costMinor?: number | null
+  currency?: string | null
+  errorMessage?: string | null
+}
+
 async function scoreCaseRun(
   em: EntityManager,
   caseRun: AgentEvalCaseRun,
   source: ReplaySource,
   runId: string,
   scope: EvalScope,
-): Promise<ReplayCaseOutcome> {
+): Promise<CaseRunResult> {
   const run = await findOneWithDecryption(em, AgentRun, { id: runId, ...scope }, undefined, scope)
   if (!run) {
-    return finishCaseRun(em, caseRun, { status: 'error', agentRunId: runId, errorMessage: '[internal] run row missing' })
+    return { status: 'error', agentRunId: runId, errorMessage: '[internal] run row missing' }
   }
 
   const toolCalls = await findWithDecryption(em, AgentToolCall, { agentRunId: run.id, ...scope }, undefined, scope)
@@ -736,7 +836,7 @@ async function scoreCaseRun(
       ? gate.every((entry) => entry.passed === true) ? 'passed' : 'failed'
       : applied.every((entry) => entry.passed === true) ? 'passed' : 'failed'
 
-  return finishCaseRun(em, caseRun, {
+  return {
     status,
     agentRunId: run.id,
     passed: applied.length === 0 ? null : status === 'passed',
@@ -746,22 +846,13 @@ async function scoreCaseRun(
     latencyMs: run.latencyMs ?? null,
     costMinor: run.costMinor ?? null,
     currency: run.currency ?? null,
-  })
+  }
 }
 
 async function finishCaseRun(
   em: EntityManager,
   caseRun: AgentEvalCaseRun,
-  patch: {
-    status: AgentEvalCaseRun['status']
-    agentRunId?: string | null
-    passed?: boolean | null
-    score?: number | null
-    latencyMs?: number | null
-    costMinor?: number | null
-    currency?: string | null
-    errorMessage?: string | null
-  },
+  patch: CaseRunResult,
 ): Promise<ReplayCaseOutcome> {
   caseRun.status = patch.status
   caseRun.agentRunId = patch.agentRunId ?? caseRun.agentRunId ?? null
@@ -908,9 +999,13 @@ export async function replaySuiteRun(
   // 'queued' for its whole life and `started_at` — which both GET routes
   // serialize — is null on every run ever written.
   if (suiteRun.status === 'queued') {
-    suiteRun.status = 'running'
-    suiteRun.startedAt = new Date()
-    await em.flush()
+    const now = new Date()
+    await em.nativeUpdate(
+      AgentEvalSuiteRun,
+      { id: suiteRunId, ...scope, status: 'queued' },
+      { status: 'running', startedAt: now, updatedAt: now },
+    )
+    await em.refresh(suiteRun)
   }
 
   const pending = await em.find(AgentEvalCaseRun, { suiteRunId, ...scope, status: 'pending' }, { orderBy: { createdAt: 'ASC' } })
