@@ -1,22 +1,23 @@
 # Handoff — 2026-12-17-r5-cg3b-credit-adjust
 
-**Last updated:** 2026-12-17T09:47:06Z
+**Last updated:** 2026-12-17T12:40:06Z
 **Branch:** feat/r5-cg3b-credit-adjust
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder only)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12952
+**Current phase/step:** complete (all Steps done, final gate run)
+**Last commit:** e8e89bda88 — test(customer_groups): add TC-CGRP-033 credit account adjust integration spec
 
 ## What just happened
-- Run folder created; prerequisites CG3a (#12743), CG2b (#12565), CG6 (#12745) confirmed on origin/main.
+- Steps 1.1–2.2 landed; final gate recorded in final-gate-checks.md (yarn test failures are pre-existing, outside customer_groups).
+- Playwright TC-CGRP-033/035/036 passed on an ephemeral environment.
 
 ## Next concrete action
-- Step 1.1: spec §18 entry, §6.5 redo line, upgrade-notes fragment.
+- Human review and QA (needs-qa); CI runs once the PR is ready. CG7 rebases after this merges.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
+- Dev runtime runnable: yes (ephemeral)
 - Browser / UI checks: skipped (no UI in this step)
 - Database/migration state: clean (no migration)
 
