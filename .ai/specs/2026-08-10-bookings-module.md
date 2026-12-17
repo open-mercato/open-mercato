@@ -4823,6 +4823,38 @@ numbers.
     login, abuse limits, the waiting time, what the customer sees — are confirmed with phase 4's own
     specification. Alternative: leave the scope open and accept a contract change in phase 4.
 
+#### What the review's changes mean for the approved prototype — to be confirmed by design
+
+The phase 1 screens of `.ai/prototypes/bookings-module/` were approved by design in #11480. The
+prototype is not changed by this update. Read against its files, the review's changes touch three
+places of phase 1; each needs design's confirmation before the screen is built, and none is
+decided here.
+
+- **The label of an unavailability block.** The prototype writes the reason on the block and in
+  the conflict text: "Cleaning" on the timeline (`index.html:257`, `:333`, `:429`, `:478`), "blocked
+  by Cleaning" in a refused change (`:317`) and "conflict: Cleaning" in a bar's tooltip (`:334`).
+  With dates only (decision 1c) no read of phase 1 carries that word. This holds also for a
+  window entered through our own form: the form still asks for a reason and a note (`:529`,
+  `:537`), but both are written to the planner rule and the module keeps no copy, so what a
+  dispatcher typed a moment ago does not come back on the timeline. Open for design: what a block
+  and a conflict with unavailability say without a reason — the legend's word "Unavailable"
+  (`:275`) is the obvious candidate — and whether the form should still ask for a reason that this
+  module then cannot show.
+- **The settings screen.** Its conflict policy section lists product occupancy sources with a
+  severity only (`index.html:183`). The per-organization switch of the review (decision 12 and its
+  point 3) adds an "in use" switch per source, built-in ones included, and a list of providers
+  with the same switch (7.5). The review accepts either "`bookings` settings or
+  `createBookingsAvailabilityService` options"; the factory option needs no screen. Open for
+  design: the two lists on the settings screen, or — if design prefers no new control in phase 1 —
+  the stored setting without a screen, changed through the API only.
+- **Erased names.** An erasure (section 14) replaces a target's or a person's name with a neutral
+  placeholder and takes the person's subject out of use. The module adds no privacy screen, but
+  the placeholder shows wherever the name did — lists, bars, cards. Open for design: its wording.
+
+Nothing visible changes from reading `staff` through the query engine — the same three tabs of
+"Add existing" (`index.html:727`), the same names and registry links (`:651`–`:655`), built by the
+plugin instead of a service — nor, inside this module, from the choice between A and B above.
+
 #### Raised by design review, not adopted in this update
 
 In the review of #11480 the design reviewer proposed a first release wider than phase 1: "My
@@ -5576,7 +5608,7 @@ Rows marked ↻ were re-checked or changed for this version; the others carry ov
 | Check | Status | Notes |
 |---|---|---|
 | Data models match API contracts | Partial | phase 1: routes, inputs, the conflict object and error codes in section 12 match section 7, including the source and provider switches of 7.5; field-level zod schemas come with the code. Phases 2–4: routes named, shapes pending |
-| API contracts match the screens | Pass for phase 1, with one addition | the prototype's phase 1 screens are approved (section 21); the "in use" switches of sources and providers in the settings are new in this version and are not on the approved prototype |
+| API contracts match the screens | Pass for phase 1, with three points for design | the prototype's phase 1 screens are approved (section 21); the "in use" switches of sources and providers in the settings are new in this version and are not on the approved prototype, the prototype shows a reason on unavailability blocks that phase 1 no longer returns, and an erased name needs a placeholder — all three listed in section 21 for design's confirmation |
 | The plan matches sections 5, 6, 12, 14 and 23 | Pass | step 1 is the preparation pull request; steps 2, 5 and 6 name the same surfaces as those sections; no step changes `notifications` or `customers` or adds anything to `staff` |
 | Risks cover all write operations | Pass | section 25 |
 | Commands defined for all mutations | Pass | every command id listed in section 12 — reservations, targets, subjects, categories, settings; phase 4 requests, services, pages |
@@ -5600,8 +5632,9 @@ Nothing in the design of phase 1 is non-compliant. What is pending:
   surfaces or say otherwise.
 - **Rule**: API contracts match the approved screens. **Source**: the design approval of #11480.
   **Gap**: the settings screen gains two lists of switches that the approved prototype does not
-  show. **Recommendation**: the prototype is updated with the settings screen before step 4, and
-  design looks at that one screen.
+  show; the prototype labels unavailability blocks and conflicts with a reason that phase 1 no
+  longer returns; an erased name needs a placeholder wording. **Recommendation**: design confirms
+  the three points listed in section 21; the prototype is updated after that, before steps 4 and 9.
 - **Rule**: a spec covers one independently deployable capability, and API contracts are at schema
   level. **Source**: `om-spec-writing`. **Gap**: phases 2–4 are capabilities of their own with
   routes named and shapes pending. **Recommendation**: decision 13 of section 21 — each phase gets
@@ -5648,6 +5681,9 @@ phase re-runs this report against its code.
   place of the hourly tick, `data-exit.ts` with its test, and the package in
   `gdpr-no-outbound-packages.json`. The retention paragraph of phase 4 is aligned with the
   platform's contracts (4, 5, 7.6, 13, 14, 19, 22, 23).
+- Section 21 lists three places where the review's changes meet the prototype approved in #11480
+  — the label of an unavailability block, the settings switches, the placeholder of an erased
+  name — for design's confirmation; the prototype is not changed.
 - Section 21 records the review's answers to decisions 1a–10, 12, 15 and 16, keeps 11, 13 and 14
   open, and leaves two questions with the proposal's owner; the third, on the reason of a window,
   is closed by the review. New compliance report (26).
