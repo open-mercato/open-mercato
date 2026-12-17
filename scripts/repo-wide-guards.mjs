@@ -378,6 +378,17 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/ai-assistant',
+    workspaceDir: 'packages/ai-assistant',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/ai_assistant/lib/__tests__/generated-registry-loader.test.ts',
+        scans: 'apps/mercato/src/modules/agent_examples/ai-tools.ts — verifies isolated per-module bundling and read-only tool registration against the real app-module fixture (#12973)',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/enterprise',
     workspaceDir: 'packages/enterprise',
     jestConfig: 'jest.config.cjs',
