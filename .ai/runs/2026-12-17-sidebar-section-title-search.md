@@ -38,8 +38,8 @@ Include sidebar group/section titles when filtering navigation via `AppShell`'s 
 
 ### Phase 1: Sidebar filtering and regression tests
 
-- [ ] 1.1 Match displayed group and section titles in AppShell sidebar search
-- [ ] 1.2 Add regression tests for sidebar section title search
+- [x] 1.1 Match displayed group and section titles in AppShell sidebar search — 8b5f9aa465c
+- [x] 1.2 Add regression tests for sidebar section title search — 3f0d0a40679
 
 ### Phase 2: Validation
 
