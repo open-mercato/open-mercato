@@ -1020,6 +1020,15 @@
           "keyName": "gateway_transactions_provider_key_provider_session_750f8_index",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "gateway_transactions_retention_clear_updated_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"gateway_transactions_retention_clear_updated_at_idx\" on \"gateway_transactions\" (\"updated_at\") where \"unified_status\" in ('failed', 'cancelled', 'expired') and (\"gateway_metadata\" is not null or \"client_secret\" is not null or \"redirect_url\" is not null)"
         }
       ],
       "checks": [],

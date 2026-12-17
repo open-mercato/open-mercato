@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'search.indexes',
+      retentionPolicy: {
+        mode: 'derived_cleanup',
+        reason: 'Post-erasure cleanup removes indexed copies of source records from search stores.',
+      },
       subjectKinds: [],
       tables: [],
       handler: 'searchPrivacyHandler',

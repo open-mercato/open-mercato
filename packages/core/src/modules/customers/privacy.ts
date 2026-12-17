@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'customers.people',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller reviews CRM records against active relationships, outstanding obligations and the documented CRM retention period.',
+      },
       subjectKinds: ['customers:person'],
       tables: [
         'customer_entities',

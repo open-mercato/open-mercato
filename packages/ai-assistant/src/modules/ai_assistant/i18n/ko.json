@@ -549,6 +549,7 @@
   "ai_assistant.playground.tabs.chat": "채팅",
   "ai_assistant.playground.tabs.object": "객체 모드",
   "ai_assistant.playground.title": "AI 플레이그라운드",
+  "ai_assistant.privacy.retention.conversations": "AI 어시스턴트 대화",
   "ai_assistant.runs.channel.chat": "채팅",
   "ai_assistant.runs.channel.internal": "내부",
   "ai_assistant.runs.channel.mcp": "MCP",

@@ -47,6 +47,7 @@ import {
 } from './entityLabelAssignments'
 import { emitEntityChildDeleteEffects, loadEntityChildIndexEntries, removeEntityChildren, requireEntityCleanupAccess } from './entityChildren'
 import {
+  entityRoleDependencyIndexEntries,
   removeCustomerDeleteDependencies,
   restoreCustomerDeleteDependencies,
   type CustomerDeleteDependenciesSnapshot,
@@ -1659,6 +1660,7 @@ const deleteCompanyCommand =
         await emitQueryIndexDeleteEvents(ctx, [companyEntityIndexEntry(record)])
         await emitQueryIndexDeleteEvents(ctx, indexDeletes)
         await emitQueryIndexDeleteEvents(ctx, labelAssignmentIndexEntries(record, labelAssignments))
+        await emitQueryIndexDeleteEvents(ctx, entityRoleDependencyIndexEntries(record, dependencies))
         await emitQueryIndexUpsertEvents(ctx, memberUpserts)
         await emitQueryIndexUpsertEvents(ctx, dealUpserts)
       })
@@ -2011,6 +2013,7 @@ const deleteCompanyCommand =
         await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(entity)])
         await emitQueryIndexUpsertEvents(ctx, childUpserts)
         await emitQueryIndexUpsertEvents(ctx, labelAssignmentIndexEntries(entity, restoredLabelAssignments))
+        await emitQueryIndexUpsertEvents(ctx, entityRoleDependencyIndexEntries(entity, payload?.dependencies, { activeOnly: true }))
         await emitQueryIndexUpsertEvents(ctx, memberUpserts)
         await emitQueryIndexUpsertEvents(ctx, dealUpserts)
       })
