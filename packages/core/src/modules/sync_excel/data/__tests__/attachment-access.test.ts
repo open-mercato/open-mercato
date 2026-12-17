@@ -98,7 +98,7 @@ describe('sync_excel attachment access resolver', () => {
     },
   )
 
-  it.each(['delete', 'reassign'] as const)(
+  it.each(['create', 'delete', 'reassign'] as const)(
     'requires sync_excel.run for %s and denies callers with only sync_excel.view',
     async (action) => {
       const result = await resolver.resolve(

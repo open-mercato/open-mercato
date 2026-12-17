@@ -72,6 +72,11 @@ write time.
 - When copying/cloning attachments across records, **carry the source row's scope
   pair as a unit** (both columns together) rather than overriding one column with a
   possibly-null value.
+- Generic uploads authorize the normalized primary owner and assignments with
+  `action: 'create'` before storage and again in the attachment transaction.
+  Owners declare their policy in `data/attachment-access.ts`. During the
+  commit check, they use `input.em` for their aggregate locks. Trusted owner
+  commands keep using `attachmentService.createScoped()` after their own checks.
 - Module code that publishes its own files to anonymous visitors MUST use
   `attachmentService.readScopedForOwner()` (owner + tenant + organization +
   partition, no principal) and resolve the attachment id and owner from its own

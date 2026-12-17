@@ -29,10 +29,12 @@ export type AttachmentOwnerAccessInput = {
   auth: NonNullable<AuthContext>
   attachment: AttachmentAccessRecord
   action: AttachmentAccessAction
+  commitBoundary?: boolean
   persistProtection?: boolean
   reportMissingStoragePartition?: boolean
   requireProtected?: boolean
   requireParentEntityAccess?: boolean
+  requireAllParentEntities?: boolean
 }
 
 export type AttachmentOwnerAccessRequest = Pick<

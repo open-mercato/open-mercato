@@ -64,6 +64,7 @@ import {
 } from '../lib/upload-limits'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AttachmentQuotaService } from '../lib/quota-service'
 import { resolveAttachmentsUploadRateLimitConfig } from '../lib/ocrLimits'
 import { checkRateLimit, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -436,7 +437,8 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  metadata = withUploadProvenance(metadata, { ...auth, orgId })
+  const scopedAuth = { ...auth, orgId }
+  metadata = withUploadProvenance(metadata, scopedAuth)
   await assertUploadOwnerAccess({
     auth, container, em, scope: { tenantId, organizationId: orgId },
     owners: [primaryOwner, ...assignmentsFromForm],
@@ -545,16 +547,15 @@ async function uploadAttachment(req: Request) {
   }
   const attachmentId = randomUUID()
   assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
-  // Creating an attachment adds owner links. Apply the same manage policy as reassignment
-  // to the proposed row and every destination before reserving quota or storing bytes.
+  const proposedAttachment = {
+    id: attachmentId, entityId, recordId, partitionCode: partition.code,
+    tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
+    storageMetadata: metadata,
+  }
   const ownerAccess = await evaluateAttachmentAccess({
-    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em, partition,
-    attachment: {
-      id: attachmentId, entityId, recordId, partitionCode: partition.code,
-      tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
-      storageMetadata: metadata,
-    },
-    action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
+    auth: scopedAuth, context: createAttachmentAccessContext(container), em, partition,
+    attachment: proposedAttachment,
+    action: 'create', requireAuthForPublic: true, requireParentEntityAccess: true,
     requireAllParentEntities: true,
   })
   if (!ownerAccess.ok) {
@@ -687,27 +688,29 @@ async function uploadAttachment(req: Request) {
     }
   }
 
-  const att = em.create(Attachment, {
-    id: attachmentId,
-    entityId,
-    recordId,
-    organizationId: orgId,
-    tenantId: auth.tenantId!,
-    fileName: displayName,
-    mimeType: fileMimeType,
-    fileSize: buf.length,
-    partitionCode: partition.code,
-    storageDriver: uploadDriver.key || partition.storageDriver || 'local',
-    storagePath: storedPath,
-    url: buildAttachmentFileUrl(attachmentId),
-    content: extractedContent,
-    storageMetadata: metadata,
-  })
   // Persist the attachment row and its custom-field values atomically so a
   // custom-field failure cannot leave behind a committed orphan attachment.
+  let att: Attachment
   try {
-    await em.transactional(async (tx) => {
-      await tx.persist(att).flush()
+    att = await em.transactional(async (tx) => {
+      await assertAttachmentOwnerAccess({
+        em: tx,
+        context: createAttachmentAccessContext(container),
+        auth: scopedAuth,
+        attachment: proposedAttachment,
+        action: 'create',
+        commitBoundary: true,
+        requireAllParentEntities: true,
+      })
+      const attachment = tx.create(Attachment, {
+        ...proposedAttachment,
+        fileSize: buf.length,
+        storageDriver: uploadDriver.key || partition.storageDriver || 'local',
+        storagePath: storedPath,
+        url: buildAttachmentFileUrl(attachmentId),
+        content: extractedContent,
+      })
+      await tx.persist(attachment).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
           dataEngine,
@@ -721,9 +724,9 @@ async function uploadAttachment(req: Request) {
       if (quotaReservation) {
         await attachmentQuotaService!.completeAttachment(quotaReservation.id, quotaReservation.leaseToken, tx)
       }
+      return attachment
     })
   } catch (error) {
-    logger.error('Failed to persist attachment with custom attributes', { err: error })
     try {
       await (uploadDriver.deleteStrict?.(partition.code, storedPath)
         ?? uploadDriver.delete(partition.code, storedPath))
@@ -732,8 +735,11 @@ async function uploadAttachment(req: Request) {
       }
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
+      getTelemetryRuntime()?.reportError(cleanupError, { module: 'attachments', code: 'attachments.upload_compensation_failed' })
     }
     if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
+    logger.error('Failed to persist attachment with custom attributes', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.upload_persistence_failed' })
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 
