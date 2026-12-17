@@ -38,6 +38,7 @@ import { E } from "#generated/entities.ids.generated";
 import { findWithDecryption, findOneWithDecryption } from "@open-mercato/shared/lib/encryption/find";
 import {
   SalesQuote,
+  SalesDocumentCreationKey,
   SalesQuoteLine,
   SalesQuoteAdjustment,
   SalesOrder,
@@ -92,6 +93,8 @@ import {
   ORDER_PAYMENT_LEDGER_WARNING_CODE,
   resolveSuppliedOrderPaymentLedgerFields,
   amountsModeSchema,
+  documentCreationKeyRetireSchema,
+  type DocumentCreationKeyRetireInput,
   orderLineCreateSchema,
   orderLineUpdateSchema,
   orderLineBulkUpsertSchema,
@@ -142,6 +145,15 @@ import {
 } from "./payments";
 import { resolveConvertedOrderFeeTotals } from "../lib/convertedOrderTotals";
 import { retireOrderPaymentOperationKeys } from "../lib/paymentOperationKeys";
+import {
+  documentCreationKeyConflictError,
+  answerRecordedDocumentCreationKey,
+  findDocumentCreationKey,
+  isDocumentCreationKeyViolation,
+  markDocumentCreationKeysRemoved,
+  recordDocumentCreationKey,
+  restoreDocumentCreationKey,
+} from "../lib/paymentOperationKeys";
 import {
   findOrderRecurrenceRow,
   hasRecurringPeriods,
@@ -286,6 +298,56 @@ function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId:
     throw badRequest("[internal] sales document redo scope mismatch");
   }
   return replay;
+}
+
+type DocumentCreationKeyLookup = { tenantId: string; organizationId: string; creationKey: string };
+
+/** A shortcut only: the ledger insert in the document's own transaction is the guard. */
+async function findRecordedDocumentCreation(
+  ctx: CommandRuntimeContext,
+  lookup: DocumentCreationKeyLookup,
+  documentKind: "order" | "quote",
+): Promise<string | null> {
+  const fresh = (ctx.container.resolve("em") as EntityManager).fork();
+  const recorded = await findDocumentCreationKey(fresh, lookup, { disableIdentityMap: true });
+  return recorded ? answerRecordedDocumentCreationKey(recorded, documentKind) : null;
+}
+
+async function writeDocumentCreationKey(
+  em: EntityManager,
+  lookup: DocumentCreationKeyLookup,
+  document: { kind: "order" | "quote"; id: string },
+  replayed: boolean,
+): Promise<void> {
+  await em.flush();
+  const scope = { tenantId: lookup.tenantId, organizationId: lookup.organizationId };
+  if (replayed) {
+    await restoreDocumentCreationKey(em, { ...scope, documentKind: document.kind, documentId: document.id });
+    return;
+  }
+  await recordDocumentCreationKey(em, { ...lookup, documentKind: document.kind, documentId: document.id });
+}
+
+/**
+ * A create that lost the ledger insert to a concurrent create with the same key has
+ * rolled back in full; it answers from the ledger row the winner committed.
+ */
+async function runKeyedDocumentCreate(
+  ctx: CommandRuntimeContext,
+  creationKey: DocumentCreationKeyLookup | null,
+  replayed: boolean,
+  documentKind: "order" | "quote",
+  write: () => Promise<void>,
+): Promise<string | null> {
+  try {
+    await write();
+    return null;
+  } catch (err) {
+    if (!creationKey || replayed || !isDocumentCreationKeyViolation(err)) throw err;
+    const recordedId = await findRecordedDocumentCreation(ctx, creationKey, documentKind);
+    if (!recordedId) throw err;
+    return recordedId;
+  }
 }
 
 function buildDocumentCreateReplay(
@@ -4904,6 +4966,14 @@ async function undoQuoteGraph(
     }
     restored = await restoreQuoteGraph(tx, { ...snapshot, lines: await normalizeLoggedOmnibusLines(ctx, snapshot.quote, snapshot.lines) }, ctx, quote && after ? after : null);
     await tx.flush();
+    if (!quote) {
+      await restoreDocumentCreationKey(tx, {
+        tenantId: before.quote.tenantId,
+        organizationId: before.quote.organizationId,
+        documentKind: "quote",
+        documentId: before.quote.id,
+      });
+    }
   });
   if (!restored) return;
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
@@ -5533,6 +5603,14 @@ async function undoOrderGraph(
       previousStatus = result.previousStatus;
       restoredFromDeletion = !result.existedBeforeRestore;
       await tx.flush();
+      if (restoredFromDeletion) {
+        await restoreDocumentCreationKey(tx, {
+          tenantId: before.order.tenantId,
+          organizationId: before.order.organizationId,
+          documentKind: "order",
+          documentId: before.order.id,
+        });
+      }
     },
     true,
   );
@@ -5951,7 +6029,7 @@ async function restoreOrderGraph(
   return { order, previousStatus, existedBeforeRestore };
 }
 
-type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
+type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
 const createQuoteCommand = {
   id: "sales.quotes.create",
@@ -5968,6 +6046,15 @@ const createQuoteCommand = {
         organizationId: initial.organizationId,
         tenantId: initial.tenantId,
       });
+    }
+    const creationKey: DocumentCreationKeyLookup | null = initial.creationKey
+      ? { tenantId: initial.tenantId, organizationId: initial.organizationId, creationKey: initial.creationKey }
+      : null;
+    const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
+    if (creationKey && !replayingCreate) {
+      ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
+      const recordedQuoteId = await findRecordedDocumentCreation(ctx, creationKey, "quote");
+      if (recordedQuoteId) return { quoteId: recordedQuoteId, duplicate: true };
     }
     const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
     const parsed = quoteCreateSchema.parse({ ...initial, quoteNumber });
@@ -6216,7 +6303,7 @@ const createQuoteCommand = {
     let createdLines: SalesQuoteLine[] = [];
     let recurrence: QuoteRecurrenceSnapshot | null | undefined;
     let createdSnapshot: QuoteGraphSnapshot | null = null;
-    await withAtomicFlush(
+    const recordedQuoteId = await runKeyedDocumentCreate(ctx, creationKey, replayingCreate, "quote", () => withAtomicFlush(
       em,
       [
         async () => {
@@ -6227,6 +6314,7 @@ const createQuoteCommand = {
             });
           }
           em.persist(quote);
+          if (creationKey) await writeDocumentCreationKey(em, creationKey, { kind: "quote", id: quote.id }, replayingCreate);
           ({ createdLines, linesWithCustomFields } = await replaceQuoteLines(
             em,
             quote,
@@ -6275,7 +6363,8 @@ const createQuoteCommand = {
         }] : []),
       ],
       { transaction: true },
-    );
+    ));
+    if (recordedQuoteId) return { quoteId: recordedQuoteId, duplicate: true };
 
     // Create notification for users with sales.quotes.manage feature
     try {
@@ -6352,8 +6441,10 @@ const createQuoteCommand = {
     if (createdSnapshot) lockedQuoteGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
   },
-  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
+  captureAfter: async (_input, result, ctx) =>
+    result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
   buildLog: async ({ result, snapshots }) => {
+    if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -6398,6 +6489,12 @@ const createQuoteCommand = {
       });
       await tx.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
       await tx.nativeDelete(SalesQuoteLine, { quote: quote.id });
+      await markDocumentCreationKeysRemoved(tx, {
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        documentKind: "quote",
+        documentIds: [quote.id],
+      });
       tx.remove(quote);
       await tx.flush();
     });
@@ -6505,6 +6602,11 @@ const deleteQuoteCommand: CommandHandler<
           });
           await em.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
           await em.nativeDelete(SalesQuoteLine, { quote: quote.id });
+          await markDocumentCreationKeysRemoved(em, {
+            ...scope,
+            documentKind: "quote",
+            documentIds: [quote.id],
+          });
           em.remove(quote);
           deletedEntities.push(
             [quote, E.sales.sales_quote],
@@ -7122,7 +7224,7 @@ const orderEntityOutputSchema = z.object({
 
 const orderUpdateOutputSchema = z.object({ order: orderEntityOutputSchema });
 
-const orderIdOutputSchema = z.object({ orderId: z.string().uuid() });
+const orderIdOutputSchema = z.object({ orderId: z.string().uuid(), duplicate: z.literal(true).optional() });
 
 type UpdateOrderResult = {
   order: SalesOrder;
@@ -7487,6 +7589,7 @@ type CreateOrderResult = {
   orderId: string;
   warnings?: OrderPaymentLedgerWarning[];
   recurrence?: OrderRecurrenceSnapshot;
+  duplicate?: true;
 };
 
 const createOrderCommand = {
@@ -7506,6 +7609,15 @@ const createOrderCommand = {
         organizationId: initial.organizationId,
         tenantId: initial.tenantId,
       });
+    }
+    const creationKey: DocumentCreationKeyLookup | null = initial.creationKey
+      ? { tenantId: initial.tenantId, organizationId: initial.organizationId, creationKey: initial.creationKey }
+      : null;
+    const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
+    if (creationKey && !replayingCreate) {
+      ensureOrderScope(ctx, initial.organizationId, initial.tenantId);
+      const recordedOrderId = await findRecordedDocumentCreation(ctx, creationKey, "order");
+      if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
     }
     if (deprecatedPaymentLedgerFields.length && !warnedDeprecatedOrderPaymentLedgerInput) {
       warnedDeprecatedOrderPaymentLedgerInput = true
@@ -7822,7 +7934,7 @@ const createOrderCommand = {
     let createdLines: SalesOrderLine[] = [];
     let recurrence: OrderRecurrenceSnapshot | null | undefined;
     let createdSnapshot: OrderGraphSnapshot | null = null;
-    await withAtomicFlush(
+    const recordedOrderId = await runKeyedDocumentCreate(ctx, creationKey, replayingCreate, "order", () => withAtomicFlush(
       em,
       [
         async () => {
@@ -7833,6 +7945,7 @@ const createOrderCommand = {
             });
           }
           em.persist(order);
+          if (creationKey) await writeDocumentCreationKey(em, creationKey, { kind: "order", id: order.id }, replayingCreate);
           ({ createdLines, linesWithCustomFields } = await replaceOrderLines(
             em,
             order,
@@ -7881,7 +7994,8 @@ const createOrderCommand = {
         }] : []),
       ],
       { transaction: true },
-    );
+    ));
+    if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
 
     // Create notification for users with sales.orders.manage feature
     try {
@@ -7976,8 +8090,10 @@ const createOrderCommand = {
     if (createdSnapshot) lockedOrderGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
   },
-  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
+  captureAfter: async (_input, result, ctx) =>
+    result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
   buildLog: async ({ result, snapshots }) => {
+    if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -8025,6 +8141,12 @@ const createOrderCommand = {
         await retireOrderRecurrence(tx, order);
         await tx.nativeDelete(SalesOrderAdjustment, { order: order.id });
         await tx.nativeDelete(SalesOrderLine, { order: order.id });
+        await markDocumentCreationKeysRemoved(tx, {
+          tenantId: order.tenantId,
+          organizationId: order.organizationId,
+          documentKind: "order",
+          documentIds: [order.id],
+        });
         tx.remove(order);
         await tx.flush();
       },
@@ -8161,6 +8283,12 @@ const deleteOrderCommand: CommandHandler<
           await retireOrderRecurrence(em, lockedOrder);
           await em.nativeDelete(SalesOrderAdjustment, { order: order.id });
           await em.nativeDelete(SalesOrderLine, { order: order.id });
+          await markDocumentCreationKeysRemoved(em, {
+            tenantId: lockedOrder.tenantId,
+            organizationId: lockedOrder.organizationId,
+            documentKind: "order",
+            documentIds: [lockedOrder.id],
+          });
           em.remove(lockedOrder);
         },
       ],
@@ -8672,6 +8800,12 @@ const convertQuoteToOrderCommand: CommandHandler<
       }
       await em.nativeDelete(SalesQuoteAdjustment, { quote: snapshot.quote.id });
       await em.nativeDelete(SalesQuoteLine, { quote: snapshot.quote.id });
+      await markDocumentCreationKeysRemoved(em, {
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        documentKind: "quote",
+        documentIds: [quote.id],
+      });
       em.remove(quote);
       await em.flush();
 
@@ -8795,6 +8929,12 @@ const convertQuoteToOrderCommand: CommandHandler<
       }
       await restoreQuoteGraph(em, { ...quoteSnapshot, lines: await normalizeLoggedOmnibusLines(ctx, quoteSnapshot.quote, quoteSnapshot.lines) }, ctx);
       await em.flush();
+      await restoreDocumentCreationKey(em, {
+        tenantId: quoteSnapshot.quote.tenantId,
+        organizationId: quoteSnapshot.quote.organizationId,
+        documentKind: "quote",
+        documentId: quoteSnapshot.quote.id,
+      });
     };
     if (orderSnapshot) {
       await withVerifiedOrderGraph(
@@ -12766,3 +12906,62 @@ registerCommand(deleteInvoiceCommand);
 registerCommand(createCreditMemoCommand);
 registerCommand(updateCreditMemoCommand);
 registerCommand(deleteCreditMemoCommand);
+
+export type DocumentCreationKeyRetireResult = { retired: true } | { retired: false; documentId: string }
+
+/**
+ * Retires a document creation key so no create or restoration with it can commit afterwards.
+ * Runs in its own transactions (never a caller's) and answers only after commit: `{ retired: true }`
+ * when no live document holds the key, `{ retired: false, documentId }` when one does.
+ */
+const retireDocumentCreationKeyCommand: CommandHandler<DocumentCreationKeyRetireInput, DocumentCreationKeyRetireResult> = {
+  id: 'sales.documents.retire_creation_key',
+  async execute(rawInput, ctx) {
+    const parsed = documentCreationKeyRetireSchema.safeParse(rawInput ?? {})
+    if (!parsed.success) {
+      throw new Error('[internal] sales.documents.retire_creation_key requires tenantId, organizationId, creationKey and documentKind')
+    }
+    const input = parsed.data
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
+    const root = ctx.container.resolve('em') as EntityManager
+    try {
+      await root.fork().transactional(async (tx) => {
+        tx.persist(
+          tx.create(SalesDocumentCreationKey, {
+            ...scope,
+            creationKey: input.creationKey,
+            documentKind: input.documentKind,
+            documentId: null,
+            state: 'retired',
+          }),
+        )
+        await tx.flush()
+      })
+      return { retired: true }
+    } catch (err) {
+      if (!isDocumentCreationKeyViolation(err)) throw err
+    }
+    return root.fork().transactional(async (tx): Promise<DocumentCreationKeyRetireResult> => {
+      const entry = await findDocumentCreationKey(
+        tx,
+        { ...scope, creationKey: input.creationKey },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, disableIdentityMap: true },
+      )
+      if (!entry) throw new Error('[internal] sales.documents.retire_creation_key lost the ledger row it conflicted with')
+      if (entry.documentKind !== input.documentKind) throw await documentCreationKeyConflictError(scope)
+      if (entry.state === 'created' && entry.documentId) return { retired: false, documentId: entry.documentId }
+      if (entry.state !== 'retired') {
+        await tx.nativeUpdate(
+          SalesDocumentCreationKey,
+          { id: entry.id, tenantId: scope.tenantId, organizationId: scope.organizationId, state: entry.state },
+          { state: 'retired', updatedAt: new Date() },
+        )
+      }
+      return { retired: true }
+    })
+  },
+}
+
+registerCommand(retireDocumentCreationKeyCommand)

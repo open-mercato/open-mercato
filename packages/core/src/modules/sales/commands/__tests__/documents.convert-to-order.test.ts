@@ -197,6 +197,7 @@ describe('sales.quotes.convert_to_order', () => {
         }
       }),
       nativeDelete: jest.fn(async () => 0),
+      nativeUpdate: jest.fn(async () => 0),
       remove: jest.fn((entity: Record<string, unknown>) => {
         if (entity.id === quote.id) quoteExists = false
       }),
@@ -333,6 +334,7 @@ describe('sales.quotes.convert_to_order', () => {
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
       persist: jest.fn(),
       nativeDelete: jest.fn(async () => 0),
+      nativeUpdate: jest.fn(async () => 0),
       remove: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
@@ -481,6 +483,7 @@ describe('sales.quotes.convert_to_order — service lines', () => {
       }),
       persist: jest.fn(),
       nativeDelete: jest.fn(async () => 0),
+      nativeUpdate: jest.fn(async () => 0),
       remove: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
@@ -585,6 +588,7 @@ describe('sales.quotes.convert_to_order — shipping and surcharge totals', () =
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
       persist: jest.fn(),
       nativeDelete: jest.fn(async () => 0),
+      nativeUpdate: jest.fn(async () => 0),
       remove: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
