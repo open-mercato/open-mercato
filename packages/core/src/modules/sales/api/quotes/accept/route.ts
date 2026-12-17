@@ -12,6 +12,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkRateLimit, getClientIp, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { validateSameOriginMutationRequest } from './originGuard'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
 import { SalesOrder, SalesQuote } from '../../../data/entities'
@@ -53,13 +54,17 @@ export async function POST(req: Request) {
     }
 
     const rateLimiterService = getCachedRateLimiterService()
+    const limitConfig = rateLimiterService?.sharedEnabled
+      ? { ...quoteAcceptRateLimitConfig, requireShared: true }
+      : quoteAcceptRateLimitConfig
     const clientIp = rateLimiterService ? getClientIp(req, rateLimiterService.trustProxyDepth) : null
-    if (rateLimiterService) {
+    if (rateLimiterService && clientIp) {
       const rateLimitResponse = await checkRateLimit(
         rateLimiterService,
-        quoteAcceptRateLimitConfig,
-        clientIp ?? RATE_LIMIT_FALLBACK_KEY,
+        limitConfig,
+        clientIp,
         translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
+        { failClosed: true },
       )
       if (rateLimitResponse) return rateLimitResponse
     }
@@ -86,7 +91,7 @@ export async function POST(req: Request) {
     // order creation are atomic: if conversion fails the whole transaction rolls
     // back, leaving the quote in its prior 'sent' state with no partial order and
     // no need for an out-of-band compensating write.
-    const { quote, orderId } = await em.transactional(async (trx) => {
+    const acceptance = await em.transactional(async (trx) => {
       const findQuoteByToken = (acceptanceToken: string) =>
         findOneWithDecryption(
           trx,
@@ -100,6 +105,19 @@ export async function POST(req: Request) {
           tenantScope,
         )
       const quote = await findQuoteByToken(hashedToken)
+      if (rateLimiterService && !clientIp) {
+        const key = quote
+          ? `quote:${quote.tenantId}:${quote.organizationId}:${quote.id}`
+          : RATE_LIMIT_FALLBACK_KEY
+        const rateLimitResponse = await checkRateLimit(
+          rateLimiterService,
+          limitConfig,
+          key,
+          translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
+          { failClosed: true },
+        )
+        if (rateLimitResponse) return { response: rateLimitResponse }
+      }
       if (!quote) {
         throw notFound(translate('sales.quotes.accept.notFound', 'Quote not found.'))
       }
@@ -128,6 +146,7 @@ export async function POST(req: Request) {
       const ctx: CommandRuntimeContext = {
         container,
         auth: null,
+        tenantId: quote.tenantId,
         organizationScope: null,
         selectedOrganizationId: quote.organizationId,
         organizationIds: [quote.organizationId],
@@ -141,6 +160,8 @@ export async function POST(req: Request) {
       return { quote, orderId }
     })
 
+    if (acceptance.response) return acceptance.response
+    const { quote, orderId } = acceptance
     const order = await findOneWithDecryption(em, SalesOrder, { id: orderId, deletedAt: null }, {}, tenantScope)
     const orderNumber = order?.orderNumber ?? orderId
 
@@ -211,7 +232,13 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid or expired quote', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Cross-site request rejected', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Quote not found', schema: z.object({ error: z.string() }) },
+        {
+          status: 422,
+          description: 'Recurring quote has no lines or its start date has passed',
+          schema: recurringQuoteConversionErrorSchema,
+        },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
+        { status: 503, description: 'Rate limiter unavailable', schema: rateLimitErrorSchema },
       ],
     },
   },

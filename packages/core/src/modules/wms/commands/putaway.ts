@@ -1,5 +1,7 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { withRequiredFeatures } from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { LockMode } from '@mikro-orm/core'
@@ -292,6 +294,7 @@ async function requireAvailableBalanceQuantity(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -315,6 +318,7 @@ async function requireAvailableBalanceQuantity(
     em,
     PutawayTask,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -557,7 +561,7 @@ const createPutawayTaskCommand: CommandHandler<PutawayTaskCreateInput, { taskId:
       quantity: task.quantity,
       tenantId: task.tenantId,
       organizationId: task.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(task)).catch(() => undefined)
     return { taskId: task.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -839,7 +843,7 @@ const createPutawayTaskFromBalanceCommand: CommandHandler<
       quantity: task.quantity,
       tenantId: task.tenantId,
       organizationId: task.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(task)).catch(() => undefined)
     return { taskId: task.id }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -873,7 +877,7 @@ const assignPutawayTaskCommand: CommandHandler<PutawayTaskAssignInput, { taskId:
       assignedTo: task.assignedTo,
       tenantId: task.tenantId,
       organizationId: task.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(task)).catch(() => undefined)
     return { taskId: task.id }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -900,7 +904,7 @@ const startPutawayTaskCommand: CommandHandler<PutawayTaskStartInput, { taskId: s
       id: task.id,
       tenantId: task.tenantId,
       organizationId: task.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(task)).catch(() => undefined)
     return { taskId: task.id }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -1111,7 +1115,7 @@ const completePutawayTaskCommand: CommandHandler<
         quantity: toNumericString(input.confirmedQuantity),
         tenantId: outcome.task.tenantId,
         organizationId: outcome.task.organizationId,
-      }).catch(() => undefined)
+      }, organizationEventScope(outcome.task)).catch(() => undefined)
     }
 
     return { taskId: outcome.task.id, movementId: outcome.moveResult.movementId }
@@ -1152,18 +1156,18 @@ const cancelPutawayTaskCommand: CommandHandler<PutawayTaskCancelInput, { taskId:
       id: task.id,
       tenantId: task.tenantId,
       organizationId: task.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(task)).catch(() => undefined)
     return { taskId: task.id }
   },
   buildLog: async ({ input, result, ctx }) =>
     buildCrudLog(ctx, input, result?.taskId ?? null, 'wms.audit.putaway.cancel', 'Cancel putaway task'),
 }
 
-registerCommand(createPutawayTaskCommand)
-registerCommand(updatePutawayTaskCommand)
-registerCommand(deletePutawayTaskCommand)
-registerCommand(createPutawayTaskFromBalanceCommand)
-registerCommand(assignPutawayTaskCommand)
-registerCommand(startPutawayTaskCommand)
-registerCommand(completePutawayTaskCommand)
-registerCommand(cancelPutawayTaskCommand)
+registerCommand(withRequiredFeatures(createPutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(updatePutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(deletePutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(createPutawayTaskFromBalanceCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(assignPutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(startPutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(completePutawayTaskCommand, [['wms.adjust_inventory']]))
+registerCommand(withRequiredFeatures(cancelPutawayTaskCommand, [['wms.manage_putaway']]))

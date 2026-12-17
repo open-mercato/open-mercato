@@ -35,6 +35,13 @@ test('standalone template mirrors every agent sandbox exclude of the monorepo ap
   }
 })
 
+test('standalone template excludes Jest test files from app typecheck like apps/mercato', () => {
+  const templateExcludes = readExcludes(tsconfigPath)
+  for (const pattern of ['**/__tests__/**', '**/*.test.ts', '**/*.test.tsx']) {
+    assert.ok(templateExcludes.includes(pattern), `template tsconfig.json is missing test exclude "${pattern}"`)
+  }
+})
+
 test('standalone template path aliases do not use the TypeScript 6 deprecated baseUrl option', () => {
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8')) as {
     compilerOptions: { baseUrl?: string; paths?: Record<string, string[]> }

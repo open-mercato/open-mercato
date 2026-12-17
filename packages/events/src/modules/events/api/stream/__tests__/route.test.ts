@@ -94,6 +94,12 @@ createModuleEvents({
       clientBroadcast: true,
     },
     {
+      id: 'stream_privacy_test.projected',
+      label: 'Projected browser event',
+      clientBroadcast: true,
+      clientPayloadFields: ['instanceId'],
+    },
+    {
       id: 'stream_privacy_test.private',
       label: 'Private cross-process invalidation',
       crossProcessBroadcast: true,
@@ -597,6 +603,23 @@ describe('SSE event stream — abort listener hygiene', () => {
     try { await reader.cancel() } catch {}
   })
 
+  it('projects browser fields without altering the server payload or audience', async () => {
+    const { req } = makeTrackedRequest()
+    const response = await GET(req)
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+    try {
+      await reader.read()
+      const payload = { tenantId: 't1', organizationId: 'o1', instanceId: 'run-1', data: { details: 'internal' } }
+      await mockGlobalEventTap?.('stream_privacy_test.projected', payload)
+      const delivered = new TextDecoder().decode((await reader.read()).value)
+      expect(delivered).toContain('"payload":{"instanceId":"run-1"}')
+      expect(delivered).not.toContain('internal')
+      expect(payload.data).toEqual({ details: 'internal' })
+    } finally {
+      await reader.cancel()
+    }
+  })
+
   it('ignores conflicting payload scope when trusted scope matches the connection', async () => {
     const { req } = makeTrackedRequest()
     const res = await GET(req)
@@ -665,6 +688,37 @@ describe('SSE event stream — abort listener hygiene', () => {
     const { value, done } = await reader.read()
     expect(done).toBe(false)
     expect(new TextDecoder().decode(value)).toContain('"marker":"legacy-expected"')
+
+    try { await reader.cancel() } catch {}
+  })
+
+  it('delivers an organization-less event only to its recipient user', async () => {
+    const { req } = makeTrackedRequest()
+    const res = await GET(req)
+    expect(res.status).toBe(200)
+
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+    await reader.read()
+
+    expect(mockGlobalEventTap).toBeDefined()
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: null, recipientUserId: 'u2', marker: 'other-user-must-not-arrive' },
+    )
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: null, recipientUserId: '00000000-0000-0000-0000-000000000000', marker: 'unaddressed-must-not-arrive' },
+    )
+    await mockGlobalEventTap?.(
+      'stream_privacy_test.browser',
+      { tenantId: 't1', organizationId: null, recipientUserId: 'u1', marker: 'recipient-expected' },
+    )
+
+    const { value, done } = await reader.read()
+    expect(done).toBe(false)
+    const frame = new TextDecoder().decode(value)
+    expect(frame).toContain('"marker":"recipient-expected"')
+    expect(frame).not.toContain('must-not-arrive')
 
     try { await reader.cancel() } catch {}
   })

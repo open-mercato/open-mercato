@@ -167,8 +167,8 @@ export type ScorerDefinition<TConfig = unknown> = {
 `score` stays a **pure function** — no `EntityManager`, no request scope — preserving gap-04's shared-scorer
 premise.
 
-**Catalog — 21 definitions: 20 deterministic + 1 judge.** With the deprecated `min_confidence` alias, 22
-keys resolve. (promptfoo ships ~40 type *names*; these fold into params because `key` is now an instance
+**Catalog — 23 definitions: 22 deterministic + 1 judge** (21 at Phase 1; the agent group later gained
+`action_vocabulary` and `guardrail_check`). With the deprecated `min_confidence` alias, 24 keys resolve. (promptfoo ships ~40 type *names*; these fold into params because `key` is now an instance
 slug and a scorer may be instantiated many times per agent.)
 
 | Group | `scorerKey` (count) | Config |
@@ -177,7 +177,7 @@ slug and a scorer may be instantiated many times per agent.)
 | structured (4) | `json_valid`, `json_schema`, `json_match`, `json_path_compare` | `schema`, `path`, `mode: exact\|subset`, `ignore[]`, `operator: eq\|ne\|gt\|gte\|lt\|lte\|in\|contains`, `value`, `source` |
 | tools (4) | `tool_used`, `tool_args_match`, `tool_sequence`, `tool_count` | `name\|pattern`, `min`, `max`, `args`, `mode: partial\|exact`, `steps[]`, `order: in_order\|exact` |
 | economics (3) | `latency`, `cost`, `step_count` | `threshold`, `direction` |
-| agent (5) | `confidence_threshold`, `disposition_equals`, `output_present`, `required_keys`, `no_pii` | `threshold`, `direction`, `expected: auto_approved\|user_task`, `requiredKeys[]`, `patterns[]` |
+| agent (7) | `confidence_threshold`, `disposition_equals`, `output_present`, `required_keys`, `no_pii`, `action_vocabulary`, `guardrail_check` | `threshold`, `direction`, `expected: auto_approved\|user_task`, `requiredKeys[]`, `patterns[]` |
 | judge (1) | `llm_judge` | `JudgeRubric` (§3.2) |
 
 `llm_judge` is a **first-class registry member** with `kind: 'llm_judge'`, so `GET /eval-scorers` projects
@@ -647,6 +647,81 @@ honest but its subject is unpinned.*
 
 No entity removed, no event id changed, no route deleted. `DELETE /eval-cases` is **not** introduced.
 
+## Migration & Backward Compatibility
+
+### 2026-11-15 — Bounded regex evaluation (#9160)
+
+The regex scorer and tool-glob matcher reuse
+`@open-mercato/shared/lib/regex/linear.testLinearRegex` (RE2JS), replacing
+synchronous tenant-authored backtracking `RegExp` execution in request handlers
+and completed-run scoring. The function signatures, scorer keys, routes, response
+shapes, persistence and permission checks remain unchanged. No dependency or
+database migration is introduced.
+
+| Contract surface | Before | After |
+|---|---|---|
+| STABLE regex config on assertion create, config-changing update and preview | Nonempty pattern without length cap | A raw pattern over 500 UTF-16 code units returns HTTP 422. Unrelated updates can preserve a legacy config. |
+| STABLE regex verdicts | JavaScript backtracking semantics | Unsupported syntax and oversized input skip as `invalid_config`. Scoring also skips oversized stored patterns. |
+| STABLE tool-name glob helper behavior | Escaped, anchored JavaScript regex without bounds | A glob returns false when its escaped, anchored pattern exceeds 500 UTF-16 code units or its candidate exceeds 10,000. |
+
+Case-insensitive matching allows the full 500-code-unit raw pattern.
+Matching input is the selected output path converted to text, including JSON
+serialization for structured values. An input over 10,000 UTF-16 code units sets
+`evidence.detail.reason` to `input_too_long`.
+Negation preserves a skipped verdict. The legacy `getScorer('regex')` adapter
+reports skips as `passed: false` on its boolean interface. An exact tool name
+takes precedence over a glob.
+
+**Semantic changes and migration.** Single-digit backreferences such as `\1`,
+lookaround and JavaScript `\uNNNN` escapes fail compilation. Multidigit references
+such as `\10` can compile as octal literals. Use RE2 Unicode escapes such as
+`\x{2028}` and rewrite backreferences. Even accepted patterns can change results: `^\s+$` on
+NBSP changes true → false, `^a.$` on `a` plus CR changes false → true, and
+case-insensitive `^\w+$` on the Kelvin sign changes false → true. Use explicit
+character classes and positive/negative fixtures for business-specific alphabets
+and line terminators. The authoring hint states RE2 compatibility and both limits
+in every shipped module locale.
+
+Clients must shorten oversized patterns before saving and handle the existing 422
+configuration-error response. Operators must inventory enabled assertions and
+case overrides, preview them on representative and negative outputs, update them
+through the tenant-scoped UI/API, and rerun affected suites before trusting gates.
+Eval-set import checks definitions and merged case overrides before saving them.
+Direct case edits validate the override's shape, then scoring validates the merged config.
+Use a narrower output `path` for oversized input. Shorten oversized glob selectors
+or use exact tool names where supported. Skipped gates are excluded from online and replay
+aggregation: a previously failing gate can disappear from a mixed verdict set.
+Hold downstream release/action approval until every required assertion evaluates
+under the new semantics. Existing result rows remain unchanged historical data.
+Restart request processes and evaluation workers together; no data migration is
+needed. Do not restore the unsafe matcher behind a compatibility toggle or roll
+back to it as an assertion-migration workaround. Detailed client and operator
+instructions are in [the upgrade note](../../../../../upgrade-notes/unreleased/2026-11-15-agent-evaluation-regex-safety.md).
+
+**Emergency security exception — merge condition.** The removed synchronous,
+unbounded backtracking behavior is itself the vulnerability: an eval-managing
+tenant can monopolize a shared Node event loop with an ambiguous pattern, including
+through a saved assertion. Retaining that branch for a deprecation window preserves
+the exploit. The change is limited to these two matcher call sites and the shared
+helper's existing limits; it introduces no legacy fallback. Steps 4 and 5 of the
+compatibility protocol are fulfilled by these migration notes and the upgrade
+entry. A dated contract entry records the classification and qualifying argument.
+A **named human maintainer must explicitly approve waiver of steps 1–3 on PR
+#9581 before merge**. Approval is pending; automated review cannot grant it.
+
+**Coverage and residual risk.** Registry tests exercise the write cap, skipped
+stored/invalid/unsupported configs, input limits, case-insensitive mode, path/JSON
+conversion, negation, explicit RE2 semantic differences and glob selectors. Two
+disposable-process tests run the 10,000-character issue payload and repeated-glob
+payload against the actual production helpers. Each child has a separate startup
+deadline and a 10-second matching deadline. A timeout kills only that child.
+The old matcher must time out and the new matcher must return
+false. Existing eval-registry, scorer and assertion-resolution suites cover their
+consumers. Assertion save/preview and completed-run persistence remain manual QA
+steps before approval. Residual risk is a migrated assertion changing a business
+gate's truth value; inventory, negative fixtures and explicit maintainer/QA gates
+are required, and no compatibility path restores the vulnerable engine.
+
 ## 9. Integration Coverage
 
 Playwright, `__integration__/TC-AGENT-EVAL-<NNN>.spec.ts`, following the existing convention. The eval-run
@@ -656,7 +731,7 @@ never settles on an SSE page and produces deterministic false failures.
 
 | TC | Path | Asserts |
 |---|---|---|
-| EVAL-001 | `GET /eval-scorers` | 21 definitions projected incl. `llm_judge`; every one exposes `fields[]`; `openApi` served |
+| EVAL-001 | `GET /eval-scorers` | 23 definitions projected incl. `llm_judge`; every one exposes `fields[]`; `openApi` served |
 | EVAL-002 | `POST /eval-assertions` | malformed config → 422; unknown `scorer_key` → 422; **two `contains` assertions with different slugs coexist for one agent** |
 | EVAL-003 | `POST /eval-cases` + `GET /eval-cases/:id` | authoring; detail decrypts; list still omits `input`/`expected`; **DELETE not routed** |
 | EVAL-004 | `POST /eval-runs` | suite completes; case runs link a real `agentRunId`; **no proposal from an eval run reaches the caseload queue** |
@@ -827,6 +902,11 @@ document; their CODE is that spec's Phase 4.
 
 ## Changelog
 
+- **2026-11-15 (#9160):** Documented bounded linear regex/glob evaluation, RE2
+  semantic differences, client/operator migration and skipped-gate consequences;
+  added disposable-process safety regressions and an explicit pending human
+  compatibility-waiver merge condition.
+
 - **2026-07-19:** Initial spec. Supersedes gap-04; prior-art review of promptfoo, Inspect AI, DeepEval,
   Ragas, OpenAI Evals, Langfuse and Braintrust drives choice-based judge scoring, reasoning-before-verdict,
   delimiter neutralization, 0–1 normalization with skipped excluded from aggregates, explicit threshold
@@ -852,3 +932,7 @@ document; their CODE is that spec's Phase 4.
 - **H7** Phase 5's "reproducible subject" needed a sibling spec's phase → stated as an explicit contingency in §3.6, §7 and §8 rather than an implied guarantee.
 - **H8** Exported scorer types were missing from the BC section → added, with an internal-surface declaration and a fallback protocol.
 - **M/L** `skipped` column dropped (`passed: null` is the sole marker, with a stated invariant); `DELETE /eval-cases` removed as incompatible with ≥6yr retention; `needsExpected` made a function of config; `eval_suite_run.progressed` replaced by worker-emitted `eval_case_run.started/.completed`; CLI flags aligned with `runEvalGate`'s optionality; `required_keys` rationale corrected to migration-safety; `preview` route assigned to Phase 3; gap-04 label reconciled to Supersedes; `z.unknown().optional()` citation corrected.
+
+- **2026-11-13:** Scorer count corrected to the registry (`lib/eval/registry/index.ts`, asserted by
+  `__tests__/eval-registry.test.ts`): 23 definitions, 22 deterministic + `llm_judge`. The agent group added
+  `action_vocabulary` and `guardrail_check` after Phase 1; the Phase 1 status rows keep the count of that time.

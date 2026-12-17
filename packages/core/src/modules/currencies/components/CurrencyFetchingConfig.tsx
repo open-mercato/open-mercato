@@ -11,7 +11,8 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { Alert } from '@open-mercato/ui/primitives/alert'
 import { TimeInput } from '@open-mercato/ui/backend/inputs/TimeInput'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('currencies').child({ component: 'CurrencyFetchingConfig' })
@@ -36,13 +37,14 @@ const STATUS_BADGE_VARIANT: Record<string, StatusBadgeVariant> = {
 
 export default function CurrencyFetchingConfig() {
   const t = useT()
+  const locale = useLocale()
   const [configs, setConfigs] = useState<FetchConfig[]>([])
   const [loading, setLoading] = useState(true)
   const [fetching, setFetching] = useState<string | null>(null)
   const [initializing, setInitializing] = useState(false)
 
   // Available providers that should be configured
-  const availableProviders = useMemo(() => ['NBP', 'Raiffeisen Bank Polska'], [])
+  const availableProviders = useMemo(() => ['NBP', 'nbp_average', 'Raiffeisen Bank Polska'], [])
 
   const mutationContextId = 'currencies-fetch-configs:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -267,7 +269,7 @@ export default function CurrencyFetchingConfig() {
 
   function formatLastSync(date: string | null): string {
     if (!date) return t('currencies.fetch.last_sync_never')
-    return new Date(date).toLocaleString()
+    return formatDisplayDateTime(date, locale) ?? date
   }
 
   function getStatusBadge(status: string | null) {
@@ -282,6 +284,7 @@ export default function CurrencyFetchingConfig() {
 
   function getProviderName(provider: string): string {
     if (provider === 'NBP') return t('currencies.fetch.provider_nbp')
+    if (provider === 'nbp_average') return t('currencies.fetch.provider_nbp_average')
     if (provider === 'Raiffeisen Bank Polska') return t('currencies.fetch.provider_raiffeisen')
     return provider
   }
@@ -289,6 +292,9 @@ export default function CurrencyFetchingConfig() {
   function getProviderDescription(provider: string): string {
     if (provider === 'NBP') {
       return t('currencies.fetch.provider_nbp_description')
+    }
+    if (provider === 'nbp_average') {
+      return t('currencies.fetch.provider_nbp_average_description')
     }
     if (provider === 'Raiffeisen Bank Polska') {
       return t('currencies.fetch.provider_raiffeisen_description')

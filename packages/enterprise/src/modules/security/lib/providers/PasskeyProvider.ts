@@ -18,6 +18,7 @@ import type {
 } from '../mfa-provider-interface'
 import type { SecurityModuleConfig } from '../security-config'
 import {
+  applyWebAuthnRelyingPartyOverride,
   readSecurityModuleConfig,
   readSecuritySetupTokenSecret,
   resolveSecurityModuleConfigForRequest,
@@ -87,7 +88,7 @@ export class PasskeyProvider implements MfaProviderInterface {
 
   constructor(
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
-    private readonly setupTokenSecret: string = readSecuritySetupTokenSecret(),
+    private readonly setupTokenSecret?: string,
   ) {}
 
   resolveSetupPayload(user: MfaProviderUser, payload: unknown): unknown {
@@ -190,13 +191,17 @@ export class PasskeyProvider implements MfaProviderInterface {
       throw new Error('Passkey registration did not return credential data')
     }
 
+    const rpId = this.getRpId(securityConfig)
+    const label = parsed.label ?? pending.label ?? 'Passkey'
+
     return {
       metadata: {
         credentialId,
         credentialPublicKey: this.bytesToBase64Url(publicKeyBytes),
         counter,
         transports,
-        label: parsed.label ?? pending.label ?? 'Passkey',
+        rpId,
+        label: context?.audience === 'portal' ? this.withHostSuffix(label, rpId) : label,
       },
     }
   }
@@ -359,7 +364,7 @@ export class PasskeyProvider implements MfaProviderInterface {
   }
 
   private getSetupTokenSecret(): string {
-    return this.setupTokenSecret
+    return this.setupTokenSecret ?? readSecuritySetupTokenSecret()
   }
 
   private getRpName(securityConfig: SecurityModuleConfig): string {
@@ -375,7 +380,15 @@ export class PasskeyProvider implements MfaProviderInterface {
   }
 
   private resolveSecurityConfig(context?: MfaProviderRuntimeContext): SecurityModuleConfig {
+    if (context?.webauthn) {
+      return applyWebAuthnRelyingPartyOverride(this.securityConfig, context.webauthn)
+    }
     return resolveSecurityModuleConfigForRequest(this.securityConfig, context?.request)
+  }
+
+  private withHostSuffix(label: string, rpId: string): string {
+    const suffix = ` (${rpId})`
+    return label.endsWith(suffix) ? label : `${label}${suffix}`
   }
 
   private toWebAuthnUserId(userId: string) {

@@ -15,6 +15,10 @@ export type {
   SearchOptions,
   SearchIndexDocCondition,
   SearchIndexDocFilter,
+  SearchViewer,
+  SearchResultVisibilityContext,
+  SearchAccessRestriction,
+  SearchAccessHooks,
 
   // Indexable record
   IndexableRecord,
@@ -26,6 +30,7 @@ export type {
   ResultMergeConfig,
   SearchServiceOptions,
   PresenterEnricherFn,
+  PresenterEnricherContext,
 
   // Module configuration
   SearchBuildContext,

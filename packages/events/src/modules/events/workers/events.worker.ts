@@ -1,6 +1,10 @@
+import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { EventBus, QueuedDispatchResult } from '../../../types'
+import { trimToUndefined } from '@open-mercato/shared/lib/string'
+import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
+import type { EmitOptions, EventBus, QueuedDispatchResult } from '../../../types'
 
 /** An `EventBus` proven at runtime to implement the optional `dispatchQueued`. */
 type DispatchCapableBus = EventBus & Required<Pick<EventBus, 'dispatchQueued'>>
@@ -20,20 +24,26 @@ export const metadata: WorkerMeta = {
 type EventJobPayload = {
   event: string
   payload: unknown
-  options?: {
-    tenantId?: string | null
-    organizationId?: string | null
-  }
+  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'allowAllTenants'>
+  scopeProvenance?: number
   /**
    * Producer stamp: the emitting process already ran the persistent subscribers
    * inline because single-delivery was reconciled off there. Dispatching again
    * here would double-run them, so the job is a no-op.
    */
   persistentDeliveredInline?: boolean
+  /**
+   * Optional subscriber-ID allowlist for isolated retry jobs. When set, only
+   * these persistent subscribers run so already-succeeded sibling subscribers
+   * are never replayed.
+   */
+  targetSubscriberIds?: string[]
 }
 
 type HandlerContext = {
   resolve: <T = unknown>(name: string) => T
+  /** The per-job REAL container, when `createPerJobWorkerHandler`'s factory has one. */
+  container?: ScopedResolveContainer
   eventName?: string
   tenantId?: string | null
   organizationId?: string | null
@@ -114,23 +124,42 @@ export default async function handle(
   job: QueuedJob<EventJobPayload>,
   ctx: JobContext & HandlerContext
 ): Promise<void> {
-  const { event, payload, options, persistentDeliveredInline } = job.payload
+  const { event, payload, options, scopeProvenance, persistentDeliveredInline, targetSubscriberIds } = job.payload
   if (persistentDeliveredInline) {
     return
   }
 
   const bus = resolveEventBus(ctx, event)
+  const inferredTenant = hasDatabaseInferredTenant(options)
+  const unprovenLegacyTenant = scopeProvenance !== eventScopeProvenanceVersion
+    && !inferredTenant
+    && trimToUndefined(options?.tenantId) !== undefined
+    && trimToUndefined(options?.organizationId) === undefined
+  if (unprovenLegacyTenant) {
+    logger.warn('Outbound webhook dispatch withheld for legacy queued event without producer scope provenance', {
+      event,
+      jobId: ctx.jobId,
+    })
+  }
+  const dispatchOptions = {
+    tenantId: options?.tenantId,
+    organizationId: options?.organizationId,
+    allowAllTenants: options?.allowAllTenants,
+    ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
+  }
   // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
   // built for this job. Handing it to the bus keeps subscribers on that job's
   // `em` instead of whichever container happened to construct the bus.
+  // `ctx.container` (when present) is that SAME container with `.register()` —
+  // see `SubscriberContext.container`'s own doc for why a bound resolve alone
+  // cannot support a persistent subscriber's trusted-auth override.
   const results = await bus.dispatchQueued(
     event,
     payload,
-    {
-      tenantId: options?.tenantId ?? null,
-      organizationId: options?.organizationId ?? null,
-    },
+    dispatchOptions,
     ctx.resolve,
+    ctx.container,
+    targetSubscriberIds,
   )
 
   // A resolvable bus with an empty registry is the residual silent-loss path:
@@ -149,6 +178,47 @@ export default async function handle(
     }
     logger.warn('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
     return
+  }
+
+  const failures = results.filter((result) => !result.ok)
+  if (
+    failures.length > 0 &&
+    failures.length < results.length &&
+    !targetSubscriberIds?.length &&
+    new Set(results.map((result) => result.subscriberId)).size === results.length &&
+    typeof bus.enqueueQueuedRetry === 'function'
+  ) {
+    for (const failure of failures) {
+      const failureError = new Error('[internal] Isolated event subscriber failed')
+      reportTelemetryError(failureError, { module: 'events', code: 'events.subscriber_failed' })
+      logger.error('Subscriber failed for event', {
+        event,
+        subscriberId: failure.subscriberId,
+        err: failureError,
+      })
+    }
+    const unqueuedFailures: QueuedDispatchResult[] = []
+    for (const failure of failures) {
+      try {
+        await bus.enqueueQueuedRetry(event, payload, dispatchOptions, [failure.subscriberId])
+      } catch {
+        const enqueueError = new Error('[internal] Failed to enqueue isolated event retry')
+        reportTelemetryError(enqueueError, { module: 'events', code: 'events.retry_enqueue_failed' })
+        logger.error('Failed to enqueue isolated retry for subscriber', {
+          event,
+          subscriberId: failure.subscriberId,
+          err: enqueueError,
+        })
+        unqueuedFailures.push(failure)
+      }
+    }
+    if (unqueuedFailures.length === 0) {
+      return
+    }
+    const failedIds = unqueuedFailures.map((failure) => failure.subscriberId).join(', ')
+    throw new Error(
+      `[internal] ${unqueuedFailures.length}/${results.length} subscriber(s) failed for event "${event}": ${failedIds}`,
+    )
   }
 
   reportFailures(event, results)

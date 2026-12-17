@@ -15,11 +15,16 @@
 
 import { describe, test, expect, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
+import {
+  applyAclFeatureOverrides,
+  resetModuleContractOverridesForTests,
+} from '@open-mercato/shared/modules/overrides'
 import { UserTask } from '../../data/entities'
 import { decideTaskVisibility } from '../task-visibility'
 import {
   buildTaskEntityGateConditions,
   buildTaskVisibilityRequestConditions,
+  canDiagnoseTaskRefusal,
   collectScopedTaskEntityTypes,
   collectTaskEntityTypesFromTasks,
   decideTaskAccess,
@@ -66,6 +71,47 @@ function assigneeContext(overrides: Parameters<typeof makeTaskVisibilityContext>
 }
 
 describe('the entity gate as SQL', () => {
+  test('keeps task filtering and row visibility aligned with feature overrides', () => {
+    const entityType = 'customers:customer_deal'
+    const viewFeature = 'customers.deals.view'
+    const context = assigneeContext({
+      grantedFeatures: ['customers.*'],
+      entityAccess: { [entityType]: { kind: 'requires', features: [viewFeature] } },
+    })
+    const task = toTaskFacts(makeTask({
+      entityBindings: [{ entityType, entityId: 'bound-record' }],
+    }))
+
+    expect(resolveAllowedTaskEntityTypes(context)).toEqual([entityType])
+    expect(decideTaskVisibility(context.principal, task, context.entityAccess, context.policy).visible).toBe(true)
+
+    try {
+      applyAclFeatureOverrides({ [viewFeature]: null })
+      expect(resolveAllowedTaskEntityTypes(context)).toEqual([])
+      expect(decideTaskVisibility(context.principal, task, context.entityAccess, context.policy)).toMatchObject({
+        visible: false,
+        reason: 'denied:entity-access',
+      })
+    } finally {
+      resetModuleContractOverridesForTests()
+    }
+  })
+
+  test.each([
+    { grantedFeatures: ['workflows.*'], isSuperAdmin: false },
+    { grantedFeatures: [], isSuperAdmin: true },
+  ])('enforces a removed task diagnosis feature for %j', (grants) => {
+    const { principal } = assigneeContext(grants)
+    expect(canDiagnoseTaskRefusal(principal)).toBe(true)
+
+    try {
+      applyAclFeatureOverrides({ 'workflows.tasks.view_all': null })
+      expect(canDiagnoseTaskRefusal(principal)).toBe(false)
+    } finally {
+      resetModuleContractOverridesForTests()
+    }
+  })
+
   test('is a whitelist over the types present in scope, never a denylist', () => {
     const context = assigneeContext({
       grantedFeatures: ['workflows.tasks.view', 'customers.deals.view'],

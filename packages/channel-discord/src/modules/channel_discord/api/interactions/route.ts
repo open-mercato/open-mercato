@@ -6,6 +6,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import { discordCredentialsSchema } from '../../lib/credentials'
 import { DISCORD_MESSAGE_FLAG_EPHEMERAL } from '../../lib/discord-rest'
 import type { DispatchableInteraction } from '../../lib/interactions-dispatch'
@@ -102,6 +103,10 @@ export async function POST(req: Request): Promise<Response> {
     },
   })
 
+  if (result.body.error === 'ambiguous_signature') {
+    logger.warn('rejected discord interaction with multiple verifying channels')
+  }
+
   // A deferred acknowledgement is a promise of a follow-up. Enqueue it BEFORE
   // answering: if the hand-off fails the user gets a visible error instead of a
   // "thinking…" state nothing will ever replace.
@@ -142,6 +147,7 @@ async function enqueueInteractionDispatch(
     tenantId: channel.tenantId,
     organizationId: channel.organizationId,
     credentialScope: channel.credentialScope,
+    credentialsRef: channel.credentialsRef,
     interaction: dispatch,
   }
   try {
@@ -153,22 +159,15 @@ async function enqueueInteractionDispatch(
   }
 }
 
-type CredentialsServiceLike = {
-  resolve: (
-    integrationId: string,
-    scope: { organizationId: string; tenantId: string; userId?: string | null },
-  ) => Promise<Record<string, unknown> | null>
-}
-
 async function loadInteractionCandidates(
   filter: InteractionCandidateFilter,
 ): Promise<InteractionCandidate[]> {
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
 
-  let credentialsService: CredentialsServiceLike | null = null
+  let credentialsService: ChannelCredentialsService | null = null
   try {
-    credentialsService = container.resolve<CredentialsServiceLike>('integrationCredentialsService')
+    credentialsService = container.resolve<ChannelCredentialsService>('integrationCredentialsService')
   } catch {
     credentialsService = null
   }
@@ -182,31 +181,30 @@ async function loadInteractionCandidates(
       deletedAt: null,
     })) as CommunicationChannel[]
 
-    // Credentials are resolved per (tenant, organization, user) scope, and a
-    // tenant's Discord channels usually share one — cache within this request so
-    // N channel rows do not become N decrypts of the same credential bag.
-    const resolvedByScope = new Map<string, Record<string, unknown> | null>()
+    // Channels reading the same credential bag share one decrypt per request: a user-owned
+    // channel has its own row, tenant-wide channels share the scope row.
+    const resolvedByBag = new Map<string, Record<string, unknown> | null>()
 
     for (const channel of rows) {
       if (!channel.credentialsRef) continue
       const organizationId = channel.organizationId ?? channel.tenantId
       const userId = channel.userId ?? null
-      const scopeKey = `${channel.tenantId}|${organizationId}|${userId ?? ''}`
-      if (!resolvedByScope.has(scopeKey)) {
+      const bagKey = `${channel.tenantId}|${organizationId}|${userId ? channel.credentialsRef : ''}`
+      if (!resolvedByBag.has(bagKey)) {
         try {
-          resolvedByScope.set(
-            scopeKey,
-            await credentialsService.resolve('channel_discord', {
+          resolvedByBag.set(
+            bagKey,
+            await resolveChannelCredentials(credentialsService, channel, {
               tenantId: channel.tenantId,
               organizationId,
               userId,
             }),
           )
         } catch {
-          resolvedByScope.set(scopeKey, null)
+          resolvedByBag.set(bagKey, null)
         }
       }
-      const parsed = discordCredentialsSchema.safeParse(resolvedByScope.get(scopeKey) ?? {})
+      const parsed = discordCredentialsSchema.safeParse(resolvedByBag.get(bagKey) ?? {})
       if (!parsed.success) continue
       // Narrowing only — the signature still decides. A body claiming an
       // application nobody here owns simply verifies against nothing.
@@ -221,6 +219,7 @@ async function loadInteractionCandidates(
         // The exact scope this row's credentials resolved under, so the worker
         // re-resolves the same bag instead of guessing — and no token travels.
         credentialScope: { tenantId: channel.tenantId, organizationId, userId },
+        credentialsRef: channel.credentialsRef,
       })
     }
   } catch (err) {
@@ -245,7 +244,7 @@ export const openApi = {
             'Verified interaction — PONG for the handshake, a deferred ack for a dispatched slash command / component / modal submission, an empty autocomplete result, or an ephemeral message when the interaction cannot be dispatched',
         },
         { status: 400, description: 'Verified but malformed interaction body' },
-        { status: 401, description: 'Signature verification failed against every candidate channel, or the signed timestamp is outside the replay window' },
+        { status: 401, description: 'Signature verification did not identify exactly one candidate channel, or the signed timestamp is outside the replay window' },
         { status: 413, description: 'Request body exceeds the configured byte limit (1 MiB by default; OM_WEBHOOK_MAX_BODY_BYTES override)' },
       ],
     },

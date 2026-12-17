@@ -1,7 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Message, MessageRecipient } from '../data/entities'
+import { messageRouteIdSchema } from '../data/validators'
 import {
   CHANNEL_THREAD_FALLBACK_FEATURE,
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
@@ -30,10 +34,14 @@ export type MessageScope = {
   userId: string
 }
 
-export async function resolveMessageContext(req: Request): Promise<{
+export async function resolveMessageContext(req: Request, messageId?: string): Promise<{
   ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx']
   scope: MessageScope
 }> {
+  if (messageId !== undefined && !messageRouteIdSchema.safeParse(messageId).success) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('api.errors.notFound', 'Not found') })
+  }
   const { ctx } = await resolveRequestContext(req)
   return {
     ctx,
@@ -144,13 +152,15 @@ export async function resolveMessageReadAccess(
   ctx: ChannelThreadCallerContext,
   scope: MessageScope,
   message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'>,
+  preloaded?: { recipient: MessageRecipient | null },
 ): Promise<MessageReadAccess> {
-  const em = ctx.container.resolve('em') as EntityManager
-  const recipient = await em.findOne(MessageRecipient, {
-    messageId: message.id,
-    recipientUserId: scope.userId,
-    deletedAt: null,
-  })
+  const recipient = preloaded
+    ? preloaded.recipient
+    : await (ctx.container.resolve('em') as EntityManager).findOne(MessageRecipient, {
+        messageId: message.id,
+        recipientUserId: scope.userId,
+        deletedAt: null,
+      })
   const isSender = message.senderUserId === scope.userId
   const hasChannelThreadAccess = await hasChannelThreadReadAccess(ctx, scope, message)
   const isParticipant = isSender || Boolean(recipient)
@@ -208,9 +218,10 @@ export async function resolveReplyParentMessage(
  * needs both the hub's access rule and `messages.view`, because the hub grants
  * every shared channel regardless of features. Shared by the compose route and
  * the draft send transition so a draft cannot be used to skip the gate.
+ * A failed lookup denies the send rather than classifying the thread as internal.
  */
 export async function canPostToChannelThread(
-  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+  ctx: ChannelThreadCallerContext,
   scope: MessageScope,
   messageThreadId: string,
 ): Promise<boolean> {
@@ -219,20 +230,34 @@ export async function canPostToChannelThread(
     { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
     { messageThreadId },
     { userId: scope.userId, features: resolveActorFeatures(ctx.auth) },
-  )
-  if (!channelThread) return true
+    { throwOnError: true },
+  ).catch(() => undefined)
+  if (channelThread === undefined) return false
+  if (channelThread === null) return true
   return channelThread.canAccess && (await canUseChannelThreadFallback(ctx, scope))
 }
 
 export async function canUseMessageEmailFeature(
-  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+  ctx: Pick<ChannelThreadCallerContext, 'container'>,
   scope: MessageScope,
 ): Promise<boolean> {
   if (!scope.userId || !scope.tenantId) return false
-
-  const rbac = ctx.container.resolve('rbacService') as RbacService
-  return rbac.userHasAllFeatures(scope.userId, ['messages.email'], {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-  })
+  try {
+    const rbac = ctx.container.resolve('rbacService') as RbacService | undefined
+    if (typeof rbac?.userHasAllFeatures !== 'function') return false
+    return await rbac.userHasAllFeatures(scope.userId, ['messages.email'], {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.email_feature_check_failed',
+      attributes: {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? undefined,
+      },
+    })
+    return false
+  }
 }

@@ -1,6 +1,13 @@
 import { provisionAgentPrincipal } from '../lib/identity/agentPrincipalService'
 import { AgentPrincipal } from '../data/entities'
 import { User, Role, RoleAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { syncAgentPrincipals } from '../lib/identity/syncAgentPrincipals'
+import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
+
+jest.mock('../events', () => ({
+  emitAgentOrchestratorEvent: jest.fn().mockResolvedValue(undefined),
+}))
 
 /**
  * In-memory EntityManager fake covering the surface the provisioning service uses
@@ -13,6 +20,8 @@ import { User, Role, RoleAcl, UserRole } from '@open-mercato/core/modules/auth/d
 function createFakeEm() {
   const stores = new Map<unknown, Array<Record<string, unknown>>>()
   const pending = new Set<Record<string, unknown>>()
+  const locks = new Map<string, Promise<void>>()
+  const lockKeys: string[] = []
   let idSeq = 0
 
   function storeFor(entity: unknown): Array<Record<string, unknown>> {
@@ -53,6 +62,10 @@ function createFakeEm() {
   }
 
   const em = {
+    fork: () => em,
+    async execute(_sql: string, _params: [string]): Promise<void> {
+      throw new Error('[test] provisioning lock requires a transaction')
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
@@ -78,11 +91,33 @@ function createFakeEm() {
     async find(entity: unknown, where: Record<string, unknown>) {
       return storeFor(entity).filter((row) => matches(row, where))
     },
-    async transactional<T>(cb: (tem: typeof em) => Promise<T>): Promise<T> {
-      return cb(em)
+    async transactional<Result>(work: (transaction: typeof em) => Promise<Result>): Promise<Result> {
+      let releaseLock: (() => void) | undefined
+      const transaction = {
+        ...em,
+        async execute(sql: string, [key]: [string]) {
+          expect(sql).toBe('select pg_advisory_xact_lock(hashtextextended(?, 0))')
+          lockKeys.push(key)
+          const previous = locks.get(key)
+          locks.set(key, new Promise<void>((resolve) => { releaseLock = resolve }))
+          await previous
+        },
+        fork(): never {
+          throw new Error('[test] transaction EM should not be forked')
+        },
+        async transactional(): Promise<never> {
+          throw new Error('[test] nested transaction should not be opened')
+        },
+      }
+      try {
+        return await work(transaction)
+      } finally {
+        releaseLock?.()
+      }
     },
     // Expose the stores for assertions.
     __stores: stores,
+    lockKeys,
   }
   return em
 }
@@ -218,6 +253,70 @@ describe('provisionAgentPrincipal', () => {
     expect(em.__stores.get(UserRole)![1].deletedAt ?? null).toBeNull()
   })
 
+  it('coalesces concurrent provisions into one scoped, non-interactive identity', async () => {
+    const em = createFakeEm()
+    const container = createContainer(em)
+
+    const [first, second] = await Promise.all([
+      provisionAgentPrincipal(container, SCOPE, INPUT),
+      provisionAgentPrincipal(container, SCOPE, { ...INPUT, roleFeatures: ['customers.deals.edit'] }),
+    ])
+
+    const lockKey = `agent_principal:${SCOPE.tenantId}:${INPUT.agentDefinitionId}`
+    expect(em.lockKeys).toEqual([lockKey, lockKey])
+    expect(second).toMatchObject({
+      principal: { id: first.principal.id, ...SCOPE },
+      userId: first.userId,
+      roleId: first.roleId,
+      interactiveLoginDisabled: true,
+    })
+    expect(em.__stores.get(AgentPrincipal)).toHaveLength(1)
+    expect(em.__stores.get(User)).toHaveLength(1)
+    expect(em.__stores.get(Role)).toHaveLength(1)
+    expect(em.__stores.get(UserRole)).toHaveLength(1)
+    expect(em.__stores.get(RoleAcl)).toEqual([expect.objectContaining({
+      featuresJson: ['customers.deals.edit', 'customers.deals.view'],
+      organizationsJson: [SCOPE.organizationId],
+      isSuperAdmin: false,
+    })])
+  })
+
+  it('preserves the declared role when declaration sync wins concurrent provisioning', async () => {
+    const em = createFakeEm()
+    const container = createContainer(em)
+    const agent = {
+      id: INPUT.agentDefinitionId,
+      label: INPUT.displayName,
+      principal: { roleFeatures: INPUT.roleFeatures },
+    } as AgentRegistryEntry
+
+    const [sync, external] = await Promise.all([
+      syncAgentPrincipals(container, SCOPE, {
+        agents: [agent],
+        featureCatalog: INPUT.roleFeatures,
+        disableUndeclared: false,
+      }),
+      provisionAgentPrincipal(container, SCOPE, {
+        ...INPUT,
+        credentialMode: 'authmd',
+        roleFeatures: ['customers.deals.edit'],
+      }),
+    ])
+
+    expect(sync.created).toEqual([agent.id])
+    expect(em.__stores.get(AgentPrincipal)).toEqual([external.principal])
+    expect(external.principal.credentialMode).toBe('internal')
+    expect(external.interactiveLoginDisabled).toBe(true)
+    expect(em.__stores.get(Role)).toEqual([expect.objectContaining({
+      id: external.roleId,
+      name: `agent:${agent.id}@${SCOPE.organizationId}`,
+    })])
+    expect(em.__stores.get(RoleAcl)).toEqual([expect.objectContaining({
+      featuresJson: INPUT.roleFeatures,
+      organizationsJson: [SCOPE.organizationId],
+    })])
+  })
+
   it('merges newly-requested role features on re-provision (idempotent ACL grant)', async () => {
     const em = createFakeEm()
     const container = createContainer(em)
@@ -230,6 +329,129 @@ describe('provisionAgentPrincipal', () => {
 
     const acls = em.__stores.get(RoleAcl) ?? []
     expect(acls).toHaveLength(1)
-    expect(acls[0].featuresJson).toEqual(['customers.deals.view', 'customers.deals.edit'])
+    expect(acls[0].featuresJson).toEqual(['customers.deals.edit', 'customers.deals.view'])
+  })
+
+  it('never narrows the role ACL on re-provision (mergeFeatures)', async () => {
+    const em = createFakeEm()
+    const container = createContainer(em)
+
+    await provisionAgentPrincipal(container, SCOPE, {
+      ...INPUT,
+      roleFeatures: ['customers.deals.view', 'customers.deals.edit'],
+    })
+    await provisionAgentPrincipal(container, SCOPE, { ...INPUT, roleFeatures: [] })
+
+    const acls = em.__stores.get(RoleAcl) ?? []
+    expect(acls[0].featuresJson).toEqual(['customers.deals.edit', 'customers.deals.view'])
+  })
+
+  it.each([
+    ['deals.health_check', 'org-A'],
+    ['Invoice Triage/v2', '22222222-2222-4222-8222-222222222222'],
+    ['ops.escalation-router', 'org-B'],
+  ])('keeps the historical email and role name byte-identical for %s', async (agentDefinitionId, organizationId) => {
+    const legacySlug = agentDefinitionId.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
+    const legacyEmail = `agent+${legacySlug}+${organizationId}@agent.internal`
+    const legacyRoleName = `agent:${agentDefinitionId}`
+
+    const em = createFakeEm()
+    await provisionAgentPrincipal(
+      createContainer(em),
+      { tenantId: 'tenant-A', organizationId },
+      { ...INPUT, agentDefinitionId },
+    )
+
+    const users = em.__stores.get(User) ?? []
+    const roles = em.__stores.get(Role) ?? []
+    expect(users).toHaveLength(1)
+    expect(users[0].email).toBe(legacyEmail)
+    expect(users[0].emailHash).toBe(computeEmailHash(legacyEmail))
+    expect(roles).toHaveLength(1)
+    expect(roles[0].name).toBe(legacyRoleName)
+  })
+
+  it('resolves rows provisioned by the legacy implementation instead of duplicating them', async () => {
+    const em = createFakeEm()
+    const legacyEmail = 'agent+deals.health_check+org-A@agent.internal'
+    const role = em.create(Role, { name: 'agent:deals.health_check', tenantId: 'tenant-A', minActiveHolders: 0 })
+    const user = em.create(User, {
+      email: legacyEmail,
+      emailHash: computeEmailHash(legacyEmail),
+      passwordHash: null,
+      isConfirmed: false,
+      kind: 'agent',
+      name: 'Deals Health Check',
+      tenantId: 'tenant-A',
+      organizationId: 'org-A',
+      deletedAt: null,
+    })
+    em.persist(role)
+    em.persist(user)
+    await em.flush()
+    em.persist(em.create(RoleAcl, {
+      role,
+      tenantId: 'tenant-A',
+      featuresJson: ['customers.deals.view'],
+      isSuperAdmin: false,
+      organizationsJson: ['org-A'],
+    }))
+    em.persist(em.create(UserRole, { user, role }))
+    em.persist(em.create(AgentPrincipal, {
+      tenantId: 'tenant-A',
+      organizationId: 'org-A',
+      userId: user.id,
+      agentDefinitionId: 'deals.health_check',
+      roleId: role.id,
+      credentialMode: 'internal',
+      enabled: true,
+      deletedAt: null,
+    }))
+    await em.flush()
+
+    const result = await provisionAgentPrincipal(createContainer(em), SCOPE, INPUT)
+
+    expect(result.userId).toBe(user.id)
+    expect(result.roleId).toBe(role.id)
+    expect(em.__stores.get(User) ?? []).toHaveLength(1)
+    expect(em.__stores.get(Role) ?? []).toHaveLength(1)
+    expect(em.__stores.get(UserRole) ?? []).toHaveLength(1)
+    expect(em.__stores.get(AgentPrincipal) ?? []).toHaveLength(1)
+  })
+
+  it('returns a declaratively provisioned principal untouched instead of widening its ACL', async () => {
+    const em = createFakeEm()
+    const role = em.create(Role, { name: 'agent:deals.health_check@org-A', tenantId: 'tenant-A', minActiveHolders: 0 })
+    const user = em.create(User, {
+      email: 'agent+deals.health_check-org-a+org-A@agent.internal',
+      passwordHash: null,
+      isConfirmed: false,
+      kind: 'agent',
+      tenantId: 'tenant-A',
+      organizationId: 'org-A',
+      deletedAt: null,
+    })
+    em.persist(role)
+    em.persist(user)
+    await em.flush()
+    em.persist(em.create(AgentPrincipal, {
+      tenantId: 'tenant-A',
+      organizationId: 'org-A',
+      userId: user.id,
+      agentDefinitionId: 'deals.health_check',
+      roleId: role.id,
+      credentialMode: 'internal',
+      enabled: true,
+      deletedAt: null,
+    }))
+    await em.flush()
+
+    const result = await provisionAgentPrincipal(createContainer(em), SCOPE, INPUT)
+
+    expect(result.userId).toBe(user.id)
+    expect(result.roleId).toBe(role.id)
+    expect(em.__stores.get(Role) ?? []).toHaveLength(1)
+    expect(em.__stores.get(RoleAcl) ?? []).toHaveLength(0)
+    expect(em.__stores.get(UserRole) ?? []).toHaveLength(0)
   })
 })

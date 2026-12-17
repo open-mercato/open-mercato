@@ -14,12 +14,13 @@
  * revert of the locale-aware parse would stay green.
  */
 import * as React from 'react'
-import { act, render } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import type {
   CrudCustomField,
   CrudCustomFieldRenderProps,
   CrudField,
 } from '@open-mercato/ui/backend/CrudForm'
+import type { SalesLineRecord } from '../lineItemTypes'
 
 type FormValues = Record<string, unknown>
 type SubmitHandler = (values: FormValues) => Promise<void>
@@ -29,8 +30,10 @@ const mockCreateCrud = jest.fn()
 const mockUpdateCrud = jest.fn()
 
 let capturedSubmit: SubmitHandler | null = null
+let capturedValues: FormValues = {}
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   withScopedApiRequestHeaders: async (
     _headers: unknown,
@@ -49,6 +52,10 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   createCrudFormError: (message: string) => new Error(message),
+  normalizeCrudServerError: (err: unknown) => {
+    const error = err as { message?: string; error?: string }
+    return { message: error.error ?? error.message ?? '' }
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
@@ -56,6 +63,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('../optimisticLock', () => ({
+  ...jest.requireActual('../optimisticLock'),
   handleSectionMutationError: () => false,
 }))
 
@@ -118,7 +126,10 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
       setValues(initialValues)
     }, [initialValues])
 
-    capturedSubmit = onSubmit
+    ReactLib.useEffect(() => {
+      capturedSubmit = onSubmit
+      capturedValues = values
+    }, [onSubmit, values])
 
     const setFormValue = ReactLib.useCallback((id: string, next: unknown) => {
       setValues((current) => ({ ...current, [id]: next }))
@@ -190,14 +201,17 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/dictionaryAppearan
 }))
 
 import { LineItemDialog } from '../LineItemDialog'
+import { addDecimals, decimalToString } from '@open-mercato/shared/lib/decimal'
+import { createSalesCalculationRegistry } from '../../../lib/calculations'
 
-const renderDialog = () =>
+const renderDialog = (currencyCode = 'USD', initialLine?: SalesLineRecord) =>
   render(
     <LineItemDialog
       open
       kind="order"
       documentId="order-1"
-      currencyCode="USD"
+      currencyCode={currencyCode}
+      initialLine={initialLine}
       organizationId="org-1"
       tenantId="tenant-1"
       onOpenChange={() => {}}
@@ -239,6 +253,7 @@ describe('LineItemDialog locale decimal separator (issue #5552)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     capturedSubmit = null
+    capturedValues = {}
     mockApiCall.mockImplementation(async () => ({ ok: true, result: { items: [] } }))
     mockCreateCrud.mockResolvedValue({ ok: true })
     mockUpdateCrud.mockResolvedValue({ ok: true })
@@ -248,14 +263,115 @@ describe('LineItemDialog locale decimal separator (issue #5552)', () => {
     renderDialog()
     const payload = await submit('2,5', '110,70')
     expect(payload.quantity).toBe(2.5)
-    expect(payload.unitPriceGross).toBe(110.7)
+    expect(payload.unitPriceGross).toBe('110.7')
   })
 
   it('still accepts a dot, so the workaround users learned keeps working', async () => {
     renderDialog()
     const payload = await submit('2.5', '110.70')
     expect(payload.quantity).toBe(2.5)
-    expect(payload.unitPriceGross).toBe(110.7)
+    expect(payload.unitPriceGross).toBe('110.7')
+  })
+
+  it.each([
+    {
+      priceMode: 'gross',
+      price: 110.75,
+      exactPrice: null,
+      displayedPrice: '110,75',
+      submittedPrice: '110.75',
+      total: '276.875',
+    },
+    {
+      priceMode: 'net',
+      price: 0.12345678901234568,
+      exactPrice: '0.123456789012345678',
+      displayedPrice: '0,123456789012345678',
+      submittedPrice: '0.123456789012345678',
+      total: '0.308641972530864195',
+    },
+  ] as const)('reopens a saved $priceMode price in Polish and submits the same amounts', async ({
+    priceMode, price, exactPrice, displayedPrice, submittedPrice, total,
+  }) => {
+    renderDialog('USD', {
+      id: 'line-1',
+      name: 'Custom line',
+      productId: null,
+      productVariantId: null,
+      quantity: 2.5,
+      quantityUnit: 'pcs',
+      normalizedQuantity: 2.5,
+      normalizedUnit: 'pcs',
+      currencyCode: 'USD',
+      unitPriceGross: price,
+      unitPriceNet: price,
+      ...(priceMode === 'net' ? { unitPriceNetExact: exactPrice } : {}),
+      taxRate: 0,
+      totalGross: Number(total),
+      totalNet: Number(total),
+      priceMode: 'gross',
+      uomSnapshot: null,
+      metadata: { priceMode },
+      catalogSnapshot: null,
+    })
+
+    expect(within(screen.getByTestId('field-quantity')).getByRole('textbox')).toHaveValue('2,5')
+    expect(within(screen.getByTestId('field-unitPrice')).getByRole('textbox')).toHaveValue(displayedPrice)
+    await act(async () => {
+      await capturedSubmit?.(capturedValues)
+    })
+
+    expect(mockUpdateCrud).toHaveBeenCalledTimes(1)
+    expect(mockUpdateCrud.mock.calls[0][1]).toMatchObject({
+      id: 'line-1',
+      quantity: 2.5,
+      unitPriceNet: submittedPrice,
+      unitPriceGross: submittedPrice,
+      totalNetAmount: total,
+      totalGrossAmount: total,
+    })
+  })
+
+  it('submits every digit of a price beyond float precision', async () => {
+    renderDialog()
+    const payload = await submit('2', '0,123456789012345678')
+    expect(payload.unitPriceGross).toBe('0.123456789012345678')
+    expect(payload.unitPriceNet).toBe('0.123456789012345678')
+    expect(payload.totalGrossAmount).toBe('0.246913578024691356')
+  })
+
+  it('uses configured currency precision in the submitted gross-to-net calculation', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: { items: url.startsWith('/api/currencies/currencies?code=ETH') ? [{ code: 'ETH', decimalPlaces: 18 }] : [] },
+    }))
+    renderDialog('ETH')
+    await act(async () => {
+      await capturedSubmit?.({ ...customLineValues('1', '1'), currencyCode: 'ETH', taxRate: 23 })
+    })
+
+    const payload = mockCreateCrud.mock.calls[0][1] as FormValues
+    expect(payload.unitPriceGross).toBe('1')
+    expect(payload.unitPriceNet).toBe('0.813008130081300813')
+    expect(payload.totalNetAmount).toBe('0.813008130081300813')
+    const registry = createSalesCalculationRegistry()
+    const result = await registry.calculateLine({
+      documentKind: 'order',
+      context: { currencyCode: 'ETH', amountDecimalPlaces: 18, tenantId: 'tenant-1', organizationId: 'org-1' },
+      line: {
+        quantity: Number(payload.quantity),
+        currencyCode: 'ETH',
+        unitPriceNet: Number(payload.unitPriceNet),
+        unitPriceNetExact: String(payload.unitPriceNet),
+        unitPriceGross: Number(payload.unitPriceGross),
+        unitPriceGrossExact: String(payload.unitPriceGross),
+        totalGrossAmount: Number(payload.totalGrossAmount),
+        totalGrossAmountExact: String(payload.totalGrossAmount),
+        taxRate: 23,
+      },
+    })
+    expect(decimalToString(addDecimals(result.netAmountExact!, result.taxAmountExact!))).toBe(result.grossAmountExact)
+    expect(mockApiCall.mock.calls.filter(([url]) => String(url).startsWith('/api/currencies/currencies?code=ETH'))).toHaveLength(1)
   })
 
   it('reports an unparseable price as unparseable rather than as "greater than 0"', async () => {
@@ -287,5 +403,22 @@ describe('LineItemDialog locale decimal separator (issue #5552)', () => {
   it('keeps the "greater than 0" message for a genuinely zero or blank value', async () => {
     renderDialog()
     await expectRejection('0', '110,70', 'Quantity must be greater than 0.')
+  })
+
+  it('translates the createCrud UOM error in the dialog submit handler', async () => {
+    renderDialog()
+    mockCreateCrud.mockRejectedValue(
+      Object.assign(new Error('uom.unit_not_found'), {
+        error: 'uom.unit_not_found',
+        status: 400,
+      }),
+    )
+
+    await act(async () => {
+      await expect(
+        capturedSubmit?.(customLineValues('2', '110,70')),
+      ).rejects.toThrow('The specified unit code was not found.')
+    })
+    expect(mockCreateCrud).toHaveBeenCalledTimes(1)
   })
 })

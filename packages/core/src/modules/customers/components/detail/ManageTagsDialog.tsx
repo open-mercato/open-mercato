@@ -53,6 +53,7 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
+import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -549,6 +550,7 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
 
       const customCategories = kindSettings
         .filter((setting) => !BUILTIN_CATEGORY_KINDS.has(setting.kind))
+        .filter((setting) => !isReservedTagCategoryKind(setting.kind))
         .sort((left, right) => left.sortOrder - right.sortOrder || left.kind.localeCompare(right.kind))
         .map((setting) => createCustomCategoryDef(setting.kind))
       const resolvedCategories = [...BUILTIN_CATEGORIES, ...customCategories]
@@ -1293,7 +1295,7 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
                 <span className="text-xs text-muted-foreground">
                   {t(
                     'customers.tags.manage.tenantNotice',
-                    'Changes apply to the entire tenant \u00b7 visible immediately',
+                    'Changes apply to the entire tenant and are visible immediately.',
                   )}
                 </span>
               </div>

@@ -1,13 +1,17 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, type AgentRunStatus } from '../data/entities'
 import { agentTypeSchema } from '../data/validators'
 import { emitAgentOrchestratorEvent } from '../events'
 import { getRerunOfRunId } from '../lib/runtime/rerunContext'
 import { invalidateAgentRunCache } from '../lib/crudCache'
+import { costMicrosToColumns, createCostCurrencyResolver } from '../lib/pricing/costMoney'
+import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
 
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
@@ -49,6 +53,21 @@ const createAgentRunSchema = z.object({
    * leave the column null.
    */
   agentType: agentTypeSchema.nullable().optional(),
+  /** Display version stamped on the run: an explicit published version or `sha256:<first 16 hex>` of the definition hash. */
+  agentVersion: z.string().min(1).max(50).nullable().optional(),
+  // Invocation facts — stamped on the row so they survive `OM_AGENT_TRACE_CAPTURE=off` and filter in SQL.
+  invokerKind: z.enum(['user', 'api_key', 'workflow', 'agent_token', 'integration']).nullable().optional(),
+  invokerUserId: z.string().uuid().nullable().optional(),
+  invokerApiKeyId: z.string().uuid().nullable().optional(),
+  invokerOwnerUserId: z.string().uuid().nullable().optional(),
+  principalId: z.string().uuid().nullable().optional(),
+  principalUserId: z.string().uuid().nullable().optional(),
+  onBehalfOfUserId: z.string().uuid().nullable().optional(),
+  entryPoint: z.string().min(1).max(32).nullable().optional(),
+  channel: z.string().min(1).max(32).nullable().optional(),
+  correlationId: z.string().min(1).max(128).nullable().optional(),
+  definitionHash: z.string().min(1).max(100).nullable().optional(),
+  captureLevel: z.enum(['off', 'metadata', 'full']).nullable().optional(),
 })
 export type CreateAgentRunInput = z.infer<typeof createAgentRunSchema>
 
@@ -63,7 +82,25 @@ const runUsageStampSchema = z.object({
   outputTokens: z.number().int().nonnegative().nullable().optional(),
   costMinor: z.number().int().nonnegative().nullable().optional(),
   currency: z.string().length(3).nullable().optional(),
+  costMicros: z.number().int().nonnegative().nullable().optional(),
+  pricingVersionId: z.string().max(300).nullable().optional(),
+  usageDetail: z.record(z.string(), z.unknown()).nullable().optional(),
+  costBreakdown: z.record(z.string(), z.unknown()).nullable().optional(),
 })
+
+/**
+ * Integrity stamps written at the terminal transition: the run-level integrity
+ * outcome and the raw-output artifact key. Absent fields leave columns untouched.
+ */
+const runIntegrityStampSchema = z.object({
+  integrityOutcome: integrityOutcomeSchema.nullable().optional(),
+  rawOutputKey: z.string().min(1).max(500).nullable().optional(),
+})
+
+function applyIntegrityStamp(run: AgentRun, input: z.infer<typeof runIntegrityStampSchema>): void {
+  if (input.integrityOutcome !== undefined) run.integrityOutcome = input.integrityOutcome
+  if (input.rawOutputKey !== undefined) run.rawOutputKey = input.rawOutputKey
+}
 
 const completeAgentRunSchema = z
   .object({
@@ -74,6 +111,7 @@ const completeAgentRunSchema = z
     confidence: z.number().min(0).max(1).nullable().optional(),
   })
   .merge(runUsageStampSchema)
+  .merge(runIntegrityStampSchema)
 export type CompleteAgentRunInput = z.infer<typeof completeAgentRunSchema>
 
 const failAgentRunSchema = z
@@ -82,14 +120,42 @@ const failAgentRunSchema = z
     errorMessage: z.string(),
   })
   .merge(runUsageStampSchema)
+  .merge(runIntegrityStampSchema)
 export type FailAgentRunInput = z.infer<typeof failAgentRunSchema>
 
-/** Apply the optional usage/cost stamps; absent (undefined) fields leave columns untouched. */
-function applyUsageStamp(run: AgentRun, input: z.infer<typeof runUsageStampSchema>): void {
+const cancelAgentRunSchema = z
+  .object({
+    runId: z.string().uuid(),
+    reason: z.string().optional(),
+  })
+  .merge(runUsageStampSchema)
+export type CancelAgentRunInput = z.infer<typeof cancelAgentRunSchema>
+
+/**
+ * Apply the optional usage/cost stamps; absent (undefined) fields leave columns
+ * untouched. The engine's micros cost becomes the run's `MoneyColumns` here, at
+ * the command boundary, in the tenant's resolved currency.
+ */
+async function applyUsageStamp(
+  run: AgentRun,
+  input: z.infer<typeof runUsageStampSchema>,
+  container: { resolve<T = unknown>(name: string): T },
+): Promise<void> {
   if (input.inputTokens !== undefined) run.inputTokens = input.inputTokens
   if (input.outputTokens !== undefined) run.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) run.costMinor = input.costMinor
   if (input.currency !== undefined) run.currency = input.currency
+  if (input.costMicros !== undefined) {
+    run.cost = await costMicrosToColumns(
+      createCostCurrencyResolver(container),
+      { tenantId: run.tenantId, organizationId: run.organizationId },
+      input.costMicros,
+      input.currency,
+    )
+  }
+  if (input.pricingVersionId !== undefined) run.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) run.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) run.costBreakdown = input.costBreakdown
 }
 
 export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId: string }> = {
@@ -118,6 +184,19 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       stepId: input.stepId ?? null,
       invocationId: input.invocationId ?? null,
       agentType: input.agentType ?? null,
+      agentVersion: input.agentVersion ?? null,
+      invokerKind: input.invokerKind ?? null,
+      invokerUserId: input.invokerUserId ?? null,
+      invokerApiKeyId: input.invokerApiKeyId ?? null,
+      invokerOwnerUserId: input.invokerOwnerUserId ?? null,
+      principalId: input.principalId ?? null,
+      principalUserId: input.principalUserId ?? null,
+      onBehalfOfUserId: input.onBehalfOfUserId ?? null,
+      entryPoint: input.entryPoint ?? null,
+      channel: input.channel ?? null,
+      correlationId: input.correlationId ?? null,
+      definitionHash: input.definitionHash ?? null,
+      captureLevel: input.captureLevel ?? null,
     })
     em.persist(run)
     await em.flush()
@@ -132,24 +211,33 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       agentId: run.agentId,
       tenantId: run.tenantId,
       organizationId: run.organizationId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(run) })
 
     return { runId: run.id }
   },
+}
+
+function requireRunScope(ctx: CommandRuntimeContext, action: string): { tenantId: string; organizationId: string } {
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = ctx.selectedOrganizationId
+  if (!tenantId || !organizationId) throw new Error(`[internal] agent run ${action} requires tenant and organization`)
+  return { tenantId, organizationId }
 }
 
 export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { runId: string }> = {
   id: 'agent_orchestrator.runs.complete',
   async execute(rawInput, ctx) {
     const input = completeAgentRunSchema.parse(rawInput)
+    const scope = requireRunScope(ctx, 'completion')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId })
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = input.status
     run.output = input.output ?? null
     run.resultKind = input.resultKind ?? null
     if (input.confidence !== undefined) run.confidence = input.confidence
-    applyUsageStamp(run, input)
+    await applyUsageStamp(run, input, ctx.container)
+    applyIntegrityStamp(run, input)
     // Forensic fact: stamped once at the terminal transition, never overwritten
     // (same flush as the status change — atomic per row).
     if (!run.completedAt) run.completedAt = new Date()
@@ -178,13 +266,15 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
   id: 'agent_orchestrator.runs.fail',
   async execute(rawInput, ctx) {
     const input = failAgentRunSchema.parse(rawInput)
+    const scope = requireRunScope(ctx, 'failure')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId })
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = 'error'
     run.errorMessage = input.errorMessage
     // Failed runs still consumed tokens — stamp usage/cost when supplied.
-    applyUsageStamp(run, input)
+    await applyUsageStamp(run, input, ctx.container)
+    applyIntegrityStamp(run, input)
     if (!run.completedAt) run.completedAt = new Date()
     run.updatedAt = new Date()
     await em.flush()
@@ -207,6 +297,44 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
   },
 }
 
+export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId: string }> = {
+  id: 'agent_orchestrator.runs.cancel',
+  async execute(rawInput, ctx) {
+    const input = cancelAgentRunSchema.parse(rawInput)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const tenantId = ctx.auth?.tenantId
+    const organizationId = ctx.selectedOrganizationId
+    if (!tenantId || !organizationId) throw new Error('[internal] agent run cancellation requires tenant and organization')
+    const scope = { tenantId, organizationId }
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
+    if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    run.status = 'cancelled'
+    if (input.reason !== undefined) run.errorMessage = input.reason
+    // Cancelled runs may still have consumed tokens before aborting — stamp usage/cost when supplied.
+    await applyUsageStamp(run, input, ctx.container)
+    if (!run.completedAt) run.completedAt = new Date()
+    run.updatedAt = new Date()
+    await em.flush()
+    await invalidateAgentRunCache(
+      ctx.container,
+      { id: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
+      'agent_orchestrator.runs.cancel',
+    )
+
+    await emitAgentOrchestratorEvent('agent_orchestrator.run.completed', {
+      id: run.id,
+      agentId: run.agentId,
+      status: run.status,
+      ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    }, { persistent: true })
+
+    return { runId: run.id }
+  },
+}
+
 registerCommand(createAgentRunCommand)
 registerCommand(completeAgentRunCommand)
 registerCommand(failAgentRunCommand)
+registerCommand(cancelAgentRunCommand)

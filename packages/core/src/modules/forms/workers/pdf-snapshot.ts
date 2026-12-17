@@ -25,7 +25,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { FormSubmission } from '../data/entities'
-import { PdfSnapshotService, PdfSnapshotServiceError } from '../services/pdf-snapshot-service'
+import { PdfSnapshotService, isPdfSnapshotServiceError } from '../services/pdf-snapshot-service'
 
 export const PDF_SNAPSHOT_QUEUE_NAME = 'forms-pdf-snapshot'
 
@@ -66,8 +66,8 @@ export default async function handle(
     tenantId: payload.tenantId,
     deletedAt: null,
   })
-  // Not-yet-submitted / missing / not-this-tenant: nothing to snapshot. No retry.
-  if (!submission || submission.status !== 'submitted') return
+  // Not-yet-submitted / missing / not-this-tenant / erased: nothing to snapshot. No retry.
+  if (!submission || submission.status !== 'submitted' || submission.erasedAt) return
   // Idempotency guard — snapshot already produced (worker or lazy download).
   if (submission.pdfSnapshotAttachmentId) return
 
@@ -81,7 +81,7 @@ export default async function handle(
   } catch (error) {
     // Expected service-state errors (not-found / not-submitted) are terminal —
     // swallow so the job does not retry forever; lazy download still works.
-    if (error instanceof PdfSnapshotServiceError) {
+    if (isPdfSnapshotServiceError(error)) {
       tryResolveLogger(ctx)?.warn(
         {
           event: 'forms.pdf_snapshot.worker_skipped',

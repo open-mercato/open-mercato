@@ -4,17 +4,18 @@
 import * as React from 'react'
 import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { PORTAL_EVENT_DOM_NAME } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
+import {
+  PORTAL_BRIDGE_RECONNECTED_EVENT_ID,
+  PORTAL_EVENT_DOM_NAME,
+} from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
 
 const apiCallMock = jest.fn()
-const getTelemetryRuntimeMock = jest.fn()
+let disposeErrorReporter: (() => void) | undefined
 const reportErrorMock = jest.fn()
 const routerReplaceMock = jest.fn()
 const mockConfirm = jest.fn()
+const optimisticLockHeadersMock = jest.fn()
 
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => getTelemetryRuntimeMock(),
-}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: routerReplaceMock, push: jest.fn() }),
@@ -22,10 +23,13 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
-  withScopedApiRequestHeaders: async <T,>(_headers: Record<string, string>, operation: () => Promise<T>) => operation(),
+  withScopedApiRequestHeaders: async <T,>(headers: Record<string, string>, operation: () => Promise<T>) => {
+    optimisticLockHeadersMock(headers)
+    return operation()
+  },
 }))
 
-const portalAuthState = { auth: { user: { id: 'customer-user-1' }, loading: false } }
+const portalAuthState = { auth: { user: { id: 'customer-user-1' }, loading: false, resolvedFeatures: ['portal.warranty_claims.manage'] } }
 
 jest.mock('@open-mercato/ui/portal/PortalContext', () => ({
   usePortalContext: () => portalAuthState,
@@ -46,6 +50,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import enDict from '../i18n/en.json'
 import WarrantyClaimPortalDetailPage from '../frontend/[orgSlug]/portal/claims/[id]/page'
 
@@ -154,6 +159,16 @@ function dispatchPortalEvent(id: string, claimId: string) {
   }))
 }
 
+function dispatchPortalReconnect() {
+  fireEvent(window, new CustomEvent(PORTAL_EVENT_DOM_NAME, {
+    detail: {
+      id: PORTAL_BRIDGE_RECONNECTED_EVENT_ID,
+      payload: {},
+      timestamp: Date.now(),
+    },
+  }))
+}
+
 function deferResponse<Response>() {
   let resolve!: (response: Response) => void
   const promise = new Promise<Response>((complete) => { resolve = complete })
@@ -161,10 +176,12 @@ function deferResponse<Response>() {
 }
 
 describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
+  afterEach(() => { disposeErrorReporter?.() })
+
   beforeEach(() => {
     jest.clearAllMocks()
+    portalAuthState.auth.resolvedFeatures = ['portal.warranty_claims.manage']
     apiCallMock.mockReset()
-    getTelemetryRuntimeMock.mockReturnValue(undefined)
     mockConfirm.mockResolvedValue(true)
   })
 
@@ -198,8 +215,9 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(view.getByText('Please send a photo of the damaged buckle.')).toBeTruthy()
     expect(view.getByText('You added an attachment')).toBeTruthy()
     expect(view.getByText('receipt.pdf').closest('a')?.getAttribute('href')).toBe('/files/receipt.pdf?download=1')
-    expect(view.getByRole('button', { name: 'Replace receipt.pdf' })).toBeTruthy()
-    expect(view.getByRole('button', { name: 'Delete receipt.pdf' })).toBeTruthy()
+    expect(view.queryByRole('button', { name: 'Replace receipt.pdf' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'Delete receipt.pdf' })).toBeNull()
+    expect(view.queryByLabelText('Choose replacement file')).toBeNull()
 
     expect(view.getByText('Message support')).toBeTruthy()
     expect(view.getByPlaceholderText('Write a message to our support team…')).toBeTruthy()
@@ -273,8 +291,8 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(await view.findByText(`${enDict['warranty_claims.portal.detail.terminal.rejected']} ${expected} Contact support to appeal.`)).toBeTruthy()
   })
 
-  it('deletes a persisted portal attachment after confirmation', async () => {
-    mockClaimResponses(buildClaim())
+  it('shows Replace and Delete on submitted claims and deletes a persisted portal attachment after confirmation', async () => {
+    mockClaimResponses(buildClaim({ status: 'submitted' }))
 
     const view = renderWithProviders(
       <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
@@ -282,6 +300,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     )
 
     await waitFor(() => expect(view.getByText('receipt.pdf')).toBeTruthy())
+    expect(view.getByRole('button', { name: 'Replace receipt.pdf' })).toBeTruthy()
     fireEvent.click(view.getByRole('button', { name: 'Delete receipt.pdf' }))
 
     await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
@@ -357,7 +376,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
 
   it.each([true, false])('preserves the draft after a rejected timeline refresh with telemetry enabled: %s', async (telemetryEnabled) => {
     mockClaimResponses(buildClaim())
-    getTelemetryRuntimeMock.mockReturnValue(telemetryEnabled ? { reportError: reportErrorMock } : undefined)
+    if (telemetryEnabled) disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
     const view = renderWithProviders(
       <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
       { dict: enDict },
@@ -492,6 +511,68 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(view.queryByText('An earlier staff reply.')).toBeNull()
   })
 
+  it('refetches the claim and timeline on portal bridge reconnect while keeping the draft mounted', async () => {
+    mockClaimResponses(buildClaim())
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    const textarea = await view.findByPlaceholderText('Write a message to our support team…')
+    fireEvent.change(textarea, { target: { value: 'Draft written while offline' } })
+    textarea.focus()
+
+    const updatedClaim = buildClaim({ status: 'resolved', resolutionSummary: 'Resolved while you were away.' })
+    mockClaimResponses(updatedClaim, null, 'Reply missed during the gap.')
+    const response = { ok: true, status: 200, result: { item: updatedClaim } }
+    const pendingDetail = deferResponse<typeof response>()
+    apiCallMock.mockReturnValueOnce(pendingDetail.promise)
+    apiCallMock.mockClear()
+
+    dispatchPortalReconnect()
+
+    expect(apiCallMock).toHaveBeenCalledWith('/api/warranty_claims/portal/claims/claim-1')
+    expect(view.getByPlaceholderText('Write a message to our support team…')).toBe(textarea)
+    expect(document.activeElement).toBe(textarea)
+
+    await act(async () => { pendingDetail.resolve(response) })
+
+    expect(await view.findByText('Resolved while you were away.')).toBeTruthy()
+    expect(await view.findByText('Reply missed during the gap.')).toBeTruthy()
+    expect(view.getByPlaceholderText('Write a message to our support team…')).toBe(textarea)
+    expect((textarea as HTMLTextAreaElement).value).toBe('Draft written while offline')
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it('keeps the newest claim when a reconnect refresh finishes after a later status refresh', async () => {
+    mockClaimResponses(buildClaim())
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    await view.findByPlaceholderText('Write a message to our support team…')
+    const newestResponse = {
+      ok: true,
+      status: 200,
+      result: { item: buildClaim({ status: 'resolved', resolutionSummary: 'Newest resolution.' }) },
+    }
+    const olderResponse = { ...newestResponse, result: { item: buildClaim({ status: 'info_requested' }) } }
+    mockClaimResponses(newestResponse.result.item)
+    const reconnectRefresh = deferResponse<typeof olderResponse>()
+    const statusRefresh = deferResponse<typeof newestResponse>()
+    apiCallMock.mockReturnValueOnce(reconnectRefresh.promise).mockReturnValueOnce(statusRefresh.promise)
+    apiCallMock.mockClear()
+
+    dispatchPortalReconnect()
+    dispatchPortalEvent('warranty_claims.claim.portal_status_changed', 'claim-1')
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+
+    await act(async () => { statusRefresh.resolve(newestResponse) })
+    expect(await view.findByText('Newest resolution.')).toBeTruthy()
+
+    await act(async () => { reconnectRefresh.resolve(olderResponse) })
+    expect(view.getByText('Newest resolution.')).toBeTruthy()
+  })
+
   it('ignores unrelated portal events and removes its subscriptions on unmount', async () => {
     mockClaimResponses(buildClaim())
     const view = renderWithProviders(
@@ -510,6 +591,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     view.unmount()
     dispatchPortalEvent('warranty_claims.claim.portal_status_changed', 'claim-1')
     dispatchPortalEvent('warranty_claims.claim.comment_added', 'claim-1')
+    dispatchPortalReconnect()
     expect(apiCallMock).not.toHaveBeenCalled()
   })
 
@@ -526,6 +608,99 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(view.getByText('Submit claim')).toBeTruthy()
     expect(view.getByText('Withdraw claim')).toBeTruthy()
     expect(view.getByText('This claim is a draft. Submit it when you are ready so our team can review it.')).toBeTruthy()
+  })
+
+  it.each([
+    { features: [], status: 'draft' },
+    { features: ['portal.warranty_claims.view'], status: 'draft' },
+    { features: ['portal.warranty_claims.view'], status: 'in_review' },
+  ])('keeps viewer claim reads without offering mutations for $features on $status claims', async ({ features, status }) => {
+    portalAuthState.auth.resolvedFeatures = features
+    mockClaimResponses(buildClaim({ status }))
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    const link = (await view.findByText('receipt.pdf')).closest('a')
+    expect(link?.getAttribute('href')).toBe('/files/receipt.pdf?download=1')
+    expect(view.getByText('TrailMaster 45L Backpack')).toBeTruthy()
+    expect(view.queryByRole('button', { name: 'Submit claim' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'Withdraw claim' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'Replace receipt.pdf' })).toBeNull()
+    expect(view.queryByRole('button', { name: 'Delete receipt.pdf' })).toBeNull()
+    expect(view.queryByRole('textbox')).toBeNull()
+    expect(view.container.querySelector('input[type="file"]')).toBeNull()
+    expect(apiCallMock.mock.calls.every(([, options]) => !options?.method)).toBe(true)
+  })
+
+  it.each(['*', 'portal.*', 'portal.warranty_claims.*'])('respects wildcard manage grants: %s', async (feature) => {
+    portalAuthState.auth.resolvedFeatures = [feature]
+    mockClaimResponses(buildClaim({ status: 'draft' }))
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    expect(await view.findByRole('button', { name: 'Submit claim' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Replace receipt.pdf' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Delete receipt.pdf' })).toBeTruthy()
+    expect(view.getByRole('textbox')).toBeTruthy()
+  })
+
+  it('restores focus to the action trigger after a refused submit and Escape', async () => {
+    mockClaimResponses(buildClaim({ status: 'draft' }))
+    const implementation = apiCallMock.getMockImplementation()!
+    apiCallMock.mockImplementation((url: string, options?: { method?: string }) => {
+      if (url.endsWith('/submit')) return Promise.resolve({ ok: false, status: 403, result: { ok: false } })
+      return implementation(url, options)
+    })
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    const trigger = await view.findByRole('button', { name: 'Submit claim' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    const dialog = await view.findByRole('dialog')
+    fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+    await view.findByText('The claim could not be submitted.')
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(view.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
+  it('refreshes its own comment version before allowing the next claim action', async () => {
+    const original = buildClaim({ status: 'draft' })
+    const updated = { ...original, updatedAt: '2026-06-16T11:00:00.000Z' }
+    mockClaimResponses(original)
+    const implementation = apiCallMock.getMockImplementation()!
+    let commentSaved = false
+    const refresh = deferResponse<{ ok: boolean; status: number; result: { item: typeof updated } }>()
+    apiCallMock.mockImplementation((url: string, options?: { method?: string }) => {
+      if (url === '/api/warranty_claims/portal/events' && options?.method === 'POST') {
+        commentSaved = true
+        return Promise.resolve({ ok: true, status: 200, result: { ok: true } })
+      }
+      if (url === '/api/warranty_claims/portal/claims/claim-1' && commentSaved) return refresh.promise
+      if (url.endsWith('/submit')) return Promise.resolve({ ok: true, status: 200, result: { ok: true } })
+      return implementation(url, options)
+    })
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    const textarea = await view.findByRole('textbox')
+    fireEvent.change(textarea, { target: { value: 'Here is the requested detail' } })
+    fireEvent.submit(textarea.closest('form')!)
+    await waitFor(() => expect(commentSaved).toBe(true))
+    const trigger = view.getByRole('button', { name: 'Submit claim' }) as HTMLButtonElement
+    expect(trigger.disabled).toBe(true)
+    await act(async () => { refresh.resolve({ ok: true, status: 200, result: { item: updated } }) })
+    await waitFor(() => expect(trigger.disabled).toBe(false))
+    fireEvent.click(trigger)
+    fireEvent.keyDown(await view.findByRole('dialog'), { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(optimisticLockHeadersMock).toHaveBeenCalledWith({
+      'x-om-ext-optimistic-lock-expected-updated-at': updated.updatedAt,
+    }))
   })
 
   it.each([

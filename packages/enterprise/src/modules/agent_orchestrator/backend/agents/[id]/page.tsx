@@ -12,11 +12,14 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgentDetail,
   mapAgentWindowMetrics,
   formatNumber,
   type AgentDetailView,
+  type AgentPrincipalView,
   type SkillDetailView,
   type AgentWindowMetricsView,
 } from '../../../components/types'
@@ -31,11 +34,13 @@ import { ActivityTab } from './components/ActivityTab'
 import { ConfigurationTab } from './components/ConfigurationTab'
 import EvaluationTab from './components/EvaluationTab'
 import { FilesTab } from './components/FilesTab'
+import { AgentIntegrityRulesSection } from './components/AgentIntegrityRulesSection'
+import { AgentAccessSection } from './components/AgentAccessSection'
 import { TokenCalculatorTab } from './components/TokenCalculatorTab'
 import { computeAgentMetrics, computeRuntimeTokens, type Autonomy, type WorkspaceTab } from './components/workspaceShared'
 
 type PageState = 'loading' | 'notFound' | 'forbidden' | 'error' | 'ready'
-type EvalSection = 'assertions' | 'cases' | 'runs'
+type EvalSection = 'assertions' | 'cases' | 'runs' | 'regressions'
 
 const TAB_IDS: WorkspaceTab[] = ['overview', 'activity', 'evaluation', 'configuration', 'files', 'tokens']
 
@@ -46,10 +51,15 @@ async function fetchItems(path: string): Promise<Array<Record<string, unknown>>>
 }
 
 export default function AgentDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedAgentDetail key={scopeVersion} agentId={params?.id ?? ''} />
+}
+
+function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const t = useT()
   const locale = useLocale()
+  const { timeZone } = useDateLocaleSettings()
   const searchParams = useSearchParams()
-  const agentId = params?.id ?? ''
 
   const initialTab = ((): WorkspaceTab => {
     const raw = searchParams?.get('tab')
@@ -57,7 +67,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
   })()
   const initialSection = ((): EvalSection => {
     const raw = searchParams?.get('section')
-    return raw === 'assertions' || raw === 'cases' || raw === 'runs' ? raw : 'assertions'
+    return raw === 'assertions' || raw === 'cases' || raw === 'runs' || raw === 'regressions' ? raw : 'assertions'
   })()
 
   const [state, setState] = React.useState<PageState>('loading')
@@ -76,6 +86,12 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     let cancelled = false
     async function load() {
       setState('loading')
+      setAgent(null)
+      setRuns([])
+      setProposals([])
+      setWindowMetrics(null)
+      setActiveSkill(null)
+      setConfigOpen(false)
       // `load()` has no catch, and a thrown 403 would leave the page spinning
       // forever — the `forbidden` state below is only reachable when the denial
       // comes back as a status.
@@ -129,6 +145,9 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     blockedMessage: t('agent_orchestrator.proposal.flash.blocked'),
   })
   const [savingIcon, setSavingIcon] = React.useState(false)
+  const updatePrincipal = React.useCallback((principal: AgentPrincipalView | null) => {
+    setAgent((prev) => (prev ? { ...prev, principal } : prev))
+  }, [])
   const [savingTags, setSavingTags] = React.useState(false)
 
   const updateIcon = React.useCallback(
@@ -213,7 +232,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     [agent, runMutation, retryLastMutation, t],
   )
 
-  const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals), [runs, proposals])
+  const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals, timeZone), [runs, proposals, timeZone])
   const runtimeTokens = React.useMemo(() => computeRuntimeTokens(runs), [runs])
 
   const selectTab = React.useCallback((tab: WorkspaceTab, section?: EvalSection) => {
@@ -249,10 +268,11 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     return <Page><PageBody><ErrorMessage label={t('agent_orchestrator.agentDetail.error')} /></PageBody></Page>
   }
 
-  // File-defined (opencode) agents surface a read-only Files browser + a Token
-  // calculator in place of Configuration; native agents keep Configuration and
-  // get neither. `activeValue` guards against a stale `?tab=` from the other set.
-  const fileDefined = agent.runtime === 'opencode'
+  // File-defined agents surface a read-only Files browser + a Token calculator in
+  // place of Configuration, whatever runtime they execute on; code agents keep
+  // Configuration and get neither. `activeValue` guards against a stale `?tab=`
+  // from the other set.
+  const fileDefined = agent.source === 'file'
   const allowedTabs: WorkspaceTab[] = fileDefined
     ? ['overview', 'activity', 'evaluation', 'files', 'tokens']
     : ['overview', 'activity', 'evaluation', 'configuration']
@@ -301,17 +321,23 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
           </TabsList>
 
           <TabsContent value="overview" className="pt-4">
-            <OverviewTab agentId={agent.id} metrics={metrics} runs={runs} active={activeValue === 'overview'} onNavigate={selectTab} />
+            <OverviewTab agentId={agent.id} metrics={metrics} runs={runs} active={activeValue === 'overview'} integrityRuleCount={agent.integrityRules.length} onNavigate={selectTab} />
           </TabsContent>
           <TabsContent value="activity" className="pt-4">
-            <ActivityTab runs={runs} proposals={proposals} />
+            <ActivityTab agentId={agent.id} runs={runs} proposals={proposals} />
           </TabsContent>
           <TabsContent value="evaluation" className="pt-4">
             <EvaluationTab agentId={agent.id} agentLabel={agent.label || agent.id} active={activeValue === 'evaluation'} initialSection={evalSection} />
           </TabsContent>
           {fileDefined ? (
             <>
-              <TabsContent value="files" className="pt-4">
+              <TabsContent value="files" className="space-y-4 pt-4">
+                {agent.integrityRules.length || agent.principal ? (
+                  <div className="grid items-start gap-4 lg:grid-cols-2">
+                    <AgentIntegrityRulesSection agent={agent} />
+                    <AgentAccessSection principal={agent.principal} agentId={agent.id} onPrincipalChange={updatePrincipal} />
+                  </div>
+                ) : null}
                 <FilesTab agentId={agent.id} agent={agent} active={activeValue === 'files'} />
               </TabsContent>
               <TabsContent value="tokens" className="pt-4">
@@ -320,7 +346,12 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
             </>
           ) : (
             <TabsContent value="configuration" className="pt-4">
-              <ConfigurationTab agent={agent} runtimeTokens={runtimeTokens} onSkillClick={setActiveSkill} />
+              <ConfigurationTab
+                agent={agent}
+                runtimeTokens={runtimeTokens}
+                onSkillClick={setActiveSkill}
+                onPrincipalChange={updatePrincipal}
+              />
             </TabsContent>
           )}
         </Tabs>

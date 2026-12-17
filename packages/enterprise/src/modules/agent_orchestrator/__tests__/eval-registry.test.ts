@@ -1,5 +1,4 @@
 import {
-  DEPRECATED_SCORER_ALIASES,
   describeScorers,
   getScorerDefinition,
   listScorerDefinitions,
@@ -7,7 +6,6 @@ import {
   resolveScorerKey,
   runScorer,
 } from '../lib/eval/registry'
-import { scorers as legacyScorers } from '../lib/eval/scorers'
 import type { ScorerRunView } from '../lib/eval/types'
 
 function runView(overrides: Partial<ScorerRunView> = {}): ScorerRunView {
@@ -24,15 +22,16 @@ function runView(overrides: Partial<ScorerRunView> = {}): ScorerRunView {
     toolCalls: [],
     stepCount: 0,
     disposition: null,
+    guardrailChecks: [],
     ...overrides,
   }
 }
 
 describe('scorer registry — catalog', () => {
-  it('registers 22 definitions: 21 deterministic + 1 judge', () => {
+  it('registers 23 definitions: 22 deterministic + 1 judge', () => {
     const definitions = listScorerDefinitions()
-    expect(definitions).toHaveLength(22)
-    expect(definitions.filter((definition) => definition.kind === 'deterministic')).toHaveLength(21)
+    expect(definitions).toHaveLength(23)
+    expect(definitions.filter((definition) => definition.kind === 'deterministic')).toHaveLength(22)
     expect(definitions.filter((definition) => definition.kind === 'llm_judge')).toHaveLength(1)
   })
 
@@ -46,12 +45,12 @@ describe('scorer registry — catalog', () => {
     }
   })
 
-  it('projects a serializable descriptor set including deprecated aliases', () => {
+  it('projects one serializable descriptor per registered scorer', () => {
     const described = describeScorers()
     // Descriptors cross the network to the browser: no functions, no zod schemas.
     expect(JSON.parse(JSON.stringify(described))).toEqual(described)
-    const alias = described.find((entry) => entry.scorerKey === 'min_confidence')
-    expect(alias).toMatchObject({ deprecated: true, deprecatedInFavourOf: 'confidence_threshold' })
+    expect(described.map((entry) => entry.scorerKey)).toEqual(listScorerDefinitions().map((definition) => definition.scorerKey))
+    expect(described.find((entry) => entry.scorerKey === 'min_confidence')).toBeUndefined()
   })
 
   it('resolves llm_judge as a first-class member so the form can render it', () => {
@@ -61,27 +60,14 @@ describe('scorer registry — catalog', () => {
   })
 })
 
-describe('scorer registry — key resolution (backward compatibility)', () => {
-  it('prefers the scorer_key column', () => {
-    expect(resolveScorerKey({ scorerKey: 'no_pii', key: 'anything', config: { scorer: 'output_present' } })).toBe('no_pii')
+describe('scorer registry — key resolution', () => {
+  it('reads the scorer_key column', () => {
+    expect(resolveScorerKey({ scorerKey: 'no_pii' })).toBe('no_pii')
   })
 
-  // MANDATED FIXTURE (c): rows written before the column relied on this indirection.
-  it('falls back to config.scorer when the column is absent', () => {
-    expect(resolveScorerKey({ key: 'my-slug', config: { scorer: 'no_pii' } })).toBe('no_pii')
-  })
-
-  it('falls back to the assertion key last', () => {
-    expect(resolveScorerKey({ key: 'output_present', config: null })).toBe('output_present')
-  })
-
-  it('resolves the deprecated min_confidence alias to confidence_threshold', () => {
-    expect(DEPRECATED_SCORER_ALIASES.min_confidence).toBe('confidence_threshold')
-    expect(getScorerDefinition('min_confidence')?.scorerKey).toBe('confidence_threshold')
-  })
-
-  it('strips the deprecated config.scorer key rather than rejecting the config', () => {
-    expect(parseScorerConfig('no_pii', { scorer: 'no_pii' })).toEqual({ ok: true, config: {} })
+  it('no longer resolves the retired min_confidence alias', () => {
+    expect(getScorerDefinition('min_confidence')).toBeUndefined()
+    expect(runScorer('min_confidence', runView(), null, {}).evidence).toMatchObject({ reason: 'unknown_scorer' })
   })
 })
 
@@ -144,25 +130,13 @@ describe('registry regression — Phase 1 must not move an online verdict', () =
     expect(runScorer(scorerKey, runView(overrides), null, {}).passed).toBe(expected)
   })
 
-  // The gate-fails-open case. A stored `threshold: 85` (percent-vs-fraction) made
-  // the OLD scorer fail every run. If the registry rejected it as out of range,
-  // the assertion would skip, drop out of the gate AND, and `evalPassed` would
-  // flip from false to true — a deployment gate that was blocking would start
-  // passing. Range is therefore a WRITE-time constraint only.
-  it('evaluates an out-of-range stored threshold instead of skipping it', () => {
-    const verdict = runScorer('confidence_threshold', runView({ confidence: 0.9 }), null, { threshold: 85 })
-    expect(verdict.passed).toBe(false)
-    expect(verdict.score).toBe(0.9)
-  })
-
-  it('falls back to 0.5 for a non-numeric stored threshold, as the old scorer did', () => {
-    expect(runScorer('confidence_threshold', runView({ confidence: 0.9 }), null, { threshold: '0.7' }).passed).toBe(true)
-    expect(runScorer('confidence_threshold', runView({ confidence: 0.4 }), null, { threshold: '0.7' }).passed).toBe(false)
-  })
-
-  it('still rejects an out-of-range threshold at the write boundary', () => {
-    expect(parseScorerConfig('confidence_threshold', { threshold: 85 }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('confidence_threshold', { threshold: 85 }, 'read').ok).toBe(true)
+  it('validates the threshold with one strict schema at write and evaluation time', () => {
+    expect(parseScorerConfig('confidence_threshold', { threshold: 85 }).ok).toBe(false)
+    expect(parseScorerConfig('confidence_threshold', { threshold: '0.7' }).ok).toBe(false)
+    expect(parseScorerConfig('confidence_threshold', {})).toEqual({ ok: true, config: { threshold: 0.5, direction: 'gte' } })
+    expect(runScorer('confidence_threshold', runView({ confidence: 0.9 }), null, { threshold: 85 }).evidence).toMatchObject({
+      reason: 'invalid_config',
+    })
   })
 
   it('tolerates a malformed requiredKeys instead of skipping', () => {
@@ -171,13 +145,6 @@ describe('registry regression — Phase 1 must not move an online verdict', () =
     expect(verdict.score).toBe(1)
   })
 
-  it('keeps the legacy callable surface working unchanged', () => {
-    // The deprecated `lib/eval/scorers` export is publicly reachable through the
-    // package's wildcard subpath exports, so its old call shape must still work.
-    expect(legacyScorers.min_confidence({ output: {}, run: { confidence: 0.9 }, config: { threshold: 0.5 } }).passed).toBe(true)
-    expect(legacyScorers.min_confidence({ output: {}, run: { confidence: null }, config: {} }).passed).toBe(false)
-    expect(legacyScorers.output_present({ output: { a: 1 }, run: {}, config: {} }).passed).toBe(true)
-  })
 })
 
 describe('scorer registry — new catalog behaviour', () => {
@@ -327,12 +294,10 @@ describe('review regressions — fail-open and scoring accuracy', () => {
     expect(verdict.score).toBe(0)
   })
 
-  // The read union ends in an all-optional object that accepts anything, so using
-  // it for writes made the promised 422 unreachable.
-  it('rejects a structurally broken judge rubric at the WRITE boundary', () => {
+  it('rejects a structurally broken judge rubric', () => {
     const broken = { promptTemplate: '', scoring: { kind: 'choice', choices: [] } }
-    expect(parseScorerConfig('llm_judge', broken, 'write').ok).toBe(false)
-    // The legacy free-text form still saves.
-    expect(parseScorerConfig('llm_judge', { rubric: 'Rate helpfulness.' }, 'write').ok).toBe(true)
+    expect(parseScorerConfig('llm_judge', broken).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', {}).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubric: 'Rate helpfulness.' }).ok).toBe(true)
   })
 })

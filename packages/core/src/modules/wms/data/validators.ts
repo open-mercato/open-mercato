@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 const numericQuantity = z.coerce.number().finite()
@@ -13,7 +14,7 @@ const scopedSchema = z.object({
 const warehouseLocationTypeSchema = z.enum(['zone', 'aisle', 'rack', 'bin', 'slot', 'dock', 'staging'])
 const inventoryStrategySchema = z.enum(['fifo', 'lifo', 'fefo'])
 const inventoryLotStatusSchema = z.enum(['available', 'hold', 'quarantine', 'expired'])
-const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual'])
+const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual', 'checkout'])
 const inventoryReservationStatusSchema = z.enum(['active', 'released', 'fulfilled'])
 const inventoryMovementTypeSchema = z.enum([
   'receipt',
@@ -130,15 +131,15 @@ const inventoryLotBaseSchema = scopedSchema.extend({
   sku: z.string().trim().min(1).max(120),
   lotNumber: z.string().trim().min(1).max(120),
   batchNumber: z.string().trim().max(120).optional(),
-  manufacturedAt: z.coerce.date().optional(),
-  bestBeforeAt: z.coerce.date().optional(),
-  expiresAt: z.coerce.date().optional(),
+  manufacturedAt: z.coerce.date().nullable().optional(),
+  bestBeforeAt: z.coerce.date().nullable().optional(),
+  expiresAt: z.coerce.date().nullable().optional(),
   status: inventoryLotStatusSchema.optional(),
   metadata: metadataSchema,
 })
 
 const enforceLotDateOrdering = (
-  payload: { manufacturedAt?: Date; bestBeforeAt?: Date; expiresAt?: Date },
+  payload: { manufacturedAt?: Date | null; bestBeforeAt?: Date | null; expiresAt?: Date | null },
   ctx: z.RefinementCtx,
 ) => {
   if (payload.manufacturedAt && payload.bestBeforeAt && payload.bestBeforeAt < payload.manufacturedAt) {
@@ -166,6 +167,14 @@ const enforceLotDateOrdering = (
 
 export const inventoryLotCreateSchema = inventoryLotBaseSchema.superRefine(enforceLotDateOrdering)
 
+export const inventoryLotDateOrderingSchema = z
+  .object({
+    manufacturedAt: z.date().optional(),
+    bestBeforeAt: z.date().optional(),
+    expiresAt: z.date().optional(),
+  })
+  .superRefine(enforceLotDateOrdering)
+
 export const inventoryLotUpdateSchema = z
   .object({
     id: uuid(),
@@ -174,6 +183,22 @@ export const inventoryLotUpdateSchema = z
   })
   .merge(inventoryLotBaseSchema.partial())
   .superRefine(enforceLotDateOrdering)
+
+type InventoryLotDateKey = 'manufacturedAt' | 'bestBeforeAt' | 'expiresAt'
+
+const inventoryLotDateKeys: InventoryLotDateKey[] = ['manufacturedAt', 'bestBeforeAt', 'expiresAt']
+
+export function keepClearedInventoryLotDates<T extends Partial<Record<InventoryLotDateKey, Date | null>>>(
+  raw: unknown,
+  parsed: T,
+): Omit<T, InventoryLotDateKey> & Partial<Record<InventoryLotDateKey, Date | null>> {
+  const result: Omit<T, InventoryLotDateKey> & Partial<Record<InventoryLotDateKey, Date | null>> = { ...parsed }
+  if (typeof raw !== 'object' || raw === null) return result
+  for (const key of inventoryLotDateKeys) {
+    if (Reflect.get(raw, key) === null) result[key] = null
+  }
+  return result
+}
 
 const inventoryLowStockFilterSchema = z.enum(['belowReorder', 'belowSafety'])
 
@@ -300,6 +325,7 @@ export const inventoryCycleCountSchema = scopedSchema.extend({
   lotId: uuid().optional(),
   serialNumber: z.string().trim().max(120).optional(),
   countedQuantity: nonNegativeQuantity,
+  expectedOnHand: decimalStringSchema.optional(),
   autoAdjust: z.boolean().default(true),
   reason: z.string().trim().min(1).max(500),
   referenceId: uuid(),
@@ -692,6 +718,7 @@ export const operationalDashboardResponseSchema = z.object({
   monthlyTrends: z.array(
     z.object({
       month: z.string(),
+      monthStart: z.string().optional(),
       receive: z.number(),
       allocate: z.number(),
     }),
