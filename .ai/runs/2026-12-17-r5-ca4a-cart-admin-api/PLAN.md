@@ -21,8 +21,8 @@
 | 1 | 1.3 | Libs: admin caller of `storedBuyerRefresh`, `buildCartResponseEnvelope` `kind` + admin line option, `adminCartScope` | inline | done | 303b575f8e |
 | 1 | 1.4 | `GET /api/cart/carts` list (kind/proposal branch, lineCount, customerName via DI), validators, ADM-06 enumeration test | inline | done | 653d77d1f0 |
 | 1 | 1.5 | `GET /api/cart/carts/:id` detail | inline | done | 696e6bf16d |
-| 2 | 2.1 | `POST /api/cart/carts/:id/reprice` (header, WithGuards, 409 embed, refresh table, error mapping) | inline | done | |
-| 2 | 2.2 | i18n: `cart.admin.errors.*` in five locales | inline | todo | |
+| 2 | 2.1 | `POST /api/cart/carts/:id/reprice` (header, WithGuards, 409 embed, refresh table, error mapping) | inline | done | 5f03e59e6e |
+| 2 | 2.2 | i18n: `cart.admin.errors.*` in five locales | inline | done | |
 | 2 | 2.3 | Real PostgreSQL: TRUST-07 and the generated column | inline | todo | |
 | 2 | 2.4 | Playwright: `TC-CART-ADM-01-05-admin-api.spec.ts` | inline | todo | |
 | 2 | 2.5 | Upgrade fragment and spec changelog | inline | todo | |
