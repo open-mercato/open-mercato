@@ -21,8 +21,8 @@
 | 1 | 1.4 | Staff approval routes: list, detail and merchant decide | inline | done | cb4e28293c |
 | 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | done | 037f8c1a8d |
 | 2 | 2.1 | Real-Postgres pending-first pagination suite | inline | done | cd2fee7f8a |
-| 2 | 2.2 | Playwright TC-CGRP-034 with the two-company SSE isolation case | inline | done | — |
-| 2 | 2.3 | Upgrade-notes fragment and spec changelog: CG7 implemented | inline | todo | — |
+| 2 | 2.2 | Playwright TC-CGRP-034 with the two-company SSE isolation case | inline | done | 2d06137356 |
+| 2 | 2.3 | Upgrade-notes fragment and spec changelog: CG7 implemented | inline | done | — |
 
 ## Goal
 
@@ -63,7 +63,7 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/` unless
 8. **409 body names the deciders** (audit row 30): `approval_not_pending` carries `status`, `buyerDecision`, `merchantDecision`, `buyer` and `merchant` (`decision`, `decidedBy`, `decidedAt`).
 9. **Code-keyed messages** (§9.2, CG3a style): `customer_groups.errors.approval_not_found`, `.approval_not_pending`, `.approval_self_decision_forbidden`, `.approval_withdraw_forbidden`; `invalid_buyer` / `invalid_expires_at` are not mapped (no create route).
 10. **customer_accounts coupling** (module now in its own package): `optionalRequires` gains `customer_accounts` with a capability label; `lib/portalApprovalAuth.ts` answers `401` when the module is disabled and imports `customerAuth` dynamically (cart `customerSession.ts` pattern); type-only imports elsewhere.
-11. **Portal feature checks** go through `customerRbacService.userHasAllFeatures` (wildcard- and `isPortalAdmin`-aware), for the gate and for `canDecide`; `requireCustomerFeature` is not used, so the `403` body is translated. New key `customer_groups.errors.portalForbidden` for that body (the reference returned the untranslated platform text).
+11. **Portal feature checks** go through `customerRbacService.userHasAllFeatures` (wildcard- and `isPortalAdmin`-aware), for the gate and for `canDecide`; `requireCustomerFeature` is not used, so the `403` body is translated. New key `customer_groups.errors.approvalAccessForbidden` for that body (the reference returned the untranslated platform text).
 12. **Portal mutation guards pass `userFeatures: []`** (card "Must keep", as on main in `staff/api/portal/*` and `warranty_claims/api/portal/*`): a `customer_user` is unknown to the staff RBAC service. This overrides plan R10's generic line on purpose. The staff decide route passes no `userFeatures`.
 13. **`withdrawnReason` guard.** The approval view schema lives once in `lib/approvalResponses.ts`; `approvalWithdrawnReason.test.ts` checks that file and that the four list/detail routes use it, plus a schema-level parse of every reason.
 14. **Grants.** `employee` gets `customer_groups.approvals.view`; `defaultCustomerRoleFeatures` gives `portal_admin` view + decide (kept explicit so the features appear in `resolvedFeatures`) and `buyer` view. Existing tenants: staff auto-grant since #12151; portal `buyer` via `yarn mercato auth sync-role-acls`. No upgrade action. Spec §8.4 amended in Step 1.1.

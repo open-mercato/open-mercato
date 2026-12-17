@@ -1367,6 +1367,17 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-17 (Release 5 re-landing step CG7 implemented, #12974)
+
+- CG7 implemented: the three staff and four portal purchase-approval routes (§9), the four approval features (§9.1) with `employee` → `approvals.view`, `portal_admin` → both portal features and `buyer` → `portal.approvals.view`, the decide and list schemas, the error map and the approval i18n. No upgrade action (RL-3 does not apply); the existing-tenant steps are in the CG7 upgrade-notes fragment.
+- §5.5 money: every route answers `amountGross` as `MoneyInput`; the reference's `amountGross` string plus `currencyCode` is gone.
+- §5.6 derived expiry in lists: each request reads the database clock once. `status=pending` matches live pending rows only, `status=expired` also matches pending rows past `expires_at`, and "pending first" ranks live pending rows only. Both lists rank in SQL (two counts and two ordered, limited id queries), not in memory.
+- §5.6 optimistic lock: both decide routes call `enforceCommandOptimisticLockWithGuards`, so no `COMMAND_GUARD_ALLOWLIST` rows are added. Withdraw has no lock header; the compare-and-set on `status = 'pending'` guards it.
+- §9 errors: `approval_not_found` (`404`, also for another tenant, organization or company and for a request a non-decider cannot see), `approval_not_pending` (`409`, naming both slots' deciders), `approval_self_decision_forbidden` and `approval_withdraw_forbidden` (`403`); messages are keyed by code. Malformed `ids` or `customerId` answer `400`. A staff decide needs a user identity: an API key without a bound user answers `403` (`approvalDeciderRequired`).
+- §9 portal: identity, company and features come from the customer session only. Feature checks go through `customerRbacService.userHasAllFeatures` (wildcards, portal admin), so the `403` body is translated (`approvalAccessForbidden`). The portal mutation guards get `userFeatures: []`. The merchant's decision note is visible to portal users (owner answer RL-35, option a).
+- Module dependencies: `customer_groups` lists `customer_accounts` in `optionalRequires`; without it the portal routes answer `401`.
+- §13 tests: `route.pagination.integration.test.ts` (real Postgres, `test:pg-integration`) proves pending-first paging, derived-expired ranking and the non-decider filter. TC-CGRP-034 inserts approvals as SQL fixtures and covers `401`/`403`/`404`, the withdraw `404`/`403` split, the lock and compare-and-set `409`s, derived expiry and two-company portal SSE isolation.
+
 ### 2026-12-16 (Release 5 re-landing step CG6 implemented, #12745)
 
 - CG6 implemented: `CustomerPurchaseApproval` with the two decision slots and an `amount_gross_` `MoneyColumns` embed (RL-13), no e-mail columns, the partial unique index on the pending subject, and the two slot-decider checks; schema migration with a real `down()` and a separate forward-only backfill of the decision-note encryption map (§8.4, C4). `customerPurchaseApprovalService` and `customerPurchaseApprovalServiceFactory` are registered `.scoped()` with the resolving scope's `customerGroupsService`, and `customer_accounts`' `customerRbacService` and `configs`' `moduleConfigService` are soft peers. Nothing calls the service in production until cart CA6/CA7 and SA3, and there are no routes until CG7.
