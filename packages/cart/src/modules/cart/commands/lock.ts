@@ -18,6 +18,8 @@ import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '.
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
+import { applyStoredBuyerIdentity, hasStoredBuyer, refreshStoredBuyerIdentity } from '../lib/storedBuyerRefresh'
+import type { StoredBuyerRefreshResult } from '../lib/storedBuyerRefresh'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice, toCartSummary } from './cart'
 import type { CartRepriceInput, CartRepricePlan, CartRepriceResult, CartSummary } from './cart'
@@ -302,6 +304,13 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     }
     assertFreshLockable(cart, holder, new Date())
     const routeContext = resolveFreshLockRouteContext(cart, scope, input.routeContext)
+    // §6a.4 lock row (D-R5-CA19, TRUST-06): resolved before the cart lock, so no network call
+    // runs under it; a refusal writes nothing and leaves the cart as it is.
+    const buyerRefresh: StoredBuyerRefreshResult | null =
+      cart.channel !== 'storefront' && hasStoredBuyer(cart)
+        ? await refreshStoredBuyerIdentity(ctx.container, cart, 'lock')
+        : null
+    const refreshedBuyer = { customerId: cart.customerId ?? null, customerUserId: cart.customerUserId ?? null }
     const purpose: CartLockPurpose = input.purpose === 'quote' ? 'quote' : 'order'
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const expectedCurrencyCode = cart.currencyCode
@@ -336,6 +345,13 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
           assertFreshLockable(cart, holder, now)
           resolveFreshLockRouteContext(cart, scope, routeContext)
           assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
+          if (buyerRefresh?.status === 'refreshed') {
+            const sameBuyer =
+              (cart.customerId ?? null) === refreshedBuyer.customerId
+              && (cart.customerUserId ?? null) === refreshedBuyer.customerUserId
+            if (!sameBuyer) throw cartLockConflict()
+            applyStoredBuyerIdentity(cart, buyerRefresh.fields)
+          }
           if (cart.status === 'abandoned') await recordBasketMutationActivity(em, cart, now)
           lockedFrom =
             cart.status === 'locked'

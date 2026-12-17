@@ -342,6 +342,7 @@ function makeCtx(opts: {
   salesCalculationService?: unknown
   promotionsService?: unknown
   catalogScopedProductService?: unknown
+  storeContextService?: unknown
 }): CommandRuntimeContext {
   const dataEngine = opts.dataEngine ?? makeDataEngine()
   const salesCalculationService = opts.salesCalculationService ?? makeSalesCalculationService()
@@ -357,6 +358,7 @@ function makeCtx(opts: {
         if (token === 'salesCalculationService') return salesCalculationService
         if (token === 'promotionsService') return opts.promotionsService ?? { evaluate: jest.fn(async () => ({ appliedPromotions: [] })) }
         if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? makeDefaultCatalogScopedProductService()
+        if (token === 'storeContextService') return opts.storeContextService
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),
@@ -915,11 +917,15 @@ type LockAttempt = {
   promotionsService: { evaluate: jest.Mock }
 }
 
-async function attemptLock(input: Partial<CartLockInput> = {}, em = makeEm()): Promise<LockAttempt> {
+async function attemptLock(
+  input: Partial<CartLockInput> = {},
+  em = makeEm(),
+  ctxOptions: { storeContextService?: unknown; catalogBuyerPricingService?: { resolveLinePrice: jest.Mock } } = {},
+): Promise<LockAttempt> {
   const handler = getHandler<CartLockInput, CartLockResult>('cart.lock')
-  const catalogBuyerPricingService = { resolveLinePrice: jest.fn(async () => makeResolvedLinePrice()) }
+  const catalogBuyerPricingService = ctxOptions.catalogBuyerPricingService ?? { resolveLinePrice: jest.fn(async () => makeResolvedLinePrice()) }
   const promotionsService = { evaluate: jest.fn(async () => ({ appliedPromotions: [] })) }
-  const ctx = makeCtx({ em, catalogBuyerPricingService, promotionsService })
+  const ctx = makeCtx({ em, catalogBuyerPricingService, promotionsService, storeContextService: ctxOptions.storeContextService })
   try {
     const result = await handler.execute(
       { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: 'checkout-session-1', ...input },
@@ -1476,5 +1482,169 @@ describe('cart.lock route context (TC-CART-LOCK-04, C2, I7)', () => {
     expect(extendOnly.result!.extended).toBe(true)
     const sameHolder = await attemptLock()
     expect(sameHolder.result!.extended).toBe(true)
+  })
+})
+
+describe('cart.lock stored-buyer identity refresh (TC-CART-TRUST-06, D-R5-CA19)', () => {
+  function seedBuyerCart(overrides: FakeRow = {}): FakeRow {
+    const row = makeCartFixture({ channel: 'api', customerId: 'customer-1', customerIds: ['customer-1'], ...overrides })
+    seededCarts = [row]
+    seededCartLines = [makeLineFixture()]
+    return row
+  }
+
+  function resolvedBuyer(overrides: Record<string, unknown> = {}) {
+    return {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      storeId: null,
+      customerId: 'customer-1',
+      customerIds: ['customer-1', 'company-1'],
+      customerUserId: null,
+      customerGroupIds: ['group-wholesale'],
+      priceKindId: 'price-kind-wholesale',
+      taxMode: 'net',
+      currencyCode: null,
+      buyerDigest: 'digest-refreshed',
+      assortmentScope: [{ categoryIds: ['cat-retail'] }],
+      ...overrides,
+    }
+  }
+
+  function expectNothingWritten(attempt: LockAttempt, row: FakeRow, snapshot: FakeRow): void {
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.execute).not.toHaveBeenCalled()
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(attempt.em.flush).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  }
+
+  it('locks with the stored identity when storeContextService is not registered', async () => {
+    const row = seedBuyerCart()
+    const attempt = await attemptLock()
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(row).toMatchObject({ customerId: 'customer-1', customerIds: ['customer-1'], customerGroupIds: [], priceKindId: null })
+  })
+
+  it('answers 503 buyer_resolution_unavailable without resolveForBuyer and writes nothing', async () => {
+    const row = seedBuyerCart()
+    const snapshot = { ...row }
+    const attempt = await attemptLock({}, makeEm(), { storeContextService: { resolve: jest.fn() } })
+    expect(attempt.error?.status).toBe(503)
+    expect(attempt.error?.body).toMatchObject({ code: 'buyer_resolution_unavailable' })
+    expectNothingWritten(attempt, row, snapshot)
+  })
+
+  it('answers 409 cart_buyer_unresolvable on a refusal, logs it with the cart id and writes nothing', async () => {
+    const { StorefrontResolutionError } = jest.requireActual('@open-mercato/ecommerce/modules/ecommerce/lib/storeContext')
+    const row = seedBuyerCart()
+    const snapshot = { ...row }
+    const storeContextService = {
+      resolveForBuyer: jest.fn(async () => {
+        throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
+      }),
+    }
+    const attempt = await attemptLock({}, makeEm(), { storeContextService })
+    expect(attempt.error?.status).toBe(409)
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_buyer_unresolvable' })
+    expectNothingWritten(attempt, row, snapshot)
+    expect(mockSessionBindingWarn).toHaveBeenCalledWith(
+      'cart stored buyer refresh refused',
+      expect.objectContaining({ cartId: CART_ID, code: 'buyer_out_of_scope', caller: 'lock' }),
+    )
+  })
+
+  it('rethrows an error that is not a refusal and writes nothing', async () => {
+    const row = seedBuyerCart()
+    const snapshot = { ...row }
+    const failure = new Error('directory unavailable')
+    const storeContextService = { resolveForBuyer: jest.fn(async () => { throw failure }) }
+    const handler = getHandler<CartLockInput, CartLockResult>('cart.lock')
+    const em = makeEm()
+    await expect(
+      handler.execute(
+        { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: 'checkout-session-1' },
+        makeCtx({ em, storeContextService }),
+      ),
+    ).rejects.toBe(failure)
+    expect(row).toEqual(snapshot)
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['customerUserId alone when the cart has one', { customerUserId: 'customer-user-1' }, { customerUserId: 'customer-user-1' }],
+    ['customerId when the cart has no customer user', {}, { customerId: 'customer-1' }],
+    ['the store only when the cart has one', { channel: 'pay_link', storeId: 'store-1' }, { storeId: 'store-1', customerId: 'customer-1' }],
+  ])('passes %s', async (_label, cartOverrides, expectedFields) => {
+    seedBuyerCart(cartOverrides)
+    const storeContextService = { resolveForBuyer: jest.fn(async () => resolvedBuyer(cartOverrides)) }
+    await attemptLock({}, makeEm(), { storeContextService })
+    expect(storeContextService.resolveForBuyer).toHaveBeenCalledWith({ tenantId: TENANT_ID, organizationId: ORG_ID, ...expectedFields })
+  })
+
+  it('resolves before the cart lock and re-prices the refreshed buyer, without applying its assortment scope', async () => {
+    const row = seedBuyerCart()
+    const order: string[] = []
+    const em = makeEm()
+    em.execute.mockImplementation(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) order.push('cart-lock')
+      return [{ locked: true }]
+    })
+    const storeContextService = {
+      resolveForBuyer: jest.fn(async () => {
+        order.push('resolveForBuyer')
+        return resolvedBuyer()
+      }),
+    }
+    const pricedWith: unknown[] = []
+    const catalogBuyerPricingService = {
+      resolveLinePrice: jest.fn(async () => {
+        pricedWith.push(row.priceKindId)
+        return makeResolvedLinePrice()
+      }),
+    }
+    const attempt = await attemptLock({}, em, { storeContextService, catalogBuyerPricingService })
+
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(order).toEqual(['resolveForBuyer', 'cart-lock'])
+    expect(pricedWith).toEqual(['price-kind-wholesale'])
+    expect(row).toMatchObject({
+      customerIds: ['customer-1', 'company-1'],
+      customerGroupIds: ['group-wholesale'],
+      priceKindId: 'price-kind-wholesale',
+      taxMode: 'net',
+      buyerDigest: 'digest-refreshed',
+      assortmentScopeHash: null,
+    })
+    expect(seededCartLines[0].flagState).toBeNull()
+  })
+
+  it('never refreshes on an extend, nor for a storefront cart', async () => {
+    const storeContextService = { resolveForBuyer: jest.fn(async () => resolvedBuyer()) }
+    seedLockedCart({ channel: 'api', customerId: 'customer-1' })
+    const extend = await attemptLock({}, makeEm(), { storeContextService })
+    expect(extend.result!.extended).toBe(true)
+    seededCarts = [makeCartFixture({ channel: 'storefront', storeId: 'store-1', customerId: 'customer-1' })]
+    await attemptLock({ routeContext: makeRouteContext() }, makeEm(), { storeContextService })
+    expect(storeContextService.resolveForBuyer).not.toHaveBeenCalled()
+  })
+
+  it('answers 409 cart_lock_conflict when the stored buyer changed between the refresh and the cart lock', async () => {
+    const row = seedBuyerCart()
+    const em = makeEm()
+    let armed = false
+    em.execute.mockImplementation(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) armed = true
+      return [{ locked: true }]
+    })
+    em.refresh.mockImplementation(async (target: FakeRow) => {
+      if (armed) target.customerId = 'customer-2'
+      return target
+    })
+    const storeContextService = { resolveForBuyer: jest.fn(async () => resolvedBuyer()) }
+    const attempt = await attemptLock({}, em, { storeContextService })
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_lock_conflict' })
+    expect(row.status).toBe('active')
+    expect(row.priceKindId).toBeNull()
   })
 })
