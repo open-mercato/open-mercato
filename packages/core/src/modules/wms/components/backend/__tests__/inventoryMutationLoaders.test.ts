@@ -9,20 +9,16 @@ import {
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   fetchCycleCountOnHand,
-<<<<<<< HEAD
-=======
   loadAssigneeOptions,
   loadInventoryProfileForVariant,
   loadLocationOptions,
->>>>>>> 5e7409e3a4 (fix(wms): preserve cycle count replay identity and support serial-tracked counts (#11344, #11339) (#13009))
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
+  resolveAssigneeLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
 
-<<<<<<< HEAD
-=======
 type ApiCallResult = Awaited<ReturnType<typeof apiCall>>
 
 function listResult(items: Array<Record<string, unknown>>): ApiCallResult {
@@ -115,7 +111,6 @@ describe('optional assignee directory lookups', () => {
   })
 })
 
->>>>>>> 5e7409e3a4 (fix(wms): preserve cycle count replay identity and support serial-tracked counts (#11344, #11339) (#13009))
 describe('fetchBalanceOnHand', () => {
   beforeEach(() => {
     mockApiCall.mockReset()

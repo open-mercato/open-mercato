@@ -78,21 +78,9 @@ import {
 } from '../lib/inventoryPolicy'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
-<<<<<<< HEAD
-  buildMovementIdempotencyKey,
-  buildReservationIdempotencyKey,
-=======
-  balanceHasEligibleLot,
-  extractReservationMetadata,
-  findReservationBucketBalance,
-  requireReservation,
-  WmsReservationService,
-  type AllocationBucket,
-} from '../lib/wmsReservationService'
-import {
   buildCycleCountIdempotencyKey,
   buildMovementIdempotencyKey,
->>>>>>> 5e7409e3a4 (fix(wms): preserve cycle count replay identity and support serial-tracked counts (#11344, #11339) (#13009))
+  buildReservationIdempotencyKey,
 } from '../lib/inventoryIdempotency'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
@@ -275,7 +263,6 @@ async function findExistingMovementByIdempotencyKey(
   )
 }
 
-<<<<<<< HEAD
 async function findExistingActiveReservationByIdempotencyKey(
   em: EntityManager,
   scope: Scope,
@@ -288,7 +275,13 @@ async function findExistingActiveReservationByIdempotencyKey(
       organizationId: scope.organizationId,
       idempotencyKey,
       status: 'active',
-=======
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+}
+
 /**
  * A cycle count accepted before the request-keyed idempotency rollout stored a
  * `movement|…` key built from the computed delta, which the current `cycle_count|…`
@@ -324,7 +317,6 @@ async function findLegacyCycleCountMovementByReference(
       lot: input.lotId ?? null,
       serialNumber: input.serialNumber?.trim() || null,
       idempotencyKey: { $like: 'movement|%' },
->>>>>>> 5e7409e3a4 (fix(wms): preserve cycle count replay identity and support serial-tracked counts (#11344, #11339) (#13009))
       deletedAt: null,
     },
     undefined,
@@ -332,7 +324,6 @@ async function findLegacyCycleCountMovementByReference(
   )
 }
 
-<<<<<<< HEAD
 function resolveLotFromBalance(balance: InventoryBalance): InventoryLot | null {
   const lotRaw = balance.lot ?? null
   if (!lotRaw || typeof lotRaw === 'string') return null
@@ -383,8 +374,6 @@ function serializeAllocationBuckets(buckets: AllocationBucket[]): Array<{ locati
   }))
 }
 
-=======
->>>>>>> 5e7409e3a4 (fix(wms): preserve cycle count replay identity and support serial-tracked counts (#11344, #11339) (#13009))
 async function buildMutationLog(input: MutationLogInput) {
   const { translate } = await resolveTranslations()
   const aliases = Array.from(
@@ -2222,12 +2211,6 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (!input.autoAdjust) {
         throw new CrudHttpError(422, { error: 'auto_adjust_required' })
       }
-<<<<<<< HEAD
-      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(delta))
-      if (existingMovement) return replay(existingMovement, delta)
-=======
-      if (delta > 0) assertLocationAcceptsStock(location)
->>>>>>> 5e7409e3a4 (fix(wms): preserve cycle count replay identity and support serial-tracked counts (#11344, #11339) (#13009))
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
