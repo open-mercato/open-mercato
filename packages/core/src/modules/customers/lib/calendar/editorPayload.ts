@@ -254,7 +254,13 @@ export function createDefaultFormState(
     const nowWall = calendarInstantToWallTime(now, timezone)
     const hourStart = calendarWallTimeToInstant(nowWall.date, `${nowWall.time.slice(0, 2)}:00`, timezone) ?? now
     const nextHour = calendarInstantToWallTime(new Date(hourStart.getTime() + 60 * 60_000), timezone)
-    const startDate = defaultDate ? formatLocalDateInput(defaultDate) : nextHour.date
+    const defaultDay = defaultDate ? formatLocalDateInput(defaultDate) : null
+    // When the grid anchor is today and the next whole hour rolls past midnight (23:xx -> 00:00),
+    // advance the start date to nextHour.date instead of placing the new event 23 hours in the past.
+    const startDate =
+      defaultDay && !(defaultDay === nowWall.date && nextHour.date !== nowWall.date)
+        ? defaultDay
+        : nextHour.date
     startWall = { date: startDate, time: nextHour.time }
     const startInstant = calendarWallTimeToInstant(startWall.date, startWall.time, timezone) ?? hourStart
     endWall = calendarInstantToWallTime(new Date(startInstant.getTime() + 90 * 60_000), timezone)
