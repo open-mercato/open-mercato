@@ -17,10 +17,10 @@ const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
 const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
-const mockT = (key: string, fallback: string, vars?: Record<string, string | number>) =>
+const mockT = jest.fn((key: string, fallback: string, vars?: Record<string, string | number>) =>
   (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) =>
     vars && name in vars ? String(vars[name]) : match,
-  )
+  ))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockT,
 }))
@@ -91,6 +91,7 @@ jest.mock('../inventoryMutationLoaders', () => {
     loadAssigneeOptions: jest.fn(async () => ({ options: [], canListUsers: true })),
     loadCatalogVariantOptions: jest.fn(async () => []),
     loadLotOptionsForBalanceLocation: jest.fn(async () => []),
+    loadInventoryProfileForVariant: jest.fn(async () => null),
     resolveWarehouseLabel: jest.fn(async () => null),
     resolveZoneLabel: jest.fn(async () => null),
     resolveLocationLabel: jest.fn(async () => null),
@@ -303,5 +304,75 @@ describe('CycleCountWizardDialog success flash (issue #11692)', () => {
     await advanceToReviewStep()
 
     expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-2)')
+  })
+})
+
+describe('CycleCountWizardDialog reference id per posted line (issue #11344)', () => {
+  const commit = () => fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+  const postedReferenceIds = () =>
+    (apiCall as jest.Mock).mock.calls
+      .filter(([url]) => url === '/api/wms/inventory/cycle-count')
+      .map(([, init]) => (JSON.parse((init as { body: string }).body) as { referenceId?: string }).referenceId)
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('keeps the reference id across a failed post and sends a new one for the next line', async () => {
+    ;(apiCall as jest.Mock).mockRejectedValueOnce(new Error('network'))
+    await advanceToReviewStep()
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(1))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Commit & count next' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(2))
+
+    await screen.findByPlaceholderText('Select lot (optional)')
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+    fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+    await screen.findByPlaceholderText(REASON_PLACEHOLDER)
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(3))
+
+    const [failed, retried, nextLine] = postedReferenceIds()
+    expect(retried).toBe(failed)
+    expect(nextLine).not.toBe(retried)
+  })
+})
+
+describe('CycleCountWizardDialog success flash (issue #11344)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('reports the server adjustmentDelta from a replay, not the preview variance', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '2', movementId: 'movement-replayed' },
+      response: { ok: true, status: 200 },
+    })
+
+    await advanceToReviewStep('5')
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() =>
+      expect(mockT).toHaveBeenCalledWith(
+        'wms.backend.inventory.cycleCount.flash.success',
+        'Cycle count posted ({delta})',
+        { delta: '+2' },
+      ),
+    )
+    expect(flash).toHaveBeenCalledWith('Cycle count posted (+2)', 'success')
   })
 })
