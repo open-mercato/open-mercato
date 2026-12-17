@@ -84,3 +84,11 @@ it('keeps the CC limit and removal focus behavior', () => {
   expect(input).toBeEnabled()
   expect(input).toHaveFocus()
 })
+
+it('submits via Ctrl+Enter even when focus rests on the dialog container itself', async () => {
+  render(<Parent initialCc={['copy@example.test']} />)
+  const dialog = screen.getByRole('dialog')
+  dialog.focus()
+  fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+  expect(await screen.findByTestId('sent')).toHaveTextContent('copy@example.test')
+})

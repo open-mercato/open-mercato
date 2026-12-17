@@ -28,9 +28,7 @@ type QuoteSendDialogProps = {
 export function QuoteSendDialog(props: QuoteSendDialogProps) {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent>
-        <QuoteSendFields {...props} />
-      </DialogContent>
+      {props.open ? <QuoteSendFields {...props} /> : null}
     </Dialog>
   )
 }
@@ -60,8 +58,7 @@ function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defau
   }
 
   return (
-    <div
-      className="contents"
+    <DialogContent
       onKeyDownCapture={(event) => {
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
           event.preventDefault()
@@ -120,7 +117,7 @@ function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defau
         ) : null}
       </div>
       <div className="space-y-2">
-        <label htmlFor="sales-quote-send-valid-for-days" className="text-sm font-medium">{t('sales.quotes.send.validForDays', 'Valid for (days)')}</label>
+        <Label htmlFor="sales-quote-send-valid-for-days">{t('sales.quotes.send.validForDays', 'Valid for (days)')}</Label>
         <Input
           type="number"
           min={1}
@@ -140,6 +137,6 @@ function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defau
           {t('sales.quotes.send.submit', 'Send quote')}
         </Button>
       </DialogFooter>
-    </div>
+    </DialogContent>
   )
 }

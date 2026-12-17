@@ -97,7 +97,7 @@ describe('GET /api/payment_gateways/transactions/[id]', () => {
       em,
       GatewayPaymentOperation,
       { transactionId: 'txn-1', organizationId: 'org-1', tenantId: 'tenant-1', status: 'succeeded' },
-      { orderBy: { updatedAt: 'desc', id: 'desc' } },
+      { orderBy: { updatedAt: 'desc', id: 'desc' }, limit: 100 },
       { organizationId: 'org-1', tenantId: 'tenant-1' },
     )
     const body = await response.json()

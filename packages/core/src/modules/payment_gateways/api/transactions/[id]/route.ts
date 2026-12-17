@@ -87,7 +87,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         tenantId: scope.tenantId,
         status: 'succeeded',
       },
-      { orderBy: { updatedAt: 'desc', id: 'desc' } },
+      { orderBy: { updatedAt: 'desc', id: 'desc' }, limit: 100 },
       scope,
     ),
   ])
