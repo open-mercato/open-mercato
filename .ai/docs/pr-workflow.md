@@ -59,7 +59,7 @@ the PR: (1) current-head triage is done, and (2) for an external PR, a human has
 - Issue labels for QA findings: `bug` + `daily-qa` (a defect found in a batch or a release QA pass) and `qa-blocker` (that defect blocks the batch). `weekly-qa` is kept on old issues only.
 - Priority labels are mutually exclusive within their group (only one at a time): `priority-low`, `priority-medium`, `priority-high`, `priority-extreme`.
 - Risk labels are mutually exclusive within their group (only one at a time): `risk-low`, `risk-medium`, `risk-high`.
-- Release-line labels are additive: `backport release/vX.Y.x` (cherry-pick into that line once merged), `backport main` (forward-port a line hotfix), `backport` (marks a PR the Backport workflow opened), `backport-conflict` (set on the original PR when the Backport workflow fails for any target; port it by hand), `skip-changelog` (left out of generated release notes).
+- Release-line labels are additive: `backport release/vX.Y.x` (cherry-pick into that line once merged), `backport main` (forward-port a line hotfix), `backport` (marks a PR the Backport workflow opened), `skip-changelog` (left out of generated release notes).
 
 ## Release-note labels
 
@@ -101,6 +101,8 @@ line with `git branch -r --list 'origin/release/v*'`.
   workflow. Auto-skills copy a `backport …` label from the issue to the PR, and label
   normalization MUST NOT strip it.
 - A backport PR is reviewed as a real PR: CI green *and* the change still fits the line's code.
+  A conflicting cherry-pick still opens a normal (non-draft) backport PR with the conflict
+  committed; it is fixed during maintenance (`om-auto-merge-buddy` runs work on backport PRs).
   Backport copies category, priority, risk, `needs-qa` and `skip-qa`; it never copies
   `qa-approved`, so QA on the line is recorded afresh. It does not copy `needs-human-qa` either:
   the release-line QA pass before each release covers backports (§ Batch QA). When the
