@@ -141,13 +141,12 @@ test('existing-module UI routing stays inside the backend UI context slice', () 
   // `backend-ui`, while hiding/gating/toggling/rewiring does not — because the either/or framing
   // made an installed-host UI change read as UMES-only. The UI skill keeps the narrower
   // page/form/table-only wording, since by then the route is already chosen.
-  assert.match(rootInstructions, /replacing\/wrapping, prop-transforming, menu-editing, or adding visible feedback adds `backend-ui`/)
+  assert.match(rootInstructions, /Replacing\/wrapping, prop-transforming, menu-editing, or visible feedback adds `backend-ui`/)
   assert.match(rootInstructions, /browser UI state\/session bootstrap/)
   assert.match(rootInstructions, /merely hiding\/toggling\/rewiring installed UI does not/)
   assert.match(uiSkill, /page\/form\/table-only/)
-  for (const instructions of [rootInstructions, uiSkill]) {
-    assert.match(instructions, /do not load .*contracts.*module-scaffold/i)
-  }
+  assert.match(rootInstructions, /skip contracts\/module-scaffold\/page\/navigation/)
+  assert.match(uiSkill, /do not load .*contracts.*module-scaffold/i)
 })
 
 test('compatibility routing covers existing public contracts without pulling in additive UI work', () => {
@@ -160,7 +159,7 @@ test('compatibility routing covers existing public contracts without pulling in 
     // The trigger must exclude the tenant-scope boilerplate every prompt carries, or it
     // fires on nearly all 184 cases and burns the refused-read budget.
     assert.match(source, /tenant\/org scope alone is not a contract/)
-    assert.match(source, /Inspect app call sites before bounded `framework-context`\. Skip it for additive page\/form\/table\/conflict UI\./)
+    assert.match(source, /App call sites before bounded `framework-context`; skip for additive page\/form\/table\/conflict UI\./)
   }
 })
 
