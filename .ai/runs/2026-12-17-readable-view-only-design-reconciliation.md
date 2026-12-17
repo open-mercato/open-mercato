@@ -37,6 +37,13 @@ No runtime implementation, UI component edits, API/ACL/schema changes, dependenc
 - Independent review R1: Customer Groups are tenant-wide (orgField: null). Preserve same-tenant visibility; cross-tenant and feature-denied writes are separate negative oracles. Update the existing focused scope lesson/catalog rather than adding an unrelated rule.
 - Docs-only gate: Markdown AST/schema/local references, source-grounding, compatibility and diff review. No configured docs lint command exists; no runtime checks are substituted for pending hosted CI.
 
+## Review and validation evidence
+
+- Round 1: five-lens source review and two documentary clarifications in 4609a2e178; 35 documentary checks passed. Formal COMMENT 6392341391.
+- Round 2: independent fresh-context cohesion review found one tenant-wide acceptance contradiction R1; fixed in 34f4db2372. Documentary QA passed 41 checks; lesson validator passed through the exact Node24 script after a yarn/mise launcher recursion. Formal COMMENT 6392429855.
+- Round 3: independent reviewer 42431dac found R1 resolved and no new actionable findings at exact 34f4db23723fee161cdf095553dd54cbdd095e5d, spec blob ab2b3b85b52f0510b20f866ce0abb614c232d9d0. Its four-document AST/215-target reference audit, source-credit checks and lesson validation passed. Parent documentary QA passed 41 checks at that same head.
+- Product tests/build/typecheck/browser/API QA did not run: this PR is documentation only. Runtime acceptance scenarios are future work. No native self-approval, deployment, human QA or CI-green assertion.
+
 ## Progress
 
 PR: #12987
@@ -50,5 +57,5 @@ PR: #12987
 
 ### Phase 2: Review and documentary QA
 
-- [ ] 2.1 Complete three substantive specification-review/autofix and documentary-QA rounds, including independent scope review.
+- [x] 2.1 Complete three substantive specification-review/autofix and documentary-QA rounds, including independent scope review. — 34f4db23723fee161cdf095553dd54cbdd095e5d
 - [ ] 2.2 Publish final evidence, ready the replacement, close the credited superseded design source and release owned claims.
