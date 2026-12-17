@@ -1,0 +1,10 @@
+jest-haste-map: Haste module naming collision: @open-mercato/test-package
+  The following files share their name; please adjust your hasteImpl:
+    * <rootDir>/dist/lib/__fixtures__/official-module-package/package.json
+    * <rootDir>/src/lib/__fixtures__/official-module-package/package.json
+
+Test Suites: 1 passed, 1 total
+Tests:       37 passed, 37 total
+Snapshots:   0 total
+Time:        19.699 s
+Ran all test suites within paths "packages/cli/src/lib/generators/__tests__/module-facts.example-fact-coverage.test.ts".
