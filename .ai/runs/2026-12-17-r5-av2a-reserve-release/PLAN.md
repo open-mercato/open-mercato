@@ -24,7 +24,8 @@
 | 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | done | 7d9c013833 |
 | 2 | 2.3 | wms: real-Postgres gate race and concurrent double release | dispatch:capable | done | 3713999431 |
 | 2 | 2.4 | availability: real-Postgres reserve/release suites (concurrency, product pool, pool exhaustion) | dispatch:capable | done | 15603ffd40 |
-| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | this commit |
+| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | d05e815279 |
+| 2 | 2.6-gate-fix | core: sync the compat copies of the availability locale files | inline | done | this commit |
 
 Steps 1.1–2.2 and 2.5 are inline: they carry one design (lock order, hold-first transaction, deferral) that an executor would have to re-derive. The two real-Postgres steps are large, self-contained test ports with a complete brief, so they go to executors one at a time.
 
