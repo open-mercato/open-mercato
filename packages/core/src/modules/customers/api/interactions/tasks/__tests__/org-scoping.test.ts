@@ -17,11 +17,17 @@ const mockKysely = createRecordingKysely((query) =>
       ],
 )
 
+const mockSubqueryBuilder = {
+  select: jest.fn(() => mockSubqueryBuilder),
+  where: jest.fn(() => mockSubqueryBuilder),
+}
+
 const mockEm = {
   find: jest.fn(),
   findOne: jest.fn(),
   findAndCount: jest.fn(),
   count: jest.fn(),
+  createQueryBuilder: jest.fn(() => mockSubqueryBuilder),
   getKysely: () => mockKysely.db,
 }
 
@@ -144,6 +150,9 @@ describe('interactions/tasks GET organization scoping', () => {
     mockEm.find.mockImplementation(async () => [])
     mockEm.findAndCount.mockImplementation(async () => [[], 0])
     mockEm.count.mockImplementation(async () => 0)
+    mockEm.createQueryBuilder.mockImplementation(() => mockSubqueryBuilder)
+    mockSubqueryBuilder.select.mockImplementation(() => mockSubqueryBuilder)
+    mockSubqueryBuilder.where.mockImplementation(() => mockSubqueryBuilder)
   })
 
   it.each([
