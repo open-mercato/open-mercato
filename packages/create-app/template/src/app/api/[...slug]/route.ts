@@ -63,8 +63,8 @@ function warnDeprecatedRequireRoles(pathname: string, method: HttpMethod): void 
   const warnKey = `${method} ${pathname}`
   if (warnedDeprecatedRequireRoles.has(warnKey)) return
   warnedDeprecatedRequireRoles.add(warnKey)
-  console.warn(
-    '[api] Ignoring deprecated `requireRoles` guard — role names are mutable and spoofable, so they no longer authorize requests. Migrate to `requireFeatures` with immutable acl.ts feature IDs.',
+  logger.warn(
+    'Ignoring deprecated `requireRoles` guard — role names are mutable and spoofable, so they no longer authorize requests. Migrate to `requireFeatures` with immutable acl.ts feature IDs.',
     { path: pathname, method },
   )
 }
@@ -308,35 +308,13 @@ export async function checkAuthorization(
       (features) => rbac.userHasAllFeatures(auth.sub, features, featureScope),
     )
     if (!ok) {
-      try {
-        const acl = await rbac.loadAcl(auth.sub, { tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null, organizationId })
-        console.warn('[api] Forbidden - missing required features', {
-          path: req.nextUrl.pathname,
-          method: req.method,
-          userId: auth.sub,
-          tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null,
-          selectedOrganizationId: featureContext.scope.selectedId,
-          organizationId,
-          requiredFeatures,
-          grantedFeatures: acl.features,
-          isSuperAdmin: acl.isSuperAdmin,
-          allowedOrganizations: acl.organizations,
-        })
-      } catch (err) {
-        try {
-          console.warn('[api] Forbidden - could not resolve ACL for logging', {
-            path: req.nextUrl.pathname,
-            method: req.method,
-            userId: auth.sub,
-            tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null,
-            organizationId,
-            requiredFeatures,
-            error: err instanceof Error ? err.message : err,
-          })
-        } catch {
-          // best-effort logging; ignore secondary failures
-        }
-      }
+      emitDiagnosticSafely(() => logger.debug('Forbidden - missing required features', {
+        path: req.nextUrl.pathname,
+        method: req.method,
+        userId: auth.sub,
+        ...featureScope,
+        requiredFeatures,
+      }))
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden'), requiredFeatures }, { status: 403 })
     }
     if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
@@ -535,7 +513,7 @@ export async function extractTenantCandidates(req: NextRequest): Promise<unknown
   return candidates
 }
 
-function observeHeadCleanupFailure(report: () => void): void {
+function emitDiagnosticSafely(report: () => void): void {
   try {
     report()
   } catch {
@@ -547,8 +525,8 @@ async function cancelHeadResponseBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel()
   } catch (error) {
-    observeHeadCleanupFailure(() => logger.error('Failed to cancel suppressed HEAD response body', { err: error }))
-    observeHeadCleanupFailure(() => getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.head_body_cancel_failed' }))
+    emitDiagnosticSafely(() => logger.error('Failed to cancel suppressed HEAD response body', { err: error }))
+    emitDiagnosticSafely(() => getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.head_body_cancel_failed' }))
   }
 }
 

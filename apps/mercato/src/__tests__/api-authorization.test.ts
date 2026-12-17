@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution, TRUSTED_AUTH_CONTEXT_SYMBOL } from '@open-mercato/shared/lib/auth/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findApiRouteManifestMatch, type ApiRouteManifestEntry, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -434,15 +435,57 @@ describe('API Route Authorization', () => {
       expect(await response.text()).toBe('GET success')
     })
 
-    it('should deny access when required features are missing (rbac returns false)', async () => {
+    it('loads the ACL once and logs only request context for missing features', async () => {
+      jest.mocked(findApiRouteManifestMatch).mockReturnValueOnce({
+        params: {},
+        route: {
+          moduleId: 'example',
+          kind: 'route-file',
+          path: '/example/guarded',
+          methods: ['GET'],
+          load: async () => ({
+            GET: createResponseHandler('guarded'),
+            metadata: { GET: { requireAuth: true, requireFeatures: ['example.todos.view'] } },
+          }),
+        },
+      })
       mockResolveAuthFromRequestDetailed.mockResolvedValue(authenticatedAuth(['admin'], 'admin@test.com'))
-      mockRbac.userHasAllFeatures.mockResolvedValueOnce(false)
+      jest.mocked(resolveFeatureCheckContext).mockResolvedValueOnce({
+        organizationId: 'scoped-org',
+        scope: { selectedId: 'scoped-org', filterIds: ['scoped-org'], allowedIds: ['scoped-org'], tenantId: 'tenant1' },
+        allowedOrganizationIds: ['scoped-org'],
+      })
+      mockRbac.userHasAllFeatures.mockImplementationOnce(async (userId, _features, scope) => {
+        await mockRbac.loadAcl(userId, scope)
+        return false
+      })
+      const debugSpy = jest.spyOn(createLogger('api'), 'debug').mockImplementation(() => {})
+      const warnSpy = jest.spyOn(createLogger('api'), 'warn').mockImplementation(() => {})
+      consoleWarnSpy.mockClear()
 
-      const request = new NextRequest('http://localhost:3001/api/example/test')
-      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+      const request = new NextRequest('http://localhost:3001/api/example/guarded')
 
-      expect(response.status).toBe(403)
-      await expect(response.json()).resolves.toMatchObject({ error: 'Forbidden' })
+      try {
+        const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'guarded'] }) })
+
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toEqual({ error: 'Forbidden', requiredFeatures: ['example.todos.view'] })
+        expect(mockRbac.loadAcl).toHaveBeenCalledTimes(1)
+        expect(debugSpy).toHaveBeenCalledTimes(1)
+        expect(debugSpy).toHaveBeenCalledWith('Forbidden - missing required features', {
+          path: '/api/example/guarded',
+          method: 'GET',
+          userId: 'user1',
+          tenantId: 'tenant1',
+          organizationId: 'scoped-org',
+          requiredFeatures: ['example.todos.view'],
+        })
+        expect(warnSpy).not.toHaveBeenCalled()
+        expect(consoleWarnSpy).not.toHaveBeenCalled()
+      } finally {
+        debugSpy.mockRestore()
+        warnSpy.mockRestore()
+      }
     })
 
     it('returns a retryable 503 without invoking the protected route when organization scope cannot be resolved', async () => {
