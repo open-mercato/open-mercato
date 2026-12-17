@@ -44,6 +44,12 @@ No runtime implementation, UI component edits, API/ACL/schema changes, dependenc
 - Round 3: independent reviewer 42431dac found R1 resolved and no new actionable findings at exact 34f4db23723fee161cdf095553dd54cbdd095e5d, spec blob ab2b3b85b52f0510b20f866ce0abb614c232d9d0. Its four-document AST/215-target reference audit, source-credit checks and lesson validation passed. Parent documentary QA passed 41 checks at that same head.
 - Product tests/build/typecheck/browser/API QA did not run: this PR is documentation only. Runtime acceptance scenarios are future work. No native self-approval, deployment, human QA or CI-green assertion.
 
+## Final handoff
+
+- Source #11240 closed as credited design-only supersession; original branch and zielivia assignment retained. No feature issue or runtime PR closure.
+- Three formal author-account COMMENT reviews and documentary QA evidence: https://github.com/open-mercato/open-mercato/pull/12987#issuecomment-7808029406. These are not native approvals or implementation passes.
+- Ready promotion and exact owned claim release are final tracker housekeeping in the same completion transaction; failure must leave this run in-progress rather than claiming delivery. No hosted CI or reviewer gate is waived. Future implementation: om-auto-implement-spec .ai/specs/2026-11-30-readable-view-only-forms.md, reconciling separately owned #11241 first.
+
 ## Progress
 
 PR: #12987
@@ -58,4 +64,4 @@ PR: #12987
 ### Phase 2: Review and documentary QA
 
 - [x] 2.1 Complete three substantive specification-review/autofix and documentary-QA rounds, including independent scope review. — 34f4db23723fee161cdf095553dd54cbdd095e5d
-- [ ] 2.2 Publish final evidence, ready the replacement, close the credited superseded design source and release owned claims.
+- [x] 2.2 Publish final evidence, ready the replacement, close the credited superseded design source and release owned claims. — 8c77477a12ce77ed6b228211bf1b86f8774af9e8
