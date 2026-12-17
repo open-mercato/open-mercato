@@ -31,17 +31,19 @@ Static prototype is illustrative and cannot establish security correctness or pr
 
 ## Progress
 
+PR: #12992
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Preserve and reconcile
 
 - [x] 1.1 Preserve credited source and merge snapshot — 1262facb3c, b4d834993b, 404dc51045, b7b18d556f, 1e362a65ea, 861cc55aa4
-- [ ] 1.2 Reconcile SSO admission and acceptance
+- [x] 1.2 Reconcile SSO admission and acceptance — 00adbce47d
 
 ### Phase 2: Review and QA
 
-- [ ] 2.1 Complete three specification review/autofix passes
-- [ ] 2.2 Complete three documentary/prototype QA rounds
+- [x] 2.1 Complete three specification review/autofix passes — 00adbce47d, f63d618207, 554952979c, fbf51b72b9
+- [x] 2.2 Complete three documentary/prototype QA rounds — QA1 found documentary defects, repaired; QA2 and QA3 PASS
 
 ### Phase 3: Deliver and clean up
 
@@ -60,3 +62,15 @@ Static prototype is illustrative and cannot establish security correctness or pr
 | 35bac0b5b592a244e8e907cf537ab2c3a39601b0 | open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com> | 2026-12-15T18:43:04+01:00 | 861cc55aa4 |
 
 Five meaningful source commits use `cherry-pick -x`, preserving author/date and full messages. No source commit has a Co-authored-by trailer. The merge has zero additional delta in the 23 scoped paths: all final blobs were compared exactly before reconciliation. Its credited empty provenance commit retains the source author and instant; no unrelated old main history is imported. The removed discovery wireframes remain in credited history; final tree contains the source's nine prototype files, two specs and twelve screenshots. Original screenshots remain historical source evidence; fresh QA screenshots are published separately.
+
+## Review and QA evidence
+
+| Round | Specification review/autofix | Actual documentary/static prototype QA |
+|---|---|---|
+| 1 | [Review 6392489506](https://github.com/open-mercato/open-mercato/pull/12992#pullrequestreview-6392489506): inherited SSO admission blocker, fixed in 00adbce47d | [QA 7808052396](https://github.com/open-mercato/open-mercato/pull/12992#issuecomment-7808052396): documentary FAIL / 10 browser groups PASS; broken KMS ref and stale pilot/cookie copy fixed |
+| 2 | [Review 6392552615](https://github.com/open-mercato/open-mercato/pull/12992#pullrequestreview-6392552615): prototype/reference findings, fixed in f63d618207 | [QA 7808118001](https://github.com/open-mercato/open-mercato/pull/12992#issuecomment-7808118001): 12 groups PASS after token-sync correction and rerun, head 554952979c |
+| 3 | [Review 6392674686](https://github.com/open-mercato/open-mercato/pull/12992#pullrequestreview-6392674686): provider package plan/current tokens/mobile state control reconciliation, fixed in 554952979c and fbf51b72b9 | [QA 7808227492](https://github.com/open-mercato/open-mercato/pull/12992#issuecomment-7808227492): 13 groups PASS, 13 screenshots, head fbf51b72b9 |
+
+All three reviews are native COMMENT events on the author's own PR, with specification findings/recommendations; none counts as independent native approval. All eight screens and sixteen provider/protection combinations exercised headlessly; rounds 2/3 assert admission-unavailable and changed-authority completion disabled. Round 3 includes settings lifecycle/secret cancel/keyboard theme and narrow-screen authority-state reachability. Zero console/page errors, external requests or document overflow. Markdown/GFM AST, local refs, JS syntax, generated token sync and exact source/asset/credit assertions pass. No app, database, runtime provider tests or broad gates run. Draft CI deliberately fails a draft assertion; final hosted status is reported separately after ready, never waived.
+
+Only source design changes after the exact snapshot: SSO admission reconciliation, KMS reference repair, planned provider package locations aligned to current rules, explicit simulated/pending acceptance copy, two illustrative denial states and mobile wrapping, and generated prototype token refresh. Every other source edit and all twelve PNGs remain intact. Human acceptance and live pilots remain future implementation gates. Infrastructure provisioning stays separate in open-mercato/terraform-modules#5, as noted by the source maintainer; no infrastructure delivery is claimed.
