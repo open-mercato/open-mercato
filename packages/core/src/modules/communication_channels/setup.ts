@@ -104,6 +104,25 @@ async function ensureCommunicationChannelSchedules(ctx: {
       sourceModule: 'communication_channels',
       isEnabled: true,
     })
+
+    await schedulerService.register({
+      id: stableScheduleUuid(`communication_channels:push-renew-watch:${ctx.organizationId}`),
+      name: 'Provider push watch renewal',
+      description:
+        'Daily 04:15 UTC. Renews expiring push subscriptions and retries failed registrations for non-Gmail push-capable channels.',
+      scopeType: 'organization',
+      organizationId: ctx.organizationId,
+      tenantId: ctx.tenantId,
+      scheduleType: 'cron',
+      scheduleValue: '15 4 * * *',
+      timezone: 'UTC',
+      targetType: 'queue',
+      targetQueue: COMMUNICATION_CHANNELS_QUEUES.pushRenewWatch,
+      targetPayload: { scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId } },
+      sourceType: 'module',
+      sourceModule: 'communication_channels',
+      isEnabled: true,
+    })
   } catch (error) {
     logger.warn('Failed to register module schedules', { err: error })
   }

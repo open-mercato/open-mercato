@@ -17,6 +17,10 @@ import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from 
 import type { AttachmentService } from '../attachments/lib/attachment-service'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { createCustomerPersonEmailMatcher } from './lib/personEmailMatcher'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from './lib/interactionCompatibility'
+import { createCustomerInteractionAccess } from './lib/interactionAccess'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
@@ -111,6 +115,24 @@ export function register(container: AppContainer) {
       createInboundEmailContactLookup(
         container.resolve<EntityManager>('em'),
         container.resolve<TenantDataEncryptionService>('tenantEncryptionService', { allowUnregistered: true }),
+      ),
+    ),
+    customerPersonEmailMatcher: asScopedService((container) =>
+      createCustomerPersonEmailMatcher(container.resolve<EntityManager>('em')),
+    ),
+    customerInteractionAccess: asScopedService((container) =>
+      createCustomerInteractionAccess(
+        container.resolve<EntityManager>('em'),
+        container.resolve<OrganizationHierarchyService>('organizationHierarchyService', { allowUnregistered: true }) ?? null,
+        async ({ tenantId, organizationId, userId, interactionId }) => {
+          if (!userId) return false
+          const guard = resolveRouteRecordReadGuard(container, {
+            auth: { sub: userId, tenantId, orgId: organizationId },
+            requiredFeatures: ['customers.interactions.view'],
+            effectiveOrganizationId: organizationId,
+          })
+          return guard.canRead(CUSTOMER_INTERACTION_ENTITY_ID, interactionId)
+        },
       ),
     ),
     calendarEventTypeRegistry: asValue(calendarEventTypeRegistry),
