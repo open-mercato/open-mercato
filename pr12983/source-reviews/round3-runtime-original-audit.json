@@ -1,0 +1,69 @@
+{
+  "at": "2026-12-17T17:51:24.481465+00:00",
+  "sourceHead": "c726356cb492bdc81bf066e2f945c01018149a26",
+  "evidenceCommit": "51002487b85b35a0c82c65416342dd038787ef80",
+  "rounds": [
+    {
+      "round": 1,
+      "rawSha256": "2fa52fcb6046b365304d1bdcefcce947138360556c986a5583d6e2f45111a2ac",
+      "stats": {
+        "startTime": "2026-12-17T17:05:46.791Z",
+        "duration": 19267.918,
+        "expected": 4,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "caseTitles": [
+        "TC-PRIVACY-003: one version permits one verification or closure",
+        "TC-PRIVACY-003: verification and closure cannot commit across dispatch confirmation",
+        "TC-PRIVACY-003: staff scope and scoped subject verification use PostgreSQL data",
+        "TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC"
+      ],
+      "publicFullJsonParityAfterOnlyKnownRootPathReplacement": true,
+      "nativeLog4Passed": true
+    },
+    {
+      "round": 2,
+      "rawSha256": "88fc9191d50dcd09adf010cf899da398c3ba7e5ef77164b487dfff7cc1921425",
+      "stats": {
+        "startTime": "2026-12-17T17:06:09.628Z",
+        "duration": 23991.093999999997,
+        "expected": 4,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "caseTitles": [
+        "TC-PRIVACY-003: one version permits one verification or closure",
+        "TC-PRIVACY-003: verification and closure cannot commit across dispatch confirmation",
+        "TC-PRIVACY-003: staff scope and scoped subject verification use PostgreSQL data",
+        "TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC"
+      ],
+      "publicFullJsonParityAfterOnlyKnownRootPathReplacement": true,
+      "nativeLog4Passed": true
+    },
+    {
+      "round": 3,
+      "rawSha256": "e43204b667ab9952ffae8af0c0830116313198a75fdf5649f1dfe2161964ee30",
+      "stats": {
+        "startTime": "2026-12-17T17:06:38.409Z",
+        "duration": 23429.158000000003,
+        "expected": 4,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "caseTitles": [
+        "TC-PRIVACY-003: one version permits one verification or closure",
+        "TC-PRIVACY-003: verification and closure cannot commit across dispatch confirmation",
+        "TC-PRIVACY-003: staff scope and scoped subject verification use PostgreSQL data",
+        "TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC"
+      ],
+      "publicFullJsonParityAfterOnlyKnownRootPathReplacement": true,
+      "nativeLog4Passed": true
+    }
+  ],
+  "parentReranNative": false,
+  "normalization": "Only known child worktree root -> dot; strict full JSON structural equality"
+}

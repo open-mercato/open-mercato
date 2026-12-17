@@ -1,0 +1,17 @@
+{
+  "at": "2026-12-17T17:53:41.604785+00:00",
+  "head": "c726356cb492bdc81bf066e2f945c01018149a26",
+  "rounds": 3,
+  "reviewer": "root863ec75d",
+  "sameReviewerAcrossThreePasses": true,
+  "substantiveSourcePassesComplete": true,
+  "findings": [],
+  "autofix": [],
+  "mergeReady": false,
+  "noNativeOrHumanApproval": true,
+  "reports": [
+    "round-1.md",
+    "round-2.md",
+    "round-3.md"
+  ]
+}

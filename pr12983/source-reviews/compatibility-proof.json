@@ -1,0 +1,109 @@
+{
+  "at": "2026-12-17T17:49:47.004745+00:00",
+  "head": "c726356cb492bdc81bf066e2f945c01018149a26",
+  "prior": "7c3a9334f2e1945cf36d1c60db3d65c9ce02b112",
+  "base": "d511691ab8dc06d9d8aa9442a3becb0ba359f75c",
+  "fix": "a8da73e3fb74bc04afc2095f3264ac57edf6db9d",
+  "fixPaths": [
+    ".ai/specs/enterprise/GDPR/2026-12-09-data-exit-privacy-request-inbox.md",
+    "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+    "packages/enterprise/src/modules/privacy/__tests__/api-routes.test.ts",
+    "packages/enterprise/src/modules/privacy/api/requests/route.ts"
+  ],
+  "allDeltaPaths": [
+    ".ai/runs/2026-12-17-bundle-v011-platform-ui-privacy-workflows.md",
+    ".ai/specs/enterprise/GDPR/2026-12-09-data-exit-privacy-request-inbox.md",
+    "packages/core/src/modules/catalog/backend/catalog/products/[id]/__tests__/page.uomConversionError.test.tsx",
+    "packages/core/src/modules/catalog/backend/catalog/products/[id]/page.tsx",
+    "packages/core/src/modules/wms/__tests__/plLocaleConsistency.test.ts",
+    "packages/core/src/modules/wms/components/backend/WmsConfigurationPage.tsx",
+    "packages/core/src/modules/wms/i18n/pl.json",
+    "packages/core/src/modules/wms/lib/__tests__/inventoryDisplayUi.test.ts",
+    "packages/core/src/modules/wms/lib/inventoryDisplayUi.ts",
+    "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+    "packages/enterprise/src/modules/privacy/__tests__/api-routes.test.ts",
+    "packages/enterprise/src/modules/privacy/api/requests/route.ts",
+    "packages/onboarding/src/__tests__/onboarding-legal-entity.test.tsx",
+    "scripts/ci/enterprise-contribution-guard.ts",
+    "scripts/i18n-baseline.json"
+  ],
+  "upstreamBlobs": [
+    {
+      "path": "packages/core/src/modules/catalog/backend/catalog/products/[id]/__tests__/page.uomConversionError.test.tsx",
+      "blob": "20f4f6599a9bfcf18e3b89511f750103d9548ffa",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/core/src/modules/catalog/backend/catalog/products/[id]/page.tsx",
+      "blob": "fedd2536c86ee2d4c01724306afb7b64f24aa2bb",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/core/src/modules/wms/__tests__/plLocaleConsistency.test.ts",
+      "blob": "7568a4fb14e0d59e529b1a5dcfc5cc115d396cea",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/core/src/modules/wms/components/backend/WmsConfigurationPage.tsx",
+      "blob": "acaf66710fa4a841dca14d214ecef79ba175bdc6",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/core/src/modules/wms/i18n/pl.json",
+      "blob": "873a39e351905f07c79684bf81cd2d7a2f4f22d8",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/core/src/modules/wms/lib/__tests__/inventoryDisplayUi.test.ts",
+      "blob": "ddde17828aba7b92df26611e920f02361fd7c6e6",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/core/src/modules/wms/lib/inventoryDisplayUi.ts",
+      "blob": "45b9c02c4f80ccbabdee0410893b666519dc5ad6",
+      "baseEqual": true
+    },
+    {
+      "path": "packages/onboarding/src/__tests__/onboarding-legal-entity.test.tsx",
+      "blob": "427fd7b6fd78313336c502f5edf2503261cfc716",
+      "baseEqual": true
+    },
+    {
+      "path": "scripts/ci/enterprise-contribution-guard.ts",
+      "blob": "191d5142d7974520588f886e790f81387bb26398",
+      "baseEqual": true
+    },
+    {
+      "path": "scripts/i18n-baseline.json",
+      "blob": "2c59937a7be06c7999fb974c13ff3681c6c7061e",
+      "baseEqual": true
+    }
+  ],
+  "protectedUnchanged": [
+    {
+      "path": "packages/enterprise/src/modules/privacy/lib/access.ts",
+      "blob": "3cbc7e52cce251e352f7e64998f265dba8dad774",
+      "priorEqual": true
+    },
+    {
+      "path": "packages/enterprise/src/modules/privacy/lib/requestService.ts",
+      "blob": "e54a6e1e4602d9584ae44746a3c2d10ed666a034",
+      "priorEqual": true
+    },
+    {
+      "path": "packages/enterprise/src/modules/privacy/data/validators.ts",
+      "blob": "993f51d5a3bfa6bee69af0710bf4b106506e91a7",
+      "priorEqual": true
+    },
+    {
+      "path": "packages/enterprise/src/modules/privacy/commands/requests.ts",
+      "blob": "817c78b218457209abf06ef74c8cb01da4e05bb7",
+      "priorEqual": true
+    }
+  ],
+  "priorAncestor": true,
+  "diffCheck": {
+    "exit": 0,
+    "output": ""
+  }
+}

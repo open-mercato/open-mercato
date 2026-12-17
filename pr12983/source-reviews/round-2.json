@@ -1,0 +1,68 @@
+{
+  "round": 2,
+  "focus": "Compatibility, merge provenance and test diff",
+  "head": "c726356cb492bdc81bf066e2f945c01018149a26",
+  "base": "d511691ab8dc06d9d8aa9442a3becb0ba359f75c",
+  "reviewer": "root863ec75d",
+  "sameReviewerAcrossThreePasses": true,
+  "verdict": "approve",
+  "verdictScope": "narrow source follow-up only",
+  "findings": [],
+  "autofix": [],
+  "mergeReady": false,
+  "nativeApproval": false,
+  "fullEightFeatureQualification": false,
+  "validationSource": "GitHub checks",
+  "gate": [
+    {
+      "command": "yarn build:packages",
+      "result": "PASS",
+      "evidence": "prepare / Build packages"
+    },
+    {
+      "command": "yarn generate",
+      "result": "PASS",
+      "evidence": "prepare / Prepare generated modules"
+    },
+    {
+      "command": "yarn build:packages (second)",
+      "result": "PASS",
+      "evidence": "prepare / Rebuild packages with generated files"
+    },
+    {
+      "command": "yarn i18n:check-sync",
+      "result": "PASS",
+      "evidence": "test / Check i18n sync"
+    },
+    {
+      "command": "yarn i18n:check-values --baseline",
+      "result": "PASS",
+      "evidence": "test / Check i18n translation debt"
+    },
+    {
+      "command": "yarn i18n:check-usage",
+      "result": "PASS",
+      "evidence": "test / Check i18n usage"
+    },
+    {
+      "command": "yarn typecheck",
+      "result": "PASS",
+      "evidence": "test / Checking types"
+    },
+    {
+      "command": "yarn test",
+      "result": "PENDING",
+      "evidence": "test workflow has not completed; no local substitute"
+    },
+    {
+      "command": "yarn build:app",
+      "result": "PASS",
+      "evidence": "prepare / Build app"
+    }
+  ],
+  "report": "round-2.md",
+  "support": [
+    "compatibility-proof.json",
+    "round3-runtime-original-audit.json"
+  ]
+}
