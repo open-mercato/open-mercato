@@ -1,0 +1,27 @@
+{
+  "number": 12715,
+  "state": "closed",
+  "merged": false,
+  "closedAt": "2026-12-17T14:43:53Z",
+  "author": "open-mercato-maintenance[bot]",
+  "head": "87759dfbc1bb4626372fa50dde632d8d522e2fe2",
+  "headRef": "fix/issue-12059-proposal-deal-facts",
+  "base": "main",
+  "commits": [
+    {
+      "sha": "87759dfbc1bb4626372fa50dde632d8d522e2fe2",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-15T23:41:15Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-15T23:41:15Z"
+      },
+      "message": "fix(agent_orchestrator): identify deals in proposal facts (#12059)",
+      "reachable": false
+    }
+  ]
+}
