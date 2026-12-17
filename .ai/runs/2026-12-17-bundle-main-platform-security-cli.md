@@ -299,3 +299,25 @@ and timezone shard 1 failed a sales command-registration expectation for
 to root as outside this task's source scope. Pending jobs are not substituted
 by these local checks. The final native qualification and source-engine
 rounds will use the next published head, without claiming hosted-green.
+
+### Fresh-base hosted Sales inventory repair
+
+Root independently accepted the single-line test repair
+`c4973b612349df88d809dfadf1b1687a5289ee54`. Fresh trusted `main` is
+`2bccd51720` and contains `sales.documents.retire_creation_key`; the old
+base `d511691ab8` does not. Integrate the fresh base by ordinary non-fast-forward
+merge, then cherry-pick only the accepted test commit with its source trailer.
+Do not author Sales runtime changes or copy the unrelated CSV branch.
+Root independently verified the exact registration target (10 passed) and
+generator target (37 passed) under the 1 GiB CI heap cap.
+
+The full three native rounds at `9698b94aa7` passed all five required cases
+each, zero unexpected/flaky outcomes. All owned services/database were stopped
+and zero fixture rows verified. Preserve these raw results at their original
+head; rebuild and repeat qualification after the base integration, then audit
+source-review applicability against the resulting head. The five original
+production surfaces have no changes in the fresh-base delta.
+
+- [ ] 7.1 Merge the verified current base and cherry-pick only the credited registration test repair; run its exact target.
+- [ ] 7.2 Rebuild one fenced managed environment and execute three distinct native rounds at the resulting code head.
+- [ ] 7.3 Reconcile source rounds, publish one final evidence outcome, clean owned resources and hand back the exact claim last.
