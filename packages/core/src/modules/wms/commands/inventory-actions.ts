@@ -400,7 +400,6 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
   return lot
 }
 
-<<<<<<< HEAD
 async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext, reservationId: string, scope?: Scope, lock = false) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const reservation = await findOneWithDecryption(
@@ -434,7 +433,8 @@ async function loadProfileForVariant(
   ensureTenantScope(ctx, profile.tenantId)
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
-=======
+}
+
 async function loadScopedCatalogProductId(
   em: EntityManager,
   catalogVariantId: string,
@@ -448,13 +448,6 @@ async function loadScopedCatalogProductId(
     ? await em.execute<Array<{ product_id: string }>>(sql, params)
     : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
   return rows[0]?.product_id ?? null
-}
-
-function assertLocationAcceptsStock(location: WarehouseLocation) {
-  if (!location.isActive) {
-    throw new CrudHttpError(422, { error: 'inactive_location' })
-  }
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 }
 
 async function loadEffectiveProfileForVariant(
