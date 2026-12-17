@@ -67,5 +67,5 @@ PR: #12984
 ### Phase 3: Validation, PR finalization, review, and QA
 
 - [x] 3.1 Run targeted validation, module coupling, i18n, Jest, and scoped typecheck gates — b4912ced2c
-- [ ] 3.2 Finalize bundled PR labels, rationale comment, and close superseded PRs #12677 and #12812
-- [ ] 3.3 Complete 2-3 rounds of om-auto-review-pr (--autofix) and headless om-auto-qa-pr on port 3101
+- [x] 3.2 Finalize bundled PR labels, rationale comment, and close superseded PRs #12677 and #12812 — 358c8606e0
+- [x] 3.3 Complete 2-3 rounds of om-auto-review-pr (--autofix) and headless om-auto-qa-pr on port 3101 — b04f1dc440
