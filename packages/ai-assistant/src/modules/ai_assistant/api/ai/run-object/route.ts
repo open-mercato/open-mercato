@@ -359,7 +359,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
     if (error instanceof StoredAiBaseUrlNotAllowlistedError) {
       const { t } = await resolveTranslations()
-      return jsonError(400, t('ai_assistant.errors.savedBaseUrlNotAllowed'), error.code)
+      return jsonError(400, t('ai_assistant.errors.savedBaseUrlNotAllowed', 'The saved AI endpoint is no longer allowed. Contact your administrator to update the AI settings.'), error.code)
     }
     if (error instanceof AiModelFactoryError) {
       return jsonError(503, 'No LLM provider is configured for this deployment.', error.code)
