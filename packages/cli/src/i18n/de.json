@@ -6,6 +6,7 @@
   "cli.init.errors.superadminPasswordRequired": "Die Produktionsinitialisierung erfordert ein eindeutiges Superadmin-Passwort über OM_INIT_SUPERADMIN_PASSWORD oder --password; integrierte Platzhalter sind nicht zulässig.",
   "cli.init.messages.interruptedAttemptCleared": "♻️  Ein unterbrochener Initialisierungsversuch ohne angelegte Benutzer wurde entfernt.",
   "cli.init.messages.standaloneDevSuperadminConfig": "Setzen Sie vor yarn dev die Variablen {variables} in der .env-Datei der Anwendung auf die Werte des gerade eingerichteten Superadmin-Kontos.",
+  "cli.init.passwordProvided": "wie angegeben",
   "cli.reset.greenfieldRequiresYes": "Greenfield löscht Daten und Migrationsdateien. Bestätigen Sie mit --yes (-y).",
   "cli.reset.redisDatabaseFlushed": "   Logische Redis-Datenbank {database} geleert.",
   "cli.reset.reinstallCancelled": "Neuinstallation abgebrochen.",

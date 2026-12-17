@@ -66,8 +66,6 @@ export async function refreshAttachmentCopySources(
       .where((expression) => expression.or(references.map(({ partitionCode, storagePath }) =>
         expression.and({ partition_code: partitionCode, storage_path: storagePath }),
       )))
-      .orderBy('partition_code')
-      .orderBy('storage_path')
       .orderBy('id')
       .forUpdate()
       .execute()
@@ -137,13 +135,16 @@ export async function lockAttachmentStorageForRemoval(
  * concurrent request already deleted the row. When the row is removed, its document structure
  * (extractions and sections) is purged in the same transaction, so every delete path drops it;
  * the search records of its indexed sections are queued for deletion only after commit.
+ * `beforeLock` runs inside the same transaction before locking attachment storage rows, allowing
+ * callers that must enforce an outer-parent lock hierarchy (for example locking a parent aggregate
+ * before `Attachment`) to validate state atomically without risking AB-BA deadlocks.
  * `beforeRemove` runs inside the same transaction, only when the row is about to be removed, for
  * any extra dependent rows a caller owns.
  */
 export async function removeAttachmentRecord(
   em: EntityManager,
   attachment: Attachment,
-  options: { beforeRemove?: () => Promise<void> } = {},
+  options: { beforeLock?: () => Promise<void>; beforeRemove?: () => Promise<void> } = {},
 ): Promise<AttachmentRecordRemoval> {
   const isInTransaction = (em as { isInTransaction?: () => boolean }).isInTransaction
   if (typeof isInTransaction === 'function' && isInTransaction.call(em)) {
@@ -153,6 +154,7 @@ export async function removeAttachmentRecord(
   let indexedSectionIds: string[] = []
   const scope = { tenantId: attachment.tenantId ?? null, organizationId: attachment.organizationId ?? null }
   await withAtomicFlush(em, [async () => {
+    if (options.beforeLock) await options.beforeLock()
     removal = await lockAttachmentStorageForRemoval(em, attachment)
     if (!removal.removed) return
     const purge = await purgeDocumentStructure(em, { attachmentId: attachment.id, ...scope }, { flush: false })

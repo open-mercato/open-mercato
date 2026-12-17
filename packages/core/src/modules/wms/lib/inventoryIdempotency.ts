@@ -36,6 +36,25 @@ export function buildMovementIdempotencyKey(input: {
   ].join('|')
 }
 
+/**
+ * Builds the reservation idempotency key.
+ *
+ * Untargeted reservations preserve the legacy v1 key format verbatim. Targeted
+ * requests (explicit `lotId` and/or `serialNumber`) append a deterministic
+ * `|target:[lotId,serialNumber]` suffix so each explicit lot or serial reserves
+ * independently under the same source.
+ *
+ * Rollout / rollback compatibility:
+ * - Updated instances: `WmsReservationService.reserveInTransaction` performs
+ *   a one-way compatibility lookup against the legacy untargeted key when a
+ *   targeted key is absent, replaying legacy active reservations whose buckets
+ *   have no `idempotencyKeyVersion` and match the requested lot/serial.
+ * - Rollback caveat: once new instances persist targeted keys with the `|target:`
+ *   suffix, rolling back to pre-v2 code will compute only the legacy untargeted
+ *   key and will NOT find reservations stored under v2 targeted keys. Complete
+ *   in-flight targeted reservations before downgrading. Keep targeted writes
+ *   on one application version while rolling out this change.
+ */
 export function buildReservationIdempotencyKey(input: {
   sourceType: InventoryReservationSourceType
   sourceId: string

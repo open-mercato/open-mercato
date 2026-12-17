@@ -10,7 +10,6 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   deleteChannelIfExists,
-  disconnectSeededChannel,
   isChannelSeedingAvailable,
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
@@ -72,7 +71,18 @@ test.describe('TC-CHANNEL-API-011: set-primary refuses a disconnected channel', 
 
       liveChannel = await seedConnectedChannel(request, userToken, { displayName: `API-011 live ${stamp}` })
       disconnectedChannel = await seedConnectedChannel(request, userToken, { displayName: `API-011 gone ${stamp}` })
-      await disconnectSeededChannel(request, userToken, disconnectedChannel)
+      const disconnected = await apiRequest(
+        request,
+        'POST',
+        `/api/communication_channels/channels/${disconnectedChannel}/disconnect`,
+        { token: userToken },
+      )
+      expect(disconnected.status()).toBe(204)
+
+      const channels = await apiRequest(request, 'GET', '/api/communication_channels/me/channels', { token: userToken })
+      expect(channels.status()).toBe(200)
+      expect((await readJsonSafe<{ items: Array<{ id: string; status: string }> }>(channels))?.items)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: disconnectedChannel, status: 'disconnected' })]))
 
       const setLive = await apiRequest(
         request,
