@@ -1,5 +1,5 @@
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
-import { asValue } from 'awilix'
+import { Lifetime, asValue } from 'awilix'
 import type { Kysely } from 'kysely'
 import type { FullTextSearchDriver } from './fulltext/types'
 import { SearchService } from './service'
@@ -327,4 +327,58 @@ export function addSearchStrategy(container: SearchContainer, strategy: SearchSt
 
   const strategies = container.resolve<SearchStrategy[]>('searchStrategies')
   strategies.push(strategy)
+}
+
+export function registerScopedSearchModule(
+  container: SearchContainer,
+  options?: SearchModuleOptions,
+): void {
+  const buildForScope = (scopedContainer: SearchContainer) => {
+    let captured: Record<string, unknown> = {}
+    const proxyContainer: SearchContainer = {
+      resolve<T = unknown>(name: string): T {
+        return scopedContainer.resolve<T>(name)
+      },
+      register(registrations: Record<string, unknown>) {
+        captured = registrations
+      },
+    }
+    registerSearchModule(proxyContainer, options)
+    const unwrap = (reg: unknown) => {
+      if (reg && typeof reg === 'object') {
+        if (typeof (reg as { resolve?: unknown }).resolve === 'function') {
+          return (reg as { resolve: (c: SearchContainer) => unknown }).resolve(scopedContainer)
+        }
+        if ('value' in reg) return (reg as { value: unknown }).value
+        if ('_value' in reg) return (reg as { _value: unknown })._value
+      }
+      return reg
+    }
+    return {
+      searchService: unwrap(captured.searchService) as SearchService,
+      searchStrategies: unwrap(captured.searchStrategies) as SearchStrategy[],
+      searchIndexer: unwrap(captured.searchIndexer) as SearchIndexer,
+    }
+  }
+  container.register({
+    _scopedSearchModule: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) => buildForScope(scopedContainer),
+    },
+    searchService: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) =>
+        scopedContainer.resolve<ReturnType<typeof buildForScope>>('_scopedSearchModule').searchService,
+    },
+    searchStrategies: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) =>
+        scopedContainer.resolve<ReturnType<typeof buildForScope>>('_scopedSearchModule').searchStrategies,
+    },
+    searchIndexer: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) =>
+        scopedContainer.resolve<ReturnType<typeof buildForScope>>('_scopedSearchModule').searchIndexer,
+    },
+  })
 }

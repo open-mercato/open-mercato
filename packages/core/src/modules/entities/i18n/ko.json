@@ -257,6 +257,7 @@
   "entities.userEntities.help.title": "사용자 엔티티 직접 설계",
   "entities.userEntities.records.actions.delete": "삭제",
   "entities.userEntities.records.actions.edit": "편집",
+  "entities.userEntities.records.actions.editDefinition": "엔터티 정의 편집",
   "entities.userEntities.records.confirm.delete": "이 레코드를 삭제하시겠습니까?",
   "entities.userEntities.records.errors.deleteFailed": "레코드 삭제에 실패했습니다",
   "entities.userEntities.records.errors.entityIdRequired": "엔터티 식별자는 필수입니다",

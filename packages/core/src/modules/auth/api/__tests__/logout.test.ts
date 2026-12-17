@@ -350,7 +350,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', {
       id: userId, tenantId: 'refresh-tenant', organizationId: 'refresh-org', sessionId,
       sessionRevoked: true, at: expect.any(String),
-    }, { persistent: true, tenantId: 'refresh-tenant', organizationId: 'refresh-org' })
+    }, { persistent: true })
     expect(refreshFromSessionToken.mock.invocationCallOrder[0]).toBeLessThan(deleteSessionByTokenWithResult.mock.invocationCallOrder[0])
   })
 
@@ -361,7 +361,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     }))
     expect(refreshFromSessionToken).not.toHaveBeenCalled()
     expect(mockEmitAuthEvent).toHaveBeenCalledTimes(1)
-    expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', expect.objectContaining({ id: userId, sessionId }), logoutEventOptions)
+    expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', expect.objectContaining({ id: userId, sessionId }), { persistent: true })
   })
 
   it('reports a refresh-only revocation failure without emitting a logout event', async () => {

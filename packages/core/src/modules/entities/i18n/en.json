@@ -257,6 +257,7 @@
   "entities.userEntities.help.title": "Design your own user entities",
   "entities.userEntities.records.actions.delete": "Delete",
   "entities.userEntities.records.actions.edit": "Edit",
+  "entities.userEntities.records.actions.editDefinition": "Edit Entity Definition",
   "entities.userEntities.records.confirm.delete": "Delete this record?",
   "entities.userEntities.records.errors.deleteFailed": "Failed to delete record",
   "entities.userEntities.records.errors.entityIdRequired": "Entity identifier is required",

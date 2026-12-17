@@ -56,7 +56,7 @@ async function createMultiOrgAdmin(request: APIRequestContext, input: { features
 test('TC-CAL-12726: calendar events and activity labels follow the organization switcher', async ({ page, request }) => {
   test.slow()
   const actor = await createMultiOrgAdmin(request, {
-    features: ['customers.interactions.view', 'customers.interactions.manage', 'customers.settings.manage', 'customers.companies.view', 'customers.companies.manage'],
+    features: ['customers.interactions.view', 'customers.interactions.manage', 'customers.settings.manage', 'customers.companies.view', 'customers.companies.manage', 'customers.people.view'],
     label: 'calendar-scope',
   })
   const cleanups: (() => Promise<unknown>)[] = []
