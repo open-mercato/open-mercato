@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import * as salesEntities from '../data/entities'
-import { SalesOrder, SalesOrderLine, SalesQuote, SalesQuoteLine } from '../data/entities'
+import { SalesDocumentCreationKey, SalesOrder, SalesOrderLine, SalesQuote, SalesQuoteLine } from '../data/entities'
 import { createSalesPrivacyHandler } from '../lib/privacy'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -54,6 +54,17 @@ describeWithPostgres('sales subject erasure against PostgreSQL', () => {
       ...values, organizationId: randomUUID(), orderNumber: 'OUTSIDE-ORG',
     }, { partial: true })
     await em.flush()
+    const keyedOrder = em.create(SalesDocumentCreationKey, {
+      ...scope, creationKey: `checkout:${randomUUID()}:1`, documentKind: 'order', documentId: order.id, state: 'created',
+    })
+    const keyedQuote = em.create(SalesDocumentCreationKey, {
+      ...scope, creationKey: `checkout:${randomUUID()}:1`, documentKind: 'quote', documentId: quote.id, state: 'created',
+    })
+    const keyedOutside = em.create(SalesDocumentCreationKey, {
+      ...scope, organizationId: outsideScope.organizationId, creationKey: `checkout:${randomUUID()}:1`,
+      documentKind: 'order', documentId: outsideScope.id, state: 'created',
+    })
+    await em.flush()
 
     const handler = createSalesPrivacyHandler({ em: orm.em.fork() })
     const request = { scope, subject, lookup: {} }
@@ -70,6 +81,14 @@ describeWithPostgres('sales subject erasure against PostgreSQL', () => {
     expect(await reader.count(SalesOrderLine, { id: orderLine.id })).toBe(0)
     expect(await reader.count(SalesQuoteLine, { id: quoteLine.id })).toBe(0)
     expect(await reader.count(SalesOrder, { id: outsideScope.id })).toBe(1)
+    const keyStates = Object.fromEntries((await reader.find(SalesDocumentCreationKey, {
+      id: { $in: [keyedOrder.id, keyedQuote.id, keyedOutside.id] },
+    })).map((entry) => [entry.id, { state: entry.state, documentId: entry.documentId }]))
+    expect(keyStates).toEqual({
+      [keyedOrder.id]: { state: 'removed', documentId: order.id },
+      [keyedQuote.id]: { state: 'removed', documentId: quote.id },
+      [keyedOutside.id]: { state: 'created', documentId: outsideScope.id },
+    })
     await expect(handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' }))
       .resolves.toMatchObject({ deleted: 0, anonymized: 0, retained: [], blockers: [] })
   })
