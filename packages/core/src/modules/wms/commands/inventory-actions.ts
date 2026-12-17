@@ -248,8 +248,6 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-<<<<<<< HEAD
-=======
 async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const lot = await findOneWithDecryption(
@@ -273,22 +271,6 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
   return lot
 }
 
-async function loadScopedCatalogProductId(
-  em: EntityManager,
-  catalogVariantId: string,
-  scope: Scope,
-): Promise<string | null> {
-  const sql = `select product_id from catalog_product_variants
-     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
-     limit 1`
-  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
-  const rows = typeof em.execute === 'function'
-    ? await em.execute<Array<{ product_id: string }>>(sql, params)
-    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
-  return rows[0]?.product_id ?? null
-}
-
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 function assertLocationAcceptsStock(location: WarehouseLocation) {
   if (!location.isActive) {
     throw new CrudHttpError(422, { error: 'inactive_location' })

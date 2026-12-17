@@ -15,21 +15,6 @@ export const privacy: PrivacyModuleDeclaration = {
       capabilities: ['export', 'erase', 'retention'],
       retentionSetting: 'checkout.retention.completedPaymentsDays',
     },
-<<<<<<< HEAD
-=======
-    {
-      id: 'checkout.sessions',
-      subjectKinds: ['customers:person', 'customer_accounts:user'],
-      identifierKinds: ['person_id', 'portal_user_id', 'email'],
-      tables: ['checkout_sessions'],
-      handler: 'checkoutSessionPrivacyHandler',
-      eraseMode: 'anonymize',
-      erasePhase: 'dependant',
-      eraseOrder: 30,
-      supportedEraseModes: ['anonymize'],
-      capabilities: ['export', 'erase'],
-    },
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   ],
   exemptTables: {
     checkout_links: {

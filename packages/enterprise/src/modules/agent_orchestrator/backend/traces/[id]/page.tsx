@@ -524,15 +524,6 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     },
     [runId],
   )
-<<<<<<< HEAD
-=======
-  useAppEvent(
-    'agent_orchestrator.run.review_acknowledged',
-    (event) => {
-      if (event.payload?.agentRunId === runId) coalescedDetailReload()
-    },
-    [runId],
-  )
   useAppEvent(
     BRIDGE_RECONNECTED_EVENT_ID,
     () => {
@@ -540,7 +531,6 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     },
     [runId],
   )
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   const agentLabels = useAgentLabelMap()
 

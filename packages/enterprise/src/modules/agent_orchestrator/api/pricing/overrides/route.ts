@@ -34,12 +34,6 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
   if (!auth) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   if (!auth.tenantId) return { error: NextResponse.json({ error: 'A tenant scope is required' }, { status: 400 }) }
   const container = await createRequestContainer()
-<<<<<<< HEAD
-  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
-=======
-  if (!(await hasPricingOverrideWriteAccess(container, auth, auth.tenantId))) {
-    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
-  }
   let organizationId: string | null
   try {
     organizationId = await resolveRequestOrganizationId({ req, auth, container })
@@ -51,7 +45,6 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
     const { translate } = await resolveTranslations()
     return { error: NextResponse.json({ error: translate('agent_orchestrator.pricing.errors.organizationRequired') }, { status: 400 }) }
   }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const ctx: CommandRuntimeContext = {
     container,
     auth: { ...auth, orgId: organizationId },
@@ -125,18 +118,11 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Retire a tenant price version',
-<<<<<<< HEAD
-      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Requires agent_orchestrator.pricing.manage.',
+      description: 'Soft-deletes one override version (`?id=`) of the selected organization; the next price source takes over for new runs. Undoable. Requires agent_orchestrator.pricing.manage; only super administrators may retire legacy tenant-wide overrides.',
       responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
       errors: [
         { status: 400, description: 'Missing id', schema: errorSchema },
-=======
-      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Send the version updatedAt from GET /pricing/history in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale retire with 409. Requires agent_orchestrator.pricing.manage in every organization of the tenant (or super admin); only super administrators may retire legacy tenant-wide overrides.',
-      responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
-      errors: [
-        { status: 400, description: 'Missing id', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.pricing.manage in some organization of the tenant or non-superadmin retiring a legacy tenant-wide override', schema: errorSchema },
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
+        { status: 403, description: 'Non-superadmin retiring a legacy tenant-wide override', schema: errorSchema },
         { status: 404, description: 'Not found', schema: errorSchema },
       ],
     },

@@ -120,17 +120,6 @@ export async function POST(req: Request) {
   })
 
   const cache = container.resolve<CacheStrategy>('cache')
-<<<<<<< HEAD
-  const service = createWidgetDataService(
-    em,
-    { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
-    analyticsRegistry,
-    cache,
-    resolveOptionalBaseCurrencyResolver(container),
-    resolveRouteRecordReadGuard(container, { request: req, auth }),
-  )
-=======
-  const weekStartsOnScope = await resolveWeekStartsOnScope(container, tenantId)
   const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
   const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
   const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
@@ -140,7 +129,7 @@ export async function POST(req: Request) {
     if (!existing) {
       existing = createWidgetDataService(
         em,
-        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...weekStartsOnScope },
+        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey },
         analyticsRegistry,
         cache,
         baseCurrencyResolver,
@@ -174,7 +163,6 @@ export async function POST(req: Request) {
     }
     return pending
   }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)

@@ -204,25 +204,6 @@ describe('wms inventory balance bucket creation', () => {
     expect(em.trx.execute).toHaveBeenCalledWith(LOCK_SQL, [bucketKey(LOCATION_ID)])
   })
 
-<<<<<<< HEAD
-=======
-  it('requires a catalog variant in the caller tenant and organization before creating a new bucket', async () => {
-    const calls: string[] = []
-    const em = createEm(calls)
-    mockLookups(calls, [null, null])
-    em.trx.query.mockResolvedValue([])
-
-    await expect(
-      commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(5), createCtx(em) as never),
-    ).rejects.toMatchObject({ status: 422 })
-
-    expect(em.trx.query).toHaveBeenCalledWith(
-      expect.stringContaining('where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null'),
-      [VARIANT_ID, ORG, TENANT],
-    )
-    expect(em.trx.create).not.toHaveBeenCalled()
-  })
-
   it('rejects a foreign or unscoped lotId before creating a new bucket', async () => {
     const calls: string[] = []
     const em = createEm(calls)
@@ -238,7 +219,6 @@ describe('wms inventory balance bucket creation', () => {
     expect(em.trx.create).not.toHaveBeenCalled()
   })
 
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   it('derives the same lock key regardless of uuid letter case', async () => {
     const calls: string[] = []
     const em = createEm(calls)

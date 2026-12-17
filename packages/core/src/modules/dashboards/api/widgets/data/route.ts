@@ -117,11 +117,7 @@ export async function POST(req: Request) {
     })
     const service = createWidgetDataService(
       em,
-<<<<<<< HEAD
-      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
-=======
-      { tenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, tenantId)) },
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
+      { tenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),

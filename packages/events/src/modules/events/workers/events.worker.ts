@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-=======
-import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
@@ -125,36 +121,17 @@ export default async function handle(
   job: QueuedJob<EventJobPayload>,
   ctx: JobContext & HandlerContext
 ): Promise<void> {
-<<<<<<< HEAD
-  const { event, payload, options, persistentDeliveredInline } = job.payload
-=======
-  const { event, payload, options, scopeProvenance, persistentDeliveredInline, targetSubscriberIds } = job.payload
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
+  const { event, payload, options, persistentDeliveredInline, targetSubscriberIds } = job.payload
   if (persistentDeliveredInline) {
     return
   }
 
   const bus = resolveEventBus(ctx, event)
-<<<<<<< HEAD
-=======
-  const inferredTenant = hasDatabaseInferredTenant(options)
-  const unprovenLegacyTenant = scopeProvenance !== eventScopeProvenanceVersion
-    && !inferredTenant
-    && trimToUndefined(options?.tenantId) !== undefined
-    && trimToUndefined(options?.organizationId) === undefined
-  if (unprovenLegacyTenant) {
-    logger.warn('Outbound webhook dispatch withheld for legacy queued event without producer scope provenance', {
-      event,
-      jobId: ctx.jobId,
-    })
-  }
   const dispatchOptions = {
     tenantId: options?.tenantId,
     organizationId: options?.organizationId,
     allowAllTenants: options?.allowAllTenants,
-    ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
   }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
   // built for this job. Handing it to the bus keeps subscribers on that job's
   // `em` instead of whichever container happened to construct the bus.
@@ -164,15 +141,7 @@ export default async function handle(
   const results = await bus.dispatchQueued(
     event,
     payload,
-<<<<<<< HEAD
-    {
-      tenantId: options?.tenantId,
-      organizationId: options?.organizationId,
-      allowAllTenants: options?.allowAllTenants,
-    },
-=======
     dispatchOptions,
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     ctx.resolve,
     ctx.container,
     targetSubscriberIds,

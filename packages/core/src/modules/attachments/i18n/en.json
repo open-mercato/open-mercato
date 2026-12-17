@@ -5,11 +5,7 @@
   "attachments.access.unauthorized": "Unauthorized",
   "attachments.errors.activeContentBlocked": "Active content uploads are not allowed.",
   "attachments.errors.dangerousExecutable": "Executable file types are not allowed as attachments.",
-<<<<<<< HEAD
-=======
   "attachments.errors.dataExitPrivate": "Data exit partition must remain private.",
-  "attachments.errors.fileNotAvailable": "File not available",
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   "attachments.errors.imageDecodeFailed": "Image could not be rendered",
   "attachments.errors.maxUploadSize": "Attachment exceeds the maximum upload size.",
   "attachments.errors.partitionUnavailable": "Attachment partition is not available for this scope.",

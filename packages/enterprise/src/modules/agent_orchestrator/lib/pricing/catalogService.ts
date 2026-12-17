@@ -247,12 +247,8 @@ export async function listModelHistory(
   tenantId: string | null,
   provider: string,
   model: string,
-<<<<<<< HEAD
-): Promise<Array<PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean }>> {
-=======
   organizationId: string | null = null,
-): Promise<Array<PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean; updatedAt: string | null }>> {
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
+): Promise<Array<PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean }>> {
   const rows = await findWithDecryption(
     em,
     AgentModelPriceSchedule,

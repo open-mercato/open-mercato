@@ -864,7 +864,6 @@ function createEventBusWithState(
       event,
       payload,
       options,
-      scopeProvenance: eventScopeProvenanceVersion,
       persistentDeliveredInline: false,
       ...(Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0 ? { targetSubscriberIds } : {}),
     }

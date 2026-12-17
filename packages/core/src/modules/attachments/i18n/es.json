@@ -5,11 +5,7 @@
   "attachments.access.unauthorized": "No autorizado",
   "attachments.errors.activeContentBlocked": "No se permite la carga de contenido activo.",
   "attachments.errors.dangerousExecutable": "No se permiten archivos ejecutables como adjuntos.",
-<<<<<<< HEAD
-=======
   "attachments.errors.dataExitPrivate": "La partición de exportación de datos debe seguir siendo privada.",
-  "attachments.errors.fileNotAvailable": "Archivo no disponible",
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   "attachments.errors.imageDecodeFailed": "No se pudo renderizar la imagen.",
   "attachments.errors.maxUploadSize": "El archivo adjunto supera el tamaño máximo de carga permitido.",
   "attachments.errors.partitionUnavailable": "La partición de adjuntos no está disponible para este ámbito.",

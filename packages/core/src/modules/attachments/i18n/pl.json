@@ -5,11 +5,7 @@
   "attachments.access.unauthorized": "Brak autoryzacji",
   "attachments.errors.activeContentBlocked": "Przesyłanie treści aktywnych nie jest dozwolone.",
   "attachments.errors.dangerousExecutable": "Pliki wykonywalne nie są dozwolone jako załączniki.",
-<<<<<<< HEAD
-=======
   "attachments.errors.dataExitPrivate": "Partycja eksportu danych musi pozostać prywatna.",
-  "attachments.errors.fileNotAvailable": "Plik jest niedostępny",
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   "attachments.errors.imageDecodeFailed": "Nie udało się wyświetlić obrazu.",
   "attachments.errors.maxUploadSize": "Załącznik przekracza maksymalny dopuszczalny rozmiar przesyłania.",
   "attachments.errors.partitionUnavailable": "Partycja załączników nie jest dostępna w tym zakresie.",

@@ -726,19 +726,14 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-<<<<<<< HEAD
-        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
-=======
         if (
           isCacheProviderError(error)
           || isKmsDriverError(error)
-          || isFulltextProviderError(error)
           || isRateLimitProviderError(error)
           || isRateLimitAdmissionProviderError(error)
         ) {
           throw error
         }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       }
     }
   }

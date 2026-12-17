@@ -31,13 +31,9 @@ import {
   adaptDriverToBackupArtifactStorage,
   collectStaleLegacyBackupTargetWarnings,
 } from './storageHost'
-<<<<<<< HEAD
-=======
-import { backupTargetFingerprint } from './storageTarget'
 import { mapDriverErrorToBackupError } from './storageDownload'
 
 export { computeDefaultMaxDownloadBytes, mapDriverErrorToBackupError } from './storageDownload'
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 const logger = createLogger('backups').child({ component: 'cliRemote' })
 
@@ -51,14 +47,6 @@ export const FIRST_PARTY_BACKUP_STORAGE_PACKAGES: Readonly<Record<string, string
   'open-mercato/azure-blob': '@open-mercato/enterprise-backup-storage-azure-blob',
   'open-mercato/ssh': '@open-mercato/enterprise-backup-storage-ssh',
 })
-
-<<<<<<< HEAD
-const SIXTY_FIVE_MIB = 65n * 1024n * 1024n
-=======
-export const BACKUP_DESTINATION_ENV = 'OM_BACKUP_DESTINATION'
-export const BACKUP_DESTINATIONS_ENV = 'OM_BACKUP_DESTINATIONS'
-export const BACKUP_DEFAULT_DESTINATION_ENV = 'OM_BACKUP_DEFAULT_DESTINATION'
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 export type CliStorageProviderSource =
   | 'legacy-env'
