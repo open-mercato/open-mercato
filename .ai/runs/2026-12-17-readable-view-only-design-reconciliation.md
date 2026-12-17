@@ -1,0 +1,51 @@
+# Readable view-only form design reconciliation
+
+## Goal
+
+Preserve the unique #11240 design and its original authorship, resolve its inherited multiline-readability finding, and reconcile the proposal with current shared form contracts.
+
+Source doc: .ai/specs/2026-11-30-readable-view-only-forms.md
+Source PR: #11240 at cd1c8c497974cc6cb652411882aa1c6c000da2ee
+Engine: om-auto-create-pr (steps: 4, --loop: no)
+
+## Scope
+
+One existing design specification and this execution plan. The design must distinguish current overlay/fields modes from the proposed fully readable field presentation and preserve editing and authorization boundaries. This is a one-source topical basket, below the fifteen-source ceiling.
+
+## Non-goals
+
+No runtime implementation, UI component edits, API/ACL/schema changes, dependency installation, #11241 claim takeover, feature-issue closure, base merge or production rollout. No claim that future integration scenarios have executed.
+
+## Implementation Plan
+
+### Phase 1: Preserve and reconcile
+
+1.1 Preserve the source design commit with exact author/date and source trailer.
+1.2 Reconcile multiline reading and current read-only contracts, including compatibility and self-contained acceptance scenarios.
+
+### Phase 2: Review and documentary QA
+
+2.1 Complete three substantive specification-review/autofix and documentary-QA rounds, including independent scope review.
+2.2 Publish final evidence, ready the replacement, close the credited superseded design source and release owned claims.
+
+## Risks
+
+- The inherited major review 6110274950 requires actual multiline access: relocating a notice with pointer/focus guards alone cannot solve clipped textareas.
+- Current main already supports readOnlyDisplay fields/overlay and record-access-driven fields mode. Preserve the overlay default and authorization semantics; do not describe existing work as new implementation.
+- Source #11241 remains separately claimed. This design does not assert its behavior passes or authorize modifying it.
+- Original assignee zielivia is retained. The assignee-only signal was older than24 hours with no newer owner activity and no atomic/live candidate; transparent handback notice preceded a fresh create-only source claim.
+- Docs-only gate: Markdown AST/schema/local references, source-grounding, compatibility and diff review. No configured docs lint command exists; no runtime checks are substituted for pending hosted CI.
+
+## Progress
+
+> Convention: \`- [ ]\` pending, \`- [x]\` done. Append \` — <commit sha>\` when a step lands. Do not rename step titles.
+
+### Phase 1: Preserve and reconcile
+
+- [ ] 1.1 Preserve the source design commit with exact author/date and source trailer.
+- [ ] 1.2 Reconcile multiline reading and current read-only contracts, including compatibility and self-contained acceptance scenarios.
+
+### Phase 2: Review and documentary QA
+
+- [ ] 2.1 Complete three substantive specification-review/autofix and documentary-QA rounds, including independent scope review.
+- [ ] 2.2 Publish final evidence, ready the replacement, close the credited superseded design source and release owned claims.
