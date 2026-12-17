@@ -15,6 +15,7 @@
  * monorepo and standalone apps.
  */
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
@@ -96,6 +97,7 @@ export type CompileGeneratedOptions = {
    * Ignored under Jest, which requires the CJS artifact path.
    */
   bundleLocalModules?: boolean
+  failOnEntryError?: boolean
 }
 
 export async function compileAndImportGenerated(
@@ -112,7 +114,7 @@ export async function compileAndImportGenerated(
   }
 
   const jsPath = bundle
-    ? await compileBundledRegistry(tsPath, appRoot)
+    ? await compileBundledRegistry(tsPath, appRoot, options.failOnEntryError)
     : tsPath.replace(/\.ts$/, useJestCjsArtifact ? '.jest.cjs' : '.mjs')
   if (!bundle) {
     const runtime = useJestCjsArtifact ? 'cjs' : 'esm'
@@ -141,6 +143,9 @@ export async function compileAndImportGenerated(
   if (useJestCjsArtifact) {
     return requireFromHere(jsPath) as Record<string, unknown>
   }
+  if (bundle) {
+    ensureEntryErrorHandlerRegistered()
+  }
   return (await import(
     /* webpackIgnore: true */
     /* turbopackIgnore: true */
@@ -148,10 +153,236 @@ export async function compileAndImportGenerated(
   )) as Record<string, unknown>
 }
 
-async function compileBundledRegistry(tsPath: string, appRoot: string): Promise<string> {
+const ENTRY_ERROR_HANDLER_KEY = 'open-mercato.generatedRegistryLoader.onEntryError'
+const ENTRY_ERROR_HANDLER_SYMBOL = Symbol.for(ENTRY_ERROR_HANDLER_KEY)
+const NAMESPACE_IMPORT_LINE =
+  /^([ \t]*)import\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+(?:"([^"]+)"|'([^']+)')\s*;?[ \t]*$/gm
+const LOCAL_ENTRY_SUFFIXES = [
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.js',
+  '.mjs',
+  '/index.ts',
+  '/index.tsx',
+  '/index.js',
+  '/index.mjs',
+]
+
+function recordRegistryEntryError(
+  registryFile: string,
+  specifier: string,
+  phase: 'compile' | 'import',
+  error: unknown,
+): void {
+  const message =
+    phase === 'compile'
+      ? 'Failed to compile generated registry module entry; skipping module'
+      : 'Failed to import generated registry module entry; skipping module'
+  logger.error(message, { registry: registryFile, specifier, phase, err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'ai_assistant',
+      code:
+        phase === 'compile'
+          ? 'ai_assistant.generated_registry_entry_compile_failed'
+          : 'ai_assistant.generated_registry_entry_import_failed',
+      attributes: {
+        component: 'generated-registry-loader',
+        registry: registryFile,
+        specifier,
+        phase,
+      },
+    })
+  } catch {
+    // Ignore telemetry reporting failures so one broken entry cannot abort loading.
+  }
+}
+
+function ensureEntryErrorHandlerRegistered(): void {
+  const store = globalThis as Record<PropertyKey, unknown>
+  if (typeof store[ENTRY_ERROR_HANDLER_SYMBOL] !== 'function') {
+    store[ENTRY_ERROR_HANDLER_SYMBOL] = (
+      registryFile: string,
+      specifier: string,
+      error: unknown,
+    ) => {
+      recordRegistryEntryError(registryFile, specifier, 'import', error)
+    }
+  }
+}
+
+function writeFileAtomicIfMissing(filePath: string, contents: Uint8Array): void {
+  if (fs.existsSync(filePath)) return
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(tempPath, contents)
+    fs.renameSync(tempPath, filePath)
+  } finally {
+    fs.rmSync(tempPath, { force: true })
+  }
+}
+
+function isLocalModuleSpecifier(specifier: string): boolean {
+  return specifier.startsWith('./') || specifier.startsWith('../') || specifier.startsWith('@/')
+}
+
+function resolveLocalEntryPath(
+  generatedDir: string,
+  appRoot: string,
+  specifier: string,
+): string | null {
+  if (specifier.startsWith('@/')) {
+    return resolveAppAliasPath(appRoot, specifier.slice('@/'.length))
+  }
+  const base = path.resolve(generatedDir, specifier)
+  if (fs.existsSync(base) && fs.statSync(base).isFile()) return base
+  for (const suffix of LOCAL_ENTRY_SUFFIXES) {
+    const candidate = base + suffix
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+  }
+  return null
+}
+
+function createExternalFileUrlPlugin(): import('esbuild').Plugin {
+  return {
+    name: 'external-file-url',
+    setup(build) {
+      build.onResolve({ filter: /^file:\/\// }, (args) => ({
+        path: args.path,
+        external: true,
+      }))
+    },
+  }
+}
+
+async function bundleSingleLocalModule(
+  esbuild: typeof import('esbuild'),
+  generatedDir: string,
+  appRoot: string,
+  registryFile: string,
+  specifier: string,
+): Promise<string | null> {
+  const entryPath = resolveLocalEntryPath(generatedDir, appRoot, specifier)
+  if (!entryPath) {
+    recordRegistryEntryError(
+      registryFile,
+      specifier,
+      'compile',
+      new Error(`Could not resolve local module entry: ${specifier}`),
+    )
+    return null
+  }
+  try {
+    const result = await esbuild.build({
+      entryPoints: [entryPath],
+      bundle: true,
+      packages: 'external',
+      format: 'esm',
+      platform: 'node',
+      target: 'node18',
+      sourcemap: false,
+      write: false,
+      logLevel: 'silent',
+      plugins: [createAppAliasPlugin(appRoot)],
+    })
+    const contents = result.outputFiles[0].contents
+    const digest = crypto.createHash('sha256').update(contents).digest('hex')
+    const slug =
+      specifier
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'entry'
+    const artifactPath = path.join(generatedDir, 'app-modules', `${slug}-${digest}.mjs`)
+    writeFileAtomicIfMissing(artifactPath, contents)
+    return pathToFileURL(artifactPath).href
+  } catch (error) {
+    recordRegistryEntryError(registryFile, specifier, 'compile', error)
+    return null
+  }
+}
+
+async function compileBundledRegistry(
+  tsPath: string,
+  appRoot: string,
+  failOnEntryError = false,
+): Promise<string> {
   const esbuild = await import('esbuild')
+  const generatedDir = path.dirname(tsPath)
+  const registryFile = path.basename(tsPath)
+  const tsSource = fs.readFileSync(tsPath, 'utf-8')
+  const matches = failOnEntryError ? [] : [...tsSource.matchAll(NAMESPACE_IMPORT_LINE)]
+
+  if (matches.length === 0) {
+    const result = await esbuild.build({
+      entryPoints: [tsPath],
+      bundle: true,
+      packages: 'external',
+      format: 'esm',
+      platform: 'node',
+      target: 'node18',
+      sourcemap: false,
+      write: false,
+      logLevel: 'silent',
+      plugins: [createAppAliasPlugin(appRoot)],
+    })
+
+    const contents = result.outputFiles[0].contents
+    const digest = crypto.createHash('sha256').update(contents).digest('hex')
+    const jsPath = path.join(generatedDir, `${path.basename(tsPath, '.ts')}.bundled-${digest}.mjs`)
+    writeFileAtomicIfMissing(jsPath, contents)
+    return jsPath
+  }
+
+  // Compile each local namespace-imported module independently and wrap every
+  // namespace import in a dynamic `try { await import(...) } catch` so a single
+  // broken module (compile error or Node-incompatible runtime import) is logged
+  // and skipped without dropping the rest of the generated registry.
+  const compiledTargets = new Map<string, string | null>()
+  for (const match of matches) {
+    const specifier = match[3] ?? match[4]
+    if (!specifier || compiledTargets.has(specifier)) continue
+    if (isLocalModuleSpecifier(specifier)) {
+      compiledTargets.set(
+        specifier,
+        await bundleSingleLocalModule(esbuild, generatedDir, appRoot, registryFile, specifier),
+      )
+    } else {
+      compiledTargets.set(specifier, specifier)
+    }
+  }
+
+  const registryLiteral = toSafeJsStringLiteral(registryFile)
+  const handlerKeyLiteral = toSafeJsStringLiteral(ENTRY_ERROR_HANDLER_KEY)
+  const hasDynamicImport = [...compiledTargets.values()].some((target) => target !== null)
+  const helperLine = hasDynamicImport
+    ? `const __omReportEntryError = (specifier: string, error: unknown): void => { const fn = (globalThis as Record<PropertyKey, unknown>)[Symbol.for(${handlerKeyLiteral})]; if (typeof fn === 'function') fn(${registryLiteral}, specifier, error); };\n`
+    : ''
+
+  const rewrittenSource =
+    helperLine +
+    tsSource.replace(
+      NAMESPACE_IMPORT_LINE,
+      (_full, indent: string, localName: string, doubleQuoted?: string, singleQuoted?: string) => {
+        const specifier = doubleQuoted ?? singleQuoted ?? ''
+        const target = compiledTargets.get(specifier)
+        if (!target) {
+          return `${indent}const ${localName}: Record<string, unknown> = {};`
+        }
+        const targetLiteral = toSafeJsStringLiteral(target)
+        const specifierLiteral = toSafeJsStringLiteral(specifier)
+        return `${indent}let ${localName}: Record<string, unknown> = {}; try { ${localName} = (await import(${targetLiteral})) as Record<string, unknown>; } catch (__omEntryError) { __omReportEntryError(${specifierLiteral}, __omEntryError); }`
+      },
+    )
+
   const result = await esbuild.build({
-    entryPoints: [tsPath],
+    stdin: {
+      contents: rewrittenSource,
+      resolveDir: generatedDir,
+      sourcefile: tsPath,
+      loader: 'ts',
+    },
     bundle: true,
     packages: 'external',
     format: 'esm',
@@ -160,21 +391,13 @@ async function compileBundledRegistry(tsPath: string, appRoot: string): Promise<
     sourcemap: false,
     write: false,
     logLevel: 'silent',
-    plugins: [createAppAliasPlugin(appRoot)],
+    plugins: [createExternalFileUrlPlugin(), createAppAliasPlugin(appRoot)],
   })
 
   const contents = result.outputFiles[0].contents
   const digest = crypto.createHash('sha256').update(contents).digest('hex')
-  const jsPath = path.join(path.dirname(tsPath), `${path.basename(tsPath, '.ts')}.bundled-${digest}.mjs`)
-  if (!fs.existsSync(jsPath)) {
-    const tempPath = `${jsPath}.${crypto.randomUUID()}.tmp`
-    try {
-      fs.writeFileSync(tempPath, contents)
-      fs.renameSync(tempPath, jsPath)
-    } finally {
-      fs.rmSync(tempPath, { force: true })
-    }
-  }
+  const jsPath = path.join(generatedDir, `${path.basename(tsPath, '.ts')}.bundled-${digest}.mjs`)
+  writeFileAtomicIfMissing(jsPath, contents)
   return jsPath
 }
 
