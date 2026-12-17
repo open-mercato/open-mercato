@@ -36,6 +36,7 @@ export const metadata = {
   },
 }
 
+const ONBOARDING_PROCESSING_LOCK_MS = 15 * 60 * 1000
 const SEED_DEFAULTS_TIMEOUT_MS = 15_000
 
 function createTimeoutPromise(label: string, timeoutMs: number): Promise<never> {
@@ -141,7 +142,7 @@ export async function GET(req: Request) {
   }
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -160,17 +161,16 @@ export async function GET(req: Request) {
     }
     return redirectToLogin(baseUrl, request.tenantId)
   }
-  const lockWindowMs = 15 * 60 * 1000
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
-  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
+  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
   if (processingFresh) {
     const recovered = await completeProvisionedRequest({ service, request })
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
-    return redirectToPreparing(baseUrl, request.tenantId ?? null)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
   }
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest({ service, request })
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -184,16 +184,20 @@ export async function GET(req: Request) {
     // provisioning, which would throw USER_EXISTS and could strand the request (#2742).
     const currentService = new OnboardingService(em.fork())
     const current = await currentService.findById(request.id)
+    if (current && (
+      current.tokenHash !== request.tokenHash ||
+      (current.status === 'pending' && current.expiresAt <= new Date())
+    )) return redirectWithStatus(baseUrl, 'invalid')
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
       const recovered = await completeProvisionedRequest({ service: currentService, request: current })
-      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
   if (!request.passwordHash) {
     logger.error('Missing password hash for request', { requestId: request.id })
@@ -314,7 +318,7 @@ export async function GET(req: Request) {
         organizationId: resolvedOrganizationId,
       })
     })
-    return redirectToPreparing(baseUrl, resolvedTenantId)
+    return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
   } catch (error) {
     if (error instanceof Error && error.message === 'USER_EXISTS') {
       await service.resetProcessing(request)

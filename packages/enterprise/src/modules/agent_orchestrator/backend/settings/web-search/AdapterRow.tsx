@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { HealthStateBadge } from '../../../components/health/HealthStateBadge'
+import { localizeAdapterDetail } from './adapterDetail'
 
 export type OptionField = {
   name: string
@@ -79,23 +80,25 @@ export function humanizeFieldName(name: string): string {
 }
 
 function OptionInput({
+  inputId,
   field,
   value,
   onChange,
   savedHint,
 }: {
+  inputId: string
   field: OptionField
   value: unknown
   onChange: (next: unknown) => void
   savedHint: string
 }) {
   if (field.kind === 'boolean') {
-    return <Switch checked={value === true} onCheckedChange={onChange} />
+    return <Switch id={inputId} checked={value === true} onCheckedChange={onChange} />
   }
   if (field.kind === 'enum') {
     return (
       <Select value={typeof value === 'string' ? value : ''} onValueChange={onChange}>
-        <SelectTrigger>
+        <SelectTrigger id={inputId}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -111,6 +114,7 @@ function OptionInput({
   if (field.kind === 'number') {
     return (
       <Input
+        id={inputId}
         type="number"
         inputMode="numeric"
         autoComplete="off"
@@ -122,6 +126,7 @@ function OptionInput({
   if (field.kind === 'stringList') {
     return (
       <Input
+        id={inputId}
         autoComplete="off"
         value={Array.isArray(value) ? (value as string[]).join(', ') : ''}
         placeholder="a, b, c"
@@ -141,6 +146,7 @@ function OptionInput({
   const isStoredSecret = field.secret && value === SECRET_PLACEHOLDER
   return (
     <Input
+      id={inputId}
       type={field.secret ? 'password' : 'text'}
       // Generic inputs in a settings form are irresistible to password managers —
       // one autofilled the operator's email into `userAgent`.
@@ -228,8 +234,8 @@ export function AdapterRow({
         <Switch checked={enabled} onCheckedChange={onToggle} />
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate font-medium">{id}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="max-w-full break-words font-medium">{id}</span>
             {needsConfig ? (
               <span className="text-xs text-status-warning-text">
                 {t('agent_orchestrator.settings.webSearch.needsConfig', 'Configuration required')}
@@ -244,7 +250,7 @@ export function AdapterRow({
           </div>
           <p className="truncate text-xs text-muted-foreground">
             <span className="font-mono">{meta?.packageName ?? '—'}</span>
-            {statusDetail ? <span className="ml-2">{statusDetail}</span> : null}
+            {statusDetail ? <span className="ml-2">{localizeAdapterDetail(statusDetail, t)}</span> : null}
           </p>
         </div>
 
@@ -329,11 +335,12 @@ export function AdapterRow({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {fields.map((field) => (
               <div key={field.name} className="space-y-1.5">
-                <Label>
-                  {humanizeFieldName(field.name)}
+                <Label htmlFor={`web-search-${id}-${field.name}`}>
+                  {t(`agent_orchestrator.settings.webSearch.optionFields.${field.name}`, humanizeFieldName(field.name))}
                   {field.required ? <span className="ml-0.5 text-status-error-text">*</span> : null}
                 </Label>
                 <OptionInput
+                  inputId={`web-search-${id}-${field.name}`}
                   field={field}
                   value={options[field.name]}
                   savedHint={t('agent_orchestrator.settings.webSearch.secretSaved', 'Saved - type to replace')}

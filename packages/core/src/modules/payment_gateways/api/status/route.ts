@@ -1,7 +1,9 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isTransactionNotFound } from '../../lib/transaction-not-found'
 import {
   runCrudMutationGuardAfterSuccess,
@@ -60,8 +62,11 @@ export async function GET(req: Request) {
       updatedAt: transaction.updatedAt.toISOString(),
     })
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to get status'
-    return NextResponse.json({ error: message }, { status: 500 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'payment_gateways',
+      code: 'payment_gateways.status_get_failed',
+    })
   }
 }
 
@@ -138,8 +143,14 @@ export async function POST(req: Request) {
     if (isTransactionNotFound(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
-    const message = err instanceof Error ? err.message : 'Failed to refresh status'
-    return NextResponse.json({ error: message }, { status: 502 })
+    const authoredError = isCrudHttpError(err) && err.status >= 400 && err.status < 500
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'payment_gateways',
+      code: 'payment_gateways.status_refresh_failed',
+      status: 502,
+      body: authoredError ? () => ({ error: err.message }) : undefined,
+    })
   }
 }
 

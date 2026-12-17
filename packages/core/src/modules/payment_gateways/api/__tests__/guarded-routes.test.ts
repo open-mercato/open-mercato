@@ -3,6 +3,7 @@
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   runPaymentGatewayMutationGuardAfterSuccess,
   runPaymentGatewayMutationGuards,
@@ -18,6 +19,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: jest.fn(),
 }))
 
 jest.mock('../guards', () => ({
@@ -69,7 +75,7 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
     { name: 'capture', handler: capturePayment, serviceMethod: 'capturePayment' as const },
     { name: 'refund', handler: refundPayment, serviceMethod: 'refundPayment' as const },
     { name: 'cancel', handler: cancelPayment, serviceMethod: 'cancelPayment' as const },
-  ])('$name scoped transaction refusal', ({ handler, serviceMethod }) => {
+  ])('$name scoped transaction refusal and failure', ({ name, handler, serviceMethod }) => {
     it('preserves a service not-found response without running success callbacks', async () => {
       service[serviceMethod].mockRejectedValue(new CrudHttpError(404, { error: 'Transaction not found' }))
 
@@ -78,6 +84,30 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(response.status).toBe(404)
       expect(await response.json()).toEqual({ error: 'Transaction not found' })
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
+    })
+
+    it('reports an unexpected provider failure and returns a generic 502', async () => {
+      const error = new Error('Synthetic provider diagnostic')
+      const reportError = jest.fn()
+      jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+      service[serviceMethod].mockRejectedValueOnce(error)
+      const request = buildRequest({ transactionId: TXN_ID })
+      request.headers.set('x-request-id', 'payment-request')
+
+      const response = await handler(request)
+
+      expect(response.status).toBe(502)
+      expect(response.headers.get('x-request-id')).toBe('payment-request')
+      expect(await response.json()).toEqual({
+        error: 'Internal server error',
+        requestId: 'payment-request',
+      })
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(error, {
+        module: 'payment_gateways',
+        code: `payment_gateways.${name}_failed`,
+        attributes: { requestId: 'payment-request' },
+      })
     })
   })
 
@@ -173,6 +203,28 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(service.capturePayment).not.toHaveBeenCalled()
     })
 
+    it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502 without leaking details: %s', async (message) => {
+      service.capturePayment.mockRejectedValue(new Error(message))
+
+      const response = await capturePayment(buildRequest(body))
+      const requestId = response.headers.get('x-request-id')
+
+      expect(response.status).toBe(502)
+      expect(requestId).toBeTruthy()
+      expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
+      expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
+    })
+
+    it('preserves typed business conflicts as 409', async () => {
+      service.capturePayment.mockRejectedValue(conflict('Invalid payment status transition'))
+
+      const response = await capturePayment(buildRequest(body))
+
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: 'Invalid payment status transition' })
+      expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
+    })
+
     it('runs after-success hooks once the capture succeeds', async () => {
       const response = await capturePayment(buildRequest({ ...body, operationId: OPERATION_ID }))
       expect(response.status).toBe(200)
@@ -203,6 +255,28 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       const response = await refundPayment(buildRequest(body))
       expect(response.status).toBe(423)
       expect(service.refundPayment).not.toHaveBeenCalled()
+    })
+
+    it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502 without leaking details: %s', async (message) => {
+      service.refundPayment.mockRejectedValue(new Error(message))
+
+      const response = await refundPayment(buildRequest(body))
+      const requestId = response.headers.get('x-request-id')
+
+      expect(response.status).toBe(502)
+      expect(requestId).toBeTruthy()
+      expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
+      expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
+    })
+
+    it('preserves typed business conflicts as 409', async () => {
+      service.refundPayment.mockRejectedValue(conflict('Invalid payment status transition'))
+
+      const response = await refundPayment(buildRequest(body))
+
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: 'Invalid payment status transition' })
+      expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
     it('runs after-success hooks once the refund succeeds', async () => {
