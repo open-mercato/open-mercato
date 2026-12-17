@@ -504,14 +504,14 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     }
 
     it('records the delivery on the stored copy under row locks instead of leaving the link pending', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel, adapter } = makeCtx({
         sendResult: { status: 'sent', externalMessageId: 'ext-1' },
         channelStatus: 'requires_reauth',
       })
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { attempt: 1 } }
-      const freshChannel: Record<string, any> = { id: 'ch-1', status: 'requires_reauth' }
+      const freshLink = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { attempt: 1 } }
+      const freshChannel = { id: 'ch-1', status: 'requires_reauth' }
       mockFindOne
         .mockResolvedValueOnce({ id: 'stored-ext', direction: 'inbound' } as never)
         .mockResolvedValueOnce(freshLink as never)
@@ -541,7 +541,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         channelMetadata: { attempt: 1, externalMessageId: 'ext-1', messageId: 'ext-1' },
       })
       expect(freshChannel.status).toBe('connected')
-      expect(freshChannel.lifecycleGeneration).toMatchObject({ sql: 'lifecycle_generation + 1' })
+      expect(freshChannel).toMatchObject({ lifecycleGeneration: { sql: 'lifecycle_generation + 1' } })
       expect(em.flush).toHaveBeenCalledTimes(2)
       expect(mockEmit).toHaveBeenCalledWith(
         'communication_channels.message.sent',
@@ -553,14 +553,14 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('records the delivery on the stored copy when a receipt retry hits it', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel, adapter } = makeCtx({})
       const channelLinkId = '22222222-2222-4222-8222-222222222222'
       const channelId = '33333333-3333-4333-8333-333333333333'
       link.id = channelLinkId
       channel.id = channelId
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = { id: channelLinkId, deliveryStatus: 'pending', channelMetadata: null }
+      const freshLink = { id: channelLinkId, deliveryStatus: 'pending', channelMetadata: null }
       mockFindOne.mockReset()
       mockFindOne
         .mockResolvedValueOnce({ id: MSG, threadId: 'thread-1', body: 'hello', bodyFormat: 'text' } as never)
@@ -606,10 +606,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('defers to an overlapping delivery of the same message that committed first', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel, adapter } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = {
+      const freshLink = {
         id: 'link-1',
         deliveryStatus: 'sent',
         externalMessageId: 'overlap-ext',
@@ -637,7 +637,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('defers when an overlapping delivery already recorded itself on the inbound copy', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       mockFindOne
@@ -654,10 +654,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('completes a failed link whose own outbound row was stored by an earlier attempt', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'failed', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'failed', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = {
+      const freshLink = {
         id: 'link-1',
         deliveryStatus: 'pending',
         externalMessageId: 'earlier-ext',
@@ -685,10 +685,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('defers when the link is already delivered on another row', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-2' } })
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = { id: 'link-1', deliveryStatus: 'sent', externalMessageId: 'winner-ext', channelMetadata: {} }
+      const freshLink = { id: 'link-1', deliveryStatus: 'sent', externalMessageId: 'winner-ext', channelMetadata: {} }
       mockFindOne
         .mockResolvedValueOnce({ id: 'own-copy-ext', direction: 'inbound' } as never)
         .mockResolvedValueOnce(freshLink as never)
@@ -703,10 +703,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('refuses an inbound copy another delivery already claimed', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', externalMessageId: null, channelMetadata: null }
+      const freshLink = { id: 'link-1', deliveryStatus: 'pending', externalMessageId: null, channelMetadata: null }
       mockFindOne
         .mockResolvedValueOnce({ id: 'stored-ext', direction: 'inbound' } as never)
         .mockResolvedValueOnce(freshLink as never)
@@ -732,7 +732,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       { label: 'a deadlock', recoveryErr: Object.assign(new Error('deadlock detected'), { code: '40P01' }), transient: true },
       { label: 'a permanent error', recoveryErr: new Error('value too long for type character varying(255)'), transient: false },
     ])('reports a recovery that fails with $label and keeps its transience for the retry', async ({ recoveryErr, transient }) => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       mockFindOne
@@ -754,10 +754,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('refuses an outbound row that belongs to another message', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
-      const freshLink: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', externalMessageId: null, channelMetadata: null }
+      const freshLink = { id: 'link-1', deliveryStatus: 'pending', externalMessageId: null, channelMetadata: null }
       mockFindOne
         .mockResolvedValueOnce({ id: 'other-message-ext', direction: 'outbound' } as never)
         .mockResolvedValueOnce(freshLink as never)
@@ -773,7 +773,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('refuses to look up a stored copy for an empty provider id', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: '' } })
       primeFinds(channel, link)
       const violation = uniqueViolation()
@@ -786,7 +786,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('keeps failing and reports it when no stored copy holds the provider id', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       mockFindOne.mockResolvedValueOnce(null as never)
@@ -799,7 +799,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('does not look for a stored copy when the success flush violates another unique index', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       const violation = Object.assign(
@@ -825,7 +825,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('still looks for a stored copy when the unique violation names no constraint', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       mockFindOne.mockResolvedValueOnce(null as never)
@@ -839,7 +839,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('keeps failing and reports it when the delivery rows vanished', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       mockFindOne
@@ -856,7 +856,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     })
 
     it('does not look for a stored copy when the success flush fails for another reason', async () => {
-      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
       primeFinds(channel, link)
       em.flush = jest.fn().mockRejectedValueOnce(new Error('connection reset')).mockResolvedValue(undefined)
