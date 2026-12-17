@@ -179,12 +179,23 @@ function recordRegistryEntryError(
       ? 'Failed to compile generated registry module entry; skipping module'
       : 'Failed to import generated registry module entry; skipping module'
   logger.error(message, { registry: registryFile, specifier, phase, err: error })
-  getTelemetryRuntime()?.reportError(error, {
-    component: 'generated-registry-loader',
-    registry: registryFile,
-    specifier,
-    phase,
-  })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'ai_assistant',
+      code:
+        phase === 'compile'
+          ? 'ai_assistant.generated_registry_entry_compile_failed'
+          : 'ai_assistant.generated_registry_entry_import_failed',
+      attributes: {
+        component: 'generated-registry-loader',
+        registry: registryFile,
+        specifier,
+        phase,
+      },
+    })
+  } catch {
+    // Ignore telemetry reporting failures so one broken entry cannot abort loading.
+  }
 }
 
 function ensureEntryErrorHandlerRegistered(): void {

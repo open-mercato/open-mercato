@@ -124,10 +124,18 @@ export function registerGeneratedAiToolEntries(entries: AiToolConfigEntry[]): nu
         moduleId: entry.moduleId,
         err: error,
       })
-      getTelemetryRuntime()?.reportError(error, {
-        component: 'tool-loader',
-        moduleId: entry.moduleId,
-      })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'ai_assistant',
+          code: 'ai_assistant.tool_registration_failed',
+          attributes: {
+            component: 'tool-loader',
+            moduleId: entry.moduleId,
+          },
+        })
+      } catch {
+        // Ignore telemetry reporting failures so one broken entry cannot abort registration.
+      }
     }
   }
   return registered
