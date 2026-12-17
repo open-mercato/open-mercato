@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-=======
 import { LockMode } from '@mikro-orm/core'
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -188,52 +184,26 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     }
   }
 
-<<<<<<< HEAD
-  // `display_name` is encrypted at rest, and `nativeUpdate` skips the flush hooks the
-  // tenant-encryption subscriber relies on, so persisting it below would write plaintext PII
-  // into a ciphertext column (#3837). Route it through the service, which writes it via the
-  // managed entity. Runs before the `nativeUpdate` so the explicit `updated_at` below stays
-  // the value this response reports back as the optimistic-lock version.
-  if (parsed.data.displayName !== undefined) {
-    const customerUserService = container.resolve('customerUserService') as CustomerUserService
-    await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
-  }
-
-  // Always bump updated_at so the optimistic-lock version advances on every save.
-  // `nativeUpdate` bypasses MikroORM's `onUpdate` hook, so set it explicitly — without
-  // this the version never changes and concurrent edits cannot be detected (#2055).
-  const nextUpdatedAt = new Date()
-  const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
-  if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
-  if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
-  if (parsed.data.personEntityId !== undefined) updates.personEntityId = parsed.data.personEntityId
-  if (parsed.data.customerEntityId !== undefined) updates.customerEntityId = parsed.data.customerEntityId
-
-  await em.nativeUpdate(CustomerUser, {
-    id: user.id,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  }, updates)
-
-  let rolesChanged = false
-  if (parsed.data.roleIds !== undefined) {
-    const requestedRoleIds = parsed.data.roleIds
+  const requestedRoleIds = parsed.data.roleIds
+  const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
+  // Lock the requested roles (in id order) for the whole write so a concurrent role
+  // deletion cannot soft-delete a role while it is being assigned (#8736).
+  const result = await em.transactional(async (tx) => {
     // Scope role resolution to the caller's organization too — CustomerRole is
     // org-scoped, so a tenant-only filter would let an admin link roles from
     // another org in the same tenant (#2693).
-    const validRoles = requestedRoleIds.length > 0
-=======
-  const requestedRoleIds = parsed.data.roleIds
-  const result = await em.transactional(async (tx) => {
-    const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
     const validRoles = requestedRoleIds?.length
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
       ? await findWithDecryption(
           tx,
           CustomerRole,
-          { ...scope, id: { $in: requestedRoleIds }, deletedAt: null },
+          {
+            id: { $in: requestedRoleIds } as any,
+            tenantId: auth.tenantId,
+            organizationId: auth.orgId,
+            deletedAt: null,
+          } as any,
           { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-          scope,
+          { tenantId: auth.tenantId, organizationId: auth.orgId },
         )
       : []
     if (requestedRoleIds && validRoles.length !== requestedRoleIds.length) {
@@ -242,29 +212,36 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
     }
 
-    // Display name writes use the managed entity so the encryption subscriber runs (#3837).
+    // `display_name` is encrypted at rest, and `nativeUpdate` skips the flush hooks the
+    // tenant-encryption subscriber relies on, so persisting it below would write plaintext PII
+    // into a ciphertext column (#3837). Route it through the service, which writes it via the
+    // managed entity. Runs before the `nativeUpdate` so the explicit `updated_at` below stays
+    // the value this response reports back as the optimistic-lock version.
     if (parsed.data.displayName !== undefined) {
       const customerUserService = container.resolve('customerUserService') as CustomerUserService
       await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
     }
 
+    // Always bump updated_at so the optimistic-lock version advances on every save.
+    // `nativeUpdate` bypasses MikroORM's `onUpdate` hook, so set it explicitly — without
+    // this the version never changes and concurrent edits cannot be detected (#2055).
     const nextUpdatedAt = new Date()
     const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
     if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
     if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
-    if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
-    if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
+    if (parsed.data.personEntityId !== undefined) updates.personEntityId = parsed.data.personEntityId
+    if (parsed.data.customerEntityId !== undefined) updates.customerEntityId = parsed.data.customerEntityId
 
-    await tx.nativeUpdate(CustomerUser, { ...scope, id: user.id }, updates)
+    await tx.nativeUpdate(CustomerUser, { id: user.id, ...scope }, updates)
 
     if (requestedRoleIds !== undefined) {
-      await tx.nativeDelete(CustomerUserRole, { user: user.id })
+      await tx.nativeDelete(CustomerUserRole, { user: user.id } as Record<string, unknown>)
       for (const role of validRoles) {
         tx.persist(tx.create(CustomerUserRole, {
           user,
           role,
           createdAt: new Date(),
-        }))
+        } as any))
       }
       await tx.flush()
     }

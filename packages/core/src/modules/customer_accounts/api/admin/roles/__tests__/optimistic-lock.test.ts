@@ -1,13 +1,7 @@
 /** @jest-environment node */
 
-import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
-<<<<<<< HEAD
-=======
-import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 import polish from '../../../../i18n/pl.json'
 import { GET, PUT, DELETE } from '../[id]'
 
@@ -80,45 +74,6 @@ describe('customer_accounts admin role optimistic locking', () => {
     })
   })
 
-<<<<<<< HEAD
-=======
-  it.each([
-    ['GET', GET, undefined, 'customer_accounts.view'],
-    ['PUT', PUT, { name: 'Renamed' }, 'customer_accounts.roles.manage'],
-    ['DELETE', DELETE, undefined, 'customer_accounts.roles.manage'],
-  ] as const)('%s uses the selected organization for permission and role access', async (method, handler, body, feature) => {
-    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: SELECTED_ORGANIZATION_ID, tenantId: TENANT_ID })
-    const scope = { tenantId: TENANT_ID, organizationId: SELECTED_ORGANIZATION_ID }
-
-    expect((await handler(request(method, CURRENT_VERSION, body), params)).status).toBe(200)
-    expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], scope)
-    const roleFilter = { id: ROLE_ID, ...scope, deletedAt: null }
-    if (method === 'GET') {
-      expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, roleFilter)
-    } else {
-      expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, roleFilter, {
-        lockMode: LockMode.PESSIMISTIC_WRITE,
-        refresh: true,
-      })
-      expect(mockEm.nativeUpdate).toHaveBeenCalledWith(CustomerRole, { id: ROLE_ID, ...scope }, expect.anything())
-      expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
-        method === 'PUT' ? 'customer_accounts.role.updated' : 'customer_accounts.role.deleted',
-        expect.objectContaining({ id: ROLE_ID, ...scope }),
-        scope,
-      )
-    }
-  })
-
-  it('requires the selected organization manage grant before editing', async () => {
-    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: SELECTED_ORGANIZATION_ID, tenantId: TENANT_ID })
-    mockRbacService.userHasAllFeatures.mockResolvedValueOnce(false)
-
-    expect((await PUT(request('PUT', CURRENT_VERSION, { name: 'Renamed' }), params)).status).toBe(403)
-    expect(mockEm.findOne).not.toHaveBeenCalled()
-    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
-  })
-
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   it('PUT returns 409 with the structured conflict body when the expected version is stale', async () => {
     const res = await PUT(request('PUT', STALE_VERSION, { name: 'Renamed' }), params)
     expect(res.status).toBe(409)

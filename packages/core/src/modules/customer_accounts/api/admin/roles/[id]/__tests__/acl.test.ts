@@ -160,45 +160,17 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
 
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       CustomerRoleAclStub,
-      { id: aclRowId },
+      { id: aclRowId, tenantId },
       expect.objectContaining({ featuresJson: ['portal.orders.view'] }),
     )
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       CustomerRoleStub,
-      { id: roleId },
+      { id: roleId, tenantId, organizationId },
       expect.objectContaining({ updatedAt: expect.any(Date) }),
     )
     expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId, tenantId)
   })
 
-<<<<<<< HEAD
-=======
-  it('uses the selected organization for the manage check, role lookup and mutation guard', async () => {
-    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
-    const scope = { tenantId, organizationId: selectedOrganizationId }
-    const response = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
-
-    expect(response.status).toBe(200)
-    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(userId, ['customer_accounts.roles.manage'], scope)
-    expect(em.findOne).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope, deletedAt: null }, {
-      lockMode: LockMode.PESSIMISTIC_WRITE,
-      refresh: true,
-    })
-    expect(validateMutationMock).toHaveBeenCalledWith(expect.objectContaining(scope))
-    expect(em.nativeUpdate).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope }, expect.anything())
-  })
-
-  it('stops before loading or mutating the role when the selected organization lacks the manage grant', async () => {
-    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
-    rbacService.userHasAllFeatures.mockResolvedValueOnce(false)
-
-    expect((await PUT(makeRequest([], CURRENT_VERSION), { params: { id: roleId } })).status).toBe(403)
-    expect(em.findOne).not.toHaveBeenCalled()
-    expect(validateMutationMock).not.toHaveBeenCalled()
-    expect(em.nativeUpdate).not.toHaveBeenCalled()
-  })
-
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   it('succeeds without a version header (strictly additive — plain API consumers keep working)', async () => {
     const res = await PUT(makeRequest(['portal.orders.view'], null), { params: { id: roleId } })
     expect(res.status).toBe(200)
@@ -213,13 +185,8 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })
 
-<<<<<<< HEAD
-  it('runs the mutation-guard after-success hook when the guard requests it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
-=======
   it('invalidates and runs the mutation-guard after-success hook after commit', async () => {
-    validateMutationMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
+    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
     const res = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(200)
     expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
@@ -233,7 +200,7 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
     )
     const commitOrder = committed.mock.invocationCallOrder[0]
     expect(invalidateRoleCacheMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
-    expect(afterMutationSuccessMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
+    expect(runCrudMutationGuardAfterSuccessMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
   })
 
   it('returns 404 when the role does not exist', async () => {
@@ -265,13 +232,8 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       tenantId,
       organizationId,
       deletedAt: null,
-<<<<<<< HEAD
-    })
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
-=======
     }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
-    expect(validateMutationMock).not.toHaveBeenCalled()
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
+    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })

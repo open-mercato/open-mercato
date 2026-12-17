@@ -44,3 +44,5 @@ Same-role writers now wait for each other. Multi-role locks use ID order; exampl
 - 2026-11-07: Complex QA exposed a portal/staff cache-tenant mismatch that retained previous role grants after committed reassignment. Scoped ACL cache reads and invalidations explicitly, preserved ambient-context callers, and added real-cache unit plus cross-request integration coverage.
 
 - 2026-12-13: Reconciled the lock with current signup, invitation, seeding, and role error-handling behavior on `main`. Role and ACL writes now serialize on the same row. Rejected admin assignments leave profile data intact, and portal assignment checks the target organization alongside its company link. The blank-description browser case exercises the current nullable API contract.
+
+- 2026-12-17: Backported to `release/v0.10.x` onto its auth-org scoping (no selected-organization admin scope, portal role guard, or invitation ownership on that line). The blank-description browser variant is omitted there because the branch role validator still rejects a null description.

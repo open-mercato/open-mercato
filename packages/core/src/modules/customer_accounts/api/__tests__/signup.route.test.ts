@@ -26,6 +26,7 @@ const mockCustomerTokenService = {
 }
 
 const mockEm = {
+  transactional: jest.fn(async (work: (manager: unknown) => Promise<unknown>) => work(mockEm)),
   getConnection: () => ({ execute: mockExecute }),
   findOne: jest.fn((entity: { name?: string }, ...rest: unknown[]) =>
     entity?.name === 'Organization'

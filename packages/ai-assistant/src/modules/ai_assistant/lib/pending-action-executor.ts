@@ -19,11 +19,7 @@
  *   unit of atomicity for the underlying data change.
  */
 import { AiPendingActionStateError } from './pending-action-types'
-<<<<<<< HEAD
-=======
 import { z } from 'zod'
-import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
@@ -530,31 +526,6 @@ export async function executeRecheckedPendingActionConfirm(
   } catch (error) {
     thrownFailure = {
       error: buildHandlerErrorFromThrown(error, plan.input),
-<<<<<<< HEAD
-    }
-    const failedRow = await repo.setStatus(executingRow.id, 'failed', scope, {
-      executionResult: failureResult,
-      now: clock,
-    })
-    await emitConfirmed(emitter, {
-      pendingActionId: failedRow.id,
-      agentId,
-      toolName: tool.name,
-      status: failedRow.status,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId ?? null,
-      userId: ctx.userId,
-      resolvedByUserId: ctx.userId,
-      resolvedAt: (failedRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString(),
-      executionResult: failureResult,
-    })
-    await clearNotificationsForResolvedRow(ctx, failedRow)
-    return {
-      ok: false,
-      action: failedRow,
-      executionResult: failureResult,
-=======
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
       cause: error,
     }
   }
@@ -572,15 +543,10 @@ export async function executeRecheckedPendingActionConfirm(
     mergeFailedRecords(blockedFailedRecords, handlerFailedRecords),
     droppedDuplicateFailedRecords,
   )
-<<<<<<< HEAD
-  const confirmedExtra: Record<string, unknown> = {
-    executionResult: successResult,
-=======
   const finalRow = await repo.setStatus(executingRow.id, executionError ? 'failed' : 'confirmed', scope, {
     expectedStatus: 'executing',
     resolvedByUserId: ctx.userId,
     executionResult,
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
     now: clock,
     ...(thrownFailure ? {} : { failedRecords: mergedFailedRecords }),
   })

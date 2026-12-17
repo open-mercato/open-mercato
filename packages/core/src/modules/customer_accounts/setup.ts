@@ -120,16 +120,15 @@ export const setup: ModuleSetupConfig = {
   },
 
   async seedExamples({ em, tenantId, organizationId }) {
-<<<<<<< HEAD
     const BCRYPT_COST = 10
-
-=======
     const scope = { tenantId, organizationId }
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
+
     for (const entry of EXAMPLE_PORTAL_ACCOUNTS) {
       const password = resolveExamplePortalSeedPassword(entry)
       if (password === undefined) return
 
+      // Lock the seeded role while linking it so a concurrent role deletion cannot
+      // remove it between the lookup and the user-role insert (#8736).
       await em.transactional(async (tx) => {
         const existing = await findOneWithDecryption(tx, CustomerUser, {
           emailHash: { $in: lookupHashCandidates(entry.email) },
@@ -138,41 +137,25 @@ export const setup: ModuleSetupConfig = {
         })
         if (existing) return
 
-<<<<<<< HEAD
-      const passwordHash = await hash(password, BCRYPT_COST)
-      const user = em.create(CustomerUser, {
-        email: entry.email,
-        emailHash: hashForLookup(entry.email),
-        passwordHash,
-        displayName: entry.displayName,
-        tenantId,
-        organizationId,
-        isActive: true,
-        failedLoginAttempts: 0,
-        emailVerifiedAt: new Date(),
-        createdAt: new Date(),
-      } as any)
-      em.persist(user)
-=======
-        const passwordHash = await getPasswordHasher().hash(password)
+        const passwordHash = await hash(password, BCRYPT_COST)
         const role = await findOneWithDecryption(tx, CustomerRole, {
           ...scope,
           slug: { $in: [entry.roleSlug, organizationCustomerRoleSlug(entry.roleSlug, organizationId)] },
           deletedAt: null,
         }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
         const user = tx.create(CustomerUser, {
-          ...scope,
           email: entry.email,
           emailHash: hashForLookup(entry.email),
           passwordHash,
           displayName: entry.displayName,
+          tenantId,
+          organizationId,
           isActive: true,
           failedLoginAttempts: 0,
           emailVerifiedAt: new Date(),
           createdAt: new Date(),
-        })
+        } as any)
         tx.persist(user)
 
         if (role) {
@@ -180,7 +163,7 @@ export const setup: ModuleSetupConfig = {
             user,
             role,
             createdAt: new Date(),
-          })
+          } as any)
           tx.persist(userRole)
         }
         await tx.flush()

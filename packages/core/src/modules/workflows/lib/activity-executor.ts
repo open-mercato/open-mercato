@@ -23,19 +23,8 @@ import {
   type HostLookup,
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
-<<<<<<< HEAD
 import { isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
-=======
-import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
-import {
-  INVOKE_AGENT_INPUT_UNRESOLVED,
-  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
-  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
-  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
-  type WorkflowFailureCode,
-} from './workflow-failure-message'
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 import {
   definitionDeclaresGrant,
   resolveWorkflowDefinitionExecutionUserId,
@@ -316,7 +305,10 @@ export class ActivityRefusalError extends Error {
 }
 
 class InvokeAgentInputRefusalError extends ActivityRefusalError {
-  readonly code = INVOKE_AGENT_INPUT_UNRESOLVED
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvokeAgentInputRefusalError'
+  }
 }
 
 function isActivityRefusal(error: unknown): error is ActivityRefusalError {
@@ -727,12 +719,6 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
-<<<<<<< HEAD
-=======
-    ...((lastError instanceof InvokeAgentTriggerGrantError || lastError instanceof InvokeAgentInputRefusalError)
-      ? { errorCode: lastError.code }
-      : {}),
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,

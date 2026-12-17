@@ -283,14 +283,6 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (
     <>
-<<<<<<< HEAD
-      <Button asChild variant="outline" size="sm">
-        <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
-          Edit Entity Definition
-        </Link>
-      </Button>
-      {hasAnyFormFields && (
-=======
       {canManageDefinitions && (
         <Button asChild variant="outline" size="sm">
           <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
@@ -299,7 +291,6 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
         </Button>
       )}
       {canManageRecords && hasAnyFormFields && (
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
         <Button asChild>
           <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}/records/create`}>
             Create

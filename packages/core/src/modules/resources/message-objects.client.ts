@@ -7,7 +7,6 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'resources',
     entityType: 'resource',
-    previewRequiredFeatures: ['resources.view'],
     messageTypes: objectMessageTypes,
     entityId: 'resources:resources_resource',
     optionLabelField: 'name',

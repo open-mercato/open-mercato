@@ -7,7 +7,6 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'currencies',
     entityType: 'currency',
-    previewRequiredFeatures: ['currencies.view'],
     messageTypes: objectMessageTypes,
     entityId: 'currencies:currency',
     optionLabelField: 'name',

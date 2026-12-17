@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-=======
 import { LockMode } from '@mikro-orm/core'
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -48,130 +44,49 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  // Verify target user belongs to same company and organization
+  // Verify target user belongs to same company
   const targetUser = await findOneWithDecryption(em, CustomerUser, {
-    ...rbacScope,
     id: params.id,
     customerEntityId: auth.customerEntityId,
+    tenantId: auth.tenantId,
     deletedAt: null,
-  }, undefined, rbacScope)
+  }, undefined, { tenantId: auth.tenantId, organizationId: auth.orgId })
   if (!targetUser) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
 
-<<<<<<< HEAD
-  // Validate all roles are customer_assignable and collect for assignment
-  const requestedRoleIds = parsed.data.roleIds
-  const fetchedRoles = requestedRoleIds.length > 0
-    ? await findWithDecryption(
-        em,
-        CustomerRole,
-        {
-          id: { $in: requestedRoleIds },
-          tenantId: auth.tenantId,
-          organizationId: auth.orgId,
-          deletedAt: null,
-        } as any,
-        undefined,
-        { tenantId: auth.tenantId, organizationId: auth.orgId },
-      )
-    : []
-  const fetchedRolesById = new Map(fetchedRoles.map((role) => [role.id, role]))
-  const validatedRoles: InstanceType<typeof CustomerRole>[] = []
-  for (const roleId of requestedRoleIds) {
-    const role = fetchedRolesById.get(roleId)
-    if (!role || !role.customerAssignable) {
-      return NextResponse.json({ ok: false, error: 'Role not found or not assignable' }, { status: 400 })
-    }
-    validatedRoles.push(role)
-  }
-
   // Replace the role set atomically: deleting the old roles and inserting the new
   // ones in one transaction prevents a flush failure from leaving the user with
-  // zero roles (portal lockout / privilege loss) (#2337).
-  await em.transactional(async (tx) => {
-    await tx.nativeDelete(CustomerUserRole, { user: targetUser.id as any })
-=======
-  // Replace assignable roles in the current organization atomically while locking
-  // the target roles against concurrent deletion (#8736) and preserving non-assignable
-  // roles, other-organization roles, and soft-deleted rows (#2337, #9121).
+  // zero roles (portal lockout / privilege loss) (#2337). The requested roles are
+  // locked (in id order) so a concurrent role deletion cannot race the assignment (#8736).
   const assignmentError = await em.transactional(async (tx) => {
+    // Validate all roles are customer_assignable and collect for assignment
     const requestedRoleIds = parsed.data.roleIds
     const fetchedRoles = requestedRoleIds.length > 0
       ? await findWithDecryption(
           tx,
           CustomerRole,
-          { ...rbacScope, id: { $in: requestedRoleIds }, deletedAt: null },
+          {
+            id: { $in: requestedRoleIds },
+            tenantId: auth.tenantId,
+            organizationId: auth.orgId,
+            deletedAt: null,
+          } as any,
           { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-          rbacScope,
+          { tenantId: auth.tenantId, organizationId: auth.orgId },
         )
       : []
     const fetchedRolesById = new Map(fetchedRoles.map((role) => [role.id, role]))
-    const validatedRoles: CustomerRole[] = []
-    const seenRoleIds = new Set<string>()
+    const validatedRoles: InstanceType<typeof CustomerRole>[] = []
     for (const roleId of requestedRoleIds) {
       const role = fetchedRolesById.get(roleId)
       if (!role || !role.customerAssignable) {
         return NextResponse.json({ ok: false, error: 'Role not found or not assignable' }, { status: 400 })
       }
-      if (!seenRoleIds.has(role.id)) {
-        seenRoleIds.add(role.id)
-        validatedRoles.push(role)
-      }
+      validatedRoles.push(role)
     }
 
-    const existingUserRoles = await findActiveTargetUserRoles(tx, targetUser.id, rbacScope)
-    const preservedRoleIds = new Set<string>()
-    let targetHasProtectedRole = false
-    for (const link of existingUserRoles) {
-      const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
-      if (!role) continue
-      if (!role.customerAssignable) {
-        preservedRoleIds.add(role.id)
-        targetHasProtectedRole = true
-      } else if (role.slug === 'portal_admin') {
-        targetHasProtectedRole = true
-      }
-      // Preserve any role belonging to a different organization so org-scoped updates
-      // never wipe the user's roles in sibling organizations (#9121).
-      if (role.organizationId && role.organizationId !== auth.orgId) {
-        preservedRoleIds.add(role.id)
-      }
-    }
-
-    const callerAcl = await getCallerAcl()
-    if (!callerAcl.isPortalAdmin) {
-      if (targetHasProtectedRole) {
-        const { translate } = await resolveTranslations()
-        return NextResponse.json(
-          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_protected_user_roles', translate) },
-          { status: 403 },
-        )
-      }
-      const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
-      if (targetAcl.isPortalAdmin) {
-        const { translate } = await resolveTranslations()
-        return NextResponse.json(
-          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_portal_admin_roles', translate) },
-          { status: 403 },
-        )
-      }
-      const denialCode = await checkPortalRoleAssignmentCeiling(tx, callerAcl, validatedRoles, rbacScope)
-      if (denialCode) {
-        const { translate } = await resolveTranslations()
-        return NextResponse.json(
-          { ok: false, error: resolvePortalUserMutationDenialMessage(denialCode, translate) },
-          { status: 403 },
-        )
-      }
-    }
-
-    const preservedIds = Array.from(preservedRoleIds)
-    const deleteWhere: FilterQuery<CustomerUserRole> = preservedIds.length > 0
-      ? { user: targetUser.id, deletedAt: null, role: { $nin: preservedIds } }
-      : { user: targetUser.id, deletedAt: null }
-    await tx.nativeDelete(CustomerUserRole, deleteWhere)
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
+    await tx.nativeDelete(CustomerUserRole, { user: targetUser.id as any })
     for (const role of validatedRoles) {
       const userRole = tx.create(CustomerUserRole, {
         user: targetUser,

@@ -1147,35 +1147,7 @@ describe('init command failure output', () => {
     }
   })
 
-<<<<<<< HEAD
-  it('passes valid production credentials to auth setup without bypassing policy', async () => {
-=======
-  it('rejects unsafe production init on a fresh database before generators or seeding with --no-demo-users', async () => {
-    // #8932: ordinary (non-reinstall) init now checks for existing users — a read-only
-    // query — before validating credentials, so Client IS touched here unlike --reinstall
-    // above. What still must not happen is any destructive/generation/seeding side effect.
-    const previousEnv = { ...process.env }
-    jest.spyOn(console, 'error').mockImplementation()
-    jest.spyOn(console, 'log').mockImplementation()
-    const authSetup = jest.fn().mockResolvedValue(undefined)
-    mockInitDependencies({ authSetup })
-    process.env.NODE_ENV = 'production'
-    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'password'
-    try {
-      const mercato = await import('../mercato')
-      expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(1)
-      const { generateEntityIds } = await import('../lib/generators')
-      const { dbMigrate } = await import('../lib/db')
-      expect(generateEntityIds).not.toHaveBeenCalled()
-      expect(dbMigrate).not.toHaveBeenCalled()
-      expect(authSetup).not.toHaveBeenCalled()
-    } finally {
-      process.env = previousEnv
-    }
-  })
-
   it.each(['environment', 'argument', 'normalized production'])('keeps supplied production passwords out of init output (%s)', async (source) => {
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
     const previousEnv = { ...process.env }
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()

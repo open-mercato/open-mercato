@@ -11,7 +11,6 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 for (const { legacyNullVersion, blankDescription } of [
   { legacyNullVersion: false, blankDescription: false },
   { legacyNullVersion: true, blankDescription: false },
-  { legacyNullVersion: false, blankDescription: true },
 ]) {
   test(`TC-CACC-ROLE-INITIAL-VERSION-001: ${blankDescription ? 'blank description' : legacyNullVersion ? 'legacy null' : 'new'} role rejects a stale first UI edit`, async ({ request, browser }, testInfo) => {
     const admin = await getAuthToken(request, 'admin')

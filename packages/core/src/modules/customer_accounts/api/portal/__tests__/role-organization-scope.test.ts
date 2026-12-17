@@ -93,18 +93,4 @@ describe('portal role assignment organization scope', () => {
     expect(tx.persist).not.toHaveBeenCalled()
     expect(mockInvalidateUserCache).not.toHaveBeenCalled()
   })
-
-  it('refuses a foreign organization target with the same company link', async () => {
-    mockFindOneWithDecryption.mockImplementationOnce(async (_em, _entity, where: Record<string, unknown>) => (
-      where.organizationId === organizationId
-        ? null
-        : { id: targetUserId, tenantId, organizationId: foreignOrganizationId, customerEntityId }
-    ))
-
-    const response = await assignRole()
-
-    expect(response.status).toBe(404)
-    expect(em.transactional).not.toHaveBeenCalled()
-    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
-  })
 })

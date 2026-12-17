@@ -138,6 +138,6 @@ export function resolveStandaloneDevSuperadminWarning(
 
 export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
   return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
-    ? createInitTranslator(env)('cli.init.passwordProvided')
+    ? initTranslator(env)('cli.init.passwordProvided')
     : password
 }

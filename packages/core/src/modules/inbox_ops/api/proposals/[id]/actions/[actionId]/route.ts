@@ -57,83 +57,31 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-<<<<<<< HEAD
-    // Optimistic lock: refuse a stale overwrite when two tabs edit the same action
-    // payload. Strictly additive — a no-op without the expected-version header.
-    try {
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'inbox_ops.action',
-        resourceId: action.id,
-        current: action.updatedAt ?? null,
-        request: req,
-      })
-    } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-      throw err
-    }
-
-    const mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
-    const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
-    const definition = getInboxAction(action.actionType)
-    const payloadValidation = validateActionPayloadForType(
-      action.actionType,
-      mergedPayload,
-      definition?.payloadSchema,
-    )
-    if (!payloadValidation.success) {
-      return NextResponse.json({ error: payloadValidation.error }, { status: 400 })
-    }
-
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      resourceKind: 'inbox_ops:inbox_proposal_action',
-      resourceId: action.id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: parsed.data,
-    })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-    }
-=======
-      let mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
+      const mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
       const definition = getInboxAction(action.actionType)
-      const validatePayload = (payload: Record<string, unknown>) => {
-        const validation = validateActionPayloadForType(action.actionType, payload, definition?.payloadSchema)
-        return validation.success ? null : NextResponse.json({ error: validation.error }, { status: 400 })
+      const payloadValidation = validateActionPayloadForType(
+        action.actionType,
+        mergedPayload,
+        definition?.payloadSchema,
+      )
+      if (!payloadValidation.success) {
+        return NextResponse.json({ error: payloadValidation.error }, { status: 400 })
       }
-      let payloadError = validatePayload(mergedPayload)
-      if (payloadError) return payloadError
->>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
-      const guardResult = await runRouteMutationGuards({
-        container: ctx.container,
-        req,
-        auth: {
-          tenantId: ctx.tenantId,
-          organizationId: ctx.organizationId,
-          userId: ctx.userId,
-        },
-        input: {
-          resourceKind: 'inbox_ops:inbox_proposal_action',
-          resourceId: action.id,
-          operation: 'update',
-          mutationPayload: parsed.data,
-        },
+      const guardResult = await validateCrudMutationGuard(ctx.container, {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+        resourceKind: 'inbox_ops:inbox_proposal_action',
+        resourceId: action.id,
+        operation: 'update',
+        requestMethod: req.method,
+        requestHeaders: req.headers,
+        mutationPayload: parsed.data,
       })
-      if (!guardResult.ok) {
-        return guardResult.response
-      }
-      if (guardResult.modifiedPayload) {
-        const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
-        if (!updated.success) return invalidPayloadResponse(updated.error)
-        mergedPayload = { ...action.payload as Record<string, unknown>, ...updated.data.payload }
-        payloadError = validatePayload(mergedPayload)
-        if (payloadError) return payloadError
+      if (guardResult && !guardResult.ok) {
+        return NextResponse.json(guardResult.body, { status: guardResult.status })
       }
 
       action.payload = mergedPayload
