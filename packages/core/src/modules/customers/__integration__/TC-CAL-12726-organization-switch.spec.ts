@@ -68,9 +68,16 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
     const secondEvent = page.getByRole('button', { name: dotSeparatedItemName(second.title) })
     await expect(firstEvent.getByText(first.label, { exact: true })).toBeVisible()
     await expect(secondEvent).toHaveCount(0)
+    const agendaViewInUrl = new URL(page.url()).searchParams.get('view') === 'agenda'
 
     await page.getByRole('button', { name: /^Organization:/ }).first().click()
     await page.getByRole('button', { name: /^QA Scoped Org calendar-scope / }).click()
+    if (!agendaViewInUrl) {
+      await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope / })).toBeVisible()
+      await expect(agenda).not.toBeChecked()
+      await waitForCalendarLoaded(page)
+      await agenda.click()
+    }
     await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope / })).toBeVisible()
     await waitForCalendarLoaded(page)
 
