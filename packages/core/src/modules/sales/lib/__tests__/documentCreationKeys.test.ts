@@ -13,7 +13,7 @@ import {
   recordDocumentCreationKey,
   resolveDocumentCreationKeyReplay,
   restoreDocumentCreationKey,
-} from '../documentCreationKeys'
+} from '../paymentOperationKeys'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (em: { findOne: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.findOne(...args.slice(0, 3)),

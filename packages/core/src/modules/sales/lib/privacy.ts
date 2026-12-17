@@ -42,7 +42,7 @@ import {
   SalesReturn,
   SalesShipment,
 } from '../data/entities'
-import { markDocumentCreationKeysRemoved } from './documentCreationKeys'
+import { markDocumentCreationKeysRemoved } from './paymentOperationKeys'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const NON_COMMERCIAL_PAYMENT_STATUSES = new Set(['failed', 'cancelled', 'canceled'])

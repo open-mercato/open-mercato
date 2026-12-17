@@ -9,7 +9,7 @@ import { DefaultSalesCalculationService } from '../../services/salesCalculationS
 import {
   findDocumentCreationKey,
   recordDocumentCreationKey,
-} from '../../lib/documentCreationKeys'
+} from '../../lib/paymentOperationKeys'
 import { orderUpdateSchema, quoteUpdateSchema } from '../../data/validators'
 
 jest.mock('#generated/entities.ids.generated', () => ({
@@ -62,8 +62,8 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
   resolveNotificationService: () => ({ createForFeature: mockCreateForFeature }),
 }))
 
-jest.mock('../../lib/documentCreationKeys', () => {
-  const actual = jest.requireActual('../../lib/documentCreationKeys')
+jest.mock('../../lib/paymentOperationKeys', () => {
+  const actual = jest.requireActual('../../lib/paymentOperationKeys')
   return {
     ...actual,
     findDocumentCreationKey: jest.fn(async () => null),

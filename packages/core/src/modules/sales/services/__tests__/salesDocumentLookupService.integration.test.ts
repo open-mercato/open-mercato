@@ -20,7 +20,6 @@ import { DefaultSalesCalculationService } from '../salesCalculationService'
 import { createSalesDocumentLookupService, type SalesLookupDocument } from '../salesDocumentLookupService'
 import '../../commands/payments'
 import '../../commands/documents'
-import '../../commands/documentCreationKeys'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({

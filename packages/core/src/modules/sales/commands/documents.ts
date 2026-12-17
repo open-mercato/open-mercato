@@ -38,6 +38,7 @@ import { E } from "#generated/entities.ids.generated";
 import { findWithDecryption, findOneWithDecryption } from "@open-mercato/shared/lib/encryption/find";
 import {
   SalesQuote,
+  SalesDocumentCreationKey,
   SalesQuoteLine,
   SalesQuoteAdjustment,
   SalesOrder,
@@ -92,6 +93,8 @@ import {
   ORDER_PAYMENT_LEDGER_WARNING_CODE,
   resolveSuppliedOrderPaymentLedgerFields,
   amountsModeSchema,
+  documentCreationKeyRetireSchema,
+  type DocumentCreationKeyRetireInput,
   orderLineCreateSchema,
   orderLineUpdateSchema,
   orderLineBulkUpsertSchema,
@@ -142,13 +145,14 @@ import {
 import { resolveConvertedOrderFeeTotals } from "../lib/convertedOrderTotals";
 import { retireOrderPaymentOperationKeys } from "../lib/paymentOperationKeys";
 import {
+  documentCreationKeyConflictError,
   answerRecordedDocumentCreationKey,
   findDocumentCreationKey,
   isDocumentCreationKeyViolation,
   markDocumentCreationKeysRemoved,
   recordDocumentCreationKey,
   restoreDocumentCreationKey,
-} from "../lib/documentCreationKeys";
+} from "../lib/paymentOperationKeys";
 import {
   findOrderRecurrenceRow,
   hasRecurringPeriods,
@@ -12876,3 +12880,62 @@ registerCommand(deleteInvoiceCommand);
 registerCommand(createCreditMemoCommand);
 registerCommand(updateCreditMemoCommand);
 registerCommand(deleteCreditMemoCommand);
+
+export type DocumentCreationKeyRetireResult = { retired: true } | { retired: false; documentId: string }
+
+/**
+ * Retires a document creation key so no create or restoration with it can commit afterwards.
+ * Runs in its own transactions (never a caller's) and answers only after commit: `{ retired: true }`
+ * when no live document holds the key, `{ retired: false, documentId }` when one does.
+ */
+const retireDocumentCreationKeyCommand: CommandHandler<DocumentCreationKeyRetireInput, DocumentCreationKeyRetireResult> = {
+  id: 'sales.documents.retire_creation_key',
+  async execute(rawInput, ctx) {
+    const parsed = documentCreationKeyRetireSchema.safeParse(rawInput ?? {})
+    if (!parsed.success) {
+      throw new Error('[internal] sales.documents.retire_creation_key requires tenantId, organizationId, creationKey and documentKind')
+    }
+    const input = parsed.data
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
+    const root = ctx.container.resolve('em') as EntityManager
+    try {
+      await root.fork().transactional(async (tx) => {
+        tx.persist(
+          tx.create(SalesDocumentCreationKey, {
+            ...scope,
+            creationKey: input.creationKey,
+            documentKind: input.documentKind,
+            documentId: null,
+            state: 'retired',
+          }),
+        )
+        await tx.flush()
+      })
+      return { retired: true }
+    } catch (err) {
+      if (!isDocumentCreationKeyViolation(err)) throw err
+    }
+    return root.fork().transactional(async (tx): Promise<DocumentCreationKeyRetireResult> => {
+      const entry = await findDocumentCreationKey(
+        tx,
+        { ...scope, creationKey: input.creationKey },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, disableIdentityMap: true },
+      )
+      if (!entry) throw new Error('[internal] sales.documents.retire_creation_key lost the ledger row it conflicted with')
+      if (entry.documentKind !== input.documentKind) throw await documentCreationKeyConflictError(scope)
+      if (entry.state === 'created' && entry.documentId) return { retired: false, documentId: entry.documentId }
+      if (entry.state !== 'retired') {
+        await tx.nativeUpdate(
+          SalesDocumentCreationKey,
+          { id: entry.id, tenantId: scope.tenantId, organizationId: scope.organizationId, state: entry.state },
+          { state: 'retired', updatedAt: new Date() },
+        )
+      }
+      return { retired: true }
+    })
+  },
+}
+
+registerCommand(retireDocumentCreationKeyCommand)

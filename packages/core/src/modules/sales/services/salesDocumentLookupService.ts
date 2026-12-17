@@ -8,7 +8,7 @@ import {
   type SalesDocumentCreationKeyKind,
   type SalesDocumentCreationKeyState,
 } from '../data/entities'
-import { findDocumentCreationKey } from '../lib/documentCreationKeys'
+import { findDocumentCreationKey } from '../lib/paymentOperationKeys'
 import { findPaymentOperationKey } from '../lib/paymentOperationKeys'
 import { resolveStatusEntryIdByValue } from '../lib/statusHelpers'
 import { SALES_DOCUMENT_AMOUNT_FIELDS, type SalesDocumentAmountField } from '../lib/types'

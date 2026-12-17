@@ -71,7 +71,7 @@ describe('sales.documents.retire_creation_key', () => {
 
   beforeAll(async () => {
     commandRegistry.clear?.()
-    await import('../documentCreationKeys')
+    await import('../documents')
     handler = commandRegistry.get<unknown, RetireResult>('sales.documents.retire_creation_key') as CommandHandler<unknown, RetireResult>
     expect(handler).toBeTruthy()
   })

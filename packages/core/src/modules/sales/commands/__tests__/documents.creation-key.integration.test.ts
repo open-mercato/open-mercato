@@ -17,7 +17,6 @@ import * as salesEntities from '../../data/entities'
 import { SalesDocumentCreationKey, SalesOrder, SalesOrderLine, SalesQuote } from '../../data/entities'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 import '../documents'
-import '../documentCreationKeys'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
