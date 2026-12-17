@@ -713,51 +713,230 @@ available — and for equipment with no work schedule it returns nothing.
 
 So the contribution adds one read method to `planner`: "give the unavailability windows for these
 subjects in this date range". The change is additive only — it touches no data, changes no
-behaviour of existing screens, and widens no type list.
+behaviour of existing screens or callers, and widens no type list.
 
-The method takes the tenant and the organization, a date range, and a list of subjects. Each
-subject is a type, an identifier, and — if the subject has one — the identifier of its assigned
-schedule. Why this split: a rule can hang in two places, on
-the subject itself or on a schedule. Which schedule a subject has is known only by its registry
-(`resources` for equipment, `staff` for people), and those modules sit **above** planner —
-planner cannot reach into them, and the schedule column in those registries is a bare identifier
-with no relation to join through. So the caller passes the schedule, and the provider plugin
-(section 6) reads it from its own registry. In return, planner decides the precedence between the
-subject's own rules and the schedule. The rule, as the server will implement it: **the subject's
-own rules when it has any, otherwise the schedule's rules.** The availability editor shows a third
-condition, but that is screen state: customising copies the schedule's rules onto the subject,
-after which the subject has its own rules. Skipping schedules would mean an inspection entered
-from the resource card is invisible to us.
+This part of the specification is a proposal to the planner maintainers. The review that merged the
+document approved it as a proposal and excluded "runtime implementation or the
+dependency/architecture choices still gated in §21/§26" (pkarw, review of #8063). Each choice below
+therefore comes with the alternative we considered, and section 21 lists them as decisions.
+
+#### The method
+
+```ts
+// packages/core/src/modules/planner/services/plannerAvailabilityService.ts
+
+export type PlannerUnavailabilitySubject = {
+  subjectType: 'member' | 'resource'
+  subjectId: string
+  ruleSetId?: string | null        // the schedule assigned to the subject, if it has one
+}
+
+export type PlannerUnavailabilityWindow = {
+  subjectType: 'member' | 'resource'
+  subjectId: string
+  start: Date
+  end: Date
+  timezone: string                 // as stored on the rule; not resolved, not validated
+  ruleId: string
+  source: 'subject' | 'ruleset'    // where the rule hangs
+}
+
+export interface PlannerAvailabilityService {
+  getMergedAvailabilityWindows(params: { /* unchanged */ }): AvailabilityWindow[]
+
+  getUnavailabilityWindows?(params: {
+    tenantId: string
+    organizationId: string
+    range: AvailabilityRange       // half-open: start inclusive, end exclusive
+    subjects: PlannerUnavailabilitySubject[]
+    em?: EntityManager             // the caller's transaction, when it has one
+  }): Promise<PlannerUnavailabilityWindow[]>
+}
+```
+
+- **Name.** `getUnavailabilityWindows`, next to `getMergedAvailabilityWindows`.
+- **Optional on the interface.** `PlannerAvailabilityService` is an exported type, so another
+  implementation registered under the same key must keep compiling. The default implementation
+  always has the method; the `resources` and `staff` plugins of this module check for it and answer
+  "unknown" when it is missing, as they do when the provider's module is disabled (section 6).
+- **Subjects.** A type, an identifier, and — if the subject has one — the identifier of its
+  assigned schedule. Why the caller passes the schedule: a rule can hang in two places, on the
+  subject itself or on a schedule. Which schedule a subject has is known only by its registry
+  (`resources` for equipment, `staff` for people), and those modules sit **above** planner —
+  planner cannot reach into them, and the schedule column in those registries is a bare identifier
+  with no relation to join through. So the provider plugin (section 6) reads the schedule from its
+  own registry and passes it, and planner decides the precedence. Skipping schedules would mean an
+  inspection entered on a schedule is invisible to us.
+- **Scope.** `tenantId` and `organizationId` are required and go into every query predicate and
+  into the scope of the decrypting read helper. A schedule id that belongs to another organization
+  therefore matches no rule; it is not an error. Soft-deleted rules are excluded.
+- **What comes back.** Flat windows, clipped to nothing and merged with nothing: one window per
+  occurrence of one rule that overlaps the range, sorted by subject and start. The window carries
+  the rule's zone exactly as stored — the method resolves nothing, and section 8 decides whether
+  that zone is used. It carries no note and no reason: those are gated by planner's and HR's own
+  permissions, and conflict detection does not need them. The conflict engine does not know whether
+  a window came from a recurring rule, from a schedule or from a leave.
+- **Cost.** One read of `planner_availability_rules` per 500 subjects, matching subject rules and
+  schedule rules in the same statement through the existing subject index, selecting only the
+  columns the expansion needs. No query per subject, no fork of the entity manager.
+
+#### Where it reads the database from
+
+Today the service has no database access: planner's registrar builds it with no arguments
+(`planner/di.ts`), and its one method is a pure function over rules the caller loaded.
+
+**Proposal.** The default implementation takes an optional, lazy entity-manager resolver, and the
+registrar passes one from the request scope — the same way that registrar already builds planner's
+privacy handler from `scope.resolve('em')`. The resolver is called only by the new method, so the
+existing method and its callers never touch the database through it, and `new
+DefaultPlannerAvailabilityService()` with no argument keeps working for the existing method. A
+caller that is inside a transaction passes its own `em`, and the method reads through it: the
+reservation write asks for windows under its locks, after the flush, with the transaction's entity
+manager (section 9).
+
+The expansion itself — precedence, one-off projection, recurrence — is a pure function in
+`planner/lib/`, exported next to the merge function, taking rules already loaded. The method is
+that function plus the read.
+
+**Alternative.** Keep the service pure, export only the pure function, and let every caller load
+planner's rules itself, the way `staff` does today for its availability calendar. Consequences:
+planner stays free of database access in this service, but each provider plugin — ours and every
+third-party one — must query planner's rule table and know its scoping and soft-delete rules, and a
+provider in a module that is not allowed to import planner's entity cannot answer at all. We
+recommend the proposal: one place reads the rules, as one place decides the precedence.
+
+#### Precedence between the subject's rules and the schedule's
+
+Version 4.3 of this document said: the subject's own rules when it has any, otherwise the
+schedule's. That is how planner's availability editor decides what to show
+(`AvailabilityRulesEditor.tsx`: the schedule is used only while the subject has no rule of its
+own). As a rule for reading unavailability it is wrong, and the mistake is easy to reach:
+
+- an approved leave writes `unavailability` rules **on the team member**
+  (`staff/commands/leave-requests.ts`), so a person with one day of leave would lose every
+  unavailability window of their schedule for the whole range;
+- our own form writes its one-off rule on the subject too (section 10), so an inspection entered
+  for an excavator would switch off the maintenance days of the excavator's schedule.
+
+`staff` already solved this for its availability calendar (`staff/lib/availabilityWindows.ts`): it
+lets only an own **availability** rule replace the schedule, and it always applies the member's own
+unavailability rules. The method adopts the same rule.
+
+**Proposal.**
+
+1. A subject's own `unavailability` rules always produce windows.
+2. The schedule's `unavailability` rules produce windows too, unless the subject has at least one
+   own rule of kind `availability`. A subject with its own availability rules has replaced the
+   schedule — that is what "customise" does in planner's editor, which copies the schedule's rules
+   onto the subject — and then the schedule contributes nothing.
+3. A subject with no schedule and no own rules gives no windows.
+
+```
+subject's own rules                      schedule assigned   windows come from
+none                                     yes                 the schedule
+unavailability only (a leave, our form)  yes                 the subject AND the schedule
+at least one availability rule           yes                 the subject only
+any                                      no                  the subject only
+```
+
+**Alternative.** Keep the rule of version 4.3 and of planner's editor: any own rule switches the
+schedule off. Consequence: the bookings timeline and the `staff` availability calendar disagree
+about the same person from the first approved leave, and a window entered from our form hides the
+schedule's windows of the same subject. We do not recommend it. If the maintainers prefer one rule
+for the editor and the reader, the editor is the one to change, in its own issue.
+
+One known difference from the editor remains under the proposal: for a subject that has only its
+own unavailability rules, the editor shows those rules and not the schedule, while the reader and
+`staff` apply both. The reader states what blocks the subject; the editor states what is being
+edited.
+
+#### One-off rules, and rules written before #8110
 
 The second thing the method does differently from the public availability function: it turns
 one-off rules into windows. An approved leave is exactly a set of one-off rules, one per day, and
 the public function never turns them into windows — it diverts one-off rules into override days
 and expands only repeating ones — so through it a person on leave gives no window at all. Planner
-does have an unused branch for one-off rules, but it snaps the window to the UTC day, and that
-throws away the midnight the author used — exactly the information section 8 needs to place the
-window on the right day. So our method expands a one-off rule as it is stored, start plus
-duration, on its own path; it does not reuse that branch, and it leaves the availability
-function alone, because its handling of one-off rules is what the availability side depends on.
+does have an unused branch for one-off rules, but it snaps the window to one calendar day of the
+rule's zone, and that throws away the stored start and the duration — exactly the information
+section 8 needs to place the window on the right day, and the only thing that tells a three-day
+inspection from a one-day one. So the method expands a one-off rule as it is stored, start plus
+duration, on its own path; it does not reuse that branch, and it leaves the availability function
+alone, because its handling of one-off rules is what the availability side depends on.
 
-The result is flat windows: subject, from, to, and the time zone of the rule the window came from,
-as stored on the rule — the method resolves nothing, and section 8 decides whether that zone is
-used. The conflict engine does not know whether a window came from a recurring rule, from a
-schedule or from a leave.
+Repeating rules reuse planner's existing expansion with `respectTimezone: true`, and with the
+weekly-template option for a schedule's rules, exactly as `staff` calls it today.
 
-The method lives on the availability service that planner already registers in the container;
-that service has no production callers today, so the addition changes nothing that runs.
+Rules written before #8110 need no special path. Planner did not re-anchor them: its upgrade note
+says such rows "stay offset from newly written rows until they are replaced". The method follows
+that decision — it expands every rule from the instant that is stored, whatever anchored it, and
+returns the declared zone next to it. Telling an old anchor from a new one is the job of the
+day-of-window rule in section 8, which tries the declared zone first and then the subject's, UTC
+and the organization's. The method never rewrites a rule and adds no "legacy" flag to its result.
+
+#### Relation to the calculation `staff` already has
+
+The availability service is no longer unused. Since #10386 `staff` calls it from
+`GET /api/staff/availability/windows`, which feeds the staff rows of the CRM calendar, and
+`staff/lib/availabilityWindows.ts` builds a person's unavailability on top of it. Two things follow.
+The new method must leave `getMergedAvailabilityWindows` untouched to the byte, with a regression
+test on the `staff` route. And there are now two places that turn the same rules into "this person
+is unavailable", so their relation has to be decided, not left to drift.
+
+What the two share and where they differ:
+
+```
+                                the new planner method          staff/lib/availabilityWindows.ts
+subjects                        members and resources           members only
+precedence                      as proposed above               the same
+repeating unavailability rule   rule's hours, rule's zone       the same (same planner function)
+one-off unavailability rule     stored start plus duration      the whole calendar day of the start,
+                                                                in the rule's zone
+leave                           the mirror rules HR wrote,      read from the leave request itself;
+                                as one-off windows              mirror rules are skipped
+pending leave, outside working  not returned                    returned (`tentative`, and
+hours, reason texts                                             `unavailable` outside hours)
+```
+
+On the day scale of phase 1 the two agree on every leave and every whole-day rule. They differ
+where a one-off rule is not exactly one day: a window from 23:00 to 01:00 blocks two days for us
+and one for `staff`, and a three-day rule from our form (section 10) shows in the `staff` calendar
+as its first day only.
+
+**Option A — the two coexist (recommended for phase 1).** `staff` is not touched. The method adopts
+the precedence `staff` uses, and a cross-check test feeds the same rules to both and asserts the
+same blocked days for leaves, whole-day rules and repeating rules, with the multi-day and
+partial-day one-off cases listed as known differences. A follow-up issue proposes that `staff`
+expands one-off unavailability rules through planner's exported pure function; that closes the
+difference and is owned by whoever maintains `staff`. Consequences: no behaviour of a route that is
+in production changes in the bookings work; until the follow-up lands, a multi-day unavailability
+entered from our form is under-shown in the `staff` calendar.
+
+**Option B — `staff` moves to the shared function in the same work.** `expandExplicitRules` in
+`staff` calls planner's exported pure function instead of the flipped-kind trick. Consequences: one
+expansion from day one, and multi-day one-off rules show fully in the `staff` calendar; but the
+response of `GET /api/staff/availability/windows` changes for one-off rules (hours instead of whole
+days), which needs its own tests and QA, widens the change in a module on its way out of core, and
+ties the bookings work to a behaviour change its reviewers did not ask for.
+
+We recommend A, and B as the follow-up. In both options the leave, pending-leave and working-hours
+parts stay in `staff`: they need HR data planner must not read.
+
+#### Later phases, and where the method ships
 
 From phase 2 the same method returns a second list: the **working windows** of the same subjects in
 the same range, computed from their availability rules by the availability function planner
 already has, explicitly selecting its existing timezone-aware recurrence option for declared-zone
-rules (section 18). One question, one read of the rules, two answers.
+rules (section 18). One question, one read of the rules, two answers. The phase 2 shape is an
+optional `include` parameter and an optional second field on the result, so phase 1 callers keep
+compiling; its own specification fixes the field names.
 
-**The module and the method live in the same repository.** The method is part of this
-specification and ships with phase 1, in the same change as the module — there is no version of
-core with the module and without the method.
+The method is part of this specification and phase 1 needs it. Whether it reaches `main` inside the
+bookings change or as its own small change before it is the maintainers' choice (section 22). Either
+way the module is not released ahead of the method — the package ships from this repository
+together with core — and the plugins answer "unknown" when it is missing.
 
-Rejected paths, for the record: copying the rule expansion code to our side would mean two copies
-of the same logic that drift apart. Reading through the search index is not fit for conflict
+Rejected paths, for the record: copying the rule expansion code to our side would mean one more
+copy of the same logic that drifts apart. Reading through the search index is not fit for conflict
 detection, because the index catches up with a delay. Our own unavailability table would mean a
 doctor's leave entered in HR is invisible to the engine.
 
@@ -2590,7 +2769,9 @@ This table is also the definition of done: until a row has coverage, the module 
 | reservations | there is no delete route; cancel is the way out; place on a placed one gives `booking_placed`, move on an unplaced one `booking_not_placed`; resize of an unplaced one changes only its duration; unplace clears the dates, keeps duration and expected start, frees the slot and emits `unplaced`; unplace of a closed one gives `booking_closed`; changing the target of a placed one keeps its local start date and recomputes the window in the new target's zone; a duration above 365 working days, a note above 2000 characters and a name above 200 are rejected; a new target with an existing name is accepted with a warning |
 | subject categories | name unique per organization regardless of case; a category used by a subject cannot be deleted and the refusal gives the count; a policy exception points at a category |
 | providers | creating a subject through each of the three plugins; without the registry's own create permission the plugin is refused before its command runs; attaching a record that already exists in the registry; undoing an add removes only our row and keeps the registry record; a team subject reports unavailability as unknown; a subject from a disabled provider module does not disappear from history and takes no new reservations |
-| read method in planner | windows from the subject's own rules; windows from the schedule's rules when the subject has none of its own; own rules switch the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to the UTC day; every window carries its rule's zone as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; callers omitting that option retain legacy UTC behavior; empty result for a subject with no rules |
+| read method in planner | windows from the subject's own unavailability rules; windows from the schedule's rules when the subject has none of its own; a subject with only own unavailability rules (a leave, a rule from our form) keeps its schedule's windows too; an own availability rule switches the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to a calendar day; a three-day one-off rule gives one three-day window; every window carries its rule's zone as stored and its `source`; a rule anchored the pre-#8110 way is returned as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; a schedule id of another organization gives no window; soft-deleted rules give none; 501 subjects cost two reads; the caller's `em` is used when passed; empty result for a subject with no rules |
+| read method, existing callers | `getMergedAvailabilityWindows` returns the same windows as before for the same input, with and without `respectTimezone`; `GET /api/staff/availability/windows` answers as before for a member with a schedule, a leave and a manual rule; a service built with no arguments still serves the existing method |
+| read method and `staff`, cross-check | the same rules given to the planner method and to `staff`'s window builder block the same days for an approved leave, a whole-day rule and a repeating rule, with and without a schedule; the multi-day and partial-day one-off cases are asserted as the documented difference (section 5) |
 | place / move / resize | end computed from duration and the working calendar, including 2.5 days = three days; three days from a Saturday cover Saturday, Monday and Tuesday and the answer flags the free start; every write but a status change on a closed reservation gives 422 `booking_closed`; rejection on a stale version; placing clears the warning counter |
 | status change | every pair from the transition matrix: allowed ones pass, disallowed ones are rejected; closed ones free the slot; bringing a completed reservation back to open recomputes conflicts and can fail in reject mode |
 | participants | a reservation created through the API with two participants; conflict counted separately for each; the same subject twice in one reservation is rejected; no participant at all is rejected; cancelling frees both; removing one participant leaves the other busy |
@@ -2762,8 +2943,8 @@ one — it, too, starts by choosing its zone.
 
 Disabling is deactivation. Tables and data stay, and nothing outside the module depends on them.
 
-The read method in `planner` (section 5) ships in the same change as phase 1, so there is no
-release of the module without it and no version check is needed.
+The read method in `planner` (section 5) reaches `main` with phase 1 or before it (section 22), so
+there is no release of the module without it and no version check is needed.
 
 Each later phase ships as its own change: its migration adds tables and nullable columns, its
 setup adds permissions to the default roles, and the feature's screens show only to users who
