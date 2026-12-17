@@ -165,6 +165,10 @@ export function registerAppDiRegistrar(registrar: AppDiRegistrar | null): void {
   invalidateProcessContainer()
 }
 
+function isEncryptionStartupConfigurationError(error: unknown): boolean {
+  return isPublishedEncryptionKeyError(error) || isTenantEncryptionKeyMissingError(error)
+}
+
 /** Test-only helper to drop process-scoped request-container state. */
 export function resetBootstrapCache(): void {
   invalidateProcessContainer()
@@ -702,7 +706,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         reg(container)
       }
     } catch (error) {
-      if (isPublishedEncryptionKeyError(error)) throw error
+      if (isEncryptionStartupConfigurationError(error)) throw error
       logger.error('Module DI registrar failed', { registrarIndex, err: error })
     }
   }
@@ -732,10 +736,9 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       } catch (error) {
         if (
-          isPublishedEncryptionKeyError(error)
+          isEncryptionStartupConfigurationError(error)
           || isCacheProviderError(error)
           || isKmsDriverError(error)
-          || isTenantEncryptionKeyMissingError(error)
           || isFulltextProviderError(error)
           || isRateLimitProviderError(error)
           || isRateLimitAdmissionProviderError(error)
@@ -753,7 +756,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       getProcessRootState().registrarExecutions += 1
       await appDiRegistrar(container)
     } catch (error) {
-      if (isPublishedEncryptionKeyError(error)) throw error
+      if (isEncryptionStartupConfigurationError(error)) throw error
       logger.error('App-level DI registrar failed', { err: error })
     }
   } else if (!isAppDiModuleUnresolvable()) {
@@ -767,7 +770,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           const maybe = appDi.register(container)
           if (maybe && typeof maybe.then === 'function') await maybe
         } catch (err) {
-          if (isPublishedEncryptionKeyError(err)) throw err
+          if (isEncryptionStartupConfigurationError(err)) throw err
           warnAppDiFailureOnce(
             APP_DI_REGISTER_WARNING_KEY,
             'App-level DI override (src/di.ts register()) threw; its registrations are skipped',
@@ -776,7 +779,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       }
     } catch (err) {
-      if (isPublishedEncryptionKeyError(err)) throw err
+      if (isEncryptionStartupConfigurationError(err)) throw err
       if (isAppDiModuleNotFound(err)) {
         markAppDiModuleUnresolvable()
         logger.debug('App-level DI override module (@/di) not resolvable; skipping', { err })
@@ -815,7 +818,8 @@ async function attachRequestEncryptionSubscriber(container: AppContainer): Promi
       const { registerTenantEncryptionSubscriber } = await import('@open-mercato/shared/lib/encryption/subscriber')
       registerTenantEncryptionSubscriber(emForEnc, tenantEncryptionService)
     }
-  } catch {
+  } catch (error) {
+    if (isEncryptionStartupConfigurationError(error)) throw error
     // best-effort; do not block container creation
   }
 }

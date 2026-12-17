@@ -26,7 +26,8 @@ import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createCliMaintenanceClient } from './lib/db/maintenance-client'
-import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+export { isHelpRequest } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
@@ -1191,10 +1192,6 @@ async function buildAllModules(): Promise<Module[]> {
   return all
 }
 
-export function isHelpRequest(args: string[]): boolean {
-  return args.some((arg) => arg === '--help' || arg === '-h')
-}
-
 // Top-level commands that return before the module dispatcher and therefore never reach its
 // generic help branch. Without an entry here, `mercato init --help` runs a full install.
 const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
@@ -1252,16 +1249,6 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
-const encryptionPolicyServiceCommands = new Set([
-  'queue:worker',
-  'scheduler:start',
-  'search:worker',
-  'ai_assistant:mcp:serve',
-  'ai_assistant:mcp:serve-http',
-  'workflows:start-worker',
-  'channel_discord:start-gateway',
-])
-
 export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
@@ -1271,7 +1258,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
   const serverStart = first === 'server' && second === 'start'
-  if (!helpRequested && (serverStart || encryptionPolicyServiceCommands.has(`${first}:${second}`))) {
+  if (!helpRequested && (serverStart || isEncryptionPolicyServiceCommand(first, second))) {
     const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
     if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
     try {
@@ -3532,7 +3519,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
   }
   try {
-    if (encryptionPolicyServiceCommands.has(`${modName}:${cmdName}`)) assertTenantEncryptionKeyConfigured()
+    if (isEncryptionPolicyServiceCommand(modName, cmdName)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })

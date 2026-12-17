@@ -12,7 +12,7 @@ No database migration.
 - `VAULT_ADDR` together with `VAULT_TOKEN` or `VAULT_TOKEN_FILE`;
 - a selected KMS driver (`OM_KMS_DRIVER`).
 
-The refusal runs in the web server (`instrumentation.ts`), in `mercato server start` before it spawns anything, before the long-running CLI services run (`queue worker`, `scheduler start`, `search worker`, `workflows start-worker`, `ai_assistant mcp:serve` / `mcp:serve-http`, `channel_discord start-gateway`), and in `createKmsService()`, which every other process reaches through bootstrap. `createRequestContainer()` rethrows the new `TenantEncryptionKeyMissingError` instead of swallowing it.
+The refusal runs in the web server (`instrumentation.ts`), in the CLI entry before provider bootstrap for `mercato server start` and the long-running services (`queue worker`, `scheduler start`, `search worker`, `workflows start-worker`, `ai_assistant mcp:serve` / `mcp:serve-http`, `channel_discord start-gateway`), and in `createKmsService()`. `createRequestContainer()` propagates `TenantEncryptionKeyMissingError` from encryption bootstrap and overrides.
 
 **Operators.**
 

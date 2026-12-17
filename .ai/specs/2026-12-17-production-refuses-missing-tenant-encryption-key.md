@@ -36,8 +36,8 @@ Encryption is on by default (`toggles.ts`). The implicit KMS selection falls bac
 
 1. `refuseNoopKmsInProduction(env, parentPid)` throws `TenantEncryptionKeyMissingError` when `NODE_ENV=production`, except during `next build` (`NEXT_PHASE=phase-production-build`) and in direct children of `mercato server dev` (`OM_DEV_SERVER_CHILD` equal to `process.ppid`, never pid 1, which logs one warning). `buildImplicitKmsService` calls it right before each no-op return.
 2. `assertTenantEncryptionKeyConfigured(env)` applies the same rule from configuration alone: encryption on, no `OM_KMS_DRIVER`, no tenant or fallback key, no `VAULT_ADDR` with a token source. With `TENANT_DATA_ENCRYPTION=no` in production it logs once that encryption is off.
-3. Service starts call the assertion: the web server's `register()` beside `assertJwtSecretPolicy` (exits 1), `mercato server start` on the environment it will give its children (before spawning), and the dispatcher before each long-running service command listed in Scope.
-4. `createRequestContainer` rethrows `isTenantEncryptionKeyMissingError(err)` next to `isKmsDriverError`.
+3. The web server's `register()` calls the assertion beside the JWT and published-key checks. The CLI binary calls it after loading the app environment, before service discovery and provider bootstrap. The dispatcher checks again at the service boundary, including the production child environment for `mercato server start`.
+4. `createRequestContainer` propagates missing-key refusals from core bootstrap, module and app registrars, and encryption subscriber setup.
 5. `buildServerProcessEnvironment` strips `OM_DEV_SERVER_CHILD`; `mercato server dev` sets it to its own `process.pid` after building its children's environment. Its workers and scheduler (eager or lazy) are spawned directly with `spawn(process.execPath, …)`, not through a `node` shim on `PATH`, so their `process.ppid` matches.
 
 ## Architecture
@@ -101,7 +101,9 @@ The behaviour change requests the Emergency Security Exception of `BACKWARD_COMP
 
 - `keyRequirement.test.ts`: production refuses; keys, Vault with token or token file, and a driver are accepted; `=no` logs once; development, test, unset `NODE_ENV`, `next build` and `server dev` children keep working; `createKmsService` throws only in production.
 - `kms.test.ts`: auth secrets never become tenant keys; production refuses instead.
-- `bootstrap-cache.test.ts`: `createRequestContainer` rejects with the typed error.
+- `bootstrap-cache.test.ts` tests propagation of the typed error from bootstrap and app overrides.
+- `cli-bootstrap-mode.test.ts` runs the CLI entry in child processes and verifies that `server start` and `queue worker` exit before discovery or provider bootstrap.
+- `instrumentation-process-root.test.ts` verifies that the web startup hook exits before app registration or process-container initialization.
 - `mercato.test.ts`: `queue worker` and `scheduler start` exit 1 before running in production without a key, and start with a key, with `=no`, in development and as `server dev` children; a copied marker is refused; `server start` exits 1 before spawning.
 - `server-process-environment.test.ts`: `server start` strips the dev marker.
 
