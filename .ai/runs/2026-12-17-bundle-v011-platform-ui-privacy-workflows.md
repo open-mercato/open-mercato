@@ -60,13 +60,13 @@ Bundle 8 open `backport release/v0.11.x` maintenance-bot PRs (#12740, #12881, #1
 
 ### Phase 2: Mutation Guards & Workflows (#12884, #12888)
 
-- [ ] 2.1 Port #12884 (mutation guard payloads in custom write routes)
-- [ ] 2.2 Port #12888 (workflow checkout ownership & guard coverage)
+- [x] 2.1 Port #12884 (mutation guard payloads in custom write routes) — 4ad2704d9f
+- [x] 2.2 Port #12888 (workflow checkout ownership & guard coverage) — aee900db4e
 
 ### Phase 3: Time Input, Legal Pages, Cookie Popover & Logo Fixture (#12909, #12918, #12919, #12925)
 
-- [ ] 3.1 Port #12909 (`TimeInput`) and fix `CurrencyFetchingConfig` save coalescing
-- [ ] 3.2 Port #12918, #12919, and #12925
+- [x] 3.1 Port #12909 (`TimeInput`) and fix `CurrencyFetchingConfig` save coalescing — 93bafb1112
+- [x] 3.2 Port #12918, #12919, and #12925 — 92a7b3551b, 1b8269daa5, c5457b0cbb
 
 ### Phase 4: Generation, Validation, Labeling & Superseded PR Closure
 
