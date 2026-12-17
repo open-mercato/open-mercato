@@ -19,7 +19,7 @@
 | 1 | 1.2 | Approval ACL features, grants, customer_accounts optional dependency and request schemas | inline | done | d82476434e |
 | 1 | 1.3 | Approval route helpers: error map, staff scope, portal access and auth, pending-first listing, MoneyInput view | inline | done | adeca5460e |
 | 1 | 1.4 | Staff approval routes: list, detail and merchant decide | inline | done | cb4e28293c |
-| 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | done | — |
+| 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | done | 037f8c1a8d |
 | 2 | 2.1 | Real-Postgres pending-first pagination suite | inline | todo | — |
 | 2 | 2.2 | Playwright TC-CGRP-034 with the two-company SSE isolation case | inline | todo | — |
 | 2 | 2.3 | Upgrade-notes fragment and spec changelog: CG7 implemented | inline | todo | — |
@@ -71,6 +71,7 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/` unless
 16. **Spec §13** said the API-level tests ship with the cart route; CG7's tests insert approvals as SQL fixtures instead (amended in Step 1.1).
 17. **Test id.** TC-CGRP-034 is free on main and on CG3b's branch (CG3b takes 033; 035/036 are CG3a's).
 18. **Merchant note visible to portal users** (owner answer RL-35, option a): portal list/detail return the full `ApprovalView`, including `merchant.note`; stated in the OpenAPI text and the changelog.
+19. **Staff decider identity.** The merchant slot stores a staff user uuid: a session subject, or an API key's bound user. An API key without a user answers `403` (`customer_groups.errors.approvalDeciderRequired`) instead of a database error.
 
 ## Audit rows (spec-level audit, `.ai/analysis/pre-implement-2026-08-14-customer-groups-and-b2b-terms-release-5.md`)
 

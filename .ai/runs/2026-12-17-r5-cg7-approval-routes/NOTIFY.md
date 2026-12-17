@@ -11,3 +11,10 @@
 - Decision: spec wins over the card (R4); differences 1–18 logged in PLAN.md. Every Step runs inline (one module, tightly coupled files).
 - Test id TC-CGRP-034 verified free on origin/main and on CG3b's branch `feat/r5-cg3b-credit-adjust` (033 CG3b; 035/036 CG3a).
 - Size target: ~1,350 code / ~1,600 test lines; split CG7-1/CG7-2 only if the diff passes about twice that.
+
+## 2026-12-17T13:00:00Z — draft PR opened and claimed
+- PR #12974 opened as a draft; atomic lock `refs/om-locks/pr-12974` (d9491d4510), claim comment 7806431424, assignee and `in-progress` verified.
+
+## 2026-12-17T13:03:26Z — checkpoint 1 (Steps 1.1–1.5)
+- Package tests 742 pass, package typecheck pass, module coupling 0 new pairs, i18n sync/usage/values pass, core guard suites 970 pass.
+- Decision: two i18n keys beyond the card list — `customer_groups.errors.approvalAccessForbidden` (translated portal 403 instead of the untranslated `requireCustomerFeature` body) and `customer_groups.errors.approvalDeciderRequired` (an API key without a bound user cannot fill the uuid merchant decider column). Logged as differences 11 and 19 in PLAN.md.
