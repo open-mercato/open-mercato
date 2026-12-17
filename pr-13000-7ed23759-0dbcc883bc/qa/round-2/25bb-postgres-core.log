@@ -1,0 +1,8 @@
+14:55:57.795 DEBUG [wms] [internal] order hold release skipped a delete of an order that exists again orderId=8c1afe00-3dc4-47b8-bd11-b4325359de63 tenantId=5a9aaf56-f7e6-4909-8cee-55ca7abe239b organizationId=da320c6c-b2bf-46f3-9c57-d1776a721e73
+
+Test Suites: 2 passed, 2 total
+Tests:       21 passed, 21 total
+Snapshots:   0 total
+Time:        4.636 s, estimated 5 s
+Ran all test suites within paths "src/modules/wms/lib/__tests__/wmsReservationService.integration.test.ts", "src/modules/wms_sales/lib/__tests__/salesOrderHoldLifecycle.integration.test.ts".
+Test results written to: ../../../../artifacts/7ed23759-a370-4fef-8c9f-73c89ef23b9e/native/round-25bb-2/postgres-core.json
