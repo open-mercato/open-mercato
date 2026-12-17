@@ -67,19 +67,28 @@ Remediate all five follow-up security findings reported against PR #12644 (`BUG-
 ### Phase 1: Prevent premature device adoption before MFA completion
 
 - [x] 1.1 Gate login device cookie and KnownDevice adoption behind completed MFA — b477075d1e
+- [x] Post-review fix: authoritative mfaPending gating, /api device cookie path, and idempotent MFA verify/recovery device reconciliation — cb3e9c8613
 
 ### Phase 2: Gate user display names behind RBAC in agent_orchestrator
 
 - [x] 2.1 Gate loadUserDisplayNames in audit by-instigator route and reviewAcknowledgement command — 8677a8ebbf
+- [x] Post-review fix: scope multi-org and tenant-wide User/ApiKey directory lookups independently to authorizing grants with real-RbacService boundary test — c357b013d5
 
 ### Phase 3: Block formLogos reserved partition uploads via POST /api/attachments
 
 - [x] 3.1 Reject all reserved system partitions including formLogos in POST /api/attachments — 15234cc29a
+- [x] Post-review fix: add live POST /api/attachments integration assertions in TC-ATT-12644 and unreleased upgrade note — e0daa97df0
 
 ### Phase 4: Enforce project write access in staff.timesheets.tasks.status_change
 
 - [x] 4.1 Enforce assertTaskProjectWriteAccess in statusChangeTaskCommand — c9621d612e
+- [x] Post-review fix: add real CommandBus + RbacService boundary test for staff.timesheets.tasks.status_change — e0daa97df0
 
 ### Phase 5: Harden promptInjection bare_imperative and fix retention false positive
 
 - [x] 5.1 Support hyphenated IBANs, block zero-retention bypasses, and fix multi-noun retention FP — 42e750f222
+- [x] Post-review fix: bound IBAN parsing to ISO 13616 country lengths and expand multilingual written positive retention durations — 2e417f9860
+
+### CI Root-Cause Fix
+
+- [x] CI fix: gate calendar-sync real-Postgres step on checkout success in .github/workflows/ci.yml — 58ae7a0da9
