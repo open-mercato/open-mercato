@@ -216,6 +216,14 @@ function buildReservedQuantityByVariant(reservations: WarehouseInventoryReservat
   return quantities
 }
 
+function buildReservationCountByVariant(reservations: WarehouseInventoryReservation[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const reservation of reservations) {
+    counts.set(reservation.catalogVariantId, (counts.get(reservation.catalogVariantId) ?? 0) + 1)
+  }
+  return counts
+}
+
 function buildWarehouseAvailability(
   balances: WarehouseInventoryBalance[],
 ): Map<string, WarehouseAvailability[]> {
@@ -307,14 +315,16 @@ async function reserveMissingOrderHolds(
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
 
-  const [lines, activeReservations] = await Promise.all([
+  const [lines, orderReservations] = await Promise.all([
     loadOrderLinesViaQueryEngine(ctx, orderId, scope),
-    loadInventoryReservations(em, 'order', orderId, scope, 'active'),
+    loadInventoryReservations(em, 'order', orderId, scope),
   ])
   const requiredByVariant = buildRequiredQuantityByVariant(lines)
   if (requiredByVariant.size === 0) return
 
+  const activeReservations = orderReservations.filter((reservation) => reservation.status === 'active')
   const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
+  const reservationCountByVariant = buildReservationCountByVariant(orderReservations)
   const balances = await loadInventoryBalances(em, Array.from(requiredByVariant.keys()), scope)
   const availabilityByVariant = buildWarehouseAvailability(balances)
   const [primaryWarehouseId, assignedWarehouseId] = await Promise.all([
@@ -340,6 +350,7 @@ async function reserveMissingOrderHolds(
       preferredWarehouseId,
     )
     let reservedForVariant = 0
+    let priorReservationCount = reservationCountByVariant.get(variantId) ?? 0
     try {
       for (const bucket of warehouseAvailability) {
         if (remainingQuantity <= 0) break
@@ -355,6 +366,8 @@ async function reserveMissingOrderHolds(
             quantity: reserveQuantity,
             sourceType: 'order',
             sourceId: orderId,
+            priorReservationCount,
+            requiredQuantity,
             metadata: {
               automation: options.automation,
               orderId,
@@ -367,6 +380,7 @@ async function reserveMissingOrderHolds(
 
         remainingQuantity -= reserveQuantity
         reservedForVariant += reserveQuantity
+        priorReservationCount += 1
         bucket.available -= reserveQuantity
       }
     } catch (error) {

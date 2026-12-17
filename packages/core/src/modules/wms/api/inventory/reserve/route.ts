@@ -17,7 +17,7 @@ export async function POST(request: Request) {
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.catalogVariantId}`,
     }),
-    mapSuccess: (result: { reservationId: string; allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }> }) => ({
+    mapSuccess: (result: { reservationId: string | null; allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }> }) => ({
       ok: true,
       reservationId: result.reservationId,
       allocatedBuckets: result.allocatedBuckets,
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 
 const successSchema = z.object({
   ok: z.literal(true),
-  reservationId: z.string().uuid(),
+  reservationId: z.string().uuid().nullable(),
   allocatedBuckets: z.array(
     z.object({
       locationId: z.string().uuid(),
