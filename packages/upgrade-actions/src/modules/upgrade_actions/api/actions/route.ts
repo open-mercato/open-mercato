@@ -44,14 +44,13 @@ async function resolveScope(
   req: Request,
   translate: (key: string, fallback?: string) => string,
 ): Promise<{
-  scope: Scope | null
-  auth: AuthContext | null
-  container: Awaited<ReturnType<typeof createRequestContainer>> | null
-  error?: Response
-}> {
+  scope: Scope
+  auth: NonNullable<AuthContext>
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+} | { error: Response }> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
-    return { scope: null, auth: null, container: null, error: Response.json({ error: 'Unauthorized' }, { status: 401 }) }
+    return { error: Response.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
   const container = await createRequestContainer()
   const featureContext = await resolveFeatureCheckContext({ container, auth, request: req })
@@ -62,7 +61,7 @@ async function resolveScope(
       'upgrades.scopeRequired',
       'Select an organization and tenant to apply this upgrade.'
     )
-    return { scope: null, auth, container, error: Response.json({ error: message }, { status: 400 }) }
+    return { error: Response.json({ error: message }, { status: 400 }) }
   }
   return {
     scope: { tenantId, organizationId },
@@ -100,9 +99,9 @@ export async function GET(req: Request) {
   }
   const { translate } = await resolveTranslations()
   const scopeResult = await resolveScope(req, translate)
-  if (!scopeResult.scope) return scopeResult.error!
+  if ('error' in scopeResult) return scopeResult.error
 
-  const container = scopeResult.container ?? (await createRequestContainer())
+  const { container } = scopeResult
   const em = container.resolve<EntityManager>('em')
   const version = getCurrentVersion()
   try {
@@ -150,7 +149,7 @@ export async function POST(req: Request) {
   }
   const { translate } = await resolveTranslations()
   const scopeResult = await resolveScope(req, translate)
-  if (!scopeResult.scope) return scopeResult.error!
+  if ('error' in scopeResult) return scopeResult.error
 
   let parsedBody: unknown
   try {
@@ -163,7 +162,7 @@ export async function POST(req: Request) {
     return Response.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const container = scopeResult.container ?? (await createRequestContainer())
+  const { container } = scopeResult
   const version = getCurrentVersion()
 
   try {

@@ -35,6 +35,7 @@ jest.mock('../../../services/upgradeActionsService', () => {
   }
 })
 
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { GET, metadata, POST } from '../route'
 import {
@@ -78,6 +79,16 @@ const orgAction = {
 }
 
 describe('the upgrade actions API', () => {
+  it.each(['GET', 'POST'] as const)('rejects unauthenticated %s before resolving services', async (method) => {
+    containerResolveMock.mockClear()
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce(null)
+    const response = method === 'GET'
+      ? await GET(new Request('http://localhost/api/upgrade_actions/actions'))
+      : await POST(postRequest())
+    expect(response.status).toBe(401)
+    expect(containerResolveMock).not.toHaveBeenCalled()
+  })
+
   it.each(['GET', 'POST'] as const)('requires the Configs permission for %s', (method) => {
     expect(metadata[method]).toEqual({ requireAuth: true, requireFeatures: ['configs.manage'] })
   })
