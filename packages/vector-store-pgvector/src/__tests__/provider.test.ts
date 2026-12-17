@@ -100,6 +100,64 @@ describe('@open-mercato/vector-store-pgvector', () => {
     expect(instance.capabilities.indexDocFilter).toBe(true)
     expect(instance.capabilities.accessTerms).toBe(true)
   })
+
+  it('forwards OM_DB_DEFAULT_TIMEZONE to standalone pg pools via getPgSessionConfig()', async () => {
+    const { pool, end } = makeMockPool()
+    const poolConfigs: Array<Record<string, unknown>> = []
+    const PoolMock = jest.fn((config: Record<string, unknown>) => {
+      poolConfigs.push(config)
+      return pool
+    })
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('pg', () => ({ Pool: PoolMock }))
+      const { vectorStoreProvider: isolatedProvider } = await import('../index')
+
+      const scoped = await isolatedProvider.create(
+        {},
+        {
+          env: {
+            DATABASE_URL: 'postgres://localhost:5432/mercato',
+            OM_DB_DEFAULT_TIMEZONE: 'Europe/Warsaw',
+          },
+        },
+      )
+      await scoped.close()
+
+      const unscoped = await isolatedProvider.create(
+        {},
+        {
+          env: {
+            DATABASE_URL: 'postgres://localhost:5432/mercato',
+          },
+        },
+      )
+      await unscoped.close()
+
+      await expect(
+        isolatedProvider.create(
+          {},
+          {
+            env: {
+              DATABASE_URL: 'postgres://localhost:5432/mercato',
+              OM_DB_DEFAULT_TIMEZONE: 'Not/A_Zone',
+            },
+          },
+        ),
+      ).rejects.toThrow(/OM_DB_DEFAULT_TIMEZONE/)
+    })
+
+    expect(poolConfigs).toEqual([
+      {
+        connectionString: 'postgres://localhost:5432/mercato',
+        options: '-c TimeZone=Europe/Warsaw',
+      },
+      {
+        connectionString: 'postgres://localhost:5432/mercato',
+      },
+    ])
+    expect(end).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('stored presentation metadata', () => {

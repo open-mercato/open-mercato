@@ -6,7 +6,12 @@ const mockGetSignedUrl = jest.fn(async () => 'https://s3.test/signed')
 const mockListObjects = jest.fn(async () => ({ files: [], truncated: false }))
 const mockScheduleRecovery = jest.fn(async () => {})
 const mockResolveCredentials = jest.fn(
-  async (): Promise<Record<string, unknown> | null> => ({ bucket: 'bucket', region: 'us-east-1' }),
+  async (): Promise<Record<string, unknown> | null> => ({
+    bucket: 'bucket',
+    region: 'us-east-1',
+    accessKeyId: 'tenant-key',
+    secretAccessKey: 'tenant-secret',
+  }),
 )
 const mockReportError = jest.fn()
 
@@ -49,8 +54,12 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => ({ tenantId: 'tenant-1', orgId: 'org-1' })),
+  getAuthFromRequest: jest.fn(async () => ({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })),
 }))
 
 import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -127,6 +136,32 @@ describe('storage_s3 quota lifecycle', () => {
       reservationId: 'reservation-1',
       url: expect.stringContaining('/api/storage-providers/s3/signed-upload/'),
     }))
+  })
+
+  it.each([
+    { bucket: 'bucket', region: 'us-east-1', authMode: 'ambient' },
+    { bucket: 'bucket', region: 'us-east-1', credentialsEnvPrefix: 'AWS' },
+    { bucket: 'bucket', region: 'us-east-1', accessKeyId: 'tenant-key', secretAccessKey: 'tenant-secret', pathPrefix: 'injected/' },
+  ])('releases the compatibility reservation without storing under unsafe credentials: %j', async (credentials) => {
+    mockResolveCredentials.mockResolvedValueOnce(credentials)
+    mockQuotaService.claimPendingByUploadTokenHash.mockResolvedValueOnce({
+      id: 'reservation-1',
+      leaseToken: 'lease-claimed',
+      source: 'storage_s3_signed',
+      reservedBytes: 3,
+      storagePath: 'uploads/org_org-1/tenant_tenant-1/safe.pdf',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+    const { PUT } = await import('../api/put/storage-providers/s3/signed-upload/[token]')
+    const response = await PUT(new Request('http://localhost/api/storage-providers/s3/signed-upload/token', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/pdf' },
+      body: new Uint8Array([1, 2, 3]),
+    }), { params: { token: 'token' } })
+    expect(response.status).toBe(400)
+    expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
+    expect(mockPutObject).not.toHaveBeenCalled()
   })
 
   it('atomically consumes a compatibility token so replay cannot delete the winning object', async () => {
@@ -267,6 +302,7 @@ describe('storage_s3 quota lifecycle', () => {
     expect(mockDelete).toHaveBeenCalled()
     expect(mockQuotaService.releaseCommittedByPath).toHaveBeenCalledWith(expect.objectContaining({
       tenantId: 'tenant-1',
+      organizationId: 'org-1',
       storageDriver: 's3',
       storagePath: key,
     }))

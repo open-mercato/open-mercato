@@ -19,7 +19,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -27,9 +27,10 @@ import { StorageDriverFactory } from '../lib/drivers'
 import { shouldUseLlmOcr } from '../lib/ocrService'
 import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
-import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../lib/storageReferences'
+import { lockAttachmentStorageForRemoval } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
 import { assertAttachmentScopeInvariant } from '../lib/access'
+import { withUploadProvenance } from '../lib/uploadProvenance'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
 import {
   mergeAttachmentMetadata,
@@ -408,7 +409,7 @@ async function uploadAttachment(req: Request) {
   const tags = parseFormTags(form.get('tags'))
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
   const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
-  const metadata = mergeAttachmentMetadata(null, {
+  let metadata = mergeAttachmentMetadata(null, {
     assignments: entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner),
     tags,
   })
@@ -435,6 +436,7 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  metadata = withUploadProvenance(metadata, { ...auth, orgId })
   await assertUploadOwnerAccess({
     auth, container, em, scope: { tenantId, organizationId: orgId },
     owners: [primaryOwner, ...assignmentsFromForm],
@@ -467,6 +469,11 @@ async function uploadAttachment(req: Request) {
         partitionFromField = sanitizePartitionCode(cfg.partitionCode)
       }
     } catch {}
+  }
+  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
   }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
@@ -827,8 +834,7 @@ async function deleteAttachment(req: Request) {
       tenantId: auth.tenantId, organizationId: orgId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
-    const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
-    const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
+    const removal = await lockAttachmentStorageForRemoval(tx, candidate)
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,

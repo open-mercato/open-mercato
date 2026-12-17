@@ -71,7 +71,7 @@ function identifierMatchesLookup(
 }
 
 export type IntegrationCredentialsDeleter = {
-  deleteForUser?: (input: { tenantId: string; userId: string }) => Promise<number>
+  deleteForUser?: (input: { tenantId: string; userId: string; organizationId?: string | null }) => Promise<number>
 }
 
 type ResolvedChannelRecords = {
@@ -531,6 +531,7 @@ export function createCommunicationChannelsPrivacyHandler(
           await integrationCredentialsService.deleteForUser({
             tenantId: request.scope.tenantId,
             userId: request.subject.id,
+            ...(request.scope.organizationId ? { organizationId: request.scope.organizationId } : {}),
           })
         }
 

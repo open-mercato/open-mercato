@@ -1,0 +1,69 @@
+<!--meta
+{
+  "id": "s08", "order": 8, "label": "08 Faktura sprzedaży",
+  "title": "Faktura sprzedaży",
+  "task": "Księgowa sprawdza fakturę sprzedaży w EUR, widzi przeliczenie do księgi w PLN i wysyła ją do klienta.",
+  "nav": "receivables", "crumb": "Faktura sprzedaży", "url": "/backend/finance/receivables/FS-2026-091",
+  "refs": ["SPEC-024 §Receivables", "Figma 14:33667"],
+  "notes": [
+    "Kurs EUR/PLN pobierany jest z tabeli kursów na dzień wystawienia; \"Szczegóły kursu\" otwiera ekran walut (15).",
+    "\"Wyślij fakturę\" zmienia status na wysłaną i prowadzi do rozliczenia wpłaty (09); \"Rozliczenie kursowe\" pokazuje różnicę kursową po wpłacie (24)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Faktura sprzedaży</h1><p>FS/2026/091, Nord GmbH</p></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Gotowa do wysłania</span>
+    <a class="btn btn-primary" href="#s09" data-goto="s09">Wyślij fakturę</a>
+  </div>
+</div>
+
+<section class="fin-section">
+  <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Dane faktury</h2></div>
+  <div class="fin-form-grid c4">
+    <div class="fin-field"><label>Klient *</label><button class="fin-select" type="button"><span>Nord GmbH</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Numer faktury *</label><div class="fin-input">FS/2026/091</div></div>
+    <div class="fin-field"><label>Data wystawienia *</label><button class="fin-select" type="button"><span>24 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Termin płatności *</label><button class="fin-select" type="button"><span>14 października 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+</section>
+
+<section class="fin-section">
+  <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Pozycje sprzedaży</h2></div>
+  <table class="fin-table edit s08-items">
+    <thead><span class="sort"><tr><th>Pozycja <svg><use href="#ic-chevrons-up-down"/></svg></span></th><th class="w-acc"><span class="sort">Konto przychodu * <svg><use href="#ic-chevrons-up-down"/></svg></span></th><th><span class="sort">Waluta <svg><use href="#ic-chevrons-up-down"/></svg></span></th><th class="right"><span class="sort">Kwota (EUR) <svg><use href="#ic-chevrons-up-down"/></svg></span></th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Licencje i wsparcie</td>
+        <td class="w-acc"><button class="fin-select" type="button"><span>700-01 Sprzedaż</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td>EUR</td>
+        <td class="right num">8 000,00</td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="fin-sum-row"><span>Do zapłaty</span><b class="big num">8 000,00 EUR</b></div>
+</section>
+
+<div class="fin-grid-main-aside">
+  <section class="fin-section">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Przeliczenie do księgi</h2></div>
+    <div class="fin-stats">
+      <div class="fin-stat"><span class="l">Kwota faktury</span><span class="v lg num">8 000,00 EUR</span></div>
+      <div class="fin-stat"><span class="l">Kurs EUR/PLN</span><span class="v lg num">4,280000</span></div>
+      <div class="fin-stat"><span class="l">Wartość w PLN</span><span class="v lg num">34 240,00</span></div>
+    </div>
+    <div class="fin-row"><a class="btn btn-outline" href="#s15" data-goto="s15">Szczegóły kursu</a></div>
+    <a class="fin-link" href="#s08" data-goto="s08">Zamówienie SO-2026-441</a>
+  </section>
+  <aside class="fin-section">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Przed wysłaniem</h2></div>
+    <div class="fin-kv dense">
+      <div><span>Klient</span><span>Nord GmbH</span></div>
+      <div><span>Waluta</span><span>EUR</span></div>
+      <div><span>Termin</span><span class="num">14 paź 2026</span></div>
+    </div>
+    <a class="btn btn-outline btn-block" href="#s24" data-goto="s24">Rozliczenie kursowe</a>
+  </aside>
+</div>

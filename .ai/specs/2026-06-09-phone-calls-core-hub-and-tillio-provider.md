@@ -533,9 +533,10 @@ after a provider response (normalizer, timestamp parsing, status mapping, URL gu
 | TC-PHONE-003 | Operator routes | Empty listing, attach refused pre-health-check, unsupported plugin rejected, unknown detach is a no-op |
 | TC-PHONE-004 | Pull widget injection | The Pull action renders on the hub's list toolbar |
 | TC-PHONE-005 | Operators widget injection | The `Operator configuration` tab renders with not-ready guidance |
+| TC-PHONE-006 | Tillio scope advisory lock | Contenders release pooled connections before waiting. With two PostgreSQL connections, unrelated work and the winning detach’s credential write finish while other detaches wait. |
 
 Hub tests carry the `HUB` infix and live in `packages/core`; provider tests use the bare category and live in
-`packages/tillio`, so each package keeps a contiguous sequence and a second provider starts at `TC-PHONE-006`.
+`packages/tillio`, so each package keeps a contiguous sequence and a second provider starts at `TC-PHONE-007`.
 Widget tests live in the provider package on purpose: the hub must keep passing with Tillio disabled.
 
 Unit tests: Tillio client, adapter fetch (including pagination that does not add up), health, normalizer,
@@ -692,7 +693,7 @@ registered pull adapter is required) and then `phone_calls.transcript.record`.
 |-------|-------|-------|
 | `GET /api/phone_calls/calls/:id` | `phone_calls.view` | `{ call, participants, activeTranscript }`; `activeTranscript: { versionId, version, language, segmentCount, createdAt } \| null` arrives with 8b. No transcript content. `call` omits the recording link and raw payload and carries `hasRecording` instead (same reason the list omits `recording_url`) |
 | `GET /api/phone_calls/calls/:id/transcript` | `phone_calls.view` + `phone_calls.transcript.view` | `?version=` optional (default active); returns segments, text, language, `versions: [{ versionId, version, createdAt }]` |
-| `DELETE /api/phone_calls/calls/:id/transcripts` | `phone_calls.manage` + `phone_calls.transcript.view` | runs `phone_calls.transcript.erase` |
+| `DELETE /api/phone_calls/calls/:id/transcripts` | `phone_calls.manage` + `phone_calls.transcript.view` | Runs `phone_calls.transcript.erase` with an `update` mutation guard for the parent call whose active transcript changes. |
 
 All routes are organization-scoped, return 404 for another organization's call, and export `openApi`.
 

@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/cache-provider-infinispan",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Open Mercato cache provider for a dedicated remote cache on an Infinispan Server cluster (Hot Rod)",
   "type": "module",

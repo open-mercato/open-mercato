@@ -7,13 +7,47 @@ import {
   BalanceLookupError,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
+  fetchCycleCountOnHand,
+  loadAssigneeOptions,
   loadLocationOptions,
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
+  resolveAssigneeLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
+
+describe('optional assignee directory lookups', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('handles a directory 403 without triggering global forbidden feedback', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: null,
+      cacheStatus: null,
+    })
+
+    await expect(loadAssigneeOptions(undefined, { userId: 'current-user', label: 'Me' }))
+      .resolves.toEqual({ canListUsers: false, options: [{ value: 'current-user', label: 'Me' }] })
+    await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+    expect(mockApiCall.mock.calls).toEqual([
+      ['/api/auth/users?page=1&pageSize=50', { headers: { 'x-om-forbidden-redirect': '0' } }],
+      ['/api/auth/users?page=1&pageSize=1&id=other-user', { headers: { 'x-om-forbidden-redirect': '0' } }],
+    ])
+  })
+
+  it('fails closed when the optional directory request rejects', async () => {
+    mockApiCall.mockRejectedValue(new Error('[internal] Directory unavailable'))
+
+    await expect(loadAssigneeOptions()).resolves.toEqual({ canListUsers: false, options: [] })
+    await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+  })
+})
 
 describe('fetchBalanceOnHand', () => {
   beforeEach(() => {
@@ -116,6 +150,55 @@ describe('fetchBalanceOnHand', () => {
 
     expect(error).toBeInstanceOf(BalanceLookupError)
     expect(error.code).toBe('LOOKUP_FAILED')
+  })
+})
+
+describe('fetchCycleCountOnHand', () => {
+  const scope = { warehouseId: 'wh-1', locationId: 'loc-1', catalogVariantId: 'variant-1' }
+
+  it('uses the exact lot bucket without using a serial balance or losing decimal precision', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { lot_id: 'lot-a', serial_number: 'SERIAL-1', quantity_on_hand: '1' },
+          { lot_id: 'lot-a', serial_number: null, quantity_on_hand: '999999999999.9992' },
+        ],
+      },
+    } as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(fetchCycleCountOnHand({ ...scope, lotId: 'lot-a' })).resolves.toBe('999999999999.9992')
+  })
+
+  it('continues past serial buckets on the first page to find the reviewed bucket', async () => {
+    mockApiCall
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          items: Array.from({ length: 100 }, (_, index) => ({
+            lot_id: 'lot-a', serial_number: `SERIAL-${index}`, quantity_on_hand: '1',
+          })),
+        },
+      } as Awaited<ReturnType<typeof apiCall>>)
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { items: [{ lot_id: 'lot-a', serial_number: null, quantity_on_hand: '3' }] },
+      } as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(fetchCycleCountOnHand({ ...scope, lotId: 'lot-a' })).resolves.toBe('3')
+    expect(mockApiCall).toHaveBeenLastCalledWith(expect.stringContaining('page=2'))
+  })
+
+  it('requires an explicit lot before reviewing a lone lot-tracked balance', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: { items: [{ lot_id: 'lot-a', serial_number: null, quantity_on_hand: '5' }] },
+    } as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(fetchCycleCountOnHand(scope)).rejects.toMatchObject({
+      code: 'LOT_REQUIRED',
+      candidateLotIds: ['lot-a'],
+    })
   })
 })
 

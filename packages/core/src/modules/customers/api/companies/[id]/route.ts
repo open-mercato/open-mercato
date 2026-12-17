@@ -62,6 +62,7 @@ import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
 import { companyRefSchema, serializeCompanyRef } from '../payload'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
   buildCollectionTags,
@@ -825,8 +826,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
   if (viewerUserId) authorIds.add(viewerUserId)
+  if (company.createdByUserId) authorIds.add(company.createdByUserId)
 
-  let userMap = new Map<string, { name: string | null; email: string | null }>()
+  let userMap = new Map<string, { name: string | null; email: string | null; deletedAt: Date | string | null }>()
   if (authorIds.size) {
     const authorIdList = Array.from(authorIds)
     const users = await findWithDecryption(
@@ -845,6 +847,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         {
           name: user.name ?? null,
           email: user.email ?? null,
+          deletedAt: user.deletedAt ?? null,
         },
       ])
     )
@@ -1053,6 +1056,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       description: company.description,
       ownerUserId: company.ownerUserId,
       createdByUserId: company.createdByUserId ?? null,
+      createdByName: company.createdByUserId
+        ? normalizeCreatorDisplayName(userMap.get(company.createdByUserId))
+        : null,
       primaryEmail: company.primaryEmail,
       primaryPhone: company.primaryPhone,
       status: company.status,
@@ -1307,6 +1313,11 @@ const companyDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),

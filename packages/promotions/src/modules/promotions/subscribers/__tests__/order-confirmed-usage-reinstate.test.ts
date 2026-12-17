@@ -278,6 +278,23 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
     )
   })
 
+    it('routes code exhaustion to the scoped usage even when the order payload names another tenant', async () => {
+      const harness = createFakeEm({ orderStatus: 'confirmed' })
+      seedClaimedCode(harness)
+      const { commandBus } = salesOrdersUpdate(harness)
+
+      await handle(
+        { ...payload, tenantId: 'tenant-2', organizationId: 'org-2' },
+        buildCtx(harness.em, { tenantId: TENANT, organizationId: ORG }, { commandBus }),
+      )
+
+      expect(emitPromotionsEvent).toHaveBeenCalledWith(
+        'promotions.code.exhausted',
+        expect.objectContaining({ orderId: ORDER_ID }),
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
+      )
+    })
+
   describe('refusal policy', () => {
     it('cancels the order again as a system actor when a code use cannot be reinstated, then notifies "cancelled"', async () => {
       const harness = createFakeEm({ orderStatus: 'confirmed' })
@@ -320,7 +337,7 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
       expect(emitPromotionsEvent).toHaveBeenCalledWith(
         'promotions.code.exhausted',
         expect.objectContaining({ orderId: ORDER_ID, reason: 'code_cap_exceeded', codeName: 'Test code' }),
-        { persistent: true },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
       )
     })
 
@@ -340,7 +357,7 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
       expect(emitPromotionsEvent).toHaveBeenCalledWith(
         'promotions.promotion.budget_exhausted',
         expect.objectContaining({ promotionId: promotion.id, orderId: ORDER_ID, origin: 'reinstate' }),
-        { persistent: true },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
       )
     })
 

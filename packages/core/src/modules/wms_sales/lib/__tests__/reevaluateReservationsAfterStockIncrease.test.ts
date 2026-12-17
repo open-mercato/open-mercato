@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { reevaluateReservationsAfterStockIncrease } from '../salesOrderInventoryAutomation'
+import { forkWithLockTransaction } from './support/orderHoldLockEm'
 
 describe('reevaluateReservationsAfterStockIncrease', () => {
   it('no-ops when the sales inventory toggle is disabled', async () => {
@@ -32,7 +33,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
             }
           }
           if (name === 'em') {
-            return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+            return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
           }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') {
@@ -84,7 +85,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
             }
           }
           if (name === 'em') {
-            return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+            return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
           }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return { query }
@@ -134,7 +135,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
             }
           }
           if (name === 'em') {
-            return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+            return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
           }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return { query }
@@ -172,7 +173,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
             }
           }
           if (name === 'em') {
-            return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+            return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
           }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return { query }
@@ -203,7 +204,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
               }
             }
             if (name === 'em') {
-              return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+              return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
             }
             if (name === 'queryEngine') {
               throw new Error('sales module absent')
@@ -304,7 +305,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
             }
           }
           if (name === 'em') {
-            return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+            return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
           }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return { query }
@@ -410,7 +411,7 @@ describe('reevaluateReservationsAfterStockIncrease', () => {
             }
           }
           if (name === 'em') {
-            return { fork: () => ({}), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
+            return { fork: () => forkWithLockTransaction(), persist: jest.fn(), create: jest.fn(), flush: jest.fn() }
           }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return { query }

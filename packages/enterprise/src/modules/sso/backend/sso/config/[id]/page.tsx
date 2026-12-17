@@ -13,7 +13,9 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { surfaceSsoAdminError } from '../../../../components/surfaceSsoAdminError'
 
@@ -111,6 +113,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const router = useRouter()
   const searchParams = useSearchParams()
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const [config, setConfig] = React.useState<SsoConfigDetail | null>(null)
@@ -791,7 +795,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                             </p>
                             {row.challengeExpiresAt && (
                               <p className="text-muted-foreground">
-                                {t('sso.admin.domains.verification.expiresAt', 'Record valid until')}: {new Date(row.challengeExpiresAt).toLocaleString()}
+                                {t('sso.admin.domains.verification.expiresAt', 'Record valid until')}: {formatDisplayDateTime(row.challengeExpiresAt, locale, dateLocaleSettings) ?? '—'}
                               </p>
                             )}
                             {row.lastCheckResult && row.lastCheckResult !== 'verified' && (
@@ -803,7 +807,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                         )}
                         {row && status === 'verified' && row.verifiedAt && (
                           <p className="text-xs text-muted-foreground">
-                            {t('sso.admin.domains.verification.verifiedAt', 'Ownership verified')}: {new Date(row.verifiedAt).toLocaleString()}
+                            {t('sso.admin.domains.verification.verifiedAt', 'Ownership verified')}: {formatDisplayDateTime(row.verifiedAt, locale, dateLocaleSettings) ?? '—'}
                           </p>
                         )}
                       </div>
@@ -890,9 +894,6 @@ function RoleMappingsTab({
           })
           .filter((opt): opt is { value: string; label: string } => !!opt)
         setRoleOptions(options)
-        if (options.length > 0 && !localRoleInput) {
-          setLocalRoleInput(options[0].value)
-        }
       }
     }
     loadRoles()
@@ -914,6 +915,7 @@ function RoleMappingsTab({
     }
     setMappings({ ...mappings, [trimmed]: localRoleInput })
     setIdpRoleInput('')
+    setLocalRoleInput('')
     setInputError('')
     setSaveError(null)
   }
@@ -976,8 +978,9 @@ function RoleMappingsTab({
           <select
             className="w-full rounded-md border px-3 py-2 text-sm bg-background"
             value={localRoleInput}
-            onChange={(e) => setLocalRoleInput(e.target.value)}
+            onChange={(e) => { setLocalRoleInput(e.target.value); setInputError('') }}
           >
+            <option value="" disabled>{t('sso.admin.roles.error.emptyLocalRole', 'Select a local role')}</option>
             {roleOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
@@ -1071,6 +1074,8 @@ function isGoogleIssuer(issuer?: string): boolean {
 function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChange, runMutationWithContext }: { configId: string; jitEnabled: boolean; issuer?: string; onProvisioningChange: () => void; runMutationWithContext: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T> }) {
   const isGoogleProvider = isGoogleIssuer(issuer)
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const [tokens, setTokens] = React.useState<ScimTokenRow[]>([])
@@ -1272,7 +1277,7 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-muted-foreground">
-                    {new Date(token.createdAt).toLocaleDateString()}
+                    {formatDisplayDate(token.createdAt, locale, dateLocaleSettings) ?? '—'}
                   </span>
                   {token.isActive && (
                     <Button variant="ghost" size="sm" onClick={() => handleRevokeToken(token.id)} className="text-destructive">
@@ -1305,7 +1310,7 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
                 {logs.map((log) => (
                   <tr key={log.id} className="border-t">
                     <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">
-                      {new Date(log.createdAt).toLocaleString()}
+                      {formatDisplayDateTime(log.createdAt, locale, dateLocaleSettings) ?? '—'}
                     </td>
                     <td className="px-3 py-2">
                       <span className="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-muted">
@@ -1338,6 +1343,8 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
 
 function SsoActivityTab({ configId }: { configId: string }) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [identities, setIdentities] = React.useState<SsoIdentityRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
 
@@ -1372,7 +1379,7 @@ function SsoActivityTab({ configId }: { configId: string }) {
             {identity.idpName && <span className="text-sm text-muted-foreground ml-2">({identity.idpName})</span>}
           </div>
           <span className="text-xs text-muted-foreground">
-            {identity.lastLoginAt ? new Date(identity.lastLoginAt).toLocaleString() : '—'}
+            {formatDisplayDateTime(identity.lastLoginAt, locale, dateLocaleSettings) ?? '—'}
           </span>
         </div>
       ))}

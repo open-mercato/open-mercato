@@ -29,6 +29,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
   InventoryBalance,
@@ -36,6 +37,7 @@ import {
   InventoryMovement,
   InventoryReservation,
   Warehouse,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import type {
@@ -70,6 +72,7 @@ export type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  idempotencyKeyVersion?: 2
 }
 
 export type ReservationMetadata = {
@@ -105,6 +108,14 @@ export type ReleaseInTransactionResult = {
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
   alreadyReleased?: boolean
+}
+
+export type ReleaseInTransactionOptions = {
+  /**
+   * Source types the caller may not release. The public `wms.inventory.release` command passes
+   * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
+   */
+  rejectSourceTypes?: InventoryReservationSourceType[]
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -287,7 +298,7 @@ async function emitBalanceDriftIfNeeded(
     clampedValue: '0',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined)
 }
 
 export function enforceNonNegativeBalance(
@@ -508,13 +519,11 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
-      const reservationIdempotencyKey = buildReservationIdempotencyKey({
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        catalogVariantId: input.catalogVariantId,
-        warehouseId: input.warehouseId,
-        quantity: input.quantity,
-      })
+      const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
+      const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
+      const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
+      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
+      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
         const metadata = extractReservationMetadata(existing)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -533,14 +542,36 @@ export class WmsReservationService {
           idempotentReplay: true,
         }
       }
-      const existingReservation = await findExistingActiveReservationByIdempotencyKey(
-        innerTrx,
-        scope,
-        reservationIdempotencyKey,
-      )
+      const findReplay = async () => {
+        const reservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          reservationIdempotencyKey,
+        )
+        if (reservation || !legacyKey) return reservation
+        const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          legacyKey,
+        )
+        if (!legacyReservation) return null
+        const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+        const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+          (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+            (!targetLotId || bucket.lotId?.trim().toLowerCase() === targetLotId) &&
+            (!targetSerialNumber || bucket.serialNumber?.trim() === targetSerialNumber),
+        )
+        return matchesTargets ? legacyReservation : null
+      }
+      let existingReservation = await findReplay()
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && legacyKey) {
+        lockedBalances = await listCandidateBalances(innerTrx, ctx, input, scope)
+        existingReservation = await findReplay()
+      }
       if (existingReservation) return replay(existingReservation)
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
-      const balances = await listCandidateBalances(innerTrx, ctx, input, scope)
+      const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
@@ -591,6 +622,7 @@ export class WmsReservationService {
                 lotId,
                 serialNumber: balance.serialNumber ?? null,
                 quantity,
+                idempotencyKeyVersion: 2,
               })
               remaining -= quantity
             }
@@ -650,10 +682,14 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationReleaseInput,
+    options?: ReleaseInTransactionOptions,
   ): Promise<ReleaseInTransactionResult> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       // Checked inside the PESSIMISTIC_WRITE lock requireReservation just took: once the row is
       // no longer active its balances were already decremented by whichever caller won, so a
       // repeated or concurrent release changes nothing here.

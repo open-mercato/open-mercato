@@ -82,20 +82,29 @@ describe('DataTable column resize grip', () => {
     renderTable()
 
     const { handle, grip } = firstGrip()
-    expect(grip).toHaveClass('w-0.5', 'h-3.5', 'bg-border', 'group-hover/resize:h-full')
-    expect(grip).not.toHaveClass('bg-muted-foreground')
+    expect(grip).toHaveClass('w-0', 'border-l-2', 'h-3.5', 'border-border', 'group-hover/resize:h-full')
+    expect(grip).not.toHaveClass('border-muted-foreground')
     expect(grip.className).not.toMatch(/(^|\s)group-hover:/)
-    expect(grip.className).not.toMatch(/group-hover\/resize:bg-/)
+    expect(grip.className).not.toMatch(/group-hover\/resize:(bg|border)-/)
 
     fireEvent.pointerDown(handle, { button: 0, clientX: 100 })
-    expect(firstGrip().grip).toHaveClass('h-full', 'bg-muted-foreground')
+    expect(firstGrip().grip).toHaveClass('h-full', 'border-muted-foreground')
 
     act(() => {
       fireEvent.pointerUp(document)
     })
     const settled = firstGrip().grip
-    expect(settled).toHaveClass('h-3.5', 'bg-border')
-    expect(settled).not.toHaveClass('bg-muted-foreground')
+    expect(settled).toHaveClass('h-3.5', 'border-border')
+    expect(settled).not.toHaveClass('border-muted-foreground')
+  })
+
+  it('draws the line as a border on a non-transformed hit area so Chromium keeps it pixel-snapped', () => {
+    renderTable()
+
+    const { handle, grip } = firstGrip()
+    expect(handle).toHaveClass('-right-1.5', 'w-3')
+    expect(handle.className).not.toMatch(/(^|\s)-?translate-/)
+    expect(grip.className).not.toMatch(/(^|\s)(w-0\.5|bg-)/)
   })
 
   it('keeps the rightmost column resize handle inside the table edge when no actions column follows', () => {
@@ -103,25 +112,25 @@ describe('DataTable column resize grip', () => {
 
     const handles = screen.getAllByRole('separator', { name: 'Resize column' })
     expect(handles).toHaveLength(2)
-    expect(handles[0]).toHaveClass('translate-x-1/2', 'justify-center')
-    expect(handles[1]).not.toHaveClass('translate-x-1/2')
+    expect(handles[0]).toHaveClass('-right-1.5', 'justify-center')
+    expect(handles[1]).not.toHaveClass('-right-1.5')
     expect(handles[1]).toHaveClass('right-0', 'justify-end', 'pr-0.5')
 
     fireEvent.pointerDown(handles[1], { button: 0, clientX: 200 })
-    expect(handles[1].firstElementChild).toHaveClass('h-full', 'bg-muted-foreground')
+    expect(handles[1].firstElementChild).toHaveClass('h-full', 'border-muted-foreground')
     act(() => {
       fireEvent.pointerUp(document)
     })
-    expect(handles[1].firstElementChild).toHaveClass('h-3.5', 'bg-border')
+    expect(handles[1].firstElementChild).toHaveClass('h-3.5', 'border-border')
   })
 
-  it('keeps translate-x-1/2 on the last data column when an actions column follows it', () => {
+  it('keeps -right-1.5 centering on the last data column when an actions column follows it', () => {
     renderTable({ withRowActions: true })
 
     const handles = screen.getAllByRole('separator', { name: 'Resize column' })
     expect(handles).toHaveLength(2)
-    expect(handles[0]).toHaveClass('translate-x-1/2', 'justify-center')
-    expect(handles[1]).toHaveClass('translate-x-1/2', 'justify-center')
+    expect(handles[0]).toHaveClass('-right-1.5', 'justify-center')
+    expect(handles[1]).toHaveClass('-right-1.5', 'justify-center')
     expect(handles[1]).not.toHaveClass('justify-end')
   })
 })

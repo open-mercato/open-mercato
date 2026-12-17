@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -21,11 +22,14 @@ import {
 } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { readWmsIntegrationToggle } from '@open-mercato/core/modules/wms/lib/wmsIntegrationToggles'
 import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('wms')
 
 type EventContext = {
   resolve: <T = unknown>(name: string) => T
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 type SalesOrderLifecyclePayload = {
@@ -125,7 +129,7 @@ async function isInventoryAutomationEnabled(ctx: EventContext, tenantId: string)
   return readWmsIntegrationToggle(ctx, 'wms_integration_sales_order_inventory', tenantId)
 }
 
-async function loadOrderViaQueryEngine(
+export async function loadOrderViaQueryEngine(
   ctx: EventContext,
   orderId: string,
   scope: Scope,
@@ -141,7 +145,7 @@ async function loadOrderViaQueryEngine(
     organizationId: scope.organizationId,
     accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
     filters: { id: { $eq: orderId } },
-    fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
+    fields: ['id', 'order_number', 'status', 'fulfillment_status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
   })
   return result.items[0] ?? null
@@ -235,24 +239,62 @@ function buildWarehouseAvailability(
   return result
 }
 
-export async function reserveInventoryForConfirmedOrder(
-  payload: SalesOrderLifecyclePayload,
-  ctx: EventContext,
-): Promise<void> {
-  if (!payload.orderId || !payload.tenantId || !payload.organizationId) return
-  if (!(await isInventoryAutomationEnabled(ctx, payload.tenantId))) return
+const ORDER_HOLD_LIFECYCLE_LOCK_PREFIX = 'wms_sales_order_hold_lifecycle:'
 
-  const scope: Scope = {
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
+type OrderHoldAutomation = 'sales.order.confirmed' | 'sales.order.revived'
+
+type OrderHoldReleaseReason = 'sales.order.cancelled' | 'sales.order.deleted'
+
+/**
+ * Serializes every flow that writes one order's `order` holds. The advisory lock lives on a
+ * dedicated fork's own transaction, opened with `begin()` rather than `transactional()`: the
+ * latter publishes its fork through MikroORM's async transaction context, so a command that
+ * resolves the global `em` inside the callback would join the lock transaction. The lock
+ * transaction writes nothing; each reserve/release command still commits on its own. Take it
+ * once per flow: a second acquisition of the same key from another pooled connection waits
+ * on the first and never returns.
+ */
+async function withOrderHoldLifecycleLock<T>(
+  ctx: EventContext,
+  orderId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const lockEm = ctx.resolve<EntityManager>('em').fork()
+  await lockEm.begin()
+  try {
+    await lockEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+      `${ORDER_HOLD_LIFECYCLE_LOCK_PREFIX}${orderId}`,
+    ])
+    const result = await work()
+    await lockEm.commit()
+    return result
+  } catch (error) {
+    try {
+      await lockEm.rollback()
+    } catch (rollbackError) {
+      logger.warn('[internal] order hold lifecycle lock rollback failed', {
+        orderId,
+        err: rollbackError,
+      })
+      getTelemetryRuntime()?.reportError(rollbackError, {
+        module: 'wms_sales',
+        code: 'wms_sales.order_hold_lock_rollback_failed',
+        attributes: { orderId },
+      })
+    }
+    throw error
   }
+}
+
+async function reserveMissingOrderHolds(
+  ctx: EventContext,
+  scope: Scope,
+  order: SalesOrderRow & { id: string },
+  options: { automation: OrderHoldAutomation },
+): Promise<void> {
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)
-  const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
-  if (!order || typeof order.id !== 'string') return
-  if (isCancelledOrderStatus(order.status)) return
-
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
 
@@ -305,7 +347,7 @@ export async function reserveInventoryForConfirmedOrder(
             sourceType: 'order',
             sourceId: orderId,
             metadata: {
-              automation: 'sales.order.confirmed',
+              automation: options.automation,
               orderId,
               orderNumber,
               catalogVariantId: variantId,
@@ -340,8 +382,73 @@ export async function reserveInventoryForConfirmedOrder(
       shortfalls,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    })
+    }, organizationEventScope(scope))
   }
+}
+
+async function releaseActiveOrderHolds(
+  ctx: EventContext,
+  scope: Scope,
+  orderId: string,
+  options: { reason: OrderHoldReleaseReason },
+): Promise<void> {
+  const em = ctx.resolve<EntityManager>('em').fork()
+  const commandBus = ctx.resolve<CommandBus>('commandBus')
+  const commandCtx = buildCommandContext(ctx, scope)
+  const activeReservations = await loadInventoryReservations(em, 'order', orderId, scope, 'active')
+
+  for (const reservation of activeReservations) {
+    try {
+      await commandBus.execute('wms.inventory.release', {
+        input: {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: options.reason,
+          metadata: {
+            automation: options.reason,
+            orderId,
+          },
+        },
+        ctx: commandCtx,
+      })
+    } catch (error) {
+      if (isInvalidReservationStateError(error)) continue
+      if (!isBalanceIntegrityViolationError(error)) throw error
+      void emitWmsEvent('wms.inventory.balance_drift', {
+        id: reservation.id,
+        balanceId: reservation.id,
+        reservationId: reservation.id,
+        field: 'quantityReserved',
+        attemptedValue: null,
+        clampedValue: null,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      }, organizationEventScope(scope)).catch(() => undefined)
+    }
+  }
+}
+
+export async function reserveInventoryForConfirmedOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<void> {
+  if (!payload.orderId || !payload.tenantId || !payload.organizationId) return
+  if (!(await isInventoryAutomationEnabled(ctx, payload.tenantId))) return
+
+  const orderId = payload.orderId
+  const scope: Scope = {
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId,
+  }
+  await withOrderHoldLifecycleLock(ctx, orderId, async () => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (!order || typeof order.id !== 'string') return
+    if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
+    await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
+      automation: 'sales.order.confirmed',
+    })
+  })
 }
 
 type StockIncreasePayload = {
@@ -468,6 +575,131 @@ export async function reevaluateReservationsAfterStockIncrease(
   }
 }
 
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function resolveLifecycleTarget(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): { orderId: string; scope: Scope } | null {
+  const orderId = readNonEmptyString(payload.orderId)
+  const trustedTenantId = readNonEmptyString(ctx.tenantId)
+  const tenantId = trustedTenantId ?? readNonEmptyString(payload.tenantId)
+  const organizationId = trustedTenantId
+    ? readNonEmptyString(ctx.organizationId)
+    : readNonEmptyString(payload.organizationId)
+  if (!orderId || !tenantId || !organizationId) return null
+  return { orderId, scope: { tenantId, organizationId } }
+}
+
+async function runOrderHoldLifecycleHandler(
+  eventId: 'sales.order.deleted' | 'sales.order.revived',
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+  work: (orderId: string, scope: Scope) => Promise<void>,
+): Promise<void> {
+  const target = resolveLifecycleTarget(payload, ctx)
+  if (!target) {
+    logger.debug('[internal] order hold lifecycle handler skipped an incomplete payload', { eventId })
+    return
+  }
+  const { orderId, scope } = target
+  try {
+    if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return
+    await withOrderHoldLifecycleLock(ctx, orderId, () => work(orderId, scope))
+  } catch (error) {
+    logger.error('[internal] order hold lifecycle handler failed', {
+      err: error,
+      eventId,
+      orderId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'wms_sales',
+      code: 'wms_sales.order_hold_lifecycle_failed',
+      attributes: {
+        eventId,
+        orderId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    })
+    throw error
+  }
+}
+
+/**
+ * `sales.order.deleted`: releases the order's active `order` holds, but only when the order
+ * row is gone. A delivery that arrives after the undo restored the order does nothing.
+ */
+export async function releaseInventoryForDeletedOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<void> {
+  await runOrderHoldLifecycleHandler('sales.order.deleted', payload, ctx, async (orderId, scope) => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (order) {
+      logger.debug('[internal] order hold release skipped a delete of an order that exists again', {
+        orderId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return
+    }
+    await releaseActiveOrderHolds(ctx, scope, orderId, { reason: 'sales.order.deleted' })
+  })
+}
+
+const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseReason>([
+  'sales.order.cancelled',
+  'sales.order.deleted',
+])
+
+function isOrderClosedForHolds(order: SalesOrderRow): boolean {
+  if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) return true
+  return (order.fulfillment_status ?? '').trim().toLowerCase() === 'fulfilled'
+}
+
+function wasReleasedByOrderLifecycle(reservation: WarehouseInventoryReservation): boolean {
+  const metadata = reservation.metadata
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  const releasedReason = (metadata as Record<string, unknown>).releasedReason
+  return typeof releasedReason === 'string' && LIFECYCLE_RELEASE_REASONS.has(releasedReason)
+}
+
+/**
+ * `sales.order.revived` (a revival out of a cancelled status, or the restore of a deleted
+ * order): holds again the stock the lifecycle automation released. Acts on the order row read
+ * under the lock, never on the event's status fields; an order that never held stock, whose
+ * holds staff released by hand, or whose fulfillment is cancelled or fulfilled, gets nothing
+ * (RL-24). Short stock holds what is free and emits one `wms.inventory.reservation_shortfall`;
+ * the order is never cancelled or blocked (RL-25).
+ */
+export async function reholdInventoryForRevivedOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<void> {
+  await runOrderHoldLifecycleHandler('sales.order.revived', payload, ctx, async (orderId, scope) => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (!order || typeof order.id !== 'string' || isOrderClosedForHolds(order)) return
+    const em = ctx.resolve<EntityManager>('em').fork()
+    const releasedReservations = await loadInventoryReservations(em, 'order', order.id, scope, 'released')
+    if (!releasedReservations.some(wasReleasedByOrderLifecycle)) {
+      logger.debug('[internal] order hold re-hold skipped an order whose holds the lifecycle did not release', {
+        orderId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return
+    }
+    await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
+      automation: 'sales.order.revived',
+    })
+  })
+}
+
 export async function releaseInventoryForCancelledOrder(
   payload: SalesOrderLifecyclePayload,
   ctx: EventContext,
@@ -475,45 +707,14 @@ export async function releaseInventoryForCancelledOrder(
   if (!payload.orderId || !payload.tenantId || !payload.organizationId) return
   if (!(await isInventoryAutomationEnabled(ctx, payload.tenantId))) return
 
+  const orderId = payload.orderId
   const scope: Scope = {
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
-  const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
-  if (order && !isCancelledOrderStatus(order.status)) return
-  const em = ctx.resolve<EntityManager>('em').fork()
-  const commandBus = ctx.resolve<CommandBus>('commandBus')
-  const commandCtx = buildCommandContext(ctx, scope)
-  const activeReservations = await loadInventoryReservations(em, 'order', payload.orderId, scope, 'active')
-
-  for (const reservation of activeReservations) {
-    try {
-      await commandBus.execute('wms.inventory.release', {
-        input: {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          reservationId: reservation.id,
-          reason: 'sales.order.cancelled',
-          metadata: {
-            automation: 'sales.order.cancelled',
-            orderId: payload.orderId,
-          },
-        },
-        ctx: commandCtx,
-      })
-    } catch (error) {
-      if (isInvalidReservationStateError(error)) continue
-      if (!isBalanceIntegrityViolationError(error)) throw error
-      void emitWmsEvent('wms.inventory.balance_drift', {
-        id: reservation.id,
-        balanceId: reservation.id,
-        reservationId: reservation.id,
-        field: 'quantityReserved',
-        attemptedValue: null,
-        clampedValue: null,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-      }).catch(() => undefined)
-    }
-  }
+  await withOrderHoldLifecycleLock(ctx, orderId, async () => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
+    await releaseActiveOrderHolds(ctx, scope, orderId, { reason: 'sales.order.cancelled' })
+  })
 }

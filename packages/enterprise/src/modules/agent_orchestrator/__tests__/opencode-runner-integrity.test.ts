@@ -218,6 +218,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     expect(result).toEqual({ kind: 'research', data: finalData })
     const complete = harness.calls.find((call) => call.id === 'agent_orchestrator.runs.complete')
     expect(complete?.input.output).toEqual({ kind: 'research', data: finalData })
+    expect(complete?.input).toMatchObject({ integrityOutcome: 'repaired', rawOutputKey: 'raw-output-key' })
     expect(harness.calls.map((call) => call.id)).not.toContain('agent_orchestrator.runs.fail')
 
     expect(persistVerdictMock).toHaveBeenCalledTimes(1)
@@ -322,6 +323,9 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const ids = harness.calls.map((call) => call.id)
     expect(ids).toContain('agent_orchestrator.runs.fail')
     expect(ids).not.toContain('agent_orchestrator.runs.complete')
+    expect(harness.calls.find((call) => call.id === 'agent_orchestrator.runs.fail')?.input).toMatchObject({
+      integrityOutcome: 'flagged',
+    })
     const persisted = persistVerdictMock.mock.calls[0][2] as PersistedVerdict
     expect(persisted.verdict.result).toBe('block')
     expect(emitRunReviewRequestedMock).not.toHaveBeenCalled()
@@ -355,8 +359,14 @@ describe('OpenCodeAgentRunner output pipeline', () => {
       schema: z.object({
         kind: z.literal('proposal'),
         proposal: z.object({
-          actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
-          confidence: z.number(),
+          options: z
+            .array(
+              z.object({
+                actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
+                confidence: z.number(),
+              }),
+            )
+            .min(1),
           rationale: z.string(),
           evidence: z.array(z.object({ quote: z.string() })),
         }),
@@ -375,8 +385,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const outcome = {
       kind: 'proposal',
       proposal: {
-        actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }],
-        confidence: 0.7,
+        options: [{ actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }], confidence: 0.7 }],
         rationale: 'Delivery terms are clear.',
         evidence: [{ quote: 'deliver within 30 days' }, { quote: 'free shipping forever' }],
       },
@@ -404,6 +413,9 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     expect(harness.calls.find((call) => call.id === 'agent_orchestrator.runs.complete')?.input.output).toEqual(
       RAW_OUTCOME,
     )
+    expect(harness.calls.find((call) => call.id === 'agent_orchestrator.runs.complete')?.input).not.toHaveProperty(
+      'integrityOutcome',
+    )
     expect(persistVerdictMock).toHaveBeenCalledTimes(1)
     const persisted = persistVerdictMock.mock.calls[0][2] as PersistedVerdict
     expect(persisted.phase).toBe('output')
@@ -426,8 +438,14 @@ describe('OpenCodeAgentRunner output pipeline', () => {
       schema: z.object({
         kind: z.literal('proposal'),
         proposal: z.object({
-          actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
-          confidence: z.number(),
+          options: z
+            .array(
+              z.object({
+                actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
+                confidence: z.number(),
+              }),
+            )
+            .min(1),
           rationale: z.string(),
         }),
       }),
@@ -443,7 +461,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const harness = makeHarness()
     const outcome = {
       kind: 'proposal',
-      proposal: { actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9, rationale: 'Signed.' },
+      proposal: { options: [{ actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9 }], rationale: 'Signed.' },
     }
 
     await makeRunner(harness, makeClient(harness.container, outcome)).run(entry, { content: CONTENT }, runCtx)
