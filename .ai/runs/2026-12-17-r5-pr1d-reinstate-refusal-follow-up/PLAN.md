@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | SPEC-055 amendments for RL-20, RL-21, the delete-undo revival and the order index | inline | todo | — |
+| 1 | 1.1 | SPEC-055 amendments for RL-20, RL-21, the delete-undo revival and the order index | inline | done | 723605f38a |
 | 2 | 2.1 | Refusal fence supersedes only an order that is gone or no longer live | inline | todo | — |
 | 2 | 2.2 | One reinstate-blocked notification group per order | inline | todo | — |
 | 2 | 2.3 | Real-Postgres cases for the live-status fence | inline | todo | — |
