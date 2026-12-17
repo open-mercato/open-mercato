@@ -69,3 +69,17 @@ PR: #12984
 - [x] 3.1 Run targeted validation, module coupling, i18n, Jest, and scoped typecheck gates — b4912ced2c
 - [x] 3.2 Finalize bundled PR labels, rationale comment, and close superseded PRs #12677 and #12812 — 358c8606e0
 - [x] 3.3 Complete 2-3 rounds of om-auto-review-pr (--autofix) and headless om-auto-qa-pr on port 3101 — b04f1dc440
+
+
+### Phase 3 continuation — independent findings (2026-12-17, run 6f3a7ffc)
+
+The earlier checked 3.3 records two historical rounds, not the three fresh rounds required for this repair. Resume Phase 3 from remote `4dbb3c9c770b6d883263bd1cf80be4f9f2cb43c2`; prior preparer `afde222a-ce8c-4eb8-9d23-deec7d857783` explicitly released its claim. Its unpushed candidate was not reachable in local refs/worktrees; preserve any later-discovered candidate and all foreign worktrees.
+
+- [ ] 3.4 Close F1 with the canonical record-read decision for actors and fresh notification recipients; preserve optional-provider, tenant and coarse-feature behavior.
+- [ ] 3.5 Close F2 with actual enabled-host aliases and staff owner/manager policies; positive/negative route and notification regressions.
+- [ ] 3.6 Close F3 touched-line CRLF and F5 recipient batching with statement-count evidence; retain the Sales multi-org fix from `b04f1dc440`.
+- [ ] 3.7 Prepare F4 exception/spec/client/operator migration documentation. Named human core-member acknowledgment remains PENDING; automation cannot grant it.
+- [ ] 3.8 Read actual failed CI logs and repair only scoped fixture/custom-record causes without skipping coverage checks.
+- [ ] 3.9 Complete three substantive fresh review/autofix rounds and three managed native headless API/UI QA rounds with raw logs, screenshots and exact source heads.
+- [ ] 3.10 Publish ordinary non-force commits to existing PR12984, record current-head CI and all finding dispositions; preserve credits/backports/human-QA requirements and changes-requested while the human exception is pending.
+- [ ] 3.11 Stop only owned resources, deliver durable artifacts to parent, release only own claim/ref last.
