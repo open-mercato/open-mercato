@@ -1,6 +1,6 @@
 # Handoff — 2026-12-17-r5-cg3b-credit-adjust
 
-**Last updated:** 2026-12-17T12:40:06Z
+**Last updated:** 2026-12-17T12:40:56Z
 **Branch:** feat/r5-cg3b-credit-adjust
 **PR:** https://github.com/open-mercato/open-mercato/pull/12952
 **Current phase/step:** complete (all Steps done, final gate run)

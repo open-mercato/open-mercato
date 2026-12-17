@@ -16,3 +16,6 @@
 ## 2026-12-17T12:40:06Z — final gate
 - validation.commands with --force: all pass except yarn test, whose failures are outside customer_groups and pre-existing (Polish locale, P95 timing, module-facts CPU cap, create-mercato-app harness sandbox).
 - Playwright TC-CGRP-033/035/036 pass (ephemeral, 13.1 min).
+
+## 2026-12-17T12:40:56Z — run end
+- om-auto-review-pr: nits only (three Low findings), posted as a comment review (self-approval blocked). Labels: review, feature, needs-qa, priority-medium, risk-high. PR marked ready: https://github.com/open-mercato/open-mercato/pull/12952
