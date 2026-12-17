@@ -104,8 +104,8 @@ This continuation starts at `7c3a9334f2e1945cf36d1c60db3d65c9ce02b112`. The earl
 
 ### Phase 7: Accepted common harness repair propagation (a987cdee)
 
-- [ ] 7.1 Pin actual PR12983 head, record/commit/push this propagation plan before implementation; preserve all existing evidence and source credits.
-- [ ] 7.2 Cherry-pick only accepted source commits `5d7322c3af8be8d40f856b0c977320ccb9ca28c1`, `934fb797dad53ab9706e98ec2adea2b727144088`, `23b9eff1a05dc5c4c1cf24b3dfe975270f3d677f` with `-x`; four harness paths plus historical repair plan only. Never merge platform history.
+- [x] 7.1 Pin actual PR12983 head, record/commit/push this propagation plan before implementation; preserve all existing evidence and source credits.
+- [x] 7.2 Cherry-pick only accepted source commits `5d7322c3af8be8d40f856b0c977320ccb9ca28c1`, `934fb797dad53ab9706e98ec2adea2b727144088`, `23b9eff1a05dc5c4c1cf24b3dfe975270f3d677f` with `-x`; four harness paths plus historical repair plan only. Never merge platform history.
 - [ ] 7.3 Run exact eight-file Node24 scoped gate with own-source resolution/facts; prove final four-file identity to accepted repair and unchanged privacy/native/runtime and other bundle sources.
 - [ ] 7.4 Publish exact-head scoped evidence and current hosted CI limits; preserve human QA/backport/independent approval obligations; clean owned resources and release own claim/atomic lease last.
 
