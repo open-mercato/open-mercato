@@ -1,4 +1,8 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Cart } from '../data/entities'
 import { lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
 import { recordSessionBindingCaller } from './sessionBinding'
 import type {
@@ -9,6 +13,9 @@ import type {
   CartUnlockInput,
   CartUnlockResult,
 } from '../commands/lock'
+import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './routeContext'
+import type { ResolvedCartRouteContext } from './routeContext'
+import { isStorefrontResolutionError } from './storefrontResolutionError'
 
 // Step 7.5 — §9/§3.1a's own prose repeatedly says `cartService.lock`/`.unlock`/
 // `.markConverted` ("checkout calls the DI service/command directly, in-process") — but
@@ -25,9 +32,15 @@ export type CartServiceContainer = {
   resolve: <T = unknown>(name: string) => T
 }
 
+/**
+ * §9.1: `request` is checkout's buyer request. For a `storefront` cart without a `routeContext`,
+ * `lock` resolves one from it (`{ fresh: true }`); for any other channel it is ignored.
+ */
+export type CartServiceLockInput = CartLockInput & { request?: Request | null }
+
 export type CartService = {
-  /** §9.1: a fresh lock, or (same session, live lock, or `extendOnly`) an extend of it; `extended` tells which. */
-  lock(input: CartLockInput): Promise<CartLockResult>
+  /** §9.1: a fresh lock, or (same holder, live lock, or `extendOnly`) an extend of it; `extended` tells which. */
+  lock(input: CartServiceLockInput): Promise<CartLockResult>
   /**
    * §9.1: releases the lock held by `input.checkoutSessionId`. Pass it on every call; omitting it
    * is deprecated (Release 4 behaviour plus the `cart.session_binding.missing` warning) and
@@ -79,11 +92,44 @@ function resolveCartServiceCommandBus(container: CartServiceContainer): CommandB
 export class CartServiceImpl implements CartService {
   constructor(private readonly container: CartServiceContainer) {}
 
-  async lock(input: CartLockInput): Promise<CartLockResult> {
+  async lock(input: CartServiceLockInput): Promise<CartLockResult> {
+    const { request, ...commandInput } = input
+    const routeContext = commandInput.routeContext ?? (request ? await this.resolveLockRouteContext(commandInput, request) : undefined)
     const commandBus = resolveCartServiceCommandBus(this.container)
-    const ctx = buildCartServiceCommandContext(this.container, input)
-    const { result } = await commandBus.execute<CartLockInput, CartLockResult>(lockCartCommand.id, { input, ctx })
+    const ctx = buildCartServiceCommandContext(this.container, commandInput)
+    const { result } = await commandBus.execute<CartLockInput, CartLockResult>(lockCartCommand.id, {
+      input: { ...commandInput, routeContext },
+      ctx,
+    })
     return result
+  }
+
+  /**
+   * §9.1 "Route context" (C2, I7): reads the cart's channel first and resolves a context only for
+   * a `storefront` cart. Without `ecommerce` the context stays unset (the command then answers
+   * `400` for a storefront cart); a `StorefrontResolutionError` keeps its own status and code;
+   * any other error propagates.
+   */
+  private async resolveLockRouteContext(input: CartLockInput, request: Request): Promise<ResolvedCartRouteContext | undefined> {
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const cart = await findOneWithDecryption(
+      em,
+      Cart,
+      { id: input.cartId, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'basket' as const },
+      {},
+      scope,
+    )
+    if (!cart || cart.channel !== 'storefront') return undefined
+    try {
+      return await resolveCartRouteContext(request, this.container, { fresh: true })
+    } catch (error) {
+      if (isCartStoreContextUnavailableError(error)) return undefined
+      if (isStorefrontResolutionError(error)) {
+        throw new CrudHttpError(error.status, { error: `[internal] ${error.code}`, code: error.code })
+      }
+      throw error
+    }
   }
 
   async unlock(input: CartUnlockInput): Promise<CartUnlockResult> {

@@ -19,8 +19,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec text: checkout view rules, checkout token read, D-CA3-3 drafts sentence, §8.3 exception, §16a DI row, changelog | inline | done | b1e0694142 |
 | 1 | 1.2 | Schema: checkout_attempt, converted_checkout_attempt, converted_document_id/kind with check; migration and snapshot | inline | done | c4c1d89491 |
-| 1 | 1.3 | Attempt fence on lock, extendOnly, unlock, markConverted and the stale-lock sweep | inline | done | |
-| 1 | 1.4 | lock({ request }) route context, storefront 400, I7 store/customer assertion, context dropped for non-storefront carts | inline | todo | |
+| 1 | 1.3 | Attempt fence on lock, extendOnly, unlock, markConverted and the stale-lock sweep | inline | done | 91469d30e9 |
+| 1 | 1.4 | lock({ request }) route context, storefront 400, I7 store/customer assertion, context dropped for non-storefront carts | inline | done | |
 | 1 | 1.5 | Lock-time stored-buyer identity refresh (lib/storedBuyerRefresh.ts, TRUST-06) | inline | todo | |
 | 1 | 1.6 | getCheckoutView and resolveCheckoutCartByToken on cartService | inline | todo | |
 | 1 | 1.7 | Real-PostgreSQL checkpoint: LOCK-13 fence half, CONC-09 different attempts, TRUST-06 | inline | todo | |

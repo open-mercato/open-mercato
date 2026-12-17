@@ -648,7 +648,7 @@ describe('cart.lock', () => {
   // re-visibility pass could otherwise just as easily clear again before `cart.lock` ever
   // gets to check).
   it('refuses with 409 cart_has_unavailable_lines, keeping the flag, when the forced re-price flags a line', async () => {
-    seededCarts = [makeCartFixture({ channel: 'storefront' })]
+    seededCarts = [makeCartFixture({ channel: 'storefront', storeId: 'store-1' })]
     seededCartLines = [makeLineFixture()]
     const handler = getHandler<CartLockInput, CartLockResult>('cart.lock')
     const em = makeEm()
@@ -1181,7 +1181,7 @@ describe('cart.lock on a lapsed lock of the same session (§9.1 lapsed-lock tabl
   })
 
   it('leaves the lapsed row unchanged when the fresh lock is refused', async () => {
-    const row = seedLockedCart({ channel: 'storefront', lockExpiresAt: new Date(Date.now() - 1_000) })
+    const row = seedLockedCart({ channel: 'storefront', storeId: 'store-1', lockExpiresAt: new Date(Date.now() - 1_000) })
     const before = { status: row.status, checkoutSessionId: row.checkoutSessionId, lockExpiresAt: row.lockExpiresAt, lockPurpose: row.lockPurpose }
     const catalogScopedProductService = {
       loadScopedProducts: jest.fn(async () => new Map([['product-1', { id: 'product-1', categoryIds: ['cat-wholesale'], tagIds: [], isActive: true }]])),
@@ -1381,5 +1381,100 @@ describe('attempt fence (TC-CART-LOCK-13 unit half, D-R5-CA14)', () => {
       convertedCheckoutAttempt: 2,
       lockPurpose: 'order',
     })
+  })
+})
+
+describe('cart.lock route context (TC-CART-LOCK-04, C2, I7)', () => {
+  it('refuses a fresh lock of a storefront cart without a route context with 400, after the status check and before any write', async () => {
+    seededCarts = [makeCartFixture({ channel: 'storefront', storeId: 'store-1' })]
+    seededCartLines = [makeLineFixture()]
+    const attempt = await attemptLock()
+    expect(attempt.error?.status).toBe(400)
+    expect(attempt.error?.body).toMatchObject({ code: 'assortment_scope_required_for_storefront_channel' })
+    expect(attempt.em.execute).not.toHaveBeenCalled()
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(seededCarts[0].status).toBe('active')
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('answers the status first: 423 on another holder before the missing context', async () => {
+    seedLockedCart({ channel: 'storefront', storeId: 'store-1', checkoutSessionId: 'other-session' })
+    const attempt = await attemptLock()
+    expect(attempt.error?.status).toBe(423)
+  })
+
+  it('refuses the same-session lock of a lapsed storefront lock without a context, leaving it unchanged', async () => {
+    const row = seedLockedCart({ channel: 'storefront', storeId: 'store-1', lockExpiresAt: new Date(Date.now() - 1_000) })
+    const snapshot = { ...row }
+    const attempt = await attemptLock()
+    expect(attempt.error?.body).toMatchObject({ code: 'assortment_scope_required_for_storefront_channel' })
+    expect(row).toEqual(snapshot)
+  })
+
+  it('locks a storefront cart with a matching context and re-prices with it', async () => {
+    seededCarts = [makeCartFixture({ channel: 'storefront', storeId: 'store-1' })]
+    seededCartLines = [makeLineFixture()]
+    const attempt = await attemptLock({ routeContext: makeRouteContext() })
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(attempt.promotionsService.evaluate).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another tenant', { tenantId: 'tenant-other' }, {}],
+    ['another organization', { organizationId: 'org-other' }, {}],
+    ['another store', { storeId: 'store-other' }, {}],
+    ['another customer user on an identified cart', { customerUserId: 'customer-user-other' }, { customerUserId: 'customer-user-1' }],
+    ['a guest context on an identified cart', { customerUserId: null }, { customerUserId: 'customer-user-1' }],
+  ])('answers the uniform 404 for a context of %s and writes nothing', async (_label, contextOverrides, cartOverrides) => {
+    const row = makeCartFixture({ channel: 'storefront', storeId: 'store-1', ...cartOverrides })
+    seededCarts = [row]
+    seededCartLines = [makeLineFixture()]
+    const snapshot = { ...row }
+    const attempt = await attemptLock({ routeContext: makeRouteContext(contextOverrides as Partial<ResolvedCartRouteContext>) })
+    expect(attempt.error?.status).toBe(404)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(attempt.catalogBuyerPricingService.resolveLinePrice).not.toHaveBeenCalled()
+    expect(row).toEqual(snapshot)
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('accepts the matching customer user on an identified storefront cart', async () => {
+    seededCarts = [makeCartFixture({ channel: 'storefront', storeId: 'store-1', customerUserId: 'customer-user-1' })]
+    seededCartLines = [makeLineFixture()]
+    const attempt = await attemptLock({ routeContext: makeRouteContext({ customerUserId: 'customer-user-1' }) })
+    expect(attempt.result!.cart.status).toBe('locked')
+  })
+
+  it.each(['pay_link', 'api'])(
+    'drops a storefront context for a %s cart, so an off-assortment line never blocks the lock (I7)',
+    async (channel) => {
+      seededCarts = [makeCartFixture({ channel, storeId: null })]
+      seededCartLines = [makeLineFixture()]
+      const handler = getHandler<CartLockInput, CartLockResult>('cart.lock')
+      const catalogScopedProductService = {
+        loadScopedProducts: jest.fn(async () => new Map([['product-1', { id: 'product-1', categoryIds: ['cat-wholesale'], tagIds: [], isActive: true }]])),
+      }
+      const result = await handler.execute(
+        {
+          cartId: CART_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          checkoutSessionId: 'checkout-session-1',
+          routeContext: makeRouteContext({ storeId: 'store-other', assortmentScope: [{ categoryIds: ['cat-retail'] }] as any }),
+        },
+        makeCtx({ em: makeEm(), catalogScopedProductService }),
+      )
+      expect(result.cart.status).toBe('locked')
+      expect(catalogScopedProductService.loadScopedProducts).not.toHaveBeenCalled()
+      expect(seededCartLines[0].flagState).toBeNull()
+    },
+  )
+
+  it('extends a live storefront lock with extendOnly and on the default path without a context', async () => {
+    seedLockedCart({ channel: 'storefront', storeId: 'store-1' })
+    const extendOnly = await attemptLock({ extendOnly: true })
+    expect(extendOnly.result!.extended).toBe(true)
+    const sameHolder = await attemptLock()
+    expect(sameHolder.result!.extended).toBe(true)
   })
 })

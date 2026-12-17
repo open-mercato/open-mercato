@@ -137,14 +137,11 @@ export type CartLockInput = {
    */
   checkoutAttempt?: number
   /**
-   * The route-edge-resolved buyer context, when the caller has one on hand — forwarded
-   * verbatim to `cart.reprice`'s own dispatch below, exactly like `cart.merge`'s own
-   * `routeContext` field. Optional for the same reason `CartRepriceInput.routeContext` and
-   * every non-storefront command input in this module leave it optional (§6a.4: a `pos`/
-   * `pay_link`/`agent`/`api` cart never resolves one at all) — there is no real caller yet
-   * to enforce "a storefront cart's lock caller must always supply one" against, so this
-   * step does not add that assertion speculatively (unlike `commands/lines.ts`'s
-   * `assertStorefrontHasRouteContext`, which protects an EXISTING, exercised call path).
+   * §9.1 "Route context" (C2, I7): required for a fresh lock of a `storefront` cart, which
+   * answers `400 assortment_scope_required_for_storefront_channel` without it; its tenant,
+   * organization, store and (on an identified cart) customer user must be the cart's, else the
+   * uniform `404`. Dropped for every other channel, so no request-host scope reaches the
+   * re-price of a `pay_link`/`api`/`pos`/`agent` cart. An extend never needs it.
    */
   routeContext?: ResolvedCartRouteContext
   /** §9.1 (rev 10 — C1): lock lifetime, `MIN_LOCK_TTL_MS..MAX_LOCK_TTL_MS`; default `resolveCartLockTimeoutMs()`. */
@@ -182,6 +179,28 @@ type LockAcquisitionSource =
 
 function cartNotActive(status: string): CrudHttpError {
   return new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status })
+}
+
+function storefrontScopeRequired(): CrudHttpError {
+  return new CrudHttpError(400, {
+    error: '[internal] assortment_scope_required_for_storefront_channel',
+    code: 'assortment_scope_required_for_storefront_channel',
+  })
+}
+
+/** §9.1 "Route context" (C2, I7): the context a fresh lock re-prices with, or none. */
+function resolveFreshLockRouteContext(
+  cart: Cart,
+  scope: CartLockScope,
+  routeContext: ResolvedCartRouteContext | undefined,
+): ResolvedCartRouteContext | undefined {
+  if (cart.channel !== 'storefront') return undefined
+  if (!routeContext) throw storefrontScopeRequired()
+  const sameScope = routeContext.tenantId === scope.tenantId && routeContext.organizationId === scope.organizationId
+  const sameStore = routeContext.storeId === cart.storeId
+  const sameBuyer = !cart.customerUserId || routeContext.customerUserId === cart.customerUserId
+  if (!sameScope || !sameStore || !sameBuyer) throw notFound('[internal] cart not found')
+  return routeContext
 }
 
 function cartLockConflict(): CrudHttpError {
@@ -282,6 +301,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
       if (await extendLiveLock(em, cart, scope, holder, lockTtlMs)) return extendedLockResult(cart)
     }
     assertFreshLockable(cart, holder, new Date())
+    const routeContext = resolveFreshLockRouteContext(cart, scope, input.routeContext)
     const purpose: CartLockPurpose = input.purpose === 'quote' ? 'quote' : 'order'
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const expectedCurrencyCode = cart.currencyCode
@@ -295,7 +315,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       trigger: 'lock',
-      routeContext: input.routeContext,
+      routeContext,
     }
     // Taken again once the lock is held, so a wait for the lock never shortens the lock's TTL.
     let now = new Date()
@@ -314,6 +334,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
           now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
           assertFreshLockable(cart, holder, now)
+          resolveFreshLockRouteContext(cart, scope, routeContext)
           assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
           if (cart.status === 'abandoned') await recordBasketMutationActivity(em, cart, now)
           lockedFrom =
