@@ -20,8 +20,8 @@
 | 1 | 1.3 | Approval route helpers: error map, staff scope, portal access and auth, pending-first listing, MoneyInput view | inline | done | adeca5460e |
 | 1 | 1.4 | Staff approval routes: list, detail and merchant decide | inline | done | cb4e28293c |
 | 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | done | 037f8c1a8d |
-| 2 | 2.1 | Real-Postgres pending-first pagination suite | inline | done | — |
-| 2 | 2.2 | Playwright TC-CGRP-034 with the two-company SSE isolation case | inline | todo | — |
+| 2 | 2.1 | Real-Postgres pending-first pagination suite | inline | done | cd2fee7f8a |
+| 2 | 2.2 | Playwright TC-CGRP-034 with the two-company SSE isolation case | inline | done | — |
 | 2 | 2.3 | Upgrade-notes fragment and spec changelog: CG7 implemented | inline | todo | — |
 
 ## Goal
