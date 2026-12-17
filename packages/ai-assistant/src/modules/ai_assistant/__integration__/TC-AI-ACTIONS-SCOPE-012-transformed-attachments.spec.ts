@@ -13,7 +13,6 @@ import type { AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_as
 export const integrationMeta = { dependsOnModules: ['catalog'] }
 
 test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage before confirmation writes', async ({ request }) => {
-  test.slow()
   expect(['1', 'true']).toContain(process.env.OM_INTEGRATION_TEST)
   expect(process.env.DATABASE_URL).toBeTruthy()
   const unregister = register()
