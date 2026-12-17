@@ -66,7 +66,6 @@ import {
   type InventoryReservationCreateInput,
   type InventoryReservationReleaseInput,
 } from '../data/validators'
-import { emitLowStockEventSafely, loadScopedCatalogProductId } from '../lib/lowStockCheck'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
   extractReservationMetadata,
@@ -81,6 +80,8 @@ import {
 } from '../lib/inventoryIdempotency'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
+  emitLowStockEventSafely,
+  loadScopedCatalogProductId,
   ensureOrganizationScope,
   ensureTenantScope,
   findExactBalanceForUpdate,

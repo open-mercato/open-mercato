@@ -64,8 +64,8 @@ import {
   sortWarehouseAvailabilityForReservation,
   type WarehouseAvailability,
 } from './primaryWarehousePolicy'
-import { emitLowStockEventSafely } from './lowStockCheck'
 import {
+  emitLowStockEventSafely,
   ensureOrganizationScope,
   ensureTenantScope,
   getAvailableQuantity,

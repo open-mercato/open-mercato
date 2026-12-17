@@ -15,7 +15,8 @@ jest.mock('../../events', () => ({
 }))
 
 const emitLowStockEventSafely = jest.fn(async (..._args: unknown[]) => undefined)
-jest.mock('../lowStockCheck', () => ({
+jest.mock('../../commands/shared', () => ({
+  ...jest.requireActual('../../commands/shared'),
   emitLowStockEventSafely: (...args: unknown[]) => emitLowStockEventSafely(...args),
 }))
 
