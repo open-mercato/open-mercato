@@ -265,12 +265,6 @@ type OrderHoldReleaseReason =
   | 'sales.order.deleted'
   | 'wms.sales_order.warehouse_reassigned'
 
-function isAllocatedHold(reservation: WarehouseInventoryReservation): boolean {
-  const metadata = reservation.metadata
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
-  return (metadata as Record<string, unknown>).allocationState === 'allocated'
-}
-
 /**
  * Serializes every flow that writes one order's `order` holds. The advisory lock lives on a
  * dedicated fork's own transaction, opened with `begin()` rather than `transactional()`: the
@@ -341,9 +335,13 @@ async function reserveMissingOrderHolds(
   ])
   const staleReservations = assignedWarehouseId
     ? activeReservations.filter(
-      (reservation) => getWarehouseId(reservation) !== assignedWarehouseId && !isAllocatedHold(reservation),
+      (reservation) => getWarehouseId(reservation) !== assignedWarehouseId && !isAllocatedReservation(reservation),
     )
     : []
+  await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
+    reason: 'wms.sales_order.warehouse_reassigned',
+    rejectIfAllocated: true,
+  })
   const reservedByVariant = buildReservedQuantityByVariant(
     activeReservations.filter((reservation) => !staleReservations.includes(reservation)),
   )
@@ -424,10 +422,6 @@ async function reserveMissingOrderHolds(
       organizationId: scope.organizationId,
     }, organizationEventScope(scope))
   }
-
-  await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
-    reason: 'wms.sales_order.warehouse_reassigned',
-  })
 }
 
 async function releaseActiveOrderHolds(
@@ -446,7 +440,7 @@ async function releaseOrderHolds(
   scope: Scope,
   orderId: string,
   reservations: WarehouseInventoryReservation[],
-  options: { reason: OrderHoldReleaseReason },
+  options: { reason: OrderHoldReleaseReason; rejectIfAllocated?: boolean },
 ): Promise<void> {
   if (reservations.length === 0) return
   const commandBus = ctx.resolve<CommandBus>('commandBus')
@@ -460,6 +454,7 @@ async function releaseOrderHolds(
           organizationId: scope.organizationId,
           reservationId: reservation.id,
           reason: options.reason,
+          rejectIfAllocated: options.rejectIfAllocated,
           metadata: {
             automation: options.reason,
             orderId,

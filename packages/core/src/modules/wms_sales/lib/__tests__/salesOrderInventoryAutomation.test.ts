@@ -519,7 +519,7 @@ describe('order holds after a warehouse reassignment', () => {
     )
   }
 
-  it('holds the demand in the newly assigned warehouse, then releases the hold left in the old one', async () => {
+  it('releases the hold left in the old warehouse, then holds the demand in the newly assigned one', async () => {
     await runConfirmedOrder({
       assignedWarehouseId: 'warehouse-new',
       holds: [{ id: 'hold-old', warehouseId: 'warehouse-old', quantity: '2' }],
@@ -527,21 +527,25 @@ describe('order holds after a warehouse reassignment', () => {
     })
 
     expect(execute.mock.calls.map(([commandId]) => commandId)).toEqual([
-      'wms.inventory.reserve',
       'wms.inventory.release',
+      'wms.inventory.reserve',
     ])
     expect(execute).toHaveBeenNthCalledWith(
       1,
-      'wms.inventory.reserve',
+      'wms.inventory.release',
       expect.objectContaining({
-        input: expect.objectContaining({ warehouseId: 'warehouse-new', catalogVariantId: 'variant-1', quantity: 2 }),
+        input: expect.objectContaining({
+          reservationId: 'hold-old',
+          reason: 'wms.sales_order.warehouse_reassigned',
+          rejectIfAllocated: true,
+        }),
       }),
     )
     expect(execute).toHaveBeenNthCalledWith(
       2,
-      'wms.inventory.release',
+      'wms.inventory.reserve',
       expect.objectContaining({
-        input: expect.objectContaining({ reservationId: 'hold-old', reason: 'wms.sales_order.warehouse_reassigned' }),
+        input: expect.objectContaining({ warehouseId: 'warehouse-new', catalogVariantId: 'variant-1', quantity: 2 }),
       }),
     )
     expect(emitWmsEventMock).not.toHaveBeenCalled()

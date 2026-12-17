@@ -9,6 +9,7 @@ import * as wmsEntities from '@open-mercato/core/modules/wms/data/entities'
 import {
   InventoryBalance,
   InventoryReservation,
+  SalesOrderWarehouseAssignment,
   Warehouse,
   WarehouseLocation,
 } from '@open-mercato/core/modules/wms/data/entities'
@@ -470,6 +471,55 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     state = await readOrderHolds(fixture, orderId)
     expect(state.active).toHaveLength(0)
     expect(state.quantityReserved).toBe(0)
+  })
+
+  it('moves the hold of an order reassigned to another warehouse into that warehouse', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await holdOrder(fixture, orderId, 3)
+    const em = activeOrm().em.fork()
+    const newWarehouse = em.create(Warehouse, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      name: 'Second',
+      code: `WH-${randomUUID()}`,
+    })
+    const newLocation = em.create(WarehouseLocation, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: newWarehouse,
+      code: 'BIN-1',
+      type: 'bin',
+    })
+    const newBalance = em.create(InventoryBalance, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: newWarehouse,
+      location: newLocation,
+      catalogVariantId: fixture.catalogVariantId,
+      quantityOnHand: '10',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+    })
+    em.create(SalesOrderWarehouseAssignment, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      salesOrderId: orderId,
+      warehouse: newWarehouse,
+    })
+    await em.flush()
+    const trusted = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+
+    await reserveInventoryForConfirmedOrder({ orderId, ...trusted }, buildEventContext(trusted))
+
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.released[0]?.metadata).toEqual(
+      expect.objectContaining({ releasedReason: 'wms.sales_order.warehouse_reassigned' }),
+    )
+    expect(state.active.map((hold) => [hold.warehouse.id, Number(hold.quantity)])).toEqual([[newWarehouse.id, 3]])
+    const reloadedBalance = await activeOrm().em.fork().findOneOrFail(InventoryBalance, { id: newBalance.id })
+    expect(Number(reloadedBalance.quantityReserved)).toBe(3)
   })
 
   it("leaves another organization's rows and balances untouched", async () => {
