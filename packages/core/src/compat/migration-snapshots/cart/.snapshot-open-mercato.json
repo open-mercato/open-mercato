@@ -1870,6 +1870,24 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "grand_total_gross_amount": {
+          "name": "grand_total_gross_amount",
+          "type": "numeric",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal",
+          "generated": "(coalesce(totals->>'grandTotalGrossAmountExact', totals->>'grandTotalGrossAmount')::numeric) stored"
+        },
         "id": {
           "name": "id",
           "type": "uuid",
@@ -2359,6 +2377,19 @@
         {
           "columnNames": [
             "tenant_id",
+            "organization_id",
+            "kind",
+            "last_activity_at"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "carts_tenant_org_kind_activity_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
             "status",
             "last_activity_at"
           ],
@@ -2377,6 +2408,18 @@
           "composite": true,
           "constraint": false,
           "keyName": "carts_tenant_status_expires_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "status",
+            "grand_total_gross_amount"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "carts_tenant_status_grand_total_idx",
           "primary": false,
           "unique": false
         },
