@@ -18,8 +18,8 @@
 | 1 | 1.1 | Spec first: §5.6, §8.4, §9 and §13 amendments for CG7 | inline | done | 99b4fe8790 |
 | 1 | 1.2 | Approval ACL features, grants, customer_accounts optional dependency and request schemas | inline | done | d82476434e |
 | 1 | 1.3 | Approval route helpers: error map, staff scope, portal access and auth, pending-first listing, MoneyInput view | inline | done | adeca5460e |
-| 1 | 1.4 | Staff approval routes: list, detail and merchant decide | inline | done | — |
-| 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | todo | — |
+| 1 | 1.4 | Staff approval routes: list, detail and merchant decide | inline | done | cb4e28293c |
+| 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | done | — |
 | 2 | 2.1 | Real-Postgres pending-first pagination suite | inline | todo | — |
 | 2 | 2.2 | Playwright TC-CGRP-034 with the two-company SSE isolation case | inline | todo | — |
 | 2 | 2.3 | Upgrade-notes fragment and spec changelog: CG7 implemented | inline | todo | — |
