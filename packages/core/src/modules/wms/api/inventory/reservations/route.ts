@@ -110,7 +110,10 @@ const reservationListItemSchema = z.object({
   source_label: z.string().nullable().optional(),
   expires_at: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
-  allocation_state: z.enum(['reserved', 'allocated']).optional(),
+  allocation_state: z
+    .enum(['reserved', 'allocated'])
+    .optional()
+    .describe('Allocation state of the reservation; only meaningful while `status` is `active`.'),
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
 })

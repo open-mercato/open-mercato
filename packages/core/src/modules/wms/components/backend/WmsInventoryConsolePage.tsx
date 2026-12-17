@@ -909,7 +909,7 @@ export function InventoryReservationsSection({
   const rowActions = React.useCallback(
     (row: InventoryReservationRow) => {
       const status = (row.status ?? '').trim().toLowerCase()
-      const isAllocated = row.allocation_state === 'allocated'
+      const isAllocated = resolveInventoryReservationDisplayStatus(row) === 'allocated'
       const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
       if (access.canAllocate && status === 'active' && !isAllocated && !isSystemOnlySource) {
