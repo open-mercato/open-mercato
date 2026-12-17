@@ -100,6 +100,7 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
         if (draft !== null && draft !== '' && normalize(Number(draft)) !== emitted.current) commit(Number(draft))
         setDraft(null)
         editing.current = false
+        emitted.current = value
       }}
     />
   )

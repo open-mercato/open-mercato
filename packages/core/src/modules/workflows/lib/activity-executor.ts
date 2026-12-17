@@ -2352,7 +2352,9 @@ function resolveInterpolationBaseValue(
     const workflowKey = path.substring('workflow.'.length)
     switch (workflowKey) {
       case 'initiatedBy': {
-        const initiator = workflowInstance.metadata?.initiatedBy?.trim() ?? ''
+        const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
+          ? workflowInstance.metadata.initiatedBy.trim()
+          : ''
         return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
       }
       case 'instanceId':

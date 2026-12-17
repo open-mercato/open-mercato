@@ -16,7 +16,7 @@ export function ContentAccountMenu({ labels }: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="sm">{labels.account}</Button>
+        <Button type="button" size="sm">{labels.account}</Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem asChild>

@@ -1,9 +1,9 @@
 ---
-pr: 12881
+pr: 12983
 spec: .ai/specs/2026-10-29-queued-system-email-delivery.md
 ---
 
-## Purge historical queued system email diagnostics (#12881)
+## Purge historical queued system email diagnostics (#12983)
 
 No database migration. Newly completed deliveries clear `last_error`; retry diagnostics and future failure events/logs/telemetry contain only fixed classifications.
 

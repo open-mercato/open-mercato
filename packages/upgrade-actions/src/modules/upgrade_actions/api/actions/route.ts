@@ -2,6 +2,7 @@ import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -76,7 +77,7 @@ async function hasTenantWideUpgradeAuthority(
   tenantId: string,
 ): Promise<boolean> {
   if (!auth?.sub) return false
-  const rbac = container.resolve<RbacService>('rbacService')
+  const rbac = tryResolve<RbacService>(container, 'rbacService')
   if (!rbac || typeof rbac.resolveFeatureOrganizationAccess !== 'function') return false
   const access = await rbac.resolveFeatureOrganizationAccess(auth.sub, ['configs.manage'], { tenantId })
   return access.unrestricted === true
@@ -164,16 +165,17 @@ export async function POST(req: Request) {
 
   const container = scopeResult.container ?? (await createRequestContainer())
   const version = getCurrentVersion()
-  const definition = findUpgradeAction(parsed.data.actionId, version)
-  const requiresTenantWide = definition ? resolveUpgradeActionScope(definition) === 'tenant' : false
-  const allowTenantWide = requiresTenantWide
-    ? await hasTenantWideUpgradeAuthority(container, scopeResult.auth, scopeResult.scope.tenantId)
-    : false
-  if (requiresTenantWide && !allowTenantWide) {
-    return tenantScopeRequiredResponse(translate)
-  }
 
   try {
+    const definition = findUpgradeAction(parsed.data.actionId, version)
+    const requiresTenantWide = definition ? resolveUpgradeActionScope(definition) === 'tenant' : false
+    const allowTenantWide = requiresTenantWide
+      ? await hasTenantWideUpgradeAuthority(container, scopeResult.auth, scopeResult.scope.tenantId)
+      : false
+    if (requiresTenantWide && !allowTenantWide) {
+      return tenantScopeRequiredResponse(translate)
+    }
+
     const result = await executeUpgradeAction(container, {
       actionId: parsed.data.actionId,
       tenantId: scopeResult.scope.tenantId,

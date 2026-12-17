@@ -229,7 +229,7 @@ export async function resolvePrivacyStaffRequest(
   const rbac = container.resolve('rbacService') as RbacLike
   let organizationId = auth.orgId ?? null
   if (options?.useInboxOrganization && !auth.isApiKey) {
-    const inboxScope = await resolvePrivacyInboxOrganization(container, auth, req)
+    const inboxScope = await resolvePrivacyInboxOrganization(container, auth, req, requiredFeatures)
     if (!inboxScope) {
       return { ok: false, response: await privacyApiError('scope_forbidden', 403) }
     }
@@ -277,12 +277,13 @@ export async function resolvePrivacyInboxOrganization(
   container: AwilixContainer,
   auth: NonNullable<AuthContext>,
   request: Parameters<typeof getSelectedOrganizationFromRequest>[0],
+  requiredFeatures: readonly string[] = ['privacy.requests.view'],
 ): Promise<{ organizationId: string | null } | null> {
   const { organizationId, scope, outsideScope, allowedOrganizationIds } = await resolveFeatureCheckContext({
     container,
     auth,
     request,
-    requiredFeatures: ['privacy.requests.view'],
+    requiredFeatures,
   })
   if (outsideScope || scope.selectionRejected || scope.filterIds?.length === 0 || allowedOrganizationIds?.length === 0) {
     return null
@@ -609,7 +610,7 @@ export async function executePrivacyCommand<TInput, TResult>(
       container: ctx.container,
       auth: ctx.auth,
       organizationScope: null,
-      selectedOrganizationId: ctx.auth.orgId ?? null,
+      selectedOrganizationId: ctx.actor.organizationId ?? null,
       organizationIds: ctx.actor.allowedOrganizationIds ? [...ctx.actor.allowedOrganizationIds] : null,
     },
   })

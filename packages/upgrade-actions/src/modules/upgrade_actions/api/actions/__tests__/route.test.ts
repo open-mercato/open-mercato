@@ -130,6 +130,36 @@ describe('POST /api/upgrade_actions/actions', () => {
     expect(executeMock).not.toHaveBeenCalled()
   })
 
+  it('fails closed with 403 when rbacService is unregistered on a tenant-wide action', async () => {
+    containerResolveMock.mockImplementationOnce(() => {
+      const error = new Error("Could not resolve 'rbacService'.")
+      error.name = 'AwilixResolutionError'
+      throw error
+    })
+    const response = await POST(postRequest())
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({
+      error: 't:upgrades.tenantScopeRequired',
+      code: 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED',
+    })
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('routes transient DB errors during tenant-wide authority lookup through toRouteErrorResponse', async () => {
+    const failure = Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
+    const reportError = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+    resolveFeatureOrganizationAccessMock.mockRejectedValueOnce(failure)
+    const response = await POST(postRequest({ 'x-request-id': 'upgrade-auth-503' }))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    expect(reportError).toHaveBeenCalledWith(failure, {
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.execute_failed',
+      attributes: { requestId: 'upgrade-auth-503', errorCode: 'DATABASE_UNAVAILABLE' },
+    })
+  })
+
   it('maps UPGRADE_ACTION_TENANT_SCOPE_REQUIRED from the runner to 403', async () => {
     findUpgradeActionMock.mockReturnValueOnce(undefined)
     executeMock.mockRejectedValueOnce(new UpgradeActionError('UPGRADE_ACTION_TENANT_SCOPE_REQUIRED'))

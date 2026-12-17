@@ -22,7 +22,7 @@ import { PrivacyRequest, PrivacyRequestAction, PrivacyRequestEvent } from '../da
 import { resolveScopedOrganizations } from '../lib/access'
 import { matchesConfirmationPhrase } from '../lib/phrases'
 import { createPrivacyRequestService } from '../lib/requestService'
-import { GET as listPrivacyRequests } from '../api/requests/route'
+import { GET as listPrivacyRequests, POST as createPrivacyRequest } from '../api/requests/route'
 import PrivacyRequestsInboxPage from '../backend/config/privacy/requests/page'
 
 jest.mock('next/headers', () => ({ cookies: jest.fn() }))
@@ -319,9 +319,10 @@ describe('PrivacyRequestService', () => {
         }])
       }
       const inboxContainer = {
-        resolve: (key: string) => key === 'privacyRequestService' ? service
-          : key === 'rbacService' && useRealRbac ? realRbac : container.resolve(key),
-      } as AwilixContainer
+        hasRegistration: (key: string) => key === 'privacyRequestService' || key === 'rbacService' || container.hasRegistration(key),
+        resolve: (key: string, opts?: { allowUnregistered?: boolean }) => key === 'privacyRequestService' ? service
+          : key === 'rbacService' && useRealRbac ? realRbac : container.resolve(key, opts),
+      } as unknown as AwilixContainer
       jest.mocked(getRequestScopeContainer).mockReturnValue(inboxContainer)
       jest.mocked(getStaffAuthForServerRender).mockResolvedValue(auth)
       jest.mocked(getAuthFromRequest).mockResolvedValue(auth)
@@ -493,6 +494,29 @@ describe('PrivacyRequestService', () => {
       const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE)
       expect(response.status).toBe(403)
       expect(await response.json()).toMatchObject({ code: 'scope_forbidden' })
+    })
+
+    it('allows intake-only staff without privacy.requests.view to record a request in their selected organization', async () => {
+      const { em } = setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId], true)
+      const [grant] = em.tables.get(RoleAcl)!
+      em.tables.set(RoleAcl, [
+        { ...grant, organizationsJson: [otherOrgId], featuresJson: ['privacy.requests.intake'] },
+      ])
+      const response = await createPrivacyRequest(new Request('https://app.example.com/api/privacy/requests', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'intake-only-selected-org',
+          cookie: `om_selected_org=${otherOrgId}`,
+        },
+        body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-INTAKE-ONLY' }),
+      }))
+      expect(response.status).toBe(201)
+      const created = await response.json() as { id: string }
+      expect(em.tables.get(PrivacyRequest)?.find((row) => row.id === created.id)).toMatchObject({
+        tenantId,
+        organizationId: otherOrgId,
+      })
     })
   })
 

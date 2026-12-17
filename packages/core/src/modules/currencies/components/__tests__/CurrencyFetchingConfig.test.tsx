@@ -291,5 +291,79 @@ describe('CurrencyFetchingConfig', () => {
       expect(hourInput.value).toBe('11')
       expect(flashMock).not.toHaveBeenCalled()
     })
+
+    it('serializes a provider toggle queued while a syncTime PUT is in flight', async () => {
+      const initialConfig = {
+        ...enabledNbp,
+        syncTime: '09:00',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const secondVersion = '2026-01-01T00:00:01.000Z'
+      const thirdVersion = '2026-01-01T00:00:02.000Z'
+      let resolveFirstPut: ((value: unknown) => void) | null = null
+      const putRequests: Array<{ body: Record<string, unknown>; headers: unknown }> = []
+
+      apiCallMock.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
+        if (!init?.method || init.method === 'GET') {
+          return Promise.resolve({ ok: true, status: 200, result: { configs: [initialConfig, disabledNbpAverage, disabledRaiffeisen] } })
+        }
+        if (url === '/api/currencies/fetch-configs' && init.method === 'PUT') {
+          const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
+          const headers = scopedHeadersSpy.mock.calls.at(-1)?.[0]
+          putRequests.push({ body, headers })
+          if (putRequests.length === 1) {
+            return new Promise((resolve) => {
+              resolveFirstPut = resolve
+            })
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            result: { config: { ...initialConfig, syncTime: '10:00', isEnabled: false, updatedAt: thirdVersion } },
+          })
+        }
+        return Promise.resolve({ ok: true, status: 200, result: {} })
+      })
+
+      renderWithProviders(<CurrencyFetchingConfig />)
+      const hourInput = await screen.findByRole('spinbutton', { name: 'Hour', exact: true }) as HTMLInputElement
+      fireEvent.change(hourInput, { target: { value: '10' } })
+      await waitFor(() => expect(putRequests).toHaveLength(1))
+
+      // Toggle provider off while the syncTime PUT is still in flight.
+      fireEvent.click(screen.getAllByRole('switch')[0])
+      expect(putRequests).toHaveLength(1)
+
+      resolveFirstPut?.({
+        ok: true,
+        status: 200,
+        result: { config: { ...initialConfig, syncTime: '10:00', updatedAt: secondVersion } },
+      })
+
+      await waitFor(() => expect(putRequests).toHaveLength(2))
+      expect(putRequests[1]).toEqual({
+        body: { id: 'cfg-nbp', isEnabled: false },
+        headers: { 'If-Unmodified-Since': secondVersion },
+      })
+    })
+
+    it('flashes server error text or localized fallback instead of raw [internal] error strings', async () => {
+      apiCallMock.mockImplementation((url: string, init?: { method?: string }) => {
+        if (!init?.method || init.method === 'GET') {
+          return Promise.resolve({ ok: true, status: 200, result: { configs: [enabledNbp, disabledNbpAverage, disabledRaiffeisen] } })
+        }
+        if (url === '/api/currencies/fetch-configs' && init.method === 'PUT') {
+          return Promise.resolve({ ok: false, status: 500, result: null })
+        }
+        return Promise.resolve({ ok: true, status: 200, result: {} })
+      })
+
+      renderWithProviders(<CurrencyFetchingConfig />)
+      const hourInput = await screen.findByRole('spinbutton', { name: 'Hour', exact: true })
+      fireEvent.change(hourInput, { target: { value: '10' } })
+
+      await waitFor(() => expect(flashMock).toHaveBeenCalledWith('currencies.fetch.error_update_sync_time', 'error'))
+      expect(String(flashMock.mock.calls[0]?.[0])).not.toContain('[internal]')
+    })
   })
 })
