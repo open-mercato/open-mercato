@@ -90,6 +90,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     invoker: invokerFromAuth(auth),
     entryPoint: 'run_api',
     onRunPersisted: runIdObserver.onRunPersisted,
+    abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 

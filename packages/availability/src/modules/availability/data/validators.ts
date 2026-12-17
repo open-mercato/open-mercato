@@ -85,3 +85,50 @@ export const availabilityPolicyMergedConstraintsSchema = refinePolicyConstraints
 
 export type AvailabilityPolicyCreateInput = z.infer<typeof availabilityPolicyCreateSchema>
 export type AvailabilityPolicyUpdateInput = z.infer<typeof availabilityPolicyUpdateSchema>
+
+/** Scale of the `wms` quantity columns (`numeric(16,4)`); hold quantities use the same scale (§4.1 "Validation"). */
+export const AVAILABILITY_QUANTITY_DECIMAL_PLACES = 4
+
+const hasAtMostQuantityDecimalPlaces = (value: number) =>
+  Number(value.toFixed(AVAILABILITY_QUANTITY_DECIMAL_PLACES)) === value
+
+/** A finite decimal quantity with at most 4 decimal places: positive, or non-negative with `{ allowZero: true }`. */
+export function availabilityDecimalQuantitySchema(options: { allowZero?: boolean } = {}) {
+  const finite = z.number().finite()
+  const bounded = options.allowZero ? finite.min(0) : finite.positive()
+  return bounded.refine(hasAtMostQuantityDecimalPlaces)
+}
+
+export const availabilityReservationSourceTypeSchema = z.literal('checkout')
+export const availabilityReservationStatusSchema = z.enum(['active', 'committed', 'released', 'expired', 'stock_lost'])
+export const availabilityReservationLineOutcomeSchema = z.enum([
+  'held',
+  'not_tracked',
+  'preorder',
+  'backorder',
+  'shortfall',
+])
+
+export const availabilityReservationItemSnapshotSchema = z.object({
+  catalogProductId: uuid(),
+  catalogVariantId: uuid().nullable(),
+  requested: availabilityDecimalQuantitySchema(),
+  outcome: availabilityReservationLineOutcomeSchema,
+  heldQuantity: availabilityDecimalQuantitySchema({ allowZero: true }),
+  backorderQuantity: availabilityDecimalQuantitySchema({ allowZero: true }),
+})
+
+export const availabilityReservationItemsSnapshotSchema = z.array(availabilityReservationItemSnapshotSchema).min(1)
+
+export const availabilityShortfallLineSchema = z.object({
+  catalogProductId: uuid(),
+  catalogVariantId: uuid().nullable(),
+  requested: availabilityDecimalQuantitySchema(),
+  available: z.number().finite().min(0),
+})
+
+export type AvailabilityReservationSourceTypeInput = z.infer<typeof availabilityReservationSourceTypeSchema>
+export type AvailabilityReservationStatusInput = z.infer<typeof availabilityReservationStatusSchema>
+export type AvailabilityReservationLineOutcomeInput = z.infer<typeof availabilityReservationLineOutcomeSchema>
+export type AvailabilityReservationItemSnapshotInput = z.infer<typeof availabilityReservationItemSnapshotSchema>
+export type AvailabilityShortfallLine = z.infer<typeof availabilityShortfallLineSchema>

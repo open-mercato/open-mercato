@@ -17,8 +17,8 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     {
       id: 'checkout.sessions',
-      subjectKinds: ['customers:person'],
-      identifierKinds: ['person_id', 'email'],
+      subjectKinds: ['customers:person', 'customer_accounts:user'],
+      identifierKinds: ['person_id', 'portal_user_id', 'email'],
       tables: ['checkout_sessions'],
       handler: 'checkoutSessionPrivacyHandler',
       eraseMode: 'anonymize',

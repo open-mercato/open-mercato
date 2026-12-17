@@ -209,6 +209,79 @@ describe('buildCartLineRepricePhases', () => {
     expect(giftLine.unitPriceNet).toBe('0')
   })
 
+  describe('unitPriceOverride lines (slice CA2b, §4.2, D-R5-19)', () => {
+    function makeOverrideLine(overrides: Row = {}): CartLine {
+      return makeLine({
+        id: 'line-override',
+        unitPriceOverride: { amount: '49.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        unitPriceOverrideBasis: 'gross',
+        unitPriceNet: null,
+        unitPriceGross: '49.00',
+        taxRate: '20',
+        priceRowId: null,
+        priceTierMinQuantity: null,
+        ...overrides,
+      })
+    }
+
+    it('keeps the override on a re-price, refreshes the tax rate from the catalog and recomputes totals from the exact amount', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const plainLine = makeLine({ id: 'line-1' })
+      const overrideLine = makeOverrideLine()
+      const container = makeContainer({ resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ taxRatePercent: 23 })) })
+
+      const changes: CartPriceChange[] = []
+      const touched: CartLine[] = []
+      const phases = buildCartLineRepricePhases(em, container, cart, [plainLine, overrideLine], 'buyer_context_changed', new Date('2026-02-01T00:00:00.000Z'), changes, touched)
+      for (const phase of phases) await phase()
+
+      expect(plainLine.unitPriceNet).toBe('8')
+      expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(overrideLine.unitPriceNet).toBe('39.84')
+      expect(overrideLine.taxRate).toBe('23')
+      expect(overrideLine.priceRowId).toBeNull()
+      expect(overrideLine.priceKindId).toBeNull()
+      expect(overrideLine.priceTierMinQuantity).toBeNull()
+      expect(touched).toEqual([plainLine, overrideLine])
+      expect(changes.map((change) => change.lineId)).toEqual(['line-1'])
+      expect(container.calculateLine).toHaveBeenLastCalledWith(expect.objectContaining({
+        line: expect.objectContaining({ unitPriceNet: null, unitPriceGross: null, unitPriceGrossExact: '49.00', unitPriceNetExact: null, taxRate: 23 }),
+      }))
+    })
+
+    it('keeps the stored tax rate when no catalog row resolves one, and never skips the override line as unpriceable', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const overrideLine = makeOverrideLine({ taxRate: '8' })
+      const container = makeContainer({ resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ priceRow: null, taxRatePercent: null, currentTier: null })) })
+
+      const touched: CartLine[] = []
+      const phases = buildCartLineRepricePhases(em, container, cart, [overrideLine], 'stale_snapshot', new Date('2026-02-01T00:00:00.000Z'), [], touched)
+      for (const phase of phases) await phase()
+
+      expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(overrideLine.unitPriceNet).toBe('45.37')
+      expect(overrideLine.taxRate).toBe('8')
+      expect(touched).toEqual([overrideLine])
+    })
+
+    it('reads the override at execution time, so an override set by an earlier phase of the same cycle is kept', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const line = makeLine({ id: 'line-late' })
+      const container = makeContainer({})
+
+      const phases = buildCartLineRepricePhases(em, container, cart, [line], 'stale_snapshot', new Date('2026-02-01T00:00:00.000Z'), [], [])
+      Object.assign(line, {
+        unitPriceOverride: { amount: '5.5', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        unitPriceOverrideBasis: 'net',
+      })
+      for (const phase of phases) await phase()
+
+      expect(line.unitPriceNet).toBe('5.5')
+      expect(line.unitPriceGross).toBe('6.6')
+      expect(line.priceRowId).toBeNull()
+    })
+  })
+
   // QA F14 — `fetchLinePriceRows`'s `targetClause` is `{ $or: [{ product: productId }, {
   // variant: variantId }] }`, and every variant's price row ALSO carries the parent
   // `product_id` (not just `variant_id`), so the `{ product: productId }` arm returns every
@@ -269,6 +342,24 @@ describe('toCartTotalsLineSnapshot', () => {
       taxRate: 20,
       discountAmount: null,
       discountAmountBasis: null,
+    })
+  })
+
+  it('feeds an override line to the totals from its override side alone, never the derived side (slice CA2b, §4.2)', () => {
+    const line = makeLine({
+      unitPriceOverride: { amount: '49.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'gross',
+      unitPriceNet: '40.83',
+      unitPriceGross: '49.00',
+      taxRate: '20',
+    })
+    const snapshot = toCartTotalsLineSnapshot(line, 'USD')
+    expect(snapshot).toMatchObject({
+      unitPriceNet: null,
+      unitPriceGross: null,
+      unitPriceNetExact: null,
+      unitPriceGrossExact: '49.00',
+      taxRate: 20,
     })
   })
 

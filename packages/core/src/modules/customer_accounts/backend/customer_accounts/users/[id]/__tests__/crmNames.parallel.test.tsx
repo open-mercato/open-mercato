@@ -90,7 +90,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (_key: string, fallback?: string) => fallback ?? ''
-  return { useT: () => translate }
+  return { useLocale: () => 'en', useT: () => translate }
 })
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -133,7 +133,7 @@ describe('PortalUserDetailPageClient CRM name lookups', () => {
       return Promise.resolve({ ok: true, status: 200, result: { items: [] } })
     })
 
-    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
 
     // Both CRM lookups must be in-flight before either response resolves.
     await waitFor(() => {
@@ -166,7 +166,7 @@ describe('PortalUserDetailPageClient CRM name lookups', () => {
       return Promise.resolve({ ok: true, status: 200, result: { items: [] } })
     })
 
-    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
 
     await waitFor(() => {
       const calledUrls = apiCallMock.mock.calls.map((call) => call[0])

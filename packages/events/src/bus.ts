@@ -5,6 +5,7 @@ import { QueueDriverError } from '@open-mercato/queue/driver'
 import { closeQueueProviders, isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
+import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -243,6 +244,8 @@ type EventJobData = {
   event: string
   payload: EventPayload
   options?: EmitOptions
+  /** Attests that this producer distinguishes database-inferred tenants from explicit routing scope. */
+  scopeProvenance: typeof eventScopeProvenanceVersion
   /**
    * Set by the producer when it already ran the persistent subscribers inline
    * (single-delivery reconciled off). The worker skips such jobs, so the app and
@@ -251,6 +254,12 @@ type EventJobData = {
    * existed, which keeps their behavior unchanged.
    */
   persistentDeliveredInline?: boolean
+  /**
+   * When present and non-empty, dispatch only the named persistent subscriber IDs.
+   * Used when isolating partial fan-out failures so already-succeeded sibling
+   * subscribers (webhooks, workflows, etc.) are not replayed on retry.
+   */
+  targetSubscriberIds?: string[]
 }
 
 // Process-wide cache of the async (BullMQ) persistent-events producer queue.
@@ -556,6 +565,7 @@ function createEventBusWithState(
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
               eventScope: readSubscriberEventScope(options),
+              ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
             }),
           )
         } catch (error) {
@@ -591,16 +601,19 @@ function createEventBusWithState(
    * had single-delivery on, or the emit was enqueue-only (`deliverInline: false`,
    * documented as "every subscriber to the event is persistent").
    */
-  function selectQueuedSubscribers(event: string): RegisteredSubscriber[] {
+  function selectQueuedSubscribers(event: string, targetSubscriberIds?: string[]): RegisteredSubscriber[] {
+    const targetSet = Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0
+      ? new Set(targetSubscriberIds)
+      : null
     const matched: RegisteredSubscriber[] = []
     for (const [pattern, handlers] of listenerEntries()) {
       if (!matchEventPattern(event, pattern)) {
         continue
       }
       for (const subscriber of handlers) {
-        if (subscriber.persistent) {
-          matched.push(subscriber)
-        }
+        if (!subscriber.persistent) continue
+        if (targetSet && !targetSet.has(subscriber.id ?? subscriber.event)) continue
+        matched.push(subscriber)
       }
     }
     return matched
@@ -628,8 +641,9 @@ function createEventBusWithState(
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
     container?: ScopedResolveContainer,
+    targetSubscriberIds?: string[],
   ): Promise<QueuedDispatchResult[]> {
-    const subscribers = selectQueuedSubscribers(event)
+    const subscribers = selectQueuedSubscribers(event, targetSubscriberIds)
     if (subscribers.length === 0) {
       return []
     }
@@ -657,6 +671,7 @@ function createEventBusWithState(
             tenantId: options?.tenantId ?? null,
             organizationId: options?.organizationId ?? null,
             eventScope: readSubscriberEventScope(options),
+            ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
           }),
         ),
       ),
@@ -717,12 +732,14 @@ function createEventBusWithState(
     options?: EmitOptions
   ): Promise<void> {
     const execution = await resolveCurrentDatabaseExecutionContext()
+    const inferTenant = execution?.kind === 'tenant' && options?.tenantId == null
     if (execution?.kind === 'tenant') {
       if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
         throw new Error('[internal] Event tenant conflicts with its database invocation')
       }
       options = { ...options, tenantId: execution.tenantId }
     }
+    const subscriberOptions = inferTenant ? { ...options, ...databaseTenantInferred } : options
     const validateInvocation = async (): Promise<void> => {
       if (!execution) return
       const current = await resolveCurrentDatabaseExecutionContext()
@@ -807,7 +824,7 @@ function createEventBusWithState(
       || (Boolean(options?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
-      const delivered = await deliver(event, payload, options, skipPersistentInline, validateInvocation)
+      const delivered = await deliver(event, payload, subscriberOptions, skipPersistentInline, validateInvocation)
       inlinePersistentFailed = delivered.persistentFailures > 0
     }
 
@@ -823,7 +840,8 @@ function createEventBusWithState(
       const jobData: EventJobData = {
         event,
         payload,
-        options,
+        options: subscriberOptions,
+        scopeProvenance: eventScopeProvenanceVersion,
         // Only record the inline run as complete when every persistent
         // subscriber actually succeeded. Inline delivery logs-and-continues, so a
         // handler that threw has no retry of its own; leaving the job unstamped
@@ -841,6 +859,30 @@ function createEventBusWithState(
         const q = getQueue()
         await q.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
       }
+    }
+  }
+
+  async function enqueueQueuedRetry(
+    event: string,
+    payload: EventPayload,
+    options?: EmitOptions,
+    targetSubscriberIds?: string[],
+  ): Promise<void> {
+    const jobData: EventJobData = {
+      event,
+      payload,
+      options,
+      scopeProvenance: eventScopeProvenanceVersion,
+      persistentDeliveredInline: false,
+      ...(Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0 ? { targetSubscriberIds } : {}),
+    }
+    if (isExternallyRoutedEvents()) {
+      registerRoutedProducerShutdownHook()
+      const producer = createRoutedQueueProducer<EventJobData>(EVENTS_QUEUE_NAME)
+      await producer.enqueue(jobData)
+    } else {
+      const q = getQueue()
+      await q.enqueue(jobData)
     }
   }
 
@@ -864,6 +906,7 @@ function createEventBusWithState(
     on,
     registerModuleSubscribers,
     dispatchQueued,
+    enqueueQueuedRetry,
     clearQueue,
   }
 }

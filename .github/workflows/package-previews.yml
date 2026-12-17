@@ -119,6 +119,7 @@ jobs:
           './packages/event-transport-provider-postgres'
           './packages/events'
           './packages/gateway-stripe'
+          './packages/ledger'
           './packages/onboarding'
           './packages/promotions'
           './packages/queue'

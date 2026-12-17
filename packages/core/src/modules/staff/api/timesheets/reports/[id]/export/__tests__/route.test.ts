@@ -68,7 +68,7 @@ jest.mock('../../../../_shared/withTimesheetInterceptors', () => ({
     ok: true,
     session: {
       searchParams: new URL(request.url).searchParams,
-      respondWithDescriptor: async (descriptor: unknown) => ({ ok: true, descriptor }),
+      respondWithDescriptor: async (descriptor: unknown) => ({ ok: true, descriptor, headers: {} }),
     },
   })),
 }))
