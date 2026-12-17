@@ -818,6 +818,7 @@ async function describeStoredDuplicate(
     MessageChannelLink,
     {
       externalMessageId: stored.id,
+      direction: stored.direction,
       tenantId: input.scope.tenantId,
       organizationId,
     },
