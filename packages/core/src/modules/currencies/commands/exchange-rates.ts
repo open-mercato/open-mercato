@@ -285,7 +285,13 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
     events: exchangeRateCrudEvents,
     transaction: true,
     findRow: ({ em, ctx, id }) => lockExchangeRate(em, id, ctx, true),
-    afterRestore: ({ entity }) => { entity.undoLineage = null },
+    afterRestore: async ({ em, entity }) => {
+      if (entity.isActive) {
+        await lockCurrencyWriteScope(em, { tenantId: entity.tenantId, organizationId: entity.organizationId })
+        await validateCurrenciesExist(em, entity.fromCurrencyCode, entity.toCurrencyCode, entity.organizationId, entity.tenantId)
+      }
+      entity.undoLineage = null
+    },
   }),
 }
 
@@ -317,6 +323,7 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, Exchang
       const source = detachPublication || reservesProviderSource ? 'manual' : parsed.source ?? record.source
       const reactivating = parsed.isActive === true && record.isActive !== true
       if (parsed.fromCurrencyCode || parsed.toCurrencyCode || reactivating) {
+        await lockCurrencyWriteScope(transactionEm, { tenantId: record.tenantId, organizationId: record.organizationId })
         await validateCurrenciesExist(transactionEm, fromCode, toCode, record.organizationId, record.tenantId)
       }
 
@@ -445,6 +452,7 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, Exchang
         }, undefined, { tenantId: current.tenantId, organizationId: current.organizationId })
         if (occupied) throw conflict(occupiedMessage)
         if (before.isActive) {
+          await lockCurrencyWriteScope(transactionEm, { tenantId: current.tenantId, organizationId: current.organizationId })
           await validateCurrenciesExist(transactionEm, before.fromCurrencyCode, before.toCurrencyCode, current.organizationId, current.tenantId)
         }
         Object.assign(current, {
@@ -550,6 +558,7 @@ const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { excha
         throw conflict(translate('currencies.errors.undoRateChanged', 'This change cannot be undone because the exchange rate has changed since this edit.'))
       }
       if (before.isActive) {
+        await lockCurrencyWriteScope(transactionEm, { tenantId: record.tenantId, organizationId: record.organizationId })
         await validateCurrenciesExist(transactionEm, before.fromCurrencyCode, before.toCurrencyCode, record.organizationId, record.tenantId)
       }
       record.deletedAt = null

@@ -69,7 +69,9 @@ function setup(operation: Operation, expectedVersion: string | null, editBeforeT
   }
   let inTransaction = false
   let persistedVersion = VALIDATED_VERSION
+  let creditMemoReads = 0
   const em = {
+    find: jest.fn(async () => []),
     findOne: jest.fn(async (
       entity: unknown,
       _where: unknown,
@@ -78,9 +80,14 @@ function setup(operation: Operation, expectedVersion: string | null, editBeforeT
     ): Promise<FakeCreditMemo | null> => {
       if (entity !== SalesCreditMemo) return null
       expect(inTransaction).toBe(true)
-      expect(options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
       expect(scope).toEqual({ organizationId: ORG_ID, tenantId: TENANT_ID })
-      creditMemo.updatedAt = new Date(persistedVersion)
+      creditMemoReads += 1
+      if (creditMemoReads === 1) {
+        expect(options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        creditMemo.updatedAt = new Date(persistedVersion)
+      } else {
+        expect(options).toEqual({ refresh: true })
+      }
       return creditMemo
     }),
     flush: jest.fn(async () => undefined),

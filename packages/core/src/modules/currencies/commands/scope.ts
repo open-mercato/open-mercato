@@ -6,35 +6,23 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
 } from '@open-mercato/shared/lib/commands/scope'
+import { lockBaseCurrencyScope, type BaseCurrencyScope } from '../lib/baseCurrencyFence'
 
 type CurrencyCommandScopedRecord = {
   organizationId: string
   tenantId: string
 }
 
-type CurrencyWriteScope = {
-  tenantId: string
-  organizationId: string
-}
-
-const CURRENCY_WRITE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
-
-function currencyWriteLockKey(scope: CurrencyWriteScope): string {
-  return `currencies:base:${scope.tenantId}:${scope.organizationId}`
-}
-
 /**
  * Serialize every currency write and every exchange-rate write that can
  * change what counts as "active" against a currency code, inside one
- * tenant and organization. Both the base-currency invariant and the
- * code-rename-vs-active-rates guard are decided on fresh rows this way.
+ * tenant and organization. Shares the exact advisory lock key owned by
+ * `lockBaseCurrencyScope` so both the base-currency invariant and the
+ * code-rename-vs-active-rates guard are decided on fresh rows.
  * The transaction owns the lock, so PostgreSQL releases it on commit/rollback.
  */
-export async function lockCurrencyWriteScope(em: EntityManager, scope: CurrencyWriteScope): Promise<void> {
-  if (!em.isInTransaction()) {
-    throw new Error('[internal] Currency write lock requires an active transaction')
-  }
-  await em.execute(CURRENCY_WRITE_LOCK_SQL, [currencyWriteLockKey(scope)])
+export async function lockCurrencyWriteScope(em: EntityManager, scope: BaseCurrencyScope): Promise<void> {
+  await lockBaseCurrencyScope(em, scope)
 }
 
 export function buildCurrencyCommandWhere<T extends object>(

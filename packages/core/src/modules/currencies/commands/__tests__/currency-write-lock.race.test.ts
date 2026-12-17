@@ -175,6 +175,37 @@ function createUsdEurRate(contender: Contender) {
   }, contender.ctx)
 }
 
+function reactivateRate(contender: Contender, id: string) {
+  return commandRegistry.get('currencies.exchange_rates.update')!.execute({
+    id,
+    isActive: true,
+  }, contender.ctx)
+}
+
+function seedInactiveUsdEurRate(db: ReturnType<typeof buildDatabase>): string {
+  const id = '33333333-3333-4333-8333-333333333333'
+  const now = new Date('2026-01-01T00:00:00Z')
+  db.rates.set(id, {
+    id,
+    organizationId: ORG,
+    tenantId: TENANT,
+    fromCurrencyCode: 'USD',
+    toCurrencyCode: 'EUR',
+    rate: '1.25',
+    date: now,
+    source: 'race-test',
+    type: null,
+    externalReference: null,
+    metadata: null,
+    isActive: false,
+    undoLineage: null,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+  })
+  return id
+}
+
 async function expectRefused(promise: Promise<unknown>, status: number, messageContains: string): Promise<void> {
   let caught: unknown = null
   try {
@@ -242,5 +273,92 @@ describe('currency write lock — exchange-rate creation vs. currency rename, tw
 
     expect(db.currencies.get(TARGET_ID)?.code).toBe('GBP')
     expect(db.rates.size).toBe(0)
+  })
+
+  it('a rate reactivation that commits first makes the rename see the active rate and refuses it', async () => {
+    const db = buildDatabase()
+    const rateId = seedInactiveUsdEurRate(db)
+    const reactivator = db.contender()
+    const renamer = db.contender()
+    const releaseReactivate = deferred()
+    reactivator.holdCommitUntil(releaseReactivate.promise)
+
+    const reactivating = reactivateRate(reactivator, rateId)
+    await reactivator.locked
+    const renaming = renameTarget(renamer, 'GBP')
+    await settle()
+
+    expect(renamer.em.execute).toHaveBeenCalledTimes(1)
+    expect(renamer.em.count).not.toHaveBeenCalled()
+
+    releaseReactivate.resolve()
+    await expect(reactivating).resolves.toEqual({ exchangeRateId: rateId })
+    await expectRefused(renaming, 400, "can't be changed while active exchange rates use it")
+
+    expect(db.currencies.get(TARGET_ID)?.code).toBe('EUR')
+    expect(db.rates.get(rateId)).toMatchObject({ isActive: true })
+  })
+
+  it('a rename that commits first makes a concurrent rate reactivation see the retired code and refuses it', async () => {
+    const db = buildDatabase()
+    const rateId = seedInactiveUsdEurRate(db)
+    const renamer = db.contender()
+    const reactivator = db.contender()
+    const releaseRename = deferred()
+    renamer.holdCommitUntil(releaseRename.promise)
+
+    const renaming = renameTarget(renamer, 'GBP')
+    await renamer.locked
+    const reactivating = reactivateRate(reactivator, rateId)
+    await settle()
+
+    expect(reactivator.em.execute).toHaveBeenCalledTimes(1)
+
+    releaseRename.resolve()
+    await expect(renaming).resolves.toMatchObject({ currencyId: TARGET_ID })
+    await expectRefused(reactivating, 400, 'does not exist or is inactive')
+
+    expect(db.currencies.get(TARGET_ID)?.code).toBe('GBP')
+    expect(db.rates.get(rateId)).toMatchObject({ isActive: false })
+  })
+
+  it('refuses redoing an undone active rate creation after its currency code was renamed', async () => {
+    const db = buildDatabase()
+    const rateId = seedInactiveUsdEurRate(db)
+    const now = new Date('2026-01-01T00:00:00Z')
+    db.rates.get(rateId)!.deletedAt = now
+    const renamer = db.contender()
+    await expect(renameTarget(renamer, 'GBP')).resolves.toMatchObject({ currencyId: TARGET_ID })
+
+    const redoer = db.contender()
+    const createCmd = commandRegistry.get('currencies.exchange_rates.create')!
+    const redoPromise = createCmd.redo!({
+      input: {},
+      ctx: redoer.ctx,
+      logEntry: {
+        id: '44444444-4444-4444-8444-444444444444',
+        resourceId: rateId,
+        snapshotAfter: {
+          id: rateId,
+          organizationId: ORG,
+          tenantId: TENANT,
+          fromCurrencyCode: 'USD',
+          toCurrencyCode: 'EUR',
+          rate: '1.25',
+          date: now.toISOString(),
+          source: 'race-test',
+          type: null,
+          externalReference: null,
+          metadata: null,
+          isActive: true,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      } as never,
+    })
+
+    await expectRefused(redoPromise, 400, 'does not exist or is inactive')
+    expect(redoer.em.rollback).toHaveBeenCalledTimes(1)
+    expect(redoer.em.commit).not.toHaveBeenCalled()
   })
 })
