@@ -20,8 +20,8 @@ widens its scope to the whole booking domain, delivered in phases.
 reservations that overlap and reservations that fall into unavailability. It warns when a
 reservation without dates gets close to its start day. It shows everything on a timeline with
 one row per subject. It stands on the existing registries of resources and people, and on the
-availability schedules. It adds a read method to the schedules and small additive changes to
-`notifications`, `staff` and `customers`, and in phase 2 to `ui` (section 23).
+availability schedules. It adds a read method to the schedules and a read-only directory service to
+`staff`, and in phase 2 a small additive change to `ui` (section 23).
 
 On top of that core it books services from the catalog — people and things needed together, picked
 by name or from a pool, at a price — in days, in minutes or in days with their own hours, and opens
@@ -1202,11 +1202,9 @@ and the customer's card shows their reservations through an injected tab. A targ
 unlinked: a construction site is a target and not a customer. When `customers` is disabled, the
 link stays stored and is not shown.
 
-The tab goes into the spot `detail:customers.person:tabs`. The person page already renders that
-spot and other modules already inject into it, but `customers` does not declare it in its
-`extension-points.ts`. This change declares it there — a one-line addition to `customers` — so the
-spot appears in the generated catalog. Its already-rendered id and meaning are protected today;
-the declaration records that existing contract rather than creating a new one (section 23).
+The tab goes into the spot `detail:customers.person:tabs`. `customers` declares that spot in its
+`extension-points.ts` (`detail.personTabs`) and the person page renders it, so the tab is a widget
+injected from this module and no file of `customers` changes (section 23).
 
 **The target name is personal data** when the target is a person — a patient, a guest. `customers`
 encrypts the display name of its people, so the module declares the target name in its encryption
@@ -1439,11 +1437,12 @@ We accept only zone names from the standard list and check them on write. A bare
 "GMT+3" is rejected — it says nothing about when the clock changes.
 
 Zone conversions go through `date-fns`, at the version core already pins, and `@date-fns/tz`, the
-zone package of the same authors. The second is a new production dependency; core's own zone
-helper is the older third-party `date-fns-tz`. Every import of either lives in one adapter file
+zone package of the same authors. Both are already production dependencies of `packages/core` and
+`packages/ui`, so the module adds no library to the repository — only the two entries in its own
+`package.json`, at the versions those packages pin. Core also still carries the older third-party
+`date-fns-tz`; the module does not use it. Every import of either library lives in one adapter file
 that exposes the module's own vocabulary — a bare date, an instant, a wall time — and never lets a
-library type out; a guard test fails an import anywhere else. So whether the maintainers accept
-`@date-fns/tz` or prefer `date-fns-tz` (section 21), the answer changes one file. Clock changes are
+library type out; a guard test fails an import anywhere else. Clock changes are
 resolved by hand in that adapter, not by the library's constructor, because the constructor
 settles a repeated or skipped wall time through the host's zone — exactly what the rule above
 forbids.
@@ -1468,7 +1467,7 @@ Earth, UTC+14 and UTC−12 — and lets the engine decide.
 
 ### We read unavailability windows the same way planner does
 
-An unavailability rule has a time zone field in the database. On `main` as reviewed on 27 October,
+An unavailability rule has a time zone field in the database.
 `plannerAvailabilityService.getMergedAvailabilityWindows` and `lib/availabilityMerge.ts` already
 expose `respectTimezone` and `weeklyScheduleTemplate`. With `respectTimezone: true`, recurrence
 expansion uses the rule's declared zone and calendar-day arithmetic across DST; omission preserves
@@ -1477,27 +1476,35 @@ path for declared-zone rules, including the weekly-template option where applica
 changing defaults for existing callers. One-off raw-hour windows retain the separate behavior in
 section 5, because merged availability treats a one-off available day as a whole day.
 
-Issue #5862 and open PR #5868 also concern the write-side anchor of a rule's start. They remain
-open at this review; the existing opt-in recurrence support does not establish that every writer
-uses the declared zone. The module handles both current and older rows:
+The write-side anchor of a rule's start is settled for new rows. PR #5868 was closed without
+merging; its successor #8110 is merged (`5cfb245d54`, 30 October 2026). Since then planner's weekly
+and date-specific editors anchor each wall-clock time in the rule's declared zone, and a full-day
+block runs from local midnight to the next local midnight. The upgrade note of that change says
+what it leaves behind: "Rows written before the upgrade are not re-anchored; they stay offset from
+newly written rows until they are replaced", and a zone the runtime cannot resolve is anchored to
+UTC (`upgrade-notes/versions/0.8.0-to-0.9.0.md`). Issue #5862 is still open. So the module handles
+both current and older rows:
 
 - the day-of-window rule below takes the rule's declared zone as its **first** anchor whenever that
-  zone resolves, so it is right for rules written after #5868 without guessing;
+  zone resolves, so it is right for every rule written since #8110 without guessing;
 - the read method this specification adds to planner (section 5) reuses planner's existing zoned
-  recurrence machinery rather than creating another timezone engine. Its additive unavailability
-  projection and one-off window contract still need planner-maintainer agreement (section 21).
+  recurrence machinery rather than creating another timezone engine, and it re-anchors nothing: a
+  rule written before #8110 is expanded as it is stored, and the fallbacks of the day-of-window
+  rule place it. Its unavailability projection and one-off window contract are proposed in
+  section 5 for the planner maintainers' decision (section 21).
   Tests cover declared-zone recurrences across both DST transitions, weekly templates, one-off
-  stored hours and the unchanged behavior of callers that omit `respectTimezone`.
+  stored hours, a row anchored the pre-#8110 way and the unchanged behavior of callers that omit
+  `respectTimezone`.
 
 There is one side effect we must handle on our side: we cannot always read the day of an all-day
 window from its edge. Planner stores an all-day window as two instants, and the write paths anchor
 "midnight" differently:
 
 ```
-HR, approved leave              UTC midnight
+HR, approved leave              UTC midnight, with the leave's zone stored on the rule
 our own form (section 10)       midnight of the subject's zone, which it also writes as the rule's zone
-planner's date-specific editor  today: midnight of the server it runs on;
-                                after #5868: midnight of the rule's declared zone
+planner's date-specific editor  since #8110: midnight of the rule's declared zone;
+                                rows written before it: midnight of the server it ran on
 ```
 
 Two hours of difference push the start into the previous UTC date, so "the UTC date of the start"
@@ -1505,10 +1512,10 @@ is right for a leave and wrong for an inspection entered from our form in Warsaw
 therefore recognises the anchor instead of guessing it, trying the zones in this order:
 
 - **a window whose both ends are midnights of one known zone** — first the rule's own declared zone
-  when it resolves (every rule written after #5868, and every rule our form writes), then the
-  subject's, UTC, and the organization's (a planner editor on a server set to the company's zone),
-  for rules written before — covers exactly the dates between them, in any zone and across a clock
-  change;
+  when it resolves (every rule planner's editors wrote since #8110, and every rule our form
+  writes), then the subject's, UTC (every HR leave), and the organization's (a planner editor on a
+  server set to the company's zone, before #8110) — covers exactly the dates between them, in any
+  zone and across a clock change;
 - **a window of whole days anchored to none of them** — a server in yet another zone, a foreign
   writer: each 24-hour piece of it, counted from its start, is one day, and that day is the date of
   the piece's **middle**, read in the subject's zone. The middle of a day-long piece sits around
@@ -1538,8 +1545,9 @@ rule would have put it on Tuesday there.
 
 The rule needs no new column and no change in planner beyond the read method. Its limit is only the
 fallback: a window anchored to a midnight none of the known zones owns, for a subject more than
-eleven hours from UTC. Once planner expands rules in their declared zone (#5862), the declared zone
-answers every rule and the rest of the list stays only for rows written before.
+eleven hours from UTC. Since #8110 the declared zone answers every rule planner's editors write;
+the rest of the list stays for HR leaves, which are stored at UTC midnight, and for rows written
+before #8110, which planner does not re-anchor.
 
 ## 9. Conflicts and coverage warnings
 
@@ -2495,15 +2503,24 @@ Notifications are merged by a grouping key: conflicts by subject,
 gaps by target — so the dispatcher does not get ten notifications about the same excavator.
 
 Conflict and coverage notifications go to the holders of `bookings.manage_bookings` in the
-organization; nobody outside it sees them. The platform's "notify the holders of a feature" call
-resolves holders across the whole tenant by default, so the module always passes the option that
-restricts recipients to the organization. With that option the platform returns no recipients at
-all once more than 200 users are candidates. The module does not accept that silent cap, and it
-cannot work around it on its own: the platform's only resolver of feature holders is internal to
-`notifications`, tenant-wide and unpaged, and importing it would reach into another module's
-insides. So the cap is lifted where it lives — the change makes the organization-restricted call
-page through its candidates instead of returning nobody, an additive change to `notifications`
-(section 23), the same way the read method is a contribution to `planner`. Phase 4 adds the types `bookings.request` — a new
+organization; nobody outside it sees them. The platform's "notify the holders of a feature" call,
+`createForFeature`, already does what the module needs, so `notifications` does not change: it
+restricts recipients to the organization whenever the call carries one, and it authorizes the
+candidates in batches of 200, so an organization with more holders than that still reaches all of
+them (#12212). The module still passes `restrictRecipientsToOrganization: true` explicitly, so a
+later change of the default cannot widen the audience.
+
+One property of that call decides how the module uses it. Without an organization in its context
+the restricted call sends nothing: it logs a warning and returns an empty list, and the same
+happens when the container is missing or the permission check throws. The scan runs under a
+system-scope scheduler entry with no tenant and no organization of its own (section 5), and the
+planner subscriber runs outside any request, so no sender relies on an ambient scope. The write
+path, the planner subscriber and the scan each pass the tenant and the organization of the
+reservation or target they just processed as the context of `createForFeature`. An empty result is
+not treated as "nobody to tell": it is logged with the organization id, reported through the
+platform's error reporting and counted in the scan's result. It is not sent again — the reported
+pair is already recorded, which is what keeps a dismissed notification dismissed (section 9) — and
+the conflict stays visible on the timeline and in the conflict read. Phase 4 adds the types `bookings.request` — a new
 request from a page — and `bookings.request_expiring`, with the same recipients; the customer is
 told by e-mail, not by a notification. Their text carries the service, the date and a link to the
 request, never the customer's name or contact: a stored notification would outlive the clearing
@@ -2612,7 +2629,8 @@ This table is also the definition of done: until a row has coverage, the module 
 | customer link | a target linked to a person shows the person's name; a reservation tab on the customer card lists its reservations; with `customers` disabled the link stays stored and is not shown |
 | extension points | every declared host appears in the extension-point catalog the build produces; for each injection spot and replaceable component a test on the real screen, not only on the registry; a mutation guard and a "before" lifecycle subscriber can each refuse a reservation write with their message, in every mode |
 | security of reads and events | listing a provider's candidates without the registry's view feature is refused; no `bookings.booking.*` event other than `changed` is marked for the browser; `bookings.booking.changed` carries no target or subject name and stays under 4 KB with ten participants; a user without `bookings.view` who receives it and refetches gets 403 |
-| notifications, many users | with more than 200 holders of the feature in the organization, every holder still gets the notification; holders in another organization of the tenant do not |
+| notifications, many users | with more than 200 holders of the feature in the organization, every holder still gets the notification; holders in another organization of the tenant do not — a regression test of the platform behaviour the module relies on, not of a change |
+| notifications, sender scope | the write path, the planner subscriber and the scan each call `createForFeature` with the tenant and organization of the processed reservation or target, never an ambient scope; a scan started from the system-scope scheduler entry still notifies the holders of each organization; a call that returns no recipient is logged with the organization id, reported and counted, and does not stop the other organizations |
 | scan, one at a time | two workers on the same organization at the same moment — one processes it, the other skips; a run longer than the tick does not start a second one |
 | optional modules | without `staff` the module builds and runs: no people or crews offered, the unavailability form hidden, person rows marked "unavailability unknown"; without the scheduler no scan entry is registered and the settings screen says so |
 | name refresh | renaming a resource, a team member or a team in its registry renames every subject that points at it |
@@ -2691,16 +2709,18 @@ The platform's guard tests reach the module in two ways:
 ```
 scan every package by themselves        the command sweep of optimistic locking, the workspace UI
                                         sweep, the indexing check of factory routes
-driven by a hand-kept map with paths    the editable-entities guard and the record-locks audit
-under packages/core/src/modules
+driven by a hand-kept map               the editable-entities guard and the record-locks audit
 ```
 
-As its own package, the first three guard tests see it by themselves. The editable-entities guard
-and the record-locks audit read a map with paths under `packages/core/src/modules`, so the change
-must extend both to read entities outside `packages/core`, then add the module's entities to the
-map of the editable-entities guard; the record-locks audit reads that same map. The modularization
-specification needs the same extension for every domain it moves out; whichever lands first
-provides it.
+As its own package, the first three guard tests see it by themselves. The other two are driven by
+hand-kept maps, and both already reach modules outside `packages/core`: the editable-entities guard
+resolves a module's source directory in any `packages/*/src/modules/<id>`, and its map already
+lists `availability` and `customer_groups`, which live in their own packages. So the module only
+adds entries: `bookings: [...]` with its user-editable entities to the map of the editable-entities
+guard, and one decision per listed entity — enabled with its resource kind, or exempt with a
+reason — to `RECORD_LOCKS_DECISIONS` in the record-locks coverage test, which fails on an audited
+entity without one. Both files are in `packages/core/src/__tests__`. Section 22 lists every file
+outside the package that the module skeleton touches.
 
 Beyond that, the module follows the repository's conventions for a new module:
 
@@ -4386,10 +4406,10 @@ Risks of phase 1 come first; later phases are marked.
 - **Severity**: Low
 - **Affected area**: conflicts with unavailability on the day scale
 - **Mitigation**: the anchor is recognised first — the rule's declared zone, then the subject's,
-  UTC and the organization's — so HR leaves and rules written after #5868 are always right; only the
+  UTC and the organization's — so HR leaves and rules written since #8110 are always right; only the
   last fallback reads the middle of the window (section 8).
-- **Residual risk**: legacy rows from a server in a third zone, for subjects far from UTC; gone once
-  planner expands rules in their declared zone (#5862).
+- **Residual risk**: rows written before #8110 by a server in a third zone, for subjects far from
+  UTC. Planner does not re-anchor them; each goes away when its date is saved again.
 
 #### Noisy organization in the hourly scan
 - **Scenario**: one organization has far more reservations than others and slows the scan for all.
