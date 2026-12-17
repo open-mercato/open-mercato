@@ -1485,6 +1485,27 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(response.status).toBe(200)
       expect(storedRule.ruleName).toBe('Renamed')
     })
+
+    test('checks CALL_OPEN_MERCATO configurator authorization before validating stored effective dates', async () => {
+      mockUserHasAllFeatures.mockResolvedValueOnce(false)
+      const storedRule = primeStoredRule(new Date('2026-01-01T00:00:00.000Z'), new Date('2026-02-01T00:00:00.000Z'))
+      storedRule.successActions = [
+        {
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'GET',
+            apiKeyId: '123e4567-e89b-42d3-a456-426614174010',
+          },
+        },
+      ] as any
+
+      const response = await putRule({ effectiveFrom: '2026-03-01T00:00:00.000Z' })
+
+      expect(response.status).toBe(403)
+      expect(mockEm.assign).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
   })
 
   describe('CALL_OPEN_MERCATO API key profile grant ceiling', () => {
