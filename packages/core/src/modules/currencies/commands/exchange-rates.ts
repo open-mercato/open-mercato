@@ -329,7 +329,13 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, Exchang
     let lockScope: { tenantId: string; organizationId: string } | null = null
     if (needsCurrencyScopeLock) {
       const preEm = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-      const preRecord = await preEm.findOne(ExchangeRate, buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: parsed.id }))
+      const preRecord = await findOneWithDecryption(
+        preEm,
+        ExchangeRate,
+        buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: parsed.id }),
+        undefined,
+        { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null },
+      )
       if (preRecord) {
         ensureCurrencyCommandScope(ctx, preRecord)
         lockScope = { tenantId: preRecord.tenantId, organizationId: preRecord.organizationId }
