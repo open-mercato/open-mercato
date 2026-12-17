@@ -38,6 +38,8 @@ Person detail scalar/custom-field edits and deal detail form edits send the load
 
 Focused component/hook regressions exercise records in organization A and B, custom fields, sequential person version refresh, and propagation of stale/denied writes. Customer scoped-payload tests verify that All organizations accepts either authorized organization while rejecting an unlisted organization and a different tenant. The existing people route denied-scope regression remains applicable. Fixtures are test-local and require no seeded records.
 
+`TC-CRM-11000-all-organizations-detail-save.spec.ts` adds two real-browser cases for people and deals. Each creates a private role/user and a second organization through the scoped-actor helpers, then grants tenant-wide organization visibility only to that private role so the actual switcher exposes All organizations. It creates target and untouched home-organization records (and linked people for deals), selects All organizations in the UI, reloads, edits the person first name or deal title through the detail UI, and asserts the resulting PUT succeeds with the target record scope. Independent detail GETs in each record's organization verify persistence, preserved unrelated fields and unchanged home records; a browser reload verifies the saved value. Reverse-order fixture cleanup runs in `finally`. Metadata declares customers, auth and directory dependencies. Live fixed/old-code execution remains pending an authorized isolated application/database; discovery and component tests alone are not live persistence proof.
+
 ## Risks & Impact Review
 
 - Concurrent indexing can make immediate list reads stale. Prefer scoped detail reads for fields that use delayed projections.
@@ -49,6 +51,8 @@ Focused component/hook regressions exercise records in organization A and B, cus
 The work exercises existing authenticated routes under the test tenant. Its changes are confined to tests and their tracking documents. Validate discovery, the sweep opt-out, and the focused managed integration run.
 
 ## Changelog
+
+- 2026-12-17 — Add real detail UI All-organizations persisted-edit regression for people and deals (#11000); isolated-environment live execution pending.
 
 - 2026-12-16 — Wire persisted record scope on person/deal detail edit saves and add focused scope/conflict regressions for #11000.
 
