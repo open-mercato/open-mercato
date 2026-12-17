@@ -200,7 +200,7 @@ async function resolveLocation(
   return { id: location.id, code: location.code, isActive: location.isActive !== false }
 }
 
-type ResolvedCatalogVariant = { id: string; sku: string }
+type ResolvedCatalogVariant = { id: string; sku: string; productId?: string }
 
 type VariantResolveResult =
   | { status: 'found'; variant: ResolvedCatalogVariant }
@@ -213,13 +213,13 @@ async function resolveVariantBySku(
 ): Promise<VariantResolveResult> {
   const normalizedSku = sku.trim()
   if (!normalizedSku) return { status: 'failed', code: 'sku_not_found' }
-  const result = await queryEngine.query<{ id?: string | null; sku?: string | null }>(
+  const result = await queryEngine.query<{ id?: string | null; sku?: string | null; product_id?: string | null }>(
     E.catalog.catalog_product_variant,
     {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       filters: { sku: { $eq: normalizedSku } },
-      fields: ['id', 'sku'],
+      fields: ['id', 'sku', 'product_id'],
       page: { page: 1, pageSize: 2 },
     },
   )
@@ -228,9 +228,10 @@ async function resolveVariantBySku(
   if (items.length > 1) return { status: 'failed', code: 'sku_ambiguous' }
   const id = items[0]?.id
   if (typeof id !== 'string' || !id) return { status: 'failed', code: 'sku_not_found' }
+  const productId = typeof items[0]?.product_id === 'string' && items[0].product_id.trim() ? items[0].product_id.trim() : undefined
   return {
     status: 'found',
-    variant: { id, sku: items[0]?.sku?.trim() || normalizedSku },
+    variant: { id, sku: items[0]?.sku?.trim() || normalizedSku, ...(productId ? { productId } : {}) },
   }
 }
 
@@ -240,21 +241,22 @@ async function resolveVariant(
   row: InventoryImportRawRow,
 ): Promise<VariantResolveResult> {
   if (row.catalogVariantId?.trim()) {
-    const result = await queryEngine.query<{ id?: string | null; sku?: string | null }>(
+    const result = await queryEngine.query<{ id?: string | null; sku?: string | null; product_id?: string | null }>(
       E.catalog.catalog_product_variant,
       {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         filters: { id: { $eq: row.catalogVariantId.trim() } },
-        fields: ['id', 'sku'],
+        fields: ['id', 'sku', 'product_id'],
         page: { page: 1, pageSize: 1 },
       },
     )
     const item = result.items?.[0]
     if (!item?.id) return { status: 'failed', code: 'catalog_variant_not_found' }
+    const productId = typeof item.product_id === 'string' && item.product_id.trim() ? item.product_id.trim() : undefined
     return {
       status: 'found',
-      variant: { id: item.id, sku: item.sku?.trim() || row.sku?.trim() || item.id },
+      variant: { id: item.id, sku: item.sku?.trim() || row.sku?.trim() || item.id, ...(productId ? { productId } : {}) },
     }
   }
   const sku = row.sku?.trim()
@@ -335,18 +337,33 @@ async function loadCurrentOnHand(
 async function loadTrackingProfile(
   em: EntityManager,
   scope: ImportScope,
-  catalogVariantId: string,
+  variant: ResolvedCatalogVariant,
   cache: Map<string, ProductInventoryProfile | null>,
 ) {
-  if (cache.has(catalogVariantId)) return cache.get(catalogVariantId) ?? null
-  const profile = await findOneWithDecryption(
+  if (cache.has(variant.id)) return cache.get(variant.id) ?? null
+  let profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    { catalogVariantId: variant.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
     undefined,
     scope,
   )
-  cache.set(catalogVariantId, profile)
+  if (!profile && variant.productId) {
+    profile = await findOneWithDecryption(
+      em,
+      ProductInventoryProfile,
+      {
+        catalogProductId: variant.productId,
+        catalogVariantId: null,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+  }
+  cache.set(variant.id, profile)
   return profile
 }
 
@@ -548,7 +565,7 @@ export async function validateInventoryImport(
     const wouldIncreaseUntrackedBucket = existingOnHand === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
     if (wouldIncreaseUntrackedBucket) {
       const trackingError = resolveInventoryTrackingError(
-        await loadTrackingProfile(em, scope, variant.id, trackingProfileCache),
+        await loadTrackingProfile(em, scope, variant, trackingProfileCache),
         {
           lotId: lot?.id,
           serialNumber,

@@ -161,15 +161,21 @@ export async function loadEffectiveProfileForVariant(
 ): Promise<ProductInventoryProfile | null> {
   const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
   if (variantProfile) return variantProfile
-  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
-    `select product_id from catalog_product_variants
+  const sql = `select product_id from catalog_product_variants
      where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
-     limit 1`,
-    [catalogVariantId, scope.organizationId, scope.tenantId],
-    'all',
-    em.getTransactionContext(),
-  )
-  const catalogProductId = rows[0]?.product_id
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.getConnection === 'function'
+    ? await em.getConnection().execute<Array<{ product_id: string | null }>>(
+      sql,
+      params,
+      'all',
+      em.getTransactionContext?.(),
+    )
+    : typeof em.execute === 'function'
+      ? await em.execute<Array<{ product_id: string | null }>>(sql, params)
+      : []
+  const catalogProductId = Array.isArray(rows) ? rows[0]?.product_id : null
   if (!catalogProductId) return null
   const productProfile = await findOneWithDecryption(
     em,

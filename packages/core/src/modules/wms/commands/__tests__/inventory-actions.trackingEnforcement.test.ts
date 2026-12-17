@@ -31,13 +31,16 @@ const LOT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 type TrackingProfile = { trackLot: boolean; trackSerial: boolean } | null
 
 function createEm() {
+  const executeSql = jest.fn(async (sql: string) =>
+    typeof sql === 'string' && sql.includes('catalog_product_variants') ? [{ product_id: 'product-1' }] : undefined,
+  )
   const em = {
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'generated-id', ...payload })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    execute: jest.fn(async (sql: string) =>
-      typeof sql === 'string' && sql.includes('catalog_product_variants') ? [{ product_id: 'product-1' }] : undefined,
-    ),
+    execute: executeSql,
+    getConnection: jest.fn(() => ({ execute: executeSql })),
+    getTransactionContext: jest.fn(() => undefined),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -194,6 +197,30 @@ describe('wms inventory adjust / cycle-count lot and serial tracking', () => {
 
     await expect(run(target, overrides, em)).rejects.toMatchObject({ status: 422, body: { error: 'lot_required' } })
     expect(existing.quantityOnHand).toBe('5')
+    expect(createdBalances(em)).toHaveLength(0)
+  })
+
+  it.each([
+    ['adjust', adjust],
+    ['cycle count', cycleCount],
+  ])('%s enforces a product-level tracking profile when no variant-level profile exists', async (_label, target) => {
+    const em = createEm()
+    findOneWithDecryption.mockImplementation(async (_em, entity, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === WarehouseLocation) {
+        return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
+      }
+      if (entity === ProductInventoryProfile) {
+        if (where.catalogProductId === 'product-1' && where.catalogVariantId === null) {
+          return { id: 'product-profile-1', tenantId: TENANT, organizationId: ORG, catalogProductId: 'product-1', catalogVariantId: null, ...lotTracked }
+        }
+        return null
+      }
+      if (entity === InventoryBalance) return null
+      return null
+    })
+
+    await expect(run(target, {}, em)).rejects.toMatchObject({ status: 422, body: { error: 'lot_required' } })
     expect(createdBalances(em)).toHaveLength(0)
   })
 })

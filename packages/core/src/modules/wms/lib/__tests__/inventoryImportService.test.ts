@@ -457,6 +457,33 @@ describe('validateInventoryImport', () => {
     expect(profileLookups).toHaveLength(1)
   })
 
+  it('falls back to a product-level tracking profile when no variant-level profile exists', async () => {
+    mockWarehouseLocationVariant(0)
+    queryEngine.query.mockResolvedValue({
+      items: [{ id: VARIANT_ID, sku: 'SKU-001', product_id: 'product-1' }],
+    })
+    const lookup = findOneWithDecryption.getMockImplementation()
+    findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, where: Record<string, unknown>, ...rest: unknown[]) => {
+      if (entity === ProductInventoryProfile) {
+        if (where.catalogProductId === 'product-1' && where.catalogVariantId === null) {
+          return { trackLot: true, trackSerial: false }
+        }
+        return null
+      }
+      return lookup?.(em, entity, where, ...rest)
+    })
+
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '3' }],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toEqual(['lot_required'])
+  })
+
   it('flags additive rows that would add stock to an inactive location (#12067)', async () => {
     mockWarehouseLocationVariant(0, { locationActive: false })
     const ctx = createCtx()

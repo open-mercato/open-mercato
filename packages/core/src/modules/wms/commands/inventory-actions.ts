@@ -526,21 +526,11 @@ async function createBalanceBucket(
 
 async function enforceTrackingForNewBucket(
   em: EntityManager,
+  ctx: CommandRuntimeContext,
   scope: Scope,
   input: BalanceBucketInput,
 ): Promise<void> {
-  const profile = await findOneWithDecryption(
-    em,
-    ProductInventoryProfile,
-    {
-      catalogVariantId: input.catalogVariantId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
+  const profile = await loadEffectiveProfileForVariant(em, ctx, input.catalogVariantId, scope)
   enforceInventoryTrackingRequirements(profile, {
     lotId: input.lotId ?? null,
     serialNumber: input.serialNumber ?? null,
@@ -934,7 +924,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         serialNumber: input.serialNumber,
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, bucket, undefined, () =>
-        enforceTrackingForNewBucket(trx, scope, bucket),
+        enforceTrackingForNewBucket(trx, ctx, scope, bucket),
       )
       const delta = input.delta
       const performedAt = input.performedAt ?? new Date()
@@ -985,7 +975,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (delta > 0) {
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
-          await enforceTrackingForNewBucket(trx, scope, bucket)
+          await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
         }
       }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
@@ -1572,7 +1562,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       }
       const balanceWasNew = !existingBalance
       const balance = existingBalance ?? await createBalanceBucket(trx, scope, bucket, undefined, () =>
-        enforceTrackingForNewBucket(trx, scope, bucket),
+        enforceTrackingForNewBucket(trx, ctx, scope, bucket),
       )
       const delta = input.countedQuantity - toNumber(currentOnHand)
       if (delta === 0) {
@@ -1614,7 +1604,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (delta > 0) {
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
-          await enforceTrackingForNewBucket(trx, scope, bucket)
+          await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
         }
       }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {

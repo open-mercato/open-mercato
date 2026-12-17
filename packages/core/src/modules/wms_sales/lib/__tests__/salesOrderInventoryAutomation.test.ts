@@ -1193,6 +1193,8 @@ describe('reholdInventoryForRevivedOrder', () => {
         quantity: 2,
         sourceType: 'order',
         sourceId: 'order-1',
+        priorReservationCount: 2,
+        requiredQuantity: 3,
         metadata: {
           automation: 'sales.order.revived',
           orderId: 'order-1',
