@@ -58,7 +58,9 @@ let cachedMutationMode: { raw: string | undefined; mode: McpMutationMode } | nul
 
 function resolveToolsApiMutationMode(): McpMutationMode {
   const raw = process.env.OM_MCP_MUTATION_MODE
-  if (cachedMutationMode && cachedMutationMode.raw === raw) return cachedMutationMode.mode
+  if (cachedMutationMode && cachedMutationMode.raw === raw) {
+    return cachedMutationMode.mode
+  }
   const mode = resolveMcpExposureConfig(process.env, {}).mutationMode
   cachedMutationMode = { raw, mode }
   return mode
@@ -155,6 +157,7 @@ export async function POST(req: NextRequest) {
       userFeatures: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       ...(await resolveToolPrincipalIds(container, auth)),
+      abortSignal: req.signal,
     }
 
     // Execute the tool

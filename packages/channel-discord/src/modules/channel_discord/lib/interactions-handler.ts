@@ -30,6 +30,7 @@ export interface InteractionCandidate {
    * credential ever reaches a queue payload.
    */
   credentialScope: { tenantId: string; organizationId: string; userId: string | null }
+  credentialsRef: string
 }
 
 /**
@@ -200,8 +201,10 @@ export function handleDiscordInteraction(input: {
       rawBody,
     })
     if (ok) {
+      if (matched) {
+        return { status: 401, body: { error: 'ambiguous_signature' }, matchedChannel: null }
+      }
       matched = candidate
-      break
     }
   }
 

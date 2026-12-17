@@ -1,7 +1,9 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -39,7 +41,12 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const scope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scope = { organizationId, tenantId: auth.tenantId }
   const amount = parsed.data.amount === undefined
     ? undefined
     : (resolveExactDecimal((payload as Record<string, unknown> | null)?.amount, parsed.data.amount) ?? parsed.data.amount)
@@ -57,7 +64,7 @@ export async function POST(req: Request) {
     container,
     {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub ?? '',
       resourceKind: gatewayTransactionResourceKind,
       resourceId: parsed.data.transactionId,
@@ -78,7 +85,6 @@ export async function POST(req: Request) {
   const service = container.resolve('paymentGatewayService') as PaymentGatewayService
 
   try {
-    const scope = { organizationId: auth.orgId as string, tenantId: auth.tenantId }
     const transaction = await service.findTransaction(parsed.data.transactionId, scope)
     if (!transaction) {
       const { translate } = await resolveTranslations()
@@ -96,7 +102,7 @@ export async function POST(req: Request) {
     )
     await runPaymentGatewayMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub ?? '',
       resourceKind: gatewayTransactionResourceKind,
       resourceId: parsed.data.transactionId,
@@ -109,8 +115,12 @@ export async function POST(req: Request) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
-    const message = err instanceof Error ? err.message : 'Capture failed'
-    return NextResponse.json({ error: message }, { status: 502 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'payment_gateways',
+      code: 'payment_gateways.capture_failed',
+      status: 502,
+    })
   }
 }
 

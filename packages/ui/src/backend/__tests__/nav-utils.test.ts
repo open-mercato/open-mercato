@@ -206,6 +206,36 @@ describe('settings navigation helpers', () => {
     expect(allSettingsHrefs).not.toContain('/backend/config/system-status')
   })
 
+  it('includes a route with requireAnyFeatures when the user holds any listed feature', async () => {
+    const granted = ['security.portal_mfa.manage']
+    const entries = await buildAdminNav(
+      [
+        {
+          id: 'security',
+          backendRoutes: [
+            {
+              pattern: '/backend/security/enforcement',
+              title: 'MFA enforcement',
+              requireAnyFeatures: ['security.admin.manage', 'security.portal_mfa.manage'],
+              pageContext: 'settings',
+              group: 'Security',
+              groupKey: 'settings.sections.security',
+            },
+          ],
+        },
+      ],
+      { auth: { roles: [] } },
+      undefined,
+      undefined,
+      {
+        checkFeatures: async (features: string[]) =>
+          features.filter((feature) => granted.includes(feature)),
+      },
+    )
+
+    expect(entries.map((entry) => entry.href)).toContain('/backend/security/enforcement')
+  })
+
   it('orders settings sections by the untranslated group id, not the rendered label', () => {
     const polishEntry = (
       group: string,

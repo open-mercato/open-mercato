@@ -24,6 +24,7 @@ import {
 } from '@open-mercato/ui/backend/utils/nav'
 import { resolveRegisteredLucideIconNode } from '@open-mercato/ui/backend/icons/lucideRegistry'
 import { profilePathPrefixes, profileSections } from './profile-sections'
+import { isLiveInstallationSuperAdmin } from './installationSuperAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getNavGroupOrderOverride } from '@open-mercato/shared/modules/overrides'
 import {
@@ -32,10 +33,15 @@ import {
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CustomEntity } from '@open-mercato/core/modules/entities/data/entities'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  resolveTenantBranding,
+  resolveTenantBrandingProvider,
+} from '@open-mercato/shared/lib/branding/tenantBranding'
 import {
   applySidebarPreference,
   findSidebarPreference,
@@ -92,6 +98,7 @@ type ResolveBackendChromePayloadArgs = {
   request?: Request
   selectedOrganizationId?: string | null
   selectedTenantId?: string | null
+  container?: AwilixContainer
 }
 
 /**
@@ -352,8 +359,9 @@ export async function resolveBackendChromePayload({
   request,
   selectedOrganizationId,
   selectedTenantId,
+  container: existingContainer,
 }: ResolveBackendChromePayloadArgs): Promise<BackendChromePayload> {
-  const container = await loadScopedContainer()
+  const container = existingContainer ?? await loadScopedContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as {
     getEffectiveFeatures: (userId: string, scope: { tenantId: string | null; organizationId: string | null }) => Promise<string[]>
@@ -436,13 +444,22 @@ export async function resolveBackendChromePayload({
     }
   }
 
+  let installationSuperAdminCheck: Promise<boolean> | undefined
   const ctxAuth = {
     roles: auth.roles || [],
     sub: auth.sub,
     tenantId: scopedTenantId,
     orgId: scopedOrganizationId,
+    canAccessInstallationAdmin: () => {
+      if (auth.isSuperAdmin !== true || auth.isApiKey === true) return Promise.resolve(false)
+      return installationSuperAdminCheck ??= isLiveInstallationSuperAdmin(em, auth)
+    },
   }
-  const entries = allowNavigation
+  const attachmentsEnabled =
+    typeof hasEnabledModulesRegistry !== 'function' ||
+    !hasEnabledModulesRegistry() ||
+    isModuleEnabled('attachments')
+  const rawEntries = allowNavigation
     ? await buildAdminNav(
         modules,
         { auth: ctxAuth },
@@ -451,6 +468,9 @@ export async function resolveBackendChromePayload({
         { checkFeatures: featureChecker },
       )
     : []
+  const entries = attachmentsEnabled
+    ? rawEntries
+    : rawEntries.filter((entry) => entry.href !== '/backend/directory/branding')
 
   let rolePreference: SidebarPreferencesSettings | null = null
   let userPreference: SidebarPreferencesSettings | null = null
@@ -534,7 +554,7 @@ export async function resolveBackendChromePayload({
       if (organization && concretelySelectedOrganizationId === brandOrganizationId) {
         currentOrganization = { id: String(organization.id), name: organization.name }
       }
-      if (organization?.logoUrl) {
+      if (attachmentsEnabled && organization?.logoUrl) {
         brand = {
           name: organization.name,
           logo: {
@@ -551,7 +571,21 @@ export async function resolveBackendChromePayload({
     }
   }
 
-  return {
+  const canAccessInstallationAdmin = await ctxAuth.canAccessInstallationAdmin()
+
+  let hasTenantBrandingField = false
+  let tenantBranding: BackendChromePayload['tenantBranding']
+  if (resolveTenantBrandingProvider(container).id !== 'noop') {
+    hasTenantBrandingField = true
+    tenantBranding = await resolveTenantBranding(container, {
+      tenantId: scopedTenantId,
+      organizationId: brandOrganizationId,
+      surface: 'backend',
+      host: request?.headers?.get('host') ?? null,
+    })
+  }
+
+  const payload: BackendChromePayload = {
     groups: appliedGroups.map(({ weight: _weight, ...group }) => group),
     settingsSections,
     settingsPathPrefixes: computeSettingsPathPrefixes(buildSettingsSections(entries, settingsSectionOrder)),
@@ -561,7 +595,12 @@ export async function resolveBackendChromePayload({
     profilePathPrefixes: resolveProfilePathPrefixes(resolvedProfileSections),
     grantedFeatures,
     roles: Array.isArray(auth.roles) ? auth.roles : [],
+    canAccessInstallationAdmin,
     brand,
     currentOrganization,
   }
+  if (hasTenantBrandingField) {
+    payload.tenantBranding = tenantBranding ?? null
+  }
+  return payload
 }

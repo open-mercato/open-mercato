@@ -381,4 +381,77 @@ describe('GET /api/healthz cache provider readiness', () => {
     expect(cache.healthcheck).toHaveBeenCalledTimes(1)
     expect(cache.has).not.toHaveBeenCalled()
   })
+
+  describe('selected KMS driver readiness', () => {
+    it('keeps the 200 response shape when the selected driver is ready', async () => {
+      const probeKmsDriver = jest.fn(async () => undefined)
+      const handler = createHealthcheckHandler({
+        createContainer: createContainer() as never,
+        kmsDriverSelected: () => true,
+        probeKmsDriver,
+        now,
+        logger,
+      })
+
+      const response = await handler()
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ status: 'ok', ts: '2026-06-05T10:00:00.000Z' })
+      expect(probeKmsDriver).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports degraded with a sanitized reason when the selected driver is not ready', async () => {
+      const handler = createHealthcheckHandler({
+        createContainer: createContainer() as never,
+        kmsDriverSelected: () => true,
+        probeKmsDriver: async () => {
+          throw Object.assign(new Error('token=secret-value denied'), { name: 'KmsDriverError', code: 'unavailable' })
+        },
+        now,
+        logger,
+      })
+
+      const response = await handler()
+
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({ status: 'degraded', ts: '2026-06-05T10:00:00.000Z' })
+      expect(logger.error).toHaveBeenCalledWith(
+        '[healthz] Infrastructure probe failed',
+        { component: 'kms', error: 'KMS driver healthcheck failed (unavailable)' },
+      )
+    })
+
+    it('reports degraded when the selector itself is invalid', async () => {
+      const handler = createHealthcheckHandler({
+        createContainer: createContainer() as never,
+        kmsDriverSelected: () => {
+          throw Object.assign(new Error('bad'), { name: 'KmsDriverError', code: 'invalid_selection' })
+        },
+        now,
+        logger,
+      })
+
+      const response = await handler()
+
+      expect(response.status).toBe(503)
+      expect(logger.error).toHaveBeenCalledWith(
+        '[healthz] Infrastructure probe failed',
+        { component: 'kms', error: 'KMS driver healthcheck failed (invalid_selection)' },
+      )
+    })
+
+    it('skips the KMS probe for the legacy selection', async () => {
+      const probeKmsDriver = jest.fn(async () => undefined)
+      const handler = createHealthcheckHandler({
+        createContainer: createContainer() as never,
+        kmsDriverSelected: () => false,
+        probeKmsDriver,
+        now,
+        logger,
+      })
+
+      expect((await handler()).status).toBe(200)
+      expect(probeKmsDriver).not.toHaveBeenCalled()
+    })
+  })
 })

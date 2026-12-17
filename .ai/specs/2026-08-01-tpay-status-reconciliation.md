@@ -172,6 +172,12 @@ Acceptance requires a missed-notification sandbox transaction to reach `captured
 - Disabling the schedule cleanly restores the previous notification/return-poll behavior.
 - If implementation needs a shared/core change beyond existing scheduler and worker contracts, update this specification and run the compatibility review before coding it.
 
+### Verified Tpay settlement (2026-12-16)
+
+Tpay status polling now leaves a provider-settled transaction pending until both reported amounts are positive PLN values at grosz precision and the paid amount covers the provider's stated total. The gateway service supplies the exact stored amount and currency as optional `GetStatusInput.expectedAmount` (`Money | null`). A mismatch or an invalid stored amount cannot produce a capture. Direct calls to the Tpay adapter must supply the trusted expected settlement to receive a captured status. An absent expectation leaves a provider-settled transaction pending.
+
+Preserving capture on incomplete or mismatched settlement would preserve premature order capture throughout a bridge release. Core maintainer @pkarw approved the Emergency Security Exception on 2026-12-16. See the [client and operator migration instructions](../../upgrade-notes/unreleased/2026-12-16-tpay-capture-settlement-amount.md). The Tpay adapter and status-poller integration tests cover incomplete settlement, currency mismatch, underpayment, successful retry and a single capture event.
+
 ## Sandbox Acceptance — 2026-10-09
 
 - Enabling the integration through the state API registered the schedule automatically (`Tpay payment status reconciliation`, `5m`, queue `gateway-tpay-status-poller`, `sourceModule: gateway_tpay`).
@@ -230,6 +236,17 @@ None identified.
 Fully compliant — ready for implementation after authoritative Tpay notification settlement.
 
 ## Changelog
+
+### 2026-11-12
+
+- Implementation note from the Autopay counterpart
+  (`.ai/specs/2026-09-10-autopay-hosted-pln-payment-sessions.md`, "Scheduled
+  Status Reconciliation"): the scheduler dispatch guard only fires a
+  module-authored schedule onto a queue owned by `sourceModule`, and it strips
+  `scope` from `targetPayload`. A provider therefore needs its own queue plus
+  a thin worker that fixes `providerKey` and delegates to the core
+  `payment-gateways-status-poller` handler, instead of registering directly
+  onto the core queue with `scope.providerKey` as written above.
 
 ### 2026-10-10
 

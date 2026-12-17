@@ -1,3 +1,5 @@
+import { filterResultsByVisibility, resolveConfiguredResultFilter } from '../../../../lib/result-visibility'
+import type { SearchResult } from '../../../../types'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -9,10 +11,12 @@ import { writeCoverageCounts } from '@open-mercato/core/modules/query_index/lib/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { VectorSearchStrategy } from '../../../../strategies/vector.strategy'
+import type { VectorStoreResolver } from '../../../../vector/provider'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { searchDebugWarn, searchError } from '../../../../lib/debug'
 import { indexOpenApi } from '../openapi'
 import { resolveReadableEntityTypes, type SearchEntityConfigLookup } from '../../lib/entity-access'
+import { tryResolve } from '../../lib/tryResolve'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['search.view'] },
@@ -77,6 +81,24 @@ export async function GET(req: Request) {
     const readableScopes = entityAccess.filter(({ entityIds }) => entityIds === null || entityIds.length > 0)
     if (readableScopes.length === 0) return NextResponse.json(emptyPage)
 
+    // Check active vector store capability & availability via resolver when present
+    const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
+    if (vectorStoreResolver) {
+      if (!vectorStoreResolver.hasCapability('list')) {
+        return NextResponse.json(
+          { error: t('search.api.errors.vectorListUnsupported', 'The active vector store does not support listing index entries.') },
+          { status: 409 },
+        )
+      }
+      const storeStatus = await vectorStoreResolver.getActiveStoreDescriptor()
+      if (storeStatus.status === 'unavailable') {
+        return NextResponse.json(
+          { error: t('search.api.errors.vectorStoreUnavailable', 'The active vector store is currently unavailable.') },
+          { status: 503 },
+        )
+      }
+    }
+
     // Get the vector strategy from search service
     let searchService: SearchService
     try {
@@ -116,13 +138,23 @@ export async function GET(req: Request) {
       limit,
       offset,
     })
-    const entries = listedEntries.filter((entry) =>
+    const scopedEntries = listedEntries.filter((entry) =>
       entry.tenantId === tenantId && readableScopes.some(({ organizationId, entityIds }) =>
         (organizationId === null || organizationId === entry.organizationId)
         && (entityIds === null || entityIds.includes(entry.entityId)),
       ),
     )
 
+    const candidates = scopedEntries.map((entry) => ({
+      entry,
+      result: { entityId: entry.entityId, recordId: entry.recordId, organizationId: entry.organizationId, score: 1, source: 'vector' } satisfies SearchResult,
+    }))
+    const visible = new Set(await filterResultsByVisibility(
+      candidates.map((candidate) => candidate.result),
+      { tenantId, organizationId: selectedOrganizationId, organizationIds, viewer: { auth, container } },
+      (entityId) => resolveConfiguredResultFilter(searchIndexer.getEntityConfig(entityId)),
+    ))
+    const entries = candidates.filter((candidate) => visible.has(candidate.result)).map((candidate) => candidate.entry)
     return NextResponse.json({ entries, limit, offset })
   } catch (error: unknown) {
     const err = error as { status?: number; statusCode?: number }
@@ -166,6 +198,23 @@ export async function DELETE(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
+    if (vectorStoreResolver) {
+      if (!vectorStoreResolver.hasCapability('purge')) {
+        return NextResponse.json(
+          { error: t('search.api.errors.vectorPurgeUnsupported', 'The active vector store does not support purging index entries.') },
+          { status: 409 },
+        )
+      }
+      const storeStatus = await vectorStoreResolver.getActiveStoreDescriptor()
+      if (storeStatus.status === 'unavailable') {
+        return NextResponse.json(
+          { error: t('search.api.errors.vectorStoreUnavailable', 'The active vector store is currently unavailable.') },
+          { status: 503 },
+        )
+      }
+    }
+
     let searchIndexer: SearchIndexer
     try {
       searchIndexer = container.resolve('searchIndexer') as SearchIndexer

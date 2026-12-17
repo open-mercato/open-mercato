@@ -4,9 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
-import { classifyOutboundError, isReauthError } from '../lib/error-classification'
+import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
   buildBodyFooter,
   buildReferencesId,
@@ -32,9 +34,17 @@ import {
 import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { isUniqueViolation } from '../lib/pg-errors'
-import { Message } from '../../messages/data/entities'
+import { Message, MessageObject } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
+  defaultOutboundDenialMessage,
+  evaluateOutboundPolicies,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+  type OutboundPolicyContext,
+} from '../../messages/lib/outboundPolicy'
+import {
+  ExternalConversation,
   ExternalMessage,
   MessageChannelLink,
   type ChannelThreadMapping,
@@ -42,6 +52,8 @@ import {
 } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -209,9 +221,11 @@ const deliverOutboundMessageCommand: CommandHandler<
       throw new Error(`[internal] Channel ${mapping.channelId} is inactive; refusing to deliver outbound`)
     }
 
-    const adapterRegistry = ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-    const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) {
+    const deliveryDisabled = isChannelEmailDeliveryDisabled(channel)
+    const adapter = deliveryDisabled
+      ? undefined
+      : (ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry).get(channel.providerKey)
+    if (!adapter && !deliveryDisabled) {
       throw new Error(
         `[internal] No ChannelAdapter registered for providerKey '${channel.providerKey}'. ` +
           'Check that the provider package is enabled in modules.ts.',
@@ -264,6 +278,40 @@ const deliverOutboundMessageCommand: CommandHandler<
       }
     }
 
+    if (!adapter) {
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const error = 'email_delivery_disabled'
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = {
+        ...previousMetadata,
+        lastError: error,
+        lastErrorAt: new Date().toISOString(),
+        transient: false,
+        requiresReauth: false,
+      }
+      await em.flush()
+      const failure = {
+        messageId: message.id,
+        channelLinkId: link.id,
+        providerKey: channel.providerKey,
+        error,
+        transient: false,
+      }
+      await emitCommunicationChannelsEvent(
+        'communication_channels.message.delivery_failed',
+        {
+          ...failure,
+          conversationId: mapping.externalConversationId,
+          channelId: channel.id,
+          channelType: channel.channelType,
+          status: null,
+          ...dscope,
+        },
+        { persistent: true },
+      )
+      return { status: 'failed', ...failure, requiresReauth: false }
+    }
+
     // (2 cont.) Decrypted credentials via the integrations module (if available).
     let credentialsService: CredentialsServiceLike | null = null
     try {
@@ -293,8 +341,11 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-      } catch {
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) || isCredentialsKeyUnavailableError(error)) {
+          throw error
+        }
         credentials = {}
       }
     }
@@ -310,6 +361,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       {
         adapter,
         channelId: channel.id,
+        credentialsRef: channel.credentialsRef,
         credentials,
         scope: credentialsScope,
         force: Boolean(input.forceCredentialRefresh),
@@ -377,6 +429,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
     }
 
+    let failedSendResult: SendMessageResult | undefined
     // (5) + (6) Convert + send.
     let converted: ChannelNativeContent
     let sendResult: SendMessageResult
@@ -389,7 +442,8 @@ const deliverOutboundMessageCommand: CommandHandler<
         ? 'html'
         : ((message.bodyFormat as 'text' | 'markdown' | 'html') ?? 'text')
 
-      let baseMetadata = link.channelMetadata ?? {}
+      const { lastErrorMetadata: _lastErrorMetadata, ...storedMetadata } = link.channelMetadata ?? {}
+      let baseMetadata = storedMetadata
       const replyRecipient = message.externalEmail
       if (
         baseMetadata.to == null &&
@@ -470,9 +524,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           mergedReferences = [...mergedReferences, refId]
         }
       }
-      // Attachment bytes are read here, on every attempt, for the channel owner
-      // the send-as-user facade authorized; a file that is gone or no longer
-      // fits fails the delivery permanently rather than sending without it.
+      // Recheck attachment access as the employee who composed the message.
       const storedAttachments = readStoredOutboundAttachments(baseMetadata)
       if (storedAttachments.length && !channel.userId) {
         throw new OutboundAttachmentDeliveryError('attachment_unavailable')
@@ -481,7 +533,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         ? await loadOutboundAttachments({
             container: ctx.container,
             scope: {
-              userId: channel.userId as string,
+              userId: message.senderUserId,
               tenantId: input.scope.tenantId,
               organizationId: input.scope.organizationId ?? null,
             },
@@ -489,6 +541,142 @@ const deliverOutboundMessageCommand: CommandHandler<
             capabilities: adapter.capabilities,
           })
         : undefined
+      // Authoritative delivery-time outbound policy check (fresh DB state,
+      // immediately before converting/sending to the external provider).
+      const storedRequiredPolicyIds = Array.isArray(baseMetadata.outboundRequiredPolicyIds)
+        ? baseMetadata.outboundRequiredPolicyIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0,
+          )
+        : []
+      if (hasOutboundPoliciesToEvaluate(storedRequiredPolicyIds)) {
+        const readEmailList = (value: unknown): string[] =>
+          Array.isArray(value)
+            ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+            : typeof value === 'string' && value.trim().length > 0
+              ? [value]
+              : []
+        const toList = readEmailList(baseMetadata.to)
+        const ccList = readEmailList(baseMetadata.cc)
+        const bccList = readEmailList(baseMetadata.bcc)
+        const effectiveTo =
+          toList.length > 0
+            ? toList
+            : channel.channelType === 'email' && typeof message.externalEmail === 'string' && message.externalEmail.trim().length > 0
+              ? [message.externalEmail]
+              : []
+
+        const storedPolicyContext =
+          baseMetadata.outboundPolicyContext && typeof baseMetadata.outboundPolicyContext === 'object'
+            ? (baseMetadata.outboundPolicyContext as Partial<OutboundPolicyContext>)
+            : null
+        const personIdSet = new Set<string>()
+        const addPersonId = (candidate: unknown) => {
+          if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            personIdSet.add(candidate.trim())
+          }
+        }
+        addPersonId(baseMetadata.crmPersonId)
+        addPersonId(storedPolicyContext?.personId)
+        if (Array.isArray(storedPolicyContext?.personIds)) {
+          for (const pid of storedPolicyContext.personIds) addPersonId(pid)
+        }
+
+        const conversation = await findOneWithDecryption(
+          em,
+          ExternalConversation,
+          {
+            id: mapping.externalConversationId,
+            tenantId: input.scope.tenantId,
+            organizationId: input.scope.organizationId ?? null,
+          },
+          undefined,
+          dscope,
+        )
+        addPersonId(conversation?.contactPersonId)
+
+        const messageObjects = await em.find(MessageObject, { messageId: message.id })
+        const policyDecision = await evaluateOutboundPolicies({
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          messageId: message.id,
+          channel: channel.channelType,
+          recipients: normalizeOutboundRecipients({ to: effectiveTo, cc: ccList, bcc: bccList }),
+          requiredPolicyIds: storedRequiredPolicyIds,
+          policyContext: {
+            version: 1,
+            channel: channel.channelType,
+            personIds: Array.from(personIdSet),
+            objects: messageObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+        if (!policyDecision.allowed) {
+          const reasonCode =
+            policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+          const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
+          const { lastErrorMetadata: _ignoredErrorMeta, ...previousMetadata } = link.channelMetadata ?? {}
+          link.deliveryStatus = 'failed'
+          link.channelMetadata = {
+            ...previousMetadata,
+            lastError: denialMessage,
+            lastErrorAt: new Date().toISOString(),
+            transient: false,
+            requiresReauth: false,
+            policyDenied: true,
+            policyReasonCode: reasonCode,
+            policyDecisionRefs: policyDecision.decisionRefs,
+          }
+          await em.flush()
+
+          try {
+            await integrationLog?.warn?.({
+              integrationId: `channel_${channel.providerKey}`,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+              channelId: channel.id,
+              messageId: message.id,
+              transient: false,
+              reasonCode,
+              message: denialMessage,
+            })
+          } catch {
+            // best-effort logging
+          }
+
+          await emitCommunicationChannelsEvent(
+            'communication_channels.message.delivery_failed',
+            {
+              messageId: message.id,
+              channelLinkId: link.id,
+              conversationId: mapping.externalConversationId,
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              transient: false,
+              error: denialMessage,
+              status: 409,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+            },
+            { persistent: true },
+          )
+
+          return {
+            status: 'failed',
+            messageId: message.id,
+            channelLinkId: link.id,
+            providerKey: channel.providerKey,
+            error: denialMessage,
+            transient: false,
+            requiresReauth: false,
+          }
+        }
+      }
+
       converted = await adapter.convertOutbound({
         body: outboundBody,
         bodyFormat: outboundBodyFormat,
@@ -536,15 +724,22 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
 
       if (sendResult.status === 'failed') {
+        failedSendResult = sendResult
         throw new Error(sendResult.error ?? `Adapter '${adapter.providerKey}' reported send failure`)
       }
     } catch (sendErr) {
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
+      const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
       link.deliveryStatus = 'failed'
       link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+        ...previousMetadata,
+        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
+        ...(externalMessageId ? { externalMessageId } : {}),
+        ...(messageId ? { messageId } : {}),
         lastError: classification.message,
         lastErrorAt: new Date().toISOString(),
         transient: classification.transient,
@@ -556,7 +751,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       // silently-failing sends. A later successful send self-heals back to
       // `connected` (see the success path above).
       if (requiresReauth) {
-        channel.status = 'requires_reauth'
+        bumpChannelLifecycleGeneration(channel, { status: 'requires_reauth' })
       }
       await em.flush()
 
@@ -681,7 +876,7 @@ async function persistAcceptedDelivery(
     // `requires_reauth` / `error` state so a recovered channel doesn't keep
     // showing a stale reconnect banner (e.g. after a forced-refresh retry).
     if (channel.status === 'requires_reauth' || channel.status === 'error') {
-      channel.status = 'connected'
+      bumpChannelLifecycleGeneration(channel, { status: 'connected' })
     }
 
     link.deliveryStatus = receipt.status

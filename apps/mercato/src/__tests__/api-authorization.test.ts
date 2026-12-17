@@ -1,7 +1,18 @@
-import { NextRequest } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { resolveAuthFromRequestDetailed, shareDispatcherAuthResolution, TRUSTED_AUTH_CONTEXT_SYMBOL } from '@open-mercato/shared/lib/auth/server'
-import type { ApiRouteManifestEntry, HttpMethod } from '@open-mercato/shared/modules/registry'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
+import { findApiRouteManifestMatch, type ApiRouteManifestEntry, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import * as oauthTokenRoute from '@open-mercato/enterprise/modules/agent_orchestrator/api/identity/token/route'
+import { issueAgentToken } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/identity/agentTokenService'
+import { enforcePublicEndpointRateLimit } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/guardrails/publicEndpointRateLimit'
+
+jest.mock('@open-mercato/enterprise/modules/agent_orchestrator/lib/identity/agentTokenService', () => ({
+  issueAgentToken: jest.fn(),
+}))
+jest.mock('@open-mercato/enterprise/modules/agent_orchestrator/lib/guardrails/publicEndpointRateLimit', () => ({
+  enforcePublicEndpointRateLimit: jest.fn(),
+}))
 import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import { getDatabaseRequest } from '@open-mercato/shared/lib/db/request'
 import { currentTenantBoundaryScope, runWithTenantBoundary, type TenantBoundaryScope } from '@open-mercato/enterprise/lib/rls/runtime/scope'
@@ -34,10 +45,6 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 // Mock DI container to provide rbacService
 const mockRbac = {
-  resolveFeatureOrganizationAccess: jest.fn<
-    ReturnType<RbacService['resolveFeatureOrganizationAccess']>,
-    Parameters<RbacService['resolveFeatureOrganizationAccess']>
-  >(),
   userHasAllFeatures: jest.fn<
     ReturnType<RbacService['userHasAllFeatures']>,
     Parameters<RbacService['userHasAllFeatures']>
@@ -162,6 +169,13 @@ function getMockedApiRoutes(): ApiRouteManifestEntry[] {
       path: '/example/top-level-public',
       methods: ['POST'],
       load: async () => topLevelPublicRouteModule,
+    },
+    {
+      moduleId: 'agent_orchestrator',
+      kind: 'route-file',
+      path: '/agent_orchestrator/identity/token',
+      methods: ['POST'],
+      load: async () => oauthTokenRoute,
     },
   ]
 }
@@ -297,6 +311,41 @@ describe('dispatcher database invocation ownership', () => {
     expect(await response.text()).toBe('public identity')
   })
 
+  it.each([true, false])('runs the OAuth quota without resolving staff or API-key credentials (limited=%s)', async (limited) => {
+    const calls: string[] = []
+    jest.mocked(enforcePublicEndpointRateLimit).mockImplementationOnce(async () => {
+      expect(getDatabaseRequest()).toBe(request)
+      expect(currentTenantBoundaryScope()).toBeUndefined()
+      calls.push('quota')
+      return limited ? NextResponse.json({ error: 'quota used' }, { status: 429 }) : null
+    })
+    jest.mocked(issueAgentToken).mockImplementation(async () => {
+      calls.push('oauth')
+      return null
+    })
+    const slug = ['agent_orchestrator', 'identity', 'token']
+    const request = new NextRequest(`http://localhost:3001/api/${slug.join('/')}`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer fixture-staff-token',
+        'x-api-key': 'fixture-api-key',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        grant_type: 'client_credentials',
+        client_id: '11111111-1111-4111-8111-111111111111',
+        client_secret: 'fixture-oauth-secret',
+      }),
+    })
+
+    const response = await POST(request, { params: Promise.resolve({ slug }) })
+
+    expect(response.status).toBe(limited ? 429 : 401)
+    if (!limited) expect(await response.json()).toEqual({ error: 'invalid_client' })
+    expect(calls).toEqual(limited ? ['quota'] : ['quota', 'oauth'])
+    expect(mockResolveAuthFromRequestDetailed).not.toHaveBeenCalled()
+  })
+
   it('rejects a malformed selected identity before authorization or handler work', async () => {
     mockResolveAuthFromRequestDetailed.mockResolvedValue({
       status: 'authenticated', auth: { sub: 'user', tenantId: 'invalid-selection', orgId: null, isSuperAdmin: true },
@@ -330,6 +379,28 @@ describe('API Route Authorization', () => {
       features: [],
       organizations: null,
     })
+  })
+
+  it.each([
+    { requireAuth: true },
+    { requireAuth: false, requireFeatures: ['example.todos.view'] },
+  ])('keeps platform authentication when a guarded route opts out (%j)', async (guards) => {
+    jest.mocked(findApiRouteManifestMatch).mockReturnValueOnce({
+      params: {},
+      route: {
+        moduleId: 'example',
+        kind: 'route-file',
+        path: '/example/guarded',
+        methods: ['GET'],
+        load: async () => ({ GET: createResponseHandler('guarded'), metadata: { GET: { ...guards, skipPlatformAuth: true } } }),
+      },
+    })
+    const request = new NextRequest('http://localhost:3001/api/example/guarded')
+
+    const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'guarded'] }) })
+
+    expect(response.status).toBe(401)
+    expect(mockResolveAuthFromRequestDetailed).toHaveBeenCalledWith(request)
   })
 
   describe('GET /example/test', () => {
@@ -372,6 +443,31 @@ describe('API Route Authorization', () => {
 
       expect(response.status).toBe(403)
       await expect(response.json()).resolves.toMatchObject({ error: 'Forbidden' })
+    })
+
+    it('returns a retryable 503 without invoking the protected route when organization scope cannot be resolved', async () => {
+      mockResolveAuthFromRequestDetailed.mockResolvedValue(authenticatedAuth(['admin']))
+      const error = new Error('[internal] organization scope unavailable')
+      jest.mocked(resolveFeatureCheckContext).mockRejectedValueOnce(error)
+      const reportError = jest.fn()
+      const unregister = registerTelemetryErrorReporter(reportError)
+      const request = new NextRequest('http://localhost:3001/api/example/test')
+
+      try {
+        const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBe('2')
+        expect(response.headers.has('set-cookie')).toBe(false)
+        await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_unavailable' })
+        expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalled()
+        expect(reportError).toHaveBeenCalledWith(error, {
+          module: 'api',
+          code: 'api.organization_scope_resolution_failed',
+        })
+      } finally {
+        unregister()
+      }
     })
 
     it('denies a caller with no organization when feature narrowing approves no organization', async () => {
@@ -675,6 +771,16 @@ describe('API Route Authorization', () => {
       expect(setCookie).toContain('session_token=;')
     })
 
+    it('returns 429 with retry guidance without clearing cookies when API-key verification is throttled', async () => {
+      mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'error', retryAfterMs: 1200 })
+      const request = new NextRequest('http://localhost:3001/api/example/test')
+      const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+      expect(response.status).toBe(429)
+      expect(response.headers.get('retry-after')).toBe('2')
+      expect(response.headers.get('x-om-api-key-verification-throttled')).toBe('1')
+      expect(response.headers.get('set-cookie')).toBeNull()
+    })
+
     it('should return a retryable 503 and preserve cookies on a transient auth-resolution failure (issue #4176 — no mass logout)', async () => {
       mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'error' })
 
@@ -683,6 +789,7 @@ describe('API Route Authorization', () => {
 
       expect(response.status).toBe(503)
       expect(response.headers.get('retry-after')).toBe('2')
+      expect(response.headers.get('x-om-api-key-verification-throttled')).toBeNull()
       const setCookie = response.headers.get('set-cookie') || ''
       expect(setCookie).not.toContain('auth_token=;')
       expect(setCookie).not.toContain('session_token=;')

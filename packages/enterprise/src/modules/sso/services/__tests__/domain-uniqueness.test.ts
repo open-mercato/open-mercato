@@ -59,7 +59,7 @@ function createConfigServiceContext(config: SsoConfig) {
     flush: jest.fn().mockImplementation(async () => {
       calls.push('flush')
     }),
-    getConnection: jest.fn().mockReturnValue({ execute: lock }),
+    execute: lock,
   }
   const em = {
     ...txEm,
@@ -81,6 +81,15 @@ function createConfigServiceContext(config: SsoConfig) {
     lock,
   }
 }
+
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
 
 describe('SSO active domain uniqueness', () => {
   beforeEach(() => {

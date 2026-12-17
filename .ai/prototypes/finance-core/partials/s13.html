@@ -1,0 +1,139 @@
+<!--meta
+{
+  "id": "s13", "order": 13, "label": "13 Kody podatkowe",
+  "title": "Kody podatkowe",
+  "task": "Księgowa utrzymuje listę stawek VAT i reguł rozliczeń, dodaje nowe kody i poprawia istniejące.",
+  "nav": "taxes", "crumb": "Kody podatkowe", "url": "/backend/finance/tax-codes",
+  "refs": ["SPEC-024 §Tax Codes", "Figma 14:34279"],
+  "notes": [
+    "Kody są grupowane po rodzaju (sprzedaż, zakupy, zwolnienia); zakładki filtrują po rodzaju. Stawka \"zw.\" oznacza sprzedaż zwolnioną z VAT.",
+    "Ołówek otwiera edycję kodu (13b), \"Dodaj kod\" otwiera formularz nowego kodu (13a). Import kodów działa analogicznie do importu planu kont."
+  ],
+  "height": 964,
+  "icons": {
+    "notebook-text": "<path d=\"M2 6h4\"/><path d=\"M2 10h4\"/><path d=\"M2 14h4\"/><path d=\"M2 18h4\"/><rect width=\"16\" height=\"20\" x=\"4\" y=\"2\" rx=\"2\"/><path d=\"M9.5 8h5\"/><path d=\"M9.5 12H16\"/><path d=\"M9.5 16H14\"/>",
+    "caret-up": "<path d=\"m7 15 5-6 5 6z\" fill=\"currentColor\" stroke=\"none\"/>",
+    "caret-down": "<path d=\"m7 9 5 6 5-6z\" fill=\"currentColor\" stroke=\"none\"/>",
+    "circle-check-solid": "<circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"currentColor\" stroke=\"none\"/><path d=\"m8.5 12.5 2.5 2.5 5-5\" style=\"stroke:var(--background)\" stroke-width=\"2.5\"/>"
+  }
+}
+meta-->
+<div class="s-registry fin-stack">
+<div class="fin-head">
+  <div class="fin-head-text"><span class="fin-head-icon" aria-hidden="true"><svg><use href="#ic-notebook-text"/></svg></span><div><h1>Kody podatkowe</h1></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button"><svg><use href="#ic-upload"/></svg> Importuj kody</button>
+    <button class="btn btn-primary" type="button" data-goto="s13-dodaj"><svg><use href="#ic-plus"/></svg> Dodaj kod</button>
+  </div>
+</div>
+
+<div class="fin-toolbar">
+  <div class="fin-tabs" role="tablist">
+    <button type="button" role="tab" aria-selected="true">Wszystkie</button>
+    <button type="button" role="tab" aria-selected="false">Sprzedaż</button>
+    <button type="button" role="tab" aria-selected="false">Zakupy</button>
+  </div>
+  <div class="fin-toolbar-right">
+    <div class="fin-search w"><svg><use href="#ic-search"/></svg><span>Szukaj kodu</span><kbd>⌘1</kbd></div>
+    <button class="btn btn-outline" type="button"><svg><use href="#ic-list-filter"/></svg> Filtry</button>
+  </div>
+</div>
+
+<div class="reg-table">
+<table class="fin-table">
+  <thead>
+    <tr>
+      <th class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz wszystkie"><svg><use href="#ic-check"/></svg></button></th>
+      <th><span class="sort">Kod podatku <svg class="caret"><use href="#ic-caret-up"/></svg></span></th>
+      <th class="val"><span class="sort">Stawka <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c3"><span class="sort">Rodzaj <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c4"><span class="sort">Obowiązuje od <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="c5"><span class="sort">Status <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="act"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>VAT sprzedaż</span></td>
+      <td class="count val" colspan="5">4 kody</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13-edytuj" data-goto="s13-edytuj">VAT23, stawka podstawowa</a></td>
+      <td class="val num">23%</td>
+      <td class="c3">Sprzedaż</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod" data-goto="s13-edytuj"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13" data-goto="s13">VAT8, stawka obniżona</a></td>
+      <td class="val num">8%</td>
+      <td class="c3">Sprzedaż</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13" data-goto="s13">VAT5, stawka obniżona</a></td>
+      <td class="val num">5%</td>
+      <td class="c3">Sprzedaż</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13" data-goto="s13">VAT0, eksport</a></td>
+      <td class="val num">0%</td>
+      <td class="c3">Sprzedaż</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>VAT zakupy</span></td>
+      <td class="count val" colspan="5">2 kody</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13" data-goto="s13">VAT23-Z, zakup krajowy</a></td>
+      <td class="val num">23%</td>
+      <td class="c3">Zakupy</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13" data-goto="s13">VAT8-Z, zakup krajowy</a></td>
+      <td class="val num">8%</td>
+      <td class="c3">Zakupy</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+    <tr class="group">
+      <td class="cb" colspan="2"><span class="caret"><svg><use href="#ic-caret-down"/></svg>Zwolnienia</span></td>
+      <td class="count val" colspan="5">1 kod</td>
+    </tr>
+    <tr>
+      <td class="cb"><button class="fin-check" type="button" role="checkbox" aria-checked="false" aria-label="Zaznacz"><svg><use href="#ic-check"/></svg></button></td>
+      <td class="name"><a href="#s13" data-goto="s13">ZW, sprzedaż zwolniona</a></td>
+      <td class="val num">zw.</td>
+      <td class="c3">Zwolnienie</td>
+      <td class="c4">1 stycznia 2026</td>
+      <td class="c5"><span class="fin-pill ok"><svg><use href="#ic-circle-check-solid"/></svg>Aktywny</span></td>
+      <td class="act"><button class="btn btn-outline btn-icon-only" type="button" aria-label="Edytuj kod"><svg><use href="#ic-pencil"/></svg></button></td>
+    </tr>
+  </tbody>
+</table>
+<div class="fin-table-foot">
+  <span>Wyświetlono 7 kodów</span>
+  <span>Wszystkie wyniki</span>
+  <button class="btn btn-outline" type="button">Zaznaczone rekordy</button>
+</div>
+</div>
+</div>

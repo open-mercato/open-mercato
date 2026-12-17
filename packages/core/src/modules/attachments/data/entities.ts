@@ -70,6 +70,11 @@ export class AttachmentPartition {
 
 @Entity({ tableName: 'attachments' })
 @Index({ name: 'attachments_storage_reference_idx', properties: ['partitionCode', 'storagePath'] })
+@Index({
+  name: 'attachments_ai_chat_draft_created_at_idx',
+  expression:
+    `create index "attachments_ai_chat_draft_created_at_idx" on "attachments" ("created_at", "id") where "entity_id" = 'ai-chat-draft'`,
+})
 export class Attachment {
   [OptionalProps]?: 'createdAt'
 
@@ -119,6 +124,27 @@ export class Attachment {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'attachment_privacy_cleanups' })
+export class AttachmentPrivacyCleanup {
+  @PrimaryKey({ name: 'id', type: 'uuid' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId!: string | null
+
+  @Property({ name: 'partition_code', type: 'text' })
+  partitionCode!: string
+
+  @Property({ name: 'storage_path', type: 'text', nullable: true })
+  storagePath!: string | null
+
+  @Property({ name: 'indexed_section_ids', type: 'jsonb' })
+  indexedSectionIds!: string[]
 }
 
 @Entity({ tableName: 'attachment_quota_reservations' })

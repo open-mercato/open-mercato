@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   createFixedTemplateInput,
   createLinkFixture,
@@ -73,6 +74,7 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
         { providerKey: 'mock_processing' },
       )
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
+      await drainIntegrationQueue('events')
 
       await expect.poll(async () => (
         await readGatewayTransaction(request, authToken, gatewayTransactionId)

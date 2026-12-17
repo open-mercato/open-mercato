@@ -1,0 +1,7 @@
+{
+  "channel_resend.credentials.apiKey.helpText": "Clave de API de Resend para enviar correos transaccionales.",
+  "channel_resend.credentials.apiKey.label": "Clave de API",
+  "channel_resend.credentials.fromAddress.helpText": "Dirección del remitente o dominio verificado en Resend.",
+  "channel_resend.credentials.fromAddress.label": "Dirección del remitente",
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+}

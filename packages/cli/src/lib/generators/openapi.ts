@@ -185,6 +185,16 @@ function resolveExistingPath(paths: string[]): string | null {
   return null
 }
 
+function findNearestPackageRoot(startDir: string): string | null {
+  let currentDir = startDir
+  while (true) {
+    if (fs.existsSync(path.join(currentDir, 'package.json'))) return currentDir
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) return null
+    currentDir = parentDir
+  }
+}
+
 /**
  * Find all API route files and extract their OpenAPI specs.
  */
@@ -520,12 +530,19 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
         return undefined
       })
 
-      // #generated/* → core package generated/* (Node subpath imports)
+      // #generated/* → importer package generated/*, then core package generated/* (Node subpath imports)
       build.onResolve({ filter: /^#generated\// }, (args: any) => {
         const rest = args.path.slice('#generated/'.length)
-        const base = path.join(coreGeneratedRoot, rest)
-        for (const ext of ['.ts', '/index.ts']) {
-          if (fs.existsSync(base + ext)) return { path: base + ext }
+        const generatedRoots = [coreGeneratedRoot]
+        const importerPackageRoot = typeof args.importer === 'string' && args.importer
+          ? findNearestPackageRoot(path.dirname(args.importer))
+          : null
+        if (importerPackageRoot) generatedRoots.unshift(path.join(importerPackageRoot, 'generated'))
+        for (const generatedRoot of generatedRoots) {
+          const base = path.join(generatedRoot, rest)
+          for (const ext of ['.ts', '/index.ts']) {
+            if (fs.existsSync(base + ext)) return { path: base + ext }
+          }
         }
         return undefined
       })

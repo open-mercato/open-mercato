@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -13,7 +14,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLiveRefetch } from '@open-mercato/ui/backend/injection/useLiveRefetch'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TaskDrawer } from '../../../../lib/time-tracking-ui/TaskDrawer'
 import { readItems, readString, readTotal, type BoardApiRow } from '../../../../lib/time-tracking-ui/kanbanBoardData'
 import {
@@ -109,7 +110,7 @@ export default function SupportTicketsPage() {
   const [page, setPage] = React.useState(1)
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>(() =>
     searchParams?.get('supportUnnotified') === 'true' ? { supportUnnotified: true } : {},
   )
@@ -353,7 +354,7 @@ export default function SupportTicketsPage() {
       {
         accessorKey: 'updatedAt',
         header: t('staff.support.tickets.columns.lastActivity', 'Last activity'),
-        cell: ({ row }) => (row.original.updatedAt ? formatDateTime(row.original.updatedAt) ?? '' : ''),
+        cell: ({ row }) => (row.original.updatedAt ? formatDisplayDateTime(row.original.updatedAt) ?? '' : ''),
       },
     ],
     [t],

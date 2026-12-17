@@ -1,0 +1,41 @@
+<!--meta
+{
+  "id": "s07-brak-odbioru", "order": 7.2, "label": "07b Kontrola faktury — brak odbioru do porównania",
+  "title": "Kontrola faktury",
+  "task": "Faktura ma zamówienie, ale nie ma powiązanego odbioru usługi; księgowa musi wybrać odbiór, zanim system policzy wynik kontroli.",
+  "nav": "payables", "crumb": "Kontrola faktury", "url": "/backend/finance/payables/FV-88-09-2026/control",
+  "refs": ["SPEC-024 §Three-way match", "Figma 14:36215"],
+  "notes": [
+    "Bez odbioru nie ma przycisku \"Potwierdź zgodność\" w nagłówku ani wyniku kontroli; oba przyciski \"Wybierz\" otwierają listę odbiorów dla zamówienia (dialog 07c).",
+    "Po powiązaniu odbioru ekran przechodzi do pełnego porównania (ekran 07)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="s07-control fin-stack">
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Kontrola faktury</h1><p>FV/88/09/2026, TechNova sp. z o.o.</p></div></div>
+</div>
+
+<div class="fin-banner">
+  <div class="tx"><b>Brakuje odbioru usługi</b><span>Powiąż odbiór, aby zakończyć porównanie</span></div>
+  <div class="r"><b class="num">2 z 3</b><small>źródła powiązane</small></div>
+</div>
+
+<section class="fin-section">
+  <div class="fin-section-head"><h2 class="s07-h2">Dokumenty do porównania</h2><span class="fin-note">2 z 3 powiązane</span></div>
+  <div class="fin-doc-tiles">
+    <div class="fin-doc-tile"><div><div class="l">Faktura</div><div class="v">FV/88/09/2026</div><div class="s">TechNova, 12 300 zł</div></div><a class="btn btn-outline" href="#s03" data-goto="s03">Otwórz</a></div>
+    <div class="fin-doc-tile"><div><div class="l">Zamówienie</div><div class="v">PO-2026-1094</div><div class="s">10 h, 12 300 zł</div></div><button class="btn btn-outline" type="button">Zmień</button></div>
+    <div class="fin-doc-tile"><div><div class="l">Odbiór usługi</div><div class="v">Nie wybrano</div><div class="s">Wybierz odbiór z listy</div></div><button class="btn btn-outline" type="button" data-goto="s07-wybierz-odbior">Wybierz</button></div>
+  </div>
+</section>
+
+<section class="fin-section s07-empty">
+  <div>
+    <div class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Brak wyniku porównania</div>
+    <p>Wybierz odbiór usługi, aby sprawdzić ilość</p>
+  </div>
+  <button class="btn btn-primary" type="button" data-goto="s07-wybierz-odbior">Wybierz odbiór</button>
+</section>
+</div>

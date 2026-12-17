@@ -18,12 +18,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { HealthStateBadge } from '../../../components/health/HealthStateBadge'
+import { localizeAdapterDetail } from './adapterDetail'
 
 export type OptionField = {
   name: string
   kind: 'string' | 'number' | 'boolean' | 'enum' | 'stringList'
   required: boolean
   secret: boolean
+  default?: boolean | string
   choices?: string[]
   format?: string
 }
@@ -78,34 +80,102 @@ export function humanizeFieldName(name: string): string {
     .trim()
 }
 
+const UNSET_CHOICE = 'default'
+const EXPLICIT_CHOICE_PREFIX = 'value:'
+
+function OptionSelect({
+  label,
+  required,
+  value,
+  defaultValue,
+  choices,
+  onChange,
+  disabled,
+}: {
+  label: string
+  required: boolean
+  value: string | undefined
+  defaultValue: string | undefined
+  choices: ReadonlyArray<{ value: string; label: string }>
+  onChange: (next: string | undefined) => void
+  disabled?: boolean
+}) {
+  const t = useT()
+  return (
+    <Select
+      disabled={disabled}
+      value={value === undefined ? (required ? '' : UNSET_CHOICE) : EXPLICIT_CHOICE_PREFIX + value}
+      onValueChange={(next) => {
+        if (next === UNSET_CHOICE && !required) onChange(undefined)
+        if (next.startsWith(EXPLICIT_CHOICE_PREFIX)) onChange(next.slice(EXPLICIT_CHOICE_PREFIX.length))
+      }}
+    >
+      <SelectTrigger aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {required ? null : (
+          <SelectItem value={UNSET_CHOICE}>
+            {defaultValue === undefined
+              ? t('agent_orchestrator.settings.webSearch.option.default', 'Default')
+              : t('agent_orchestrator.settings.webSearch.option.defaultWithValue', 'Default ({value})', {
+                  value: defaultValue,
+                })}
+          </SelectItem>
+        )}
+        {choices.map((choice) => (
+          <SelectItem key={choice.value} value={EXPLICIT_CHOICE_PREFIX + choice.value}>
+            {choice.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 function OptionInput({
   field,
   value,
   onChange,
   savedHint,
+  disabled,
 }: {
   field: OptionField
   value: unknown
   onChange: (next: unknown) => void
   savedHint: string
+  disabled?: boolean
 }) {
+  const t = useT()
   if (field.kind === 'boolean') {
-    return <Switch checked={value === true} onCheckedChange={onChange} />
+    const on = t('agent_orchestrator.settings.webSearch.option.on', 'On')
+    const off = t('agent_orchestrator.settings.webSearch.option.off', 'Off')
+    return (
+      <OptionSelect
+        disabled={disabled}
+        label={humanizeFieldName(field.name)}
+        required={field.required}
+        value={typeof value === 'boolean' ? String(value) : undefined}
+        defaultValue={typeof field.default === 'boolean' ? (field.default ? on : off) : undefined}
+        choices={[
+          { value: 'true', label: on },
+          { value: 'false', label: off },
+        ]}
+        onChange={(next) => onChange(next === undefined ? undefined : next === 'true')}
+      />
+    )
   }
   if (field.kind === 'enum') {
     return (
-      <Select value={typeof value === 'string' ? value : ''} onValueChange={onChange}>
-        <SelectTrigger>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {(field.choices ?? []).map((choice) => (
-            <SelectItem key={choice} value={choice}>
-              {choice}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <OptionSelect
+        disabled={disabled}
+        label={humanizeFieldName(field.name)}
+        required={field.required}
+        value={typeof value === 'string' ? value : undefined}
+        defaultValue={typeof field.default === 'string' ? field.default : undefined}
+        choices={(field.choices ?? []).map((choice) => ({ value: choice, label: choice }))}
+        onChange={onChange}
+      />
     )
   }
   if (field.kind === 'number') {
@@ -175,6 +245,8 @@ export type AdapterRowProps = {
   onTimeout: (timeoutMs: number | undefined) => void
   onMaxCalls: (maxCallsPerHour: number | undefined) => void
   onOption: (field: string, value: unknown) => void
+  /** Shown but not editable: the viewer cannot write tenant-wide settings. */
+  readOnly?: boolean
   /** True when this adapter's options differ from what is stored. */
 }
 
@@ -192,10 +264,11 @@ export function AdapterRow({
   onTimeout,
   onMaxCalls,
   onOption,
+  readOnly = false,
 }: AdapterRowProps) {
   const t = useT()
   const [open, setOpen] = React.useState(false)
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: readOnly })
   const fields = meta?.fields ?? []
 
   // Health is shown per row rather than in a separate card: a standalone summary
@@ -210,26 +283,34 @@ export function AdapterRow({
   return (
     <div
       ref={setNodeRef}
+      role="group"
+      aria-label={id}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`rounded-lg border bg-card transition-colors ${
         isDragging ? 'border-primary shadow-lg' : 'border-border'
       } ${enabled ? '' : 'opacity-70'}`}
     >
       <div className="flex items-center gap-3 p-3">
-        <span
-          className="cursor-grab text-muted-foreground active:cursor-grabbing"
-          aria-label={t('agent_orchestrator.settings.webSearch.dragHandle', 'Reorder')}
-          {...attributes}
-          {...listeners}
-        >
-          <GripVertical className="size-4" />
-        </span>
+        {readOnly ? (
+          <span className="text-muted-foreground opacity-50" aria-hidden="true">
+            <GripVertical className="size-4" />
+          </span>
+        ) : (
+          <span
+            className="cursor-grab text-muted-foreground active:cursor-grabbing"
+            aria-label={t('agent_orchestrator.settings.webSearch.dragHandle', 'Reorder')}
+            {...attributes}
+            {...listeners}
+          >
+            <GripVertical className="size-4" />
+          </span>
+        )}
 
-        <Switch checked={enabled} onCheckedChange={onToggle} />
+        <Switch checked={enabled} disabled={readOnly} onCheckedChange={onToggle} />
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate font-medium">{id}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="min-w-0 break-words font-medium">{id}</span>
             {needsConfig ? (
               <span className="text-xs text-status-warning-text">
                 {t('agent_orchestrator.settings.webSearch.needsConfig', 'Configuration required')}
@@ -244,7 +325,7 @@ export function AdapterRow({
           </div>
           <p className="truncate text-xs text-muted-foreground">
             <span className="font-mono">{meta?.packageName ?? '—'}</span>
-            {statusDetail ? <span className="ml-2">{statusDetail}</span> : null}
+            {statusDetail ? <span className="ml-2">{localizeAdapterDetail(statusDetail, t)}</span> : null}
           </p>
         </div>
 
@@ -259,7 +340,7 @@ export function AdapterRow({
       </div>
 
       {open ? (
-        <div className="space-y-4 border-t border-border p-4">
+        <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-4 border-0 border-t border-border p-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label>{t('agent_orchestrator.settings.webSearch.weight', 'Weight')}</Label>
@@ -337,6 +418,7 @@ export function AdapterRow({
                   field={field}
                   value={options[field.name]}
                   savedHint={t('agent_orchestrator.settings.webSearch.secretSaved', 'Saved - type to replace')}
+                  disabled={readOnly}
                   onChange={(next) => onOption(field.name, next)}
                 />
               </div>
@@ -344,7 +426,7 @@ export function AdapterRow({
           </div>
           {/* Committed by the page's single Save, not here: a card of its own
               was the second button operators could not tell apart from it. */}
-        </div>
+        </fieldset>
       ) : null}
     </div>
   )

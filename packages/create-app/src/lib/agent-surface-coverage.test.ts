@@ -52,7 +52,7 @@ test('standalone discovery catalog covers every public module contribution famil
   const catalog = read('shared/ai/skills/om-module-scaffold/references/discovery-surface-catalog.md')
   const expectedPaths = [
     'index.ts', 'data/entities.ts', 'data/validators.ts', 'data/extensions.ts', 'data/enrichers.ts', 'data/guards.ts',
-    'ce.ts', 'di.ts', 'setup.ts', 'acl.ts', 'encryption.ts', 'commands/interceptors.ts', 'api/**/route.ts',
+    'ce.ts', 'di.ts', 'setup.ts', 'acl.ts', 'encryption.ts', 'privacy.ts', 'commands/interceptors.ts', 'api/**/route.ts',
     'api/interceptors.ts', 'backend/**/page.tsx', 'frontend/**/page.tsx', 'frontend/[orgSlug]/portal/**/page.tsx',
     'backend/middleware.ts', 'frontend/middleware.ts', 'events.ts', 'subscribers/*.ts', 'workers/*.ts', 'workflows.ts',
     'search.ts', 'vector.ts', 'analytics.ts', 'translations.ts', 'i18n/<locale>.json', 'widgets/injection-table.ts', 'widgets/components.ts',
@@ -234,7 +234,7 @@ test('business one-shot guidance maps staff record outcomes to canonical complet
   assert.match(blueprint, /Avoid optional locales, standalone widget\/event\/enricher files/)
 })
 
-test('the 255-case catalog routes audited installed-module, runtime, and AI/provider branches explicitly', () => {
+test('the 256-case catalog routes audited installed-module, runtime, and AI/provider branches explicitly', () => {
   const cases = JSON.parse(read('shared/ai/harness/cases.json')) as Array<{
     id: string
     prompt: string
@@ -246,7 +246,7 @@ test('the 255-case catalog routes audited installed-module, runtime, and AI/prov
     frameworkContext?: Array<{ module?: string; package?: string; query: string }>
     source?: { paths?: string[] }
   }>
-  assert.equal(cases.length, 255)
+  assert.equal(cases.length, 256)
   const byId = new Map(cases.map((entry) => [entry.id, entry]))
   const expectations: Record<string, { contexts: string[]; decisions: string[] }> = {
     'OMH-013': { contexts: ['.ai/guides/modules/auth/index.md'], decisions: ['auth-invitation-flow', 'feature-based-declarative-auth', 'session-safe-auth'] },

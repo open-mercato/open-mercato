@@ -42,10 +42,13 @@ async function projectionScopes(entityId: string): Promise<ScopeRow[]> {
 
 async function countStampedRows(table: 'search_tokens' | 'entity_index_coverage', tenantId: string): Promise<number> {
   return withClient(async (client) => {
-    const result = await client.query<{ count: string }>(
-      `select count(*)::text as count from ${table} where entity_type = $1 and tenant_id = $2`,
-      [CATALOGUE, tenantId],
-    )
+    const queryText = table === 'search_tokens'
+      ? `select count(*)::text as count
+           from search_tokens st
+           join search_token_entity_types et on et.id = st.entity_type
+          where et.name = $1 and st.tenant_id = $2`
+      : `select count(*)::text as count from entity_index_coverage where entity_type = $1 and tenant_id = $2`
+    const result = await client.query<{ count: string }>(queryText, [CATALOGUE, tenantId])
     return Number(result.rows[0]?.count ?? 0)
   })
 }
@@ -60,9 +63,18 @@ async function stampLegacyRows(entityId: string, tenantId: string, organizationI
       [CATALOGUE, entityId, organizationId, tenantId],
     )
     await client.query(
-      `insert into search_tokens (entity_type, entity_id, organization_id, tenant_id, field, token_hash, created_at)
-       values ($1, $2, $3, $4, 'name', $5, now() - interval '1 day')`,
-      [CATALOGUE, entityId, organizationId, tenantId, `tc-qidx-5723-${entityId}`],
+      `insert into search_token_entity_types (name) values ($1) on conflict (name) do nothing`,
+      [CATALOGUE],
+    )
+    await client.query(
+      `insert into search_token_fields (name) values ('name') on conflict (name) do nothing`,
+    )
+    await client.query(
+      `insert into search_tokens (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)
+       select $5::bigint, now() - interval '1 day', $4::uuid, $3::uuid, $2::uuid, et.id, f.id, 1::smallint
+         from search_token_entity_types et, search_token_fields f
+        where et.name = $1 and f.name = 'name'`,
+      [CATALOGUE, entityId, organizationId, tenantId, '5723000000001'],
     )
     await client.query(
       `insert into entity_index_coverage (entity_type, tenant_id, organization_id, with_deleted, base_count, indexed_count, refreshed_at)
@@ -77,7 +89,12 @@ async function removeIndexResidue(entityId: string | null, tenantId: string): Pr
   await withClient(async (client) => {
     if (entityId) {
       await client.query('delete from entity_indexes where entity_type = $1 and entity_id = $2', [CATALOGUE, entityId])
-      await client.query('delete from search_tokens where entity_type = $1 and entity_id = $2', [CATALOGUE, entityId])
+      await client.query(
+        `delete from search_tokens st
+           using search_token_entity_types et
+          where st.entity_type = et.id and et.name = $1 and st.entity_id = $2::uuid`,
+        [CATALOGUE, entityId],
+      )
     }
     await client.query('delete from entity_index_coverage where entity_type = $1 and tenant_id = $2', [CATALOGUE, tenantId])
   })

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -36,6 +37,7 @@ export const IMPORT_EVAL_SET_COMMAND_ID = 'agent_orchestrator.evalSets.import'
 export const EVAL_SET_RESOURCE_KIND = 'agent_orchestrator.eval_set'
 export const EVAL_SET_FILE_INVALID = 'eval_set_file_invalid'
 const EVAL_CASE_NAME_MAX_LENGTH = 200
+const EVAL_SET_CASES_CONFLICT = 'eval_set_cases_conflict'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const importEvalSetCommandSchema = z.object({
@@ -50,6 +52,13 @@ export type ImportEvalSetCommandInput = z.input<typeof importEvalSetCommandSchem
 
 export type EvalSetImportChange = 'created' | 'updated' | 'unchanged'
 export type EvalSetImportCounts = { cases: number; assertions: number }
+export type EvalSetImportOmitted = { fixtures: string[]; mocks: string[] }
+export type EvalSetImportWarningCode = 'fixtures_omitted' | 'mocks_omitted'
+export type EvalSetImportWarning = {
+  code: EvalSetImportWarningCode
+  caseKeys: string[]
+  message: string
+}
 
 type AssertionSnapshot = {
   id: string
@@ -72,6 +81,8 @@ type CaseSnapshot = {
   status: AgentEvalCaseStatus
   approvedByUserId: string | null
   inputKey: string | null
+  sourceId: string | null
+  externalKey: string | null
 }
 
 export type EvalSetImportUndoPayload = {
@@ -93,7 +104,41 @@ export type ImportEvalSetCommandResult = {
   unchanged: EvalSetImportCounts
   cases: Array<{ key: string; id: string; status: AgentEvalCaseStatus; change: EvalSetImportChange }>
   assertions: Array<{ key: string; id: string; change: EvalSetImportChange }>
+  omitted: EvalSetImportOmitted
+  warnings: EvalSetImportWarning[]
   undo: EvalSetImportUndoPayload
+}
+
+function collectOmittedFileOnlyFields(cases: ReadonlyArray<EvalSetFileCase>): {
+  omitted: EvalSetImportOmitted
+  warnings: EvalSetImportWarning[]
+} {
+  const fixtures: string[] = []
+  const mocks: string[] = []
+  for (const entry of cases) {
+    if (entry.fixtures && (entry.fixtures.tools !== undefined || entry.fixtures.model !== undefined)) {
+      fixtures.push(entry.key)
+    }
+    if (entry.mocks) {
+      mocks.push(entry.key)
+    }
+  }
+  const warnings: EvalSetImportWarning[] = []
+  if (fixtures.length > 0) {
+    warnings.push({
+      code: 'fixtures_omitted',
+      caseKeys: fixtures,
+      message: `${fixtures.length} case(s) declare file-only fixtures that are not stored in the database (${fixtures.join(', ')}). Run the file via CLI --cases to replay fixtures.`,
+    })
+  }
+  if (mocks.length > 0) {
+    warnings.push({
+      code: 'mocks_omitted',
+      caseKeys: mocks,
+      message: `${mocks.length} case(s) declare file-only mocks that are not stored in the database (${mocks.join(', ')}). Run the file via CLI --cases to use mocks.`,
+    })
+  }
+  return { omitted: { fixtures, mocks }, warnings }
 }
 
 function invalidFile(issues: EvalSetFileIssue[]): CrudHttpError {
@@ -162,6 +207,8 @@ function caseSnapshot(row: AgentEvalCase): CaseSnapshot {
     status: row.status,
     approvedByUserId: row.approvedByUserId ?? null,
     inputKey: row.inputKey ?? null,
+    sourceId: row.sourceId ?? null,
+    externalKey: row.externalKey ?? null,
   }
 }
 
@@ -231,8 +278,10 @@ function assertScopeMatchesActor(ctx: CommandRuntimeContext, scope: { tenantId: 
  * Materializes an eval-set file into rows so its cases become editable in the
  * UI. Assertions are upserted by (organization, appliesTo = agentId, key) — a
  * soft-deleted row with that key is revived, because the unique key spans
- * deleted rows. Cases are matched by `sourceType: 'file'` + `sourceId` = the
- * deterministic case id; a key that is the id of one of the agent's existing
+ * deleted rows. Cases are matched by `sourceType: 'file'` + `externalKey` = the
+ * file's case key (a case imported before `external_key` existed is found by its
+ * deterministic `sourceId` and moves to `externalKey` on its next write); a key
+ * that is the id of one of the agent's existing
  * cases (what `GET /eval-sets/current/export` emits) updates that case. A
  * re-import of the same file writes nothing. Cases are `draft` unless
  * `approve` is set; a content change demotes an approved case back to draft
@@ -266,13 +315,23 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       : []
     const assertionsByKey = groupBy(assertionRows, (row) => row.key)
 
-    const sourceIds = file.cases.map((entry) => deterministicCaseId(agentId, entry.key))
-    const uuidKeys = file.cases.map((entry) => entry.key).filter((key) => UUID_PATTERN.test(key))
-    const fileCaseRows = sourceIds.length
+    const caseKeys = file.cases.map((entry) => entry.key)
+    const legacySourceIds = file.cases.map((entry) => deterministicCaseId(agentId, entry.key))
+    const uuidKeys = caseKeys.filter((key) => UUID_PATTERN.test(key))
+    const fileCaseRows = caseKeys.length
       ? await findWithDecryption(
           em,
           AgentEvalCase,
-          { ...scope, agentDefinitionId: agentId, sourceType: 'file', sourceId: { $in: sourceIds }, deletedAt: null },
+          {
+            ...scope,
+            agentDefinitionId: agentId,
+            sourceType: 'file',
+            deletedAt: null,
+            $or: [
+              { externalKey: { $in: caseKeys } },
+              { externalKey: null, sourceId: { $in: legacySourceIds } },
+            ],
+          },
           undefined,
           scope,
         )
@@ -286,7 +345,14 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
           scope,
         )
       : []
-    const casesBySourceId = groupBy(fileCaseRows, (row) => row.sourceId)
+    const casesByExternalKey = groupBy(
+      fileCaseRows.filter((row) => row.externalKey),
+      (row) => row.externalKey,
+    )
+    const casesByLegacySourceId = groupBy(
+      fileCaseRows.filter((row) => !row.externalKey && row.sourceId),
+      (row) => row.sourceId,
+    )
     const casesById = groupBy(keyedCaseRows, (row) => row.id)
 
     const created: EvalSetImportCounts = { cases: 0, assertions: 0 }
@@ -351,16 +417,20 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
     }
 
     const claimedCaseIds = new Set<string>()
+    const incompatibleCaseKeys: string[] = []
+    const versionChecks: Array<{ id: string; key: string; updatedAt: string }> = []
     file.cases.forEach((entry, index) => {
-      const sourceId = sourceIds[index]
       const target = {
         name: entry.name ?? null,
         input: entry.input,
         expected: entry.expected ?? null,
         assertions: caseRefs(entry, assertionIdsByKey),
       }
-      const candidate = casesBySourceId.get(sourceId) ?? casesById.get(entry.key.toLowerCase()) ?? null
+      const legacyCandidate = casesByLegacySourceId.get(legacySourceIds[index]) ?? null
+      const candidate =
+        casesByExternalKey.get(entry.key) ?? legacyCandidate ?? casesById.get(entry.key.toLowerCase()) ?? null
       const existing = candidate && !claimedCaseIds.has(candidate.id) ? candidate : null
+      const adoptExternalKey = !!existing && existing === legacyCandidate
       if (!existing) {
         const id = randomUUID()
         const status: AgentEvalCaseStatus = approverId ? 'approved' : 'draft'
@@ -370,7 +440,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
               id,
               ...scope,
               sourceType: 'file',
-              sourceId,
+              sourceId: null,
+              externalKey: entry.key,
               agentDefinitionId: agentId,
               name: target.name,
               input: target.input,
@@ -396,6 +467,13 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
         unchanged.cases += 1
         return
       }
+      if (entry.updatedAt !== undefined) {
+        if (existing.id !== entry.key.toLowerCase()) {
+          incompatibleCaseKeys.push(entry.key)
+          return
+        }
+        versionChecks.push({ id: existing.id, key: entry.key, updatedAt: entry.updatedAt })
+      }
       undo.updatedCases.push(caseSnapshot(existing))
       const nextStatus: AgentEvalCaseStatus = approveNow ? 'approved' : demote ? 'draft' : existing.status
       writes.push(() => {
@@ -406,6 +484,10 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
           existing.assertions = target.assertions
         }
         existing.inputKey = canonicalInputKey(target.input)
+        if (adoptExternalKey) {
+          existing.externalKey = entry.key
+          existing.sourceId = null
+        }
         if (approveNow) {
           existing.status = 'approved'
           existing.approvedByUserId = approverId
@@ -418,11 +500,34 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       updated.cases += 1
     })
 
+    const refuseConflict = (caseKeys: string[]): never => {
+      throw new CrudHttpError(409, { error: EVAL_SET_CASES_CONFLICT, code: EVAL_SET_CASES_CONFLICT, caseKeys })
+    }
+    if (incompatibleCaseKeys.length > 0) refuseConflict(incompatibleCaseKeys)
     if (writes.length > 0) {
       await withAtomicFlush(
         em,
         [
-          () => {
+          async () => {
+            if (versionChecks.length > 0) {
+              const current = await findWithDecryption(
+                em,
+                AgentEvalCase,
+                {
+                  ...scope,
+                  agentDefinitionId: agentId,
+                  id: { $in: versionChecks.map((entry) => entry.id) },
+                  deletedAt: null,
+                },
+                { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+                scope,
+              )
+              const currentById = groupBy(current, (row) => row.id)
+              const conflicts = versionChecks
+                .filter((entry) => currentById.get(entry.id)?.updatedAt?.getTime() !== Date.parse(entry.updatedAt))
+                .map((entry) => entry.key)
+              if (conflicts.length > 0) refuseConflict(conflicts)
+            }
             for (const write of writes) write()
           },
         ],
@@ -430,6 +535,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       )
       await invalidateAgentEvalSetCaches(ctx.container, scope, IMPORT_EVAL_SET_COMMAND_ID)
     }
+
+    const { omitted, warnings } = collectOmittedFileOnlyFields(file.cases)
 
     return {
       version,
@@ -440,6 +547,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       unchanged,
       cases: caseResults,
       assertions: assertionResults,
+      omitted,
+      warnings,
       undo,
     }
   },
@@ -510,6 +619,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
             row.status = before.status
             row.approvedByUserId = before.approvedByUserId
             row.inputKey = before.inputKey
+            if (before.sourceId !== undefined) row.sourceId = before.sourceId
+            if (before.externalKey !== undefined) row.externalKey = before.externalKey
           }
           for (const id of payload.createdAssertionIds) {
             const row = assertionsById.get(id)

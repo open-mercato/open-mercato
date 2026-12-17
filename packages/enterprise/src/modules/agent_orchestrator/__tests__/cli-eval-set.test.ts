@@ -153,6 +153,7 @@ function gateResult(): EvalGateResult {
 describe('agent_orchestrator eval-set CLI', () => {
   let workDir: string
   let errors: string[]
+  let warnings: string[]
   let logs: string[]
   let stdout: string[]
   const originalEnv = { ...process.env }
@@ -164,10 +165,14 @@ describe('agent_orchestrator eval-set CLI', () => {
     mockCreateRequestContainer.mockClear()
     mockCommandExecute.mockReset()
     errors = []
+    warnings = []
     logs = []
     stdout = []
     jest.spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
       errors.push(parts.map(String).join(' '))
+    })
+    jest.spyOn(console, 'warn').mockImplementation((...parts: unknown[]) => {
+      warnings.push(parts.map(String).join(' '))
     })
     jest.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
       logs.push(parts.map(String).join(' '))
@@ -286,12 +291,25 @@ describe('agent_orchestrator eval-set CLI', () => {
         { tenantId: TENANT_ID, organizationId: ORG_ID },
         AGENT,
         'latest',
+        undefined,
       ])
       const read = readEvalSetFile(outPath)
       expect(read.ok).toBe(true)
       if (!read.ok) return
       expect(read.format).toBe('yaml')
       expect(read.file.cases.map((entry) => entry.key)).toEqual(['55555555-5555-4555-8555-555555555555'])
+    })
+
+    it('exports case versions only when requested', async () => {
+      const manifest = dbManifest('warn')
+      const updatedAt = '2026-12-01T10:00:00.000Z'
+      mockResolveSnapshotPin.mockResolvedValue({
+        manifest, version: 'sha256:current', caseVersions: new Map([[manifest.cases[0].key, updatedAt]]),
+      })
+
+      expect(await run('eval-set', ['export', ...scopeArgs, '--include-case-versions', 'true'])).toBeUndefined()
+      expect(mockResolveSnapshotPin.mock.calls[0][4]).toEqual({ includeCaseVersions: true })
+      expect(parseEvalSetText(stdout.join('')).cases[0].updatedAt).toBe(updatedAt)
     })
 
     it('prints JSON to stdout by default and honours an explicit --format and sha256 snapshot', async () => {
@@ -375,6 +393,27 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(output).toContain('Created:     2 case(s), 1 assertion(s)')
       expect(output).toContain('Updated:     0 case(s), 1 assertion(s)')
       expect(output).toContain('drafts')
+      expect(warnings).toEqual([])
+    })
+
+    it('prints warnings when imported cases contain file-only fixtures or mocks', async () => {
+      mockCommandExecute.mockResolvedValue({
+        result: {
+          ...importResult(),
+          omitted: { fixtures: ['banned-phrase-01'], mocks: ['clean-01'] },
+          warnings: [
+            { code: 'fixtures_omitted', caseKeys: ['banned-phrase-01'], message: '1 case(s) declare file-only fixtures' },
+            { code: 'mocks_omitted', caseKeys: ['clean-01'], message: '1 case(s) declare file-only mocks' },
+          ],
+        },
+      })
+      const filePath = writeFile('regression.yaml', stringifyEvalSetFile(sampleFile(), 'yaml'))
+      const code = await run('eval-set', ['import', filePath, ...scopeArgs])
+      expect(code).toBeUndefined()
+      expect(warnings).toEqual([
+        'Warning: 1 case(s) declare file-only fixtures',
+        'Warning: 1 case(s) declare file-only mocks',
+      ])
     })
 
     it('approves with --approve true and --user, and accepts --file', async () => {
@@ -402,6 +441,15 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(errors.join('\n')).toContain('is for agent "content_review.validator", not "other.agent"')
       expect(mockCreateRequestContainer).not.toHaveBeenCalled()
       expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('prints the conflicting cases and exits nonzero', async () => {
+      const valid = writeFile('regression.json', JSON.stringify(sampleFile()))
+      mockCommandExecute.mockRejectedValueOnce(new CrudHttpError(409, {
+        code: 'eval_set_cases_conflict', caseKeys: ['case-a', 'case-b'],
+      }))
+      expect(await run('eval-set', ['import', valid, ...scopeArgs])).toBe(2)
+      expect(errors.join('\n')).toContain('Eval cases changed since export: case-a, case-b.')
     })
 
     it('exits 2 with the issues of a 422 from the command and 1 on an unexpected failure', async () => {

@@ -1,3 +1,5 @@
+import { AI_CITATIONS_COMPONENT_ID } from '@open-mercato/shared/lib/ai/citations'
+import { AI_CITATIONS_STREAM_CHUNK_TYPE } from '../../../lib/task-plan-stream'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -27,6 +29,7 @@ import {
   matchesScopedBaseurlOrigin,
   readBaseurlAllowlist,
   RuntimeBaseurlNotAllowlistedError,
+  StoredAiBaseUrlNotAllowlistedError,
 } from '../../../lib/baseurl-allowlist'
 import {
   assertRuntimeBaseurlForModelInput,
@@ -181,7 +184,7 @@ export const openApi: OpenApiRouteDoc = {
             'Typed codes: `runtime_override_disabled` (agent has allowRuntimeOverride:false), ' +
             '`provider_unknown` (provider id not registered), ' +
             '`provider_not_configured` (provider registered but no API key in env), ' +
-            '`baseurl_not_allowlisted` (baseUrl not in AI_RUNTIME_BASEURL_ALLOWLIST).',
+            '`baseurl_not_allowlisted` (the requested or selected saved base URL is outside the allowlist).',
         },
         { status: 401, description: 'Unauthenticated caller.' },
         { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
@@ -281,6 +284,8 @@ function extractUiPartsFromToolOutput(output: unknown): unknown[] {
   return parts
 }
 
+const TURN_CITATIONS_PART_KEY = 'turn-citations'
+
 function extractAssistantSnapshot(
   raw: string,
   contentType: string | null,
@@ -301,6 +306,8 @@ function extractAssistantSnapshot(
         content += parsed.content
       } else if (parsed.type === 'tool-output-available') {
         uiParts.push(...extractUiPartsFromToolOutput(parsed.output))
+      } else if (parsed.type === AI_CITATIONS_STREAM_CHUNK_TYPE && parsed.data && typeof parsed.data === 'object') {
+        uiParts.push({ componentId: AI_CITATIONS_COMPONENT_ID, payload: parsed.data, key: TURN_CITATIONS_PART_KEY })
       }
     } catch {
       // Ignore SSE comments and malformed provider chunks.
@@ -743,9 +750,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       runId,
     })
   } catch (error) {
-    if (error instanceof RuntimeBaseurlNotAllowlistedError) {
-      const { translate } = await resolveTranslations()
-      return jsonError(400, translate('ai_assistant.errors.runtimeBaseurlNotAllowlisted'), error.code)
+    if (error instanceof RuntimeBaseurlNotAllowlistedError || error instanceof StoredAiBaseUrlNotAllowlistedError) {
+      const { t } = await resolveTranslations()
+      const messageKey = error instanceof StoredAiBaseUrlNotAllowlistedError
+        ? 'ai_assistant.errors.savedBaseUrlNotAllowed'
+        : 'ai_assistant.errors.runtimeBaseurlNotAllowlisted'
+      return jsonError(400, t(messageKey), error.code)
     }
     if (error instanceof AgentPolicyError) {
       return jsonError(statusForDenyCode(error.code), error.message, error.code)

@@ -55,6 +55,23 @@ describe('buildQueueStatusSnapshot', () => {
     expect(snapshot.queues[0].fidelity).toBe('partial')
   })
 
+  it('reports an external queue as unavailable without retrying against the baseline', async () => {
+    mockListRegisteredQueues.mockReturnValue([{ queue: 'queue-a', workerIds: [], concurrency: null }])
+    mockResolveStatusQueue.mockImplementationOnce(() => { throw new QueueIntrospectionUnavailableError() })
+    jest.mocked(registry.currentQueueStrategy).mockReturnValueOnce('async')
+
+    const snapshot = await buildQueueStatusSnapshot()
+
+    expect(snapshot.queues[0]).toMatchObject({
+      error: 'queue_unavailable',
+      fidelity: 'partial',
+      failedJobsUnavailable: true,
+      inFlightUnavailable: true,
+    })
+    expect(mockResolveStatusQueue).toHaveBeenCalledTimes(1)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
   it('narrows to a single queue via ?queue= and returns an empty, non-erroring snapshot for an unknown name', async () => {
     mockListRegisteredQueues.mockReturnValue([
       { queue: 'queue-a', workerIds: [], concurrency: null },
@@ -181,6 +198,35 @@ describe('buildQueueStatusSnapshot', () => {
     expect(snapshot.queues[0].inFlightUnavailable).toBe(true)
     expect(snapshot.queues[0].inFlight).toBeUndefined()
     expect(snapshot.queues[0].agedWaiting).toBeUndefined()
+    expect(snapshot.queues[0].agedDelayed).toBeUndefined()
+  })
+
+  it('separates waiting and delayed jobs into agedWaiting and agedDelayed sorted descending by ageMs', async () => {
+    mockListRegisteredQueues.mockReturnValue([{ queue: 'queue-a', workerIds: ['mod:only'], concurrency: 1 }])
+    mockResolveStatusQueue.mockReturnValue(makeQueue({
+      getInFlightJobsSummary: jest.fn(async (opts: { state: string }) => {
+        if (opts.state === 'waiting') {
+          return [
+            { id: 'w-newer', queue: 'queue-a', state: 'waiting', ageMs: 100 },
+            { id: 'w-older', queue: 'queue-a', state: 'waiting', ageMs: 500 },
+          ]
+        }
+        if (opts.state === 'delayed') {
+          return [
+            { id: 'd-newer', queue: 'queue-a', state: 'delayed', ageMs: 10_000 },
+            { id: 'd-older', queue: 'queue-a', state: 'delayed', ageMs: 90_000 },
+          ]
+        }
+        return []
+      }),
+    }))
+
+    const snapshot = await buildQueueStatusSnapshot()
+    const entry = snapshot.queues[0]
+
+    expect(entry.agedWaiting?.map((job) => job.id)).toEqual(['w-older', 'w-newer'])
+    expect(entry.agedDelayed?.map((job) => job.id)).toEqual(['d-older', 'd-newer'])
+    expect(entry.agedDelayed?.[0].workerId).toBe('mod:only')
   })
 
   it('lists a pending job once even when a strategy reports it as both waiting and delayed', async () => {
@@ -194,6 +240,7 @@ describe('buildQueueStatusSnapshot', () => {
     const snapshot = await buildQueueStatusSnapshot()
 
     expect(snapshot.queues[0].agedWaiting?.map((job) => job.id)).toEqual(['p1'])
+    expect(snapshot.queues[0].agedDelayed).toEqual([])
   })
 
   it('attributes the worker from the registry only when exactly one worker consumes the queue', async () => {

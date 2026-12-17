@@ -1,8 +1,22 @@
+import type { Redis as RedisClient } from 'ioredis'
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
-import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
+import { getQueueProviderManifestPaths } from './lib/generators/queue-providers'
+import { resolveQueueStrategySetting } from '@open-mercato/queue'
+import {
+  closeQueueProviders,
+  describeQueueRouting,
+  getExternalQueueStatus,
+  isExternalQueueSelected,
+  resolveQueueSelection,
+} from '@open-mercato/queue/driver-runtime'
+import { QueueDriverError } from '@open-mercato/queue/driver'
+import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trigger-provider'
+import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
+import { buildServerProcessEnvironment } from './lib/server-process-environment'
+import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -10,12 +24,23 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createCliMaintenanceClient } from './lib/db/maintenance-client'
 import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
-import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
+import { withSessionRevocationCommand } from './lib/revoke-all-sessions'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
+import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseReinstallRedisConnection, resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
+import {
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+  resolveStandaloneDevSuperadminWarning,
+} from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -34,6 +59,7 @@ import {
   resolveLazyRestart,
 } from './lib/auto-spawn-workers'
 import { startLazyWorkerSupervisor } from './lib/queue-worker-supervisor'
+import { runQueueRedrive } from './lib/queue-redrive'
 import { applyEventsSingleDeliveryGuard } from './lib/events-single-delivery'
 import { createPerJobWorkerHandler } from './lib/worker-job-handler'
 import {
@@ -61,6 +87,7 @@ import {
 import { parseModuleInstallArgs } from './lib/module-install-args'
 import type { ModuleCommandResult } from './lib/module-install'
 import { resolveNextBuildIdCandidate } from './lib/next-build-id'
+import type { ServerStartDiscovery, ServerStartServices } from './lib/server-start-discovery'
 import { acquireServerStartLock } from './lib/server-start-lock'
 import {
   assertSingleInstanceStrategies,
@@ -69,8 +96,10 @@ import {
 } from './lib/single-instance-strategy-guard'
 import { createDevEnvReloader, watchDevEnvFiles } from './lib/dev-env-reload'
 import { quotePostgresIdentifier } from './lib/db/identifiers'
+import { confirmDatabaseReinstall, inspectDatabaseResetTarget, printDatabaseResetTarget } from './lib/db/reset-target'
 import { getRegisteredDevSupervisorManifest } from './lib/dev-supervisor-manifest'
 import { buildNextDevArgs } from './lib/next-dev-bundler'
+import { buildNextStartArgs } from './lib/next-start-args'
 // Lazy-imported to avoid pulling in `testcontainers` (devDependency) at startup
 const lazyIntegration = () => import('./lib/testing/integration')
 import type { ChildProcess } from 'node:child_process'
@@ -78,6 +107,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 
 let envLoaded = false
+let loadedEnvFilePath: string | null = null
 const initialProcessEnvironmentEntries = Object.entries(process.env)
 
 async function runWithCapturedExitCode(action: () => Promise<void>): Promise<number> {
@@ -128,6 +158,72 @@ export function resolveQueueAbandonHook(
   return declaring[0]?.onJobAbandoned
 }
 
+/**
+ * Resolves the requested concurrency for a queue at worker startup.
+ *
+ * An explicit `--concurrency=` flag always wins without importing worker modules.
+ * Otherwise, each worker with a lazy `resolveConcurrency` resolver evaluates its
+ * live `metadata.concurrency` (reading runtime env vars and coded defaults),
+ * falling back to its static registry `concurrency` if the resolver fails or
+ * returns a non-positive/non-finite value.
+ */
+export async function resolveQueueConcurrency(
+  queueName: string,
+  queueWorkers: Array<Pick<ModuleWorker, 'id' | 'concurrency' | 'resolveConcurrency'>>,
+  concurrencyOverride?: number,
+  warn: (message: string) => void = console.warn,
+): Promise<number> {
+  if (concurrencyOverride !== undefined) {
+    return concurrencyOverride
+  }
+  const resolvedValues = await Promise.all(
+    queueWorkers.map(async (worker) => {
+      if (typeof worker.resolveConcurrency === 'function') {
+        try {
+          const dynamicConcurrency = await worker.resolveConcurrency()
+          if (typeof dynamicConcurrency === 'number' && Number.isFinite(dynamicConcurrency)) {
+            const floored = Math.floor(dynamicConcurrency)
+            if (floored > 0) return floored
+          }
+        } catch (error) {
+          reportTelemetryError(error, {
+            module: 'cli',
+            code: 'cli.worker_concurrency_resolve_failed',
+            attributes: { queueName, workerId: worker.id },
+          })
+          const message = error instanceof Error ? error.message : String(error)
+          warn(
+            `[worker] Failed to resolve runtime concurrency for "${worker.id}" on queue "${queueName}" `
+            + `(${message}); falling back to ${worker.concurrency}.`,
+          )
+        }
+      }
+      return Number.isFinite(worker.concurrency) ? worker.concurrency : 1
+    }),
+  )
+  return Math.max(...resolvedValues, 1)
+}
+
+async function stopFailedWorkerGroup(): Promise<void> {
+  const { setTimeout } = await import('node:timers/promises')
+  const timer = new AbortController()
+  const close = (async () => {
+    try {
+      await closeManagedQueueWorkers()
+    } finally {
+      await closeQueueProviders()
+    }
+  })()
+  try {
+    await Promise.race([
+      close.catch(() => undefined),
+      setTimeout(12_000, undefined, { signal: timer.signal }),
+    ])
+  } finally {
+    timer.abort()
+  }
+}
+
 function shouldEmbedLocalSchedulerInSharedWorker(env: NodeJS.ProcessEnv = process.env): boolean {
   return parseBooleanToken(env.OM_DEV_EMBED_SCHEDULER_IN_SHARED_WORKER) === true
 }
@@ -156,7 +252,7 @@ const TURBOPACK_CORRUPTION_PATTERNS = [
 // slightly longer pause before the retry can win the lock.
 const DEV_COLD_START_RETRY_DELAY_MS = 1500
 
-const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test'])
+const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test', 'theme'])
 
 function collectNestedErrors(error: unknown, seen = new Set<unknown>()): ErrorWithCause[] {
   if (!error || seen.has(error)) {
@@ -303,8 +399,13 @@ function formatInitFailureMessage(error: unknown): string {
   return fallbackMessage
 }
 
-async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
+// `create: false` only probes `pg_database` and never issues `CREATE DATABASE` — used by
+// the ordinary (non-reinstall) init flow to decide *whether* a fresh database is about to
+// be created, before credentials are validated. Creating eagerly there would persist a new
+// database for a rejected fresh init with a missing/placeholder production password (#8974).
+async function ensureDatabaseExists(dbUrl: string, options: { create?: boolean; databaseName?: string } = {}): Promise<boolean> {
   if (isDatabaseRuntimeEnabled()) return true
+  const { create = true } = options
   let parsed: URL
   try {
     parsed = new URL(dbUrl)
@@ -312,20 +413,21 @@ async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
     return true
   }
 
-  const dbName = parsed.pathname.replace(/^\/+/, '')
+  const dbName = options.databaseName ?? parsed.pathname.replace(/^\/+/, '')
   if (!dbName) return true
 
   const maintenanceUrl = new URL(dbUrl)
   maintenanceUrl.pathname = '/postgres'
 
   const { Client } = await import('pg')
-  const adminClient = new Client({ connectionString: maintenanceUrl.toString(), ssl: getSslConfig() })
+  const adminClient = new Client({ connectionString: maintenanceUrl.toString(), ssl: getSslConfig(), ...getPgSessionConfig() })
 
   try {
     await adminClient.connect()
 
     const result = await adminClient.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName])
     if (result.rows.length > 0) return true
+    if (!create) return false
 
     console.log(`   Database "${dbName}" does not exist. Attempting to create it...`)
     try {
@@ -364,6 +466,16 @@ function removeTurbopackDevCache(appDir: string): void {
   fs.rmSync(path.join(appDir, '.mercato', 'next', 'dev'), { recursive: true, force: true })
 }
 
+export function emitCreatedEnvNotice(envPath: string, options: { quiet?: boolean } = {}): void {
+  const writeNotice = options.quiet ? console.error : console.log
+  writeNotice('')
+  writeNotice('⚠️  No .env was found, so one was created from .env.example.')
+  writeNotice(`   ${envPath}`)
+  writeNotice('   A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.')
+  writeNotice('   It carries the example placeholders — review DATABASE_URL and secrets before continuing.')
+  writeNotice('')
+}
+
 async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boolean } = {}) {
   if (envLoaded) return
   envLoaded = true
@@ -390,17 +502,13 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
       if (fs.existsSync(examplePath)) {
         const { createEnvFileFromExample } = await import('./lib/env-example.js')
         createEnvFileFromExample(examplePath, envPath)
-        console.log('')
-        console.log('⚠️  No .env was found, so one was created from .env.example.')
-        console.log(`   ${envPath}`)
-        console.log('   A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.')
-        console.log('   It carries the example placeholders — review DATABASE_URL and secrets before continuing.')
-        console.log('')
+        emitCreatedEnvNotice(envPath, { quiet: quietDotenv })
       }
     }
     if (fs.existsSync(envPath)) {
       const dotenv = await import('dotenv')
       dotenv.config({ path: envPath, quiet: quietDotenv })
+      loadedEnvFilePath = envPath
       return
     }
   } catch {
@@ -422,6 +530,44 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
   }
 }
 
+/** The app `.env` that {@link ensureEnvLoaded} loaded, or null when it fell back to the cwd `dotenv/config`. */
+export function getLoadedEnvFilePath(): string | null {
+  return loadedEnvFilePath
+}
+
+/**
+ * `mercato init` tenant-key gate: fills an empty key on a fresh install (D31, D40), then checks
+ * the key source (Step 10). Returns an exit code to stop with, or null to continue.
+ */
+async function runInitEncryptionGate(options: { reinstall: boolean }): Promise<number | null> {
+  const { fillFreshInstallEncryptionKey } = await import('./lib/fresh-install-encryption-key')
+  const fill = await fillFreshInstallEncryptionKey({ envPath: loadedEnvFilePath, reinstall: options.reinstall })
+  const [{ resolveEncryptionUnavailablePolicy }, { runInitEncryptionPreflight }, { HashicorpVaultKmsService }] = await Promise.all([
+    import('@open-mercato/shared/lib/encryption/toggles'),
+    import('./lib/init-encryption-preflight'),
+    import('@open-mercato/shared/lib/encryption/kms'),
+  ])
+  const result = await runInitEncryptionPreflight({
+    policy: resolveEncryptionUnavailablePolicy(),
+    envPath: loadedEnvFilePath,
+    fill,
+    prepareDriver: async () => {
+      const [{ createResolver }, { generateKmsDrivers }, { prepareKmsDriverFromAppRoot }] = await Promise.all([
+        import('./lib/resolver'),
+        import('./lib/generators'),
+        import('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
+      ])
+      const resolver = createResolver()
+      await generateKmsDrivers({ resolver, quiet: true })
+      await prepareKmsDriverFromAppRoot(resolver.getAppDir())
+    },
+    createVaultClient: () => new HashicorpVaultKmsService(),
+  })
+  const print = result.status === 'abort' ? console.error : result.status === 'warn' ? console.warn : console.log
+  for (const line of result.lines) print(line)
+  return result.status === 'abort' ? result.exitCode : null
+}
+
 function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): string {
   const checked = new Set<string>()
   for (const baseDir of baseDirs) {
@@ -432,31 +578,6 @@ function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): st
   throw new Error(
     `Could not find installed binary "${relativeBinPath}". Checked: ${Array.from(checked).join(', ')}`,
   )
-}
-
-function buildServerProcessEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const runtimeEnv = { ...environment }
-  runtimeEnv.NODE_ENV = 'production'
-  const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
-    .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
-    .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
-    return runtimeEnv
-  }
-
-  if (normalizedNodeOptions.length > 0) {
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions
-  } else {
-    delete runtimeEnv.NODE_OPTIONS
-  }
-
-  return runtimeEnv
 }
 
 type ManagedProcessExitResult = {
@@ -717,6 +838,17 @@ function lookupModuleCommand(
   }
 }
 
+export function getServerStartDiscovery(): ServerStartDiscovery {
+  const modules = getCliModules()
+  if (isDatabaseRuntimeEnabled() || modules.some((module) => module.id === 'server')) return 'full'
+  return {
+    workers: getRegisteredCliWorkers(modules).map(({ id, moduleId, queue, concurrency }) => ({
+      id, moduleId, queue, concurrency,
+    })),
+    schedulerStartStatus: lookupModuleCommand(modules, 'scheduler', 'start').status,
+  }
+}
+
 function describeMissingModuleCommand(result: Exclude<ModuleCommandLookupResult, { status: 'ok' }>): string {
   switch (result.status) {
     case 'missing-module':
@@ -917,6 +1049,17 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOpenApiWatchInputs },
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
+    { getKmsDriverManifestPaths },
+    { getOcrProviderManifestPaths },
+    { getBackupStorageProviderManifestPaths },
+    { getStorageProviderManifestPaths },
+    { getSearchTokenProviderManifestPaths },
+    { getFulltextProviderManifestPaths },
+    { getSchedulerProviderManifestPaths },
+    { getRateLimitAdmissionProviderManifestPaths },
+    { getRateLimitProviderManifestPaths },
+    { getEventTransportProviderManifestPaths },
+    { getVectorProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -926,6 +1069,17 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/openapi'),
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
+    import('./lib/generators/kms-drivers'),
+    import('./lib/generators/ocr-providers'),
+    import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/storage-providers'),
+    import('./lib/generators/search-token-providers'),
+    import('./lib/generators/fulltext-providers'),
+    import('./lib/generators/scheduler-providers'),
+    import('./lib/generators/rate-limit-admission-providers'),
+    import('./lib/generators/rate-limit-providers'),
+    import('./lib/generators/event-transport-providers'),
+    import('./lib/generators/vector-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -971,6 +1125,18 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
+      queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
+      backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      storageProviderInputs: getStorageProviderManifestPaths(resolver.getAppDir()),
+      searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
+      fulltextProviderInputs: getFulltextProviderManifestPaths(resolver.getAppDir()),
+      schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
+      rateLimitAdmissionProviderInputs: getRateLimitAdmissionProviderManifestPaths(resolver.getAppDir()),
+      rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
+      eventTransportProviderInputs: getEventTransportProviderManifestPaths(resolver.getAppDir()),
+      vectorProviderInputs: getVectorProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1029,8 +1195,9 @@ export function isHelpRequest(args: string[]): boolean {
 // generic help branch. Without an entry here, `mercato init --help` runs a full install.
 const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
   init: [
-    'Usage: mercato init [--reinstall|-r] [--skip-if-initialized] [--no-examples] [--no-demo-users] [--stresstest [--lite] [--count=<n>]]',
+    'Usage: mercato init [--reinstall|-r [--yes]] [--skip-if-initialized] [--no-examples] [--no-demo-users] [--stresstest [--lite] [--count=<n>]]',
     'Initializes this app: installs dependencies, runs generators, applies migrations and seeds data.',
+    createInitTranslator(process.env)('cli.reset.reinstallHelp'),
   ],
   'agentic:init': [
     'Usage: mercato agentic:init [--force]',
@@ -1061,18 +1228,38 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
 // `--json | jq` and agents that parse the tools@1 contract. Any `--json` run stays quiet.
 export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: boolean; quiet: boolean } {
   const first = parts[0]
-  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry'
+  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
+  const uiBlocksCommand = first === 'ui'
   const jsonOutput = parts.includes('--json')
+  const ephemeralStop =
+    first === 'test:ephemeral:stop' ||
+    (first === 'test:ephemeral' && parts[1] === 'stop') ||
+    (first === 'test' && (parts[1] === 'ephemeral:stop' || (parts[1] === 'ephemeral' && parts[2] === 'stop')))
+  const detachedEphemeral =
+    ephemeralStop ||
+    (first === 'test:ephemeral' && parts.includes('--detach')) ||
+    (first === 'test' && parts[1] === 'ephemeral' && parts.includes('--detach'))
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
   const helpRequested = isHelpRequest(parts)
   return {
-    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand,
-    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || quietGeneration,
+    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !uiBlocksCommand && !ephemeralStop,
+    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || uiBlocksCommand || jsonOutput || detachedEphemeral || quietGeneration,
   }
 }
 
-export async function run(argv = process.argv) {
+const encryptionPolicyServiceCommands = new Set([
+  'server:start',
+  'queue:worker',
+  'scheduler:start',
+  'search:worker',
+  'ai_assistant:mcp:serve',
+  'ai_assistant:mcp:serve-http',
+  'workflows:start-worker',
+  'channel_discord:start-gateway',
+])
+
+export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -1080,6 +1267,19 @@ export async function run(argv = process.argv) {
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
+  if (!helpRequested && encryptionPolicyServiceCommands.has(`${first}:${second}`)) {
+    const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+    const serverStart = first === 'server' && second === 'start'
+    if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
+    try {
+      assertEncryptionKeyPolicy(serverStart ? { ...process.env, NODE_ENV: 'production' } : process.env)
+    } catch (error) {
+      if (!isPublishedEncryptionKeyError(error)) throw error
+      process.stderr.write(`${error.message}\n`)
+      return 1
+    }
+  }
+
 
   // Object.hasOwn, not a truthiness check: the map is indexed with raw user input, and an
   // inherited Object.prototype member (`constructor`, `toString`, …) would otherwise pass the
@@ -1103,7 +1303,7 @@ export async function run(argv = process.argv) {
       if (ephemeralDatabaseGuard) {
         assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, process.env.DATABASE_URL)
         const { Client } = await import('pg')
-        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
         try {
           await verificationClient.connect()
           await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, verificationClient)
@@ -1118,7 +1318,15 @@ export async function run(argv = process.argv) {
         delete process.env.OM_INIT_REINSTALL
       }
       const skipIfInitialized = initArgs.includes('--skip-if-initialized')
-      const credentials = skipIfInitialized && !reinstall ? undefined : resolveInitSuperadminCredentials(initArgs)
+      // Only --reinstall needs credentials resolved up front, since it drops every table
+      // before this point is reached. Ordinary init (with or without --skip-if-initialized)
+      // defers credential resolution until after the existing-users check below ONLY when the
+      // target database already exists, so a preserved production database without its init
+      // marker still reaches the recoverable "existing user(s)" abort instead of failing on a
+      // missing/placeholder password first. A genuinely fresh database (one that does not
+      // exist yet) still validates credentials before anything is created — see the
+      // non-creating ensureDatabaseExists probe below.
+      let credentials = reinstall ? resolveInitSuperadminCredentials(initArgs) : undefined
       const skipExamples = initArgs.includes('--no-examples')
       const skipDemoUsers = initArgs.includes('--no-demo-users')
       const stressTestEnabled =
@@ -1173,42 +1381,72 @@ export async function run(argv = process.argv) {
       if (reinstall) {
         // Load env variables so DATABASE_URL is available
         await ensureEnvLoaded()
-        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
+        const selection = resolveQueueSelection()
+        if (selection.mode === 'npm') {
+          throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
+        }
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
           return 1
         }
-        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
-        if (!dbExists) return 1
-        const client = await createCliMaintenanceClient(dbUrl)
+        const yes = initArgs.includes('--yes')
+        const runtimeEnabled = isDatabaseRuntimeEnabled()
+        const maintenanceUrl = runtimeEnabled ? resolveDatabaseConnectionUrl('maintenance', dbUrl) : dbUrl
+        let client = await createCliMaintenanceClient(dbUrl, { pinned: true })
         try {
-          await client.connect()
+          let missingDatabase: string | undefined
+          try {
+            await client.connect()
+          } catch (error) {
+            if (ephemeralDatabaseGuard || runtimeEnabled || (error as { code?: string })?.code !== '3D000') throw error
+            missingDatabase = decodeURIComponent(new URL(dbUrl).pathname.replace(/^\/+/, ''))
+            if (!missingDatabase) throw error
+            printDatabaseResetTarget(maintenanceUrl, missingDatabase, null, 0)
+            if (!await confirmDatabaseReinstall(missingDatabase, yes)) return 1
+            const encryptionExit = await runInitEncryptionGate({ reinstall: true })
+            if (encryptionExit !== null) return encryptionExit
+            if (!await ensureDatabaseExists(dbUrl, { databaseName: missingDatabase })) return 1
+            await client.end()
+            client = await createCliMaintenanceClient(dbUrl, { pinned: true })
+            await client.connect()
+          }
           if (ephemeralDatabaseGuard) {
             assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, dbUrl)
             await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, client)
           }
-          // Collect all user tables in the configured schema (uses search_path from DATABASE_URL)
-          const res = await client.query(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
-          const dropTargets = new Set<string>((res.rows || []).map((r: any) => String(r.tablename)))
-          for (const forced of ['vector_search', 'vector_search_migrations']) {
-            const exists = await client.query(
-              `SELECT to_regclass(current_schema() || '.' || $1) AS regclass`,
-              [forced],
-            )
-            const regclass = (exists as { rows?: Array<{ regclass: string | null }> }).rows?.[0]?.regclass ?? null
-            if (regclass) {
-              dropTargets.add(forced)
+          const { database, schema, tables } = await inspectDatabaseResetTarget(client)
+          const dropTargets = new Set(tables)
+          if (schema !== null) {
+            const quotedSchema = quotePostgresIdentifier(schema)
+            for (const table of ['vector_search', 'vector_search_migrations']) {
+              const exists = await client.query<{ regclass: string | null }>(
+                'SELECT to_regclass($1) AS regclass',
+                [`${quotedSchema}.${quotePostgresIdentifier(table)}`],
+              )
+              if (exists.rows[0]?.regclass) dropTargets.add(table)
             }
           }
-          if (dropTargets.size === 0) {
+          printDatabaseResetTarget(maintenanceUrl, database, schema, dropTargets.size)
+          if (missingDatabase !== undefined) {
+            if (missingDatabase !== database || dropTargets.size > 0) {
+              console.error(createInitTranslator(process.env)('cli.reset.reinstallTargetChanged'))
+              return 1
+            }
+          } else {
+            if (!await confirmDatabaseReinstall(database, yes)) return 1
+            const encryptionExit = await runInitEncryptionGate({ reinstall: true })
+            if (encryptionExit !== null) return encryptionExit
+          }
+
+          if (schema === null || dropTargets.size === 0) {
             console.log(`   No tables found in current schema.`)
           } else {
             let dropped = 0
             await client.query('BEGIN')
             try {
               for (const t of dropTargets) {
-                await client.query(`DROP TABLE IF EXISTS ${quotePostgresIdentifier(t)} CASCADE`)
+                await client.query(`DROP TABLE IF EXISTS ${quotePostgresIdentifier(schema)}.${quotePostgresIdentifier(t)} CASCADE`)
                 dropped += 1
               }
               await client.query('COMMIT')
@@ -1226,25 +1464,30 @@ export async function run(argv = process.argv) {
         // ETIMEDOUT errors for the rest of the process lifetime.
         const redisUrl = getRedisUrl()
         if (redisUrl && !ephemeralDatabaseGuard) {
-          const Redis = (await import('ioredis')).default
-          const redis = new Redis({
-            ...parseRedisUrl(redisUrl),
-            lazyConnect: true,
-            connectTimeout: 3000,
-            maxRetriesPerRequest: 1,
-            retryStrategy: () => null,
-            enableOfflineQueue: false,
-          })
-          redis.on('error', () => {})
+          let redis: RedisClient | undefined
           try {
+            const redisConnection = parseReinstallRedisConnection(redisUrl)
+            const Redis = (await import('ioredis')).default
+            redis = new Redis({
+              ...redisConnection,
+              lazyConnect: true,
+              connectTimeout: 3000,
+              maxRetriesPerRequest: 1,
+              retryStrategy: () => null,
+              enableOfflineQueue: false,
+            })
+            redis.on('error', () => {})
             await redis.connect()
-            await redis.flushall()
-            console.log('   Redis flushed.')
+            await redis.select(redisConnection.db)
+            const reset = await resetRedisForReinstall(redis)
+            console.log(reset.kind === 'flushed'
+              ? createInitTranslator(process.env)('cli.reset.redisDatabaseFlushed', { database: redisConnection.db })
+              : `   Redis keys under REDIS_KEY_PREFIX "${reset.prefix}" cleared (${reset.deletedKeys}); other keys left untouched.`)
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)
             console.log(`   Redis flush skipped (${message}).`)
           } finally {
-            try { redis.disconnect() } catch {}
+            try { redis?.disconnect() } catch {}
           }
         } else if (ephemeralDatabaseGuard) {
           console.log('[internal] Redis flush skipped: ephemeral database initialization does not own Redis.')
@@ -1262,8 +1505,20 @@ export async function run(argv = process.argv) {
           return 1
         }
 
-        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
-        if (!dbExists) return 1
+        // Read-only probe first: a database that already exists may hold the preserved
+        // production data this flow needs to recover (the existing-users check below), so
+        // credential validation stays deferred for it. A database that does NOT exist yet is
+        // a genuinely fresh init — validate credentials before creating anything, so a
+        // rejected fresh init (missing/placeholder production password) never leaves a new
+        // empty database behind (#8974).
+        if (!ephemeralDatabaseGuard) {
+          const databaseAlreadyExists = await ensureDatabaseExists(dbUrl, { create: false })
+          if (!databaseAlreadyExists) {
+            credentials = resolveInitSuperadminCredentials(initArgs)
+            const created = await ensureDatabaseExists(dbUrl, { create: true })
+            if (!created) return 1
+          }
+        }
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1299,14 +1554,16 @@ export async function run(argv = process.argv) {
             await client.end()
           } catch {}
         }
+        const encryptionExit = await runInitEncryptionGate({ reinstall: false })
+        if (encryptionExit !== null) return encryptionExit
       }
 
-      const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
+      const { email, password, skipPasswordPolicy, isDemoOwner } = credentials ?? resolveInitSuperadminCredentials(initArgs)
 
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1315,6 +1572,18 @@ export async function run(argv = process.argv) {
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateKmsDrivers({ resolver, quiet: true })
+      await generateOcrProviders({ resolver, quiet: true })
+      await generateQueueProviders({ resolver, quiet: true })
+      await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateStorageProviders({ resolver, quiet: true })
+      await generateSearchTokenProviders({ resolver, quiet: true })
+      await generateFulltextProviders({ resolver, quiet: true })
+      await generateSchedulerProviders({ resolver, quiet: true })
+      await generateRateLimitAdmissionProviders({ resolver, quiet: true })
+      await generateRateLimitProviders({ resolver, quiet: true })
+      await generateEventTransportProviders({ resolver, quiet: true })
+      await generateVectorProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1386,9 +1655,7 @@ export async function run(argv = process.argv) {
       // unset, so without this the summary banner (which reads adminEmailDerived/
       // employeeEmailDerived directly) and the actually-seeded accounts silently disagree
       // for any --email domain other than acme.com (#5806). Skip when --no-demo-users
-      // (no accounts are created) or when the derived address equals the superadmin's
-      // own email — otherwise deactivateDemoUsersIfSelfOnboardingEnabled would treat
-      // the superadmin as a demo account and lock them out.
+      // is set or when the derived address already belongs to the setup owner.
       const primaryEmailLower = email.trim().toLowerCase()
       if (
         !skipDemoUsers &&
@@ -1424,6 +1691,7 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
+      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
       await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
       const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
         const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
@@ -1562,6 +1830,17 @@ export async function run(argv = process.argv) {
 
       await session.complete()
 
+      if (shouldEnableLoginDemoAccounts({ env: process.env, skipDemoUsers })) {
+        try {
+          const envPath = path.join(resolver.getAppDir(), '.env')
+          if (writeLoginDemoAccountsEnv(envPath, { tenantId, organizationId: orgId })) {
+            console.log('🔐 Demo accounts enabled on the login page for this tenant (.env)\n')
+          }
+        } catch (error: unknown) {
+          console.warn('⚠️  Could not enable demo accounts on the login page:', error instanceof Error ? error.message : String(error))
+        }
+      }
+
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
       const createdUsers: Array<{ label: string; icon: string; email: string }> = []
@@ -1572,23 +1851,28 @@ export async function run(argv = process.argv) {
         createdUsers.push({ label, icon, email: value })
         createdPasswords.set(value.toLowerCase(), passwordValue)
       }
-      pushUser('Superadmin', '👑', email, password)
+      const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
+      const resolveDemoDisplayPassword = (override: string | null) =>
+        !override || override === password ? superadminDisplayPassword : override
+      pushUser('Superadmin', '👑', email, superadminDisplayPassword)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
-        pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
+        pushUser('Admin', '🧰', adminEmailDerived, resolveDemoDisplayPassword(adminPasswordOverride))
+        pushUser('Employee', '👷', employeeEmailDerived, resolveDemoDisplayPassword(employeePasswordOverride))
       }
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-          password: createdPasswords.get(entry.email.toLowerCase()) ?? password,
+          password: createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
         color: process.env.NO_COLOR === undefined && (summaryColor ?? (Boolean(process.stdout.isTTY) || parseBooleanToken(process.env.FORCE_COLOR) === true)),
       })
       for (const line of summary) console.log(line)
+      const standaloneDevWarning = !ephemeralDatabaseGuard && resolveStandaloneDevSuperadminWarning({ email, password })
+      if (standaloneDevWarning && !resolver.isMonorepo()) console.warn(standaloneDevWarning)
 
       return 0
     } catch (error: unknown) {
@@ -1618,6 +1902,25 @@ export async function run(argv = process.argv) {
     console.log('  instrumentation.ts, next.config.ts, and the API dispatcher).')
     console.log('  Idempotent and safe to re-run. Use --dry-run to preview changes.')
     return second && second !== 'help' && second !== '--help' && second !== '-h' ? 1 : 0
+  }
+
+  if (first === 'ui') {
+    try {
+      const { createResolver } = await import('./lib/resolver')
+      const { resolveInstalledPackageRoot } = await import('./lib/module-package')
+      const { runUiCommand } = await import('./lib/ui-blocks-command')
+      const { UI_PACKAGE_NAME } = await import('./lib/ui-blocks-source')
+      const resolver = createResolver()
+      return runUiCommand(
+        parts.slice(1),
+        { appDir: resolver.getAppDir(), uiPackageRoot: resolveInstalledPackageRoot(resolver, UI_PACKAGE_NAME) },
+        { log: (message) => console.log(message), error: (message) => console.error(message) },
+      )
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`UI command failed: ${message}`)
+      return 1
+    }
   }
 
   if (first === 'module') {
@@ -1807,8 +2110,20 @@ export async function run(argv = process.argv) {
   }
 
   if (first === 'test:ephemeral') {
+    if (second === 'stop') {
+      modName = 'test'
+      cmdName = 'ephemeral:stop'
+      rest = remaining
+    } else {
+      modName = 'test'
+      cmdName = 'ephemeral'
+      rest = second !== undefined ? [second, ...remaining] : []
+    }
+  }
+
+  if (first === 'test:ephemeral:stop') {
     modName = 'test'
-    cmdName = 'ephemeral'
+    cmdName = 'ephemeral:stop'
     rest = second !== undefined ? [second, ...remaining] : []
   }
 
@@ -1837,8 +2152,20 @@ export async function run(argv = process.argv) {
   }
 
   if (first === 'test' && second === 'ephemeral') {
+    if (remaining[0] === 'stop') {
+      modName = 'test'
+      cmdName = 'ephemeral:stop'
+      rest = remaining.slice(1)
+    } else {
+      modName = 'test'
+      cmdName = 'ephemeral'
+      rest = remaining
+    }
+  }
+
+  if (first === 'test' && second === 'ephemeral:stop') {
     modName = 'test'
-    cmdName = 'ephemeral'
+    cmdName = 'ephemeral:stop'
     rest = remaining
   }
 
@@ -1884,7 +2211,7 @@ export async function run(argv = process.argv) {
       if (app && Array.isArray(app?.default)) appCli = app.default
     } catch { /* @/cli may not exist in standalone apps — safe to ignore */ }
   }
-  const all = modules.slice()
+  const all = withSessionRevocationCommand(modules)
 
   all.push({
     id: 'deploy',
@@ -1896,6 +2223,23 @@ export async function run(argv = process.argv) {
         run: async (args: string[]) => {
           const { runRailwayDeploy } = await import('./lib/deploy/railway/index')
           await runRailwayDeploy(args)
+        },
+      },
+    ],
+  } as Module)
+
+  // Built-in CLI module: theme (pure file generation — no bootstrap required)
+  all.push({
+    id: 'theme',
+    cli: [
+      {
+        command: 'init',
+        run: async (args: string[]) => {
+          const { runThemeInit } = await import('./lib/theme/init')
+          const exitCode = await runThemeInit(args)
+          if (exitCode !== 0) {
+            throw new Error('theme init failed — see the report above.')
+          }
         },
       },
     ],
@@ -1942,13 +2286,18 @@ export async function run(argv = process.argv) {
             // Fit Σconcurrency to the worker's DB connection budget before
             // starting any worker, so the per-job containers (one connection each)
             // can never over-subscribe the pool the request path shares.
-            const requestedByQueue = discoveredQueues.map((queue) => {
-              const queueWorkers = allWorkers.filter((w) => w.queue === queue)
-              return {
-                queue,
-                concurrency: concurrencyOverride ?? Math.max(...queueWorkers.map((w) => w.concurrency), 1),
-              }
-            })
+            const requestedByQueue = await Promise.all(
+              discoveredQueues.map(async (queue) => {
+                const queueWorkers = allWorkers.filter((w) => w.queue === queue)
+                return {
+                  queue,
+                  concurrency: await resolveQueueConcurrency(queue, queueWorkers, concurrencyOverride),
+                }
+              }),
+            )
+            const requestedByQueueMap = new Map(
+              requestedByQueue.map((entry) => [entry.queue, entry.concurrency]),
+            )
             const budgetPlan = await resolveWorkerBudgetPlan(requestedByQueue)
             const effectiveByQueue = new Map(
               budgetPlan.entries.map((entry) => [entry.queue, entry.effective]),
@@ -1956,11 +2305,15 @@ export async function run(argv = process.argv) {
 
             console.log(`[worker] Starting workers for all queues: ${discoveredQueues.join(', ')}`)
 
-            // Start all queue workers in background mode
+            // An external consumer can exit independently of the shared worker process.
+            // Forward that exit so the supervisor can restart the entire cohort.
+            const unexpectedStop = Promise.withResolvers<never>()
+            void unexpectedStop.promise.catch(() => undefined)
             const workerPromises = discoveredQueues.map(async (queue) => {
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
                 effectiveByQueue.get(queue) ??
+                requestedByQueueMap.get(queue) ??
                 concurrencyOverride ??
                 Math.max(...queueWorkers.map((w) => w.concurrency), 1)
               const maxStalledCount = Math.max(...queueWorkers.map((w) => w.maxStalledCount ?? 1), 1)
@@ -1969,23 +2322,27 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Starting "${queue}" with ${queueWorkers.length} handler(s), concurrency: ${concurrency}`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queue,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
                 onJobAbandoned,
                 background: true,
+                onUnexpectedStop: unexpectedStop.reject,
                 handler: createPerJobWorkerHandler(queueWorkers, createRequestContainer),
               })
             })
 
-            await Promise.all(workerPromises)
+            try {
+              await Promise.race([Promise.all(workerPromises), unexpectedStop.promise])
+            } catch (error) {
+              await stopFailedWorkerGroup()
+              throw error
+            }
 
             if (runSchedulerInWorker) {
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               if (queueStrategy !== 'local') {
                 throw new Error('[worker] --with-scheduler is supported only with QUEUE_STRATEGY=local.')
               }
@@ -2025,8 +2382,11 @@ export async function run(argv = process.argv) {
 
             console.log('[worker] All workers started. Press Ctrl+C to stop')
 
-            // Keep the process alive
-            await new Promise(() => {})
+            try {
+              await unexpectedStop.promise
+            } finally {
+              await stopFailedWorkerGroup()
+            }
           } else {
             // Find workers for this specific queue
             const queueWorkers = allWorkers.filter((w) => w.queue === queueName)
@@ -2034,7 +2394,7 @@ export async function run(argv = process.argv) {
             if (queueWorkers.length > 0) {
               // Use discovered workers
               const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-              const requested = concurrencyOverride ?? Math.max(...queueWorkers.map((w) => w.concurrency), 1)
+              const requested = await resolveQueueConcurrency(queueName!, queueWorkers, concurrencyOverride)
               // Bound a single-queue run to the connection budget too, so it can
               // never check out more pooled connections than the worker pool holds.
               const budgetPlan = await resolveWorkerBudgetPlan([{ queue: queueName!, concurrency: requested }])
@@ -2045,10 +2405,8 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Found ${queueWorkers.length} worker(s) for queue "${queueName}"`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queueName!,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
@@ -2073,14 +2431,12 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            await closeQueueProviders()
+            throw new QueueDriverError('unsupported_operation', { queueName })
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const res = await queue.clear()
           await queue.close()
@@ -2096,14 +2452,22 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            try {
+              const status = await getExternalQueueStatus(queueName)
+              if (!status) throw new QueueDriverError('not_ready', { queueName })
+              console.log(`Queue "${status.queueName}" status (${status.packageName}):`)
+              if (!Object.keys(status.metrics).length) console.log('  Metrics: unavailable')
+              for (const [metric, value] of Object.entries(status.metrics)) {
+                console.log(`  ${metric}: ${value ?? 'unavailable'}`)
+              }
+              return
+            } finally {
+              await closeQueueProviders()
+            }
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const counts = await queue.getJobCounts()
           console.log(`Queue "${queueName}" status:`)
@@ -2112,6 +2476,136 @@ export async function run(argv = process.argv) {
           console.log(`  Completed: ${counts.completed}`)
           console.log(`  Failed:    ${counts.failed}`)
           await queue.close()
+        },
+      },
+      {
+        command: 'routing',
+        run: async () => {
+          try {
+            const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            const routing = await describeQueueRouting(queues)
+            console.log(JSON.stringify(routing, null, 2))
+            if (routing.selection.mode === 'npm') {
+              const externalQueues = routing.routes
+                .filter((route) => route.transport === routing.selection.packageName)
+                .map((route) => route.queueName)
+              if (externalQueues.length > 0) {
+                console.error(
+                  `Verify producers for external queues (${externalQueues.join(', ')}) before cutover. ` +
+                  'Publish with createRoutedQueueProducer. A createModuleQueue producer will reject enqueue; ' +
+                  'remove its route from QUEUE_ROUTES if it still uses the baseline producer.',
+                )
+              }
+            }
+          } finally {
+            await closeQueueProviders()
+          }
+        },
+      },
+      {
+        command: 'redrive',
+        run: runQueueRedrive,
+      },
+      {
+        command: 'prune-failed',
+        help: [
+          'Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]',
+          'Prunes expired failed queue jobs (async) or quarantined queue files (local) without starting workers.',
+          'Retention window is controlled by QUEUE_FAILED_JOB_RETENTION_HOURS (default 168; 0 disables age pruning).',
+        ].join('\n'),
+        run: async (args: string[]) => {
+          let queueName: string | undefined
+          let allQueues = false
+          let dryRun = false
+
+          for (let index = 0; index < args.length; index += 1) {
+            const arg = args[index]!
+            if (arg === '--all') {
+              allQueues = true
+              continue
+            }
+            if (arg === '--dry-run') {
+              dryRun = true
+              continue
+            }
+            if (arg === '--queue') {
+              const next = args[index + 1]
+              if (!next || next.startsWith('-')) {
+                throw new Error('[internal] Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              if (queueName !== undefined) {
+                throw new Error('[internal] Specify --queue at most once. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              queueName = next
+              index += 1
+              continue
+            }
+            if (arg.startsWith('--queue=')) {
+              const value = arg.slice('--queue='.length).trim()
+              if (!value) {
+                throw new Error('[internal] Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              if (queueName !== undefined) {
+                throw new Error('[internal] Specify --queue at most once. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              queueName = value
+              continue
+            }
+            throw new Error(`[internal] Unknown argument "${arg}". Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]`)
+          }
+
+          if (queueName && allQueues) {
+            throw new Error('[internal] Cannot combine --queue and --all. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+          }
+
+          try {
+            const { pruneFailedQueues } = await import('@open-mercato/queue')
+            const knownQueueNames = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            const report = await pruneFailedQueues({
+              queueName,
+              all: queueName ? false : true,
+              dryRun,
+              knownQueueNames,
+            })
+
+            if (report.retentionHours === null) {
+              console.log(
+                'Failed-job age retention is disabled (QUEUE_FAILED_JOB_RETENTION_HOURS=0, count-only mode). No failed entries pruned.',
+              )
+              return
+            }
+
+            if (report.queues.length === 0) {
+              console.log(`No queues found to prune (strategy=${report.strategy}, retention=${report.retentionHours}h).`)
+              return
+            }
+
+            const modeLabel = report.dryRun ? 'dry-run' : 'pruned'
+            for (const item of report.queues) {
+              if (item.skipped) {
+                console.log(`  ${item.queue}: skipped (${item.reason})`)
+                continue
+              }
+              const skippedAbandonedSuffix = item.skippedUnacknowledgedAbandoned > 0
+                ? `, skippedUnacknowledgedAbandoned=${item.skippedUnacknowledgedAbandoned}`
+                : ''
+              const truncatedSuffix = item.truncated ? ', truncated=true' : ''
+              console.log(
+                `  ${item.queue}: scanned=${item.scanned}, eligible=${item.eligible}, removed=${item.removed}${skippedAbandonedSuffix}${truncatedSuffix}`,
+              )
+            }
+            console.log(
+              `Queue failed-job retention (${modeLabel}, strategy=${report.strategy}, retention=${report.retentionHours}h): ` +
+              `queues=${report.queues.length - report.skippedQueues}, scanned=${report.totalScanned}, ` +
+              `eligible=${report.totalEligible}, removed=${report.totalRemoved}` +
+              (report.totalSkippedUnacknowledgedAbandoned > 0
+                ? `, skippedUnacknowledgedAbandoned=${report.totalSkippedUnacknowledgedAbandoned}`
+                : '') +
+              (report.skippedQueues > 0 ? `, skippedQueues=${report.skippedQueues}` : ''),
+            )
+          } finally {
+            await closeQueueProviders()
+          }
         },
       },
     ],
@@ -2298,7 +2792,7 @@ export async function run(argv = process.argv) {
       },
       {
         command: 'greenfield',
-        help: 'Drops and recreates the schema from scratch, then re-applies every migration.\nDestroys all data. Pass --yes (-y) to skip the confirmation prompt.',
+        help: 'Drops tables in the current schema, regenerates migrations, and applies them.\nDisplays the reset target and requires --yes (-y) to proceed.',
         run: async (args: string[]) => {
           const { createResolver } = await import('./lib/resolver')
           const { dbGreenfield } = await import('./lib/db')
@@ -2532,6 +3026,8 @@ export async function run(argv = process.argv) {
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
+              applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -2547,11 +3043,12 @@ export async function run(argv = process.argv) {
               // they agree.
               applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
               const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               const schedulerStartStatus = devSupervisorManifest?.schedulerStartStatus
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
                 shouldEmbedLocalSchedulerInSharedWorker(process.env)
+                && !process.env.OM_SCHEDULER_TRIGGER_PROVIDER?.trim()
                 && queueStrategy === 'local'
                 && autoSpawnWorkersMode === 'lazy'
                 && resolveLazySpawnMode(process.env) === 'shared'
@@ -2643,7 +3140,7 @@ export async function run(argv = process.argv) {
 
                 if (embedSchedulerInSharedWorker && activeLazySupervisor) {
                   console.log('[server] Local scheduler will run inside the lazy shared worker process.')
-                } else if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+                } else if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
                   if (schedulerStartStatus !== 'ok') {
                     console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
                   } else if (autoSpawnSchedulerMode === 'lazy') {
@@ -2730,7 +3227,7 @@ export async function run(argv = process.argv) {
           const processes: ChildProcess[] = []
           const autoSpawnWorkersMode = resolveAutoSpawnWorkersMode(process.env)
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-          const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+          const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
@@ -2742,7 +3239,8 @@ export async function run(argv = process.argv) {
           assertSingleInstanceStrategies(runtimeEnv, {
             snapshot: readInfraStrategySnapshot(runtimeEnv, { cacheProvider }),
           })
-          const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
+          const schedulerStartStatus = serverStartServices?.schedulerStartStatus
+            ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
           const serverStartLock = acquireServerStartLock(appDir, {
             port: runtimeEnv.PORT ?? process.env.PORT ?? null,
           })
@@ -2804,6 +3302,7 @@ export async function run(argv = process.argv) {
           })
 
           console.log('[server] Starting Open Mercato in production mode...')
+          applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
 
           const nextBin = resolveInstalledBinary(nodeModulesBases, 'next/dist/bin/next')
           const mercatoBin = resolveInstalledBinary(nodeModulesBases, '@open-mercato/cli/bin/mercato')
@@ -2811,7 +3310,7 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
@@ -2823,7 +3322,7 @@ export async function run(argv = process.argv) {
 
             // Start workers if enabled
             if (autoSpawnWorkersMode !== 'off') {
-              const discoveredWorkers = getRegisteredCliWorkers()
+              const discoveredWorkers = serverStartServices?.workers ?? getRegisteredCliWorkers()
               const discoveredWorkerQueues = [...new Set(discoveredWorkers.map((worker) => worker.queue))]
               if (discoveredWorkerQueues.length === 0) {
                 console.error('[server] AUTO_SPAWN_WORKERS is enabled, but no queues were discovered from CLI modules. Run `yarn generate` and verify `.mercato/generated/modules.cli.generated.ts` contains worker entries. Continuing without auto-spawned workers.')
@@ -2854,9 +3353,9 @@ export async function run(argv = process.argv) {
               }
             }
 
-            if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
-              if (schedulerCommand.status !== 'ok') {
-                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand(schedulerCommand)}`)
+            if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
+              if (schedulerStartStatus !== 'ok') {
+                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {
                 console.log('[server] Lazy scheduler auto-spawn enabled - scheduler will start when an enabled schedule exists.')
                 activeLazySchedulerSupervisor = startLazySchedulerSupervisor({
@@ -2904,8 +3403,16 @@ export async function run(argv = process.argv) {
       },
       {
         command: 'ephemeral',
+        handlesHelp: true,
         run: async (args: string[]) => {
           await (await lazyIntegration()).runEphemeralAppForQa(args)
+        },
+      },
+      {
+        command: 'ephemeral:stop',
+        handlesHelp: true,
+        run: async (args: string[]) => {
+          await (await lazyIntegration()).stopEphemeralEnvironmentForQa(args)
         },
       },
       {
@@ -2937,7 +3444,11 @@ export async function run(argv = process.argv) {
 
   if (appCli.length) all.push({ id: 'app', cli: appCli } as any)
 
-  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration
+  const quietEphemeralMachineOutput =
+    modName === 'test' &&
+    (cmdName === 'ephemeral:stop' ||
+      (cmdName === 'ephemeral' && (rest.includes('--detach') || rest.includes('--json') || isHelpRequest(rest))))
+  const quietBanner = process.env.OM_CLI_QUIET === '1' || quietGeneration || quietEphemeralMachineOutput
   const banner = '🧩 Open Mercato CLI'
   if (!quietBanner) {
     const header = [
@@ -3005,9 +3516,10 @@ export async function run(argv = process.argv) {
     return 0
   }
 
-  if (!quietGeneration) console.log('')
+  const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
+  if (!quietCommandWrapper) console.log('')
   const started = Date.now()
-  if (!quietGeneration) {
+  if (!quietCommandWrapper) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
@@ -3018,7 +3530,7 @@ export async function run(argv = process.argv) {
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
-    if (!quietGeneration && (modName !== 'deploy' || cmdName !== 'railway')) {
+    if (!quietCommandWrapper && (modName !== 'deploy' || cmdName !== 'railway')) {
       const ms = Date.now() - started
       console.log(`⏱️ Done in ${ms}ms`)
     }

@@ -4,6 +4,11 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createQueue } from '../factory'
+import {
+  isQueuePublicationTimeoutError,
+  QUEUE_PUBLICATION_TIMEOUT_CODE,
+  QueuePublicationTimeoutError,
+} from '../publication'
 import type { EnqueueOptions, Queue } from '../types'
 
 function deferred() {
@@ -24,6 +29,7 @@ async function within<Result>(operation: Promise<Result>, timeoutMs = 3_000): Pr
 }
 
 const redisUrl = process.env.OM_QUEUE_TEST_REDIS_URL
+const redisContainerId = process.env.OM_QUEUE_TEST_REDIS_CONTAINER_ID
 const strategies = redisUrl ? ['local', 'async'] as const : ['local'] as const
 
 describe.each(strategies)('keyed %s publication', (strategy) => {
@@ -112,9 +118,23 @@ describe.each(strategies)('keyed %s publication', (strategy) => {
     const jobId = 'webhook-receipt-late-dispatch'
     const lockDir = path.join(baseDir, name, 'queue.lock')
     if (strategy === 'local') fs.mkdirSync(lockDir, { recursive: true })
+    else if (redisContainerId) execFileSync('docker', ['exec', redisContainerId, 'redis-cli', 'CLIENT', 'PAUSE', '250', 'WRITE'])
     else execFileSync('redis-cli', ['-u', redisUrl!, 'CLIENT', 'PAUSE', '250', 'WRITE'])
     try {
-      await expect(first.enqueue({ value: 1 }, { jobId, timeoutMs: 30 })).rejects.toThrow('outcome is uncertain')
+      let caught: unknown
+      try {
+        await first.enqueue({ value: 1 }, { jobId, timeoutMs: 30 })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(QueuePublicationTimeoutError)
+      expect(isQueuePublicationTimeoutError(caught)).toBe(true)
+      expect((caught as Error).message).toContain('outcome is uncertain')
+      const crossRealmError = Object.assign(new Error('timeout'), { code: QUEUE_PUBLICATION_TIMEOUT_CODE })
+      expect(isQueuePublicationTimeoutError(crossRealmError)).toBe(true)
+      expect(isQueuePublicationTimeoutError(new Error('other'))).toBe(false)
+      expect(isQueuePublicationTimeoutError({ code: QUEUE_PUBLICATION_TIMEOUT_CODE })).toBe(false)
+      expect(isQueuePublicationTimeoutError(null)).toBe(false)
     } finally {
       if (strategy === 'local') fs.rmSync(lockDir, { recursive: true, force: true })
     }

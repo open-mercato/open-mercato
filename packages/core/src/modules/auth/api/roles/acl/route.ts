@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -10,6 +11,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { RoleAcl, Role } from '@open-mercato/core/modules/auth/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import { publishAclChangeFromAuditLog } from '@open-mercato/core/modules/auth/lib/acl-audit-event'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   assertActorCanGrantAcl,
@@ -52,6 +54,7 @@ const roleAclResponseSchema = z.object({
 const roleAclUpdateResponseSchema = z.object({
   ok: z.literal(true),
   sanitized: z.boolean(),
+  actionLogId: z.string().uuid().nullable(),
 })
 
 const roleAclErrorSchema = z.object({ error: z.string() })
@@ -64,7 +67,10 @@ export async function GET(req: Request) {
     roleId: url.searchParams.get('roleId'),
     tenantId: url.searchParams.get('tenantId') || undefined,
   })
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
   const em = container.resolve('em') as EntityManager
@@ -134,7 +140,10 @@ export async function PUT(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({}))
   const parsed = putSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
@@ -250,7 +259,7 @@ export async function PUT(req: Request) {
     organizationIds: actorOrgId ? [actorOrgId] : null,
     request: req,
   }
-  await commandBus.execute<RoleAclUpdateInput, AclUpdateResult>(AUTH_ROLE_ACL_UPDATE_COMMAND_ID, {
+  const { logEntry } = await commandBus.execute<RoleAclUpdateInput, AclUpdateResult>(AUTH_ROLE_ACL_UPDATE_COMMAND_ID, {
     input: {
       roleId: String(role.id),
       tenantId: targetTenantId,
@@ -261,9 +270,11 @@ export async function PUT(req: Request) {
     ctx: commandCtx,
   })
 
+  const actionLogId = await publishAclChangeFromAuditLog(logEntry)
   return NextResponse.json({
     ok: true,
     sanitized: false,
+    actionLogId,
   })
 }
 

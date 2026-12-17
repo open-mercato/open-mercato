@@ -28,7 +28,7 @@ describe('kms timeout handling', () => {
     const fetchMock = jest.fn((_url: string, init?: RequestInit) => {
       const method = (init?.method || 'GET').toUpperCase()
       if (method === 'GET') {
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ data: { data: {} } }) })
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ errors: [] }) })
       }
       return new Promise((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
@@ -136,6 +136,22 @@ describe('kms timeout handling', () => {
     )
   })
 
+  it('rejects a published production key before reusing a memoized development KMS', () => {
+    process.env.NODE_ENV = 'development'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'om-dev-tenant-encryption'
+    delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
+
+    expect(createKmsService()).toBeDefined()
+    process.env.NODE_ENV = 'production'
+
+    expect(createKmsService).toThrow(expect.objectContaining({
+      name: 'PublishedEncryptionKeyError',
+      code: 'published_tenant_key',
+      envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+    }))
+  })
+
   it('does not echo the dev default secret verbatim in the banner either', () => {
     const lines = buildDerivedKeyFallbackBannerLines({
       secret: 'om-dev-tenant-encryption',
@@ -233,7 +249,7 @@ describe('kms self-healing circuit breaker (#2661)', () => {
       const method = (init?.method || 'GET').toUpperCase()
       if (method === 'GET') {
         // KV v2 returns 404 for a not-yet-created tenant key — Vault is reachable.
-        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) })
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ errors: [] }) })
       }
       return Promise.resolve({ ok: true, status: 200, json: async () => ({}) })
     })

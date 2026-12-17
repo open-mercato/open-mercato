@@ -7,6 +7,7 @@
   "devices.errors.load_failed": "Gerät konnte nicht geladen werden",
   "devices.errors.not_found": "Gerät nicht gefunden",
   "devices.errors.register_failed": "Gerät konnte nicht registriert werden",
+  "devices.errors.superadmin_target_forbidden": "Nur Superadministratoren können Geräte von Superadministrator-Konten registrieren oder ändern",
   "devices.errors.unauthorized": "Nicht autorisiert",
   "devices.errors.update_failed": "Gerät konnte nicht aktualisiert werden",
   "devices.errors.user_not_found": "Zielbenutzer in diesem Mandanten nicht gefunden",

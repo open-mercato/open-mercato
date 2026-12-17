@@ -11,11 +11,18 @@ import {
   type RootOperationNode,
   type UnknownRow,
 } from 'kysely'
+import { randomUUID } from 'node:crypto'
+import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { EntityTranslation, EntityTranslationReindexOutbox } from '../../data/entities'
+import { Migration20261216120000_translation_reindex_outbox } from '../../migrations/Migration20261216120000_translation_reindex_outbox'
+import { deletedTranslationHooks } from '../../lib/deleted-translations'
+import { translationEditorVersion } from '../../lib/editor-version'
 import { Pool } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 const registerCommand = jest.fn()
+const mockEmitTranslationsEvent = jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined)
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand,
@@ -26,7 +33,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../events', () => ({
-  emitTranslationsEvent: jest.fn(async () => undefined),
+  emitTranslationsEvent: mockEmitTranslationsEvent,
 }))
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -163,10 +170,10 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     return JSON.parse(JSON.stringify(log)) as LogEntry
   }
 
-  async function runDelete(): Promise<LogEntry> {
-    const prepared = await remove.prepare!(KEY, ctx())
-    const result = await remove.execute(KEY, ctx())
-    const log = await remove.buildLog!({ input: KEY, result, ctx: ctx(), snapshots: { before: prepared?.before } } as never)
+  async function runDelete(input: TranslationKey = KEY): Promise<LogEntry> {
+    const prepared = await remove.prepare!(input, ctx())
+    const result = await remove.execute(input, ctx())
+    const log = await remove.buildLog!({ input, result, ctx: ctx(), snapshots: { before: prepared?.before } } as never)
     return JSON.parse(JSON.stringify(log)) as LogEntry
   }
 
@@ -194,6 +201,24 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
       await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_POLL_MS))
     }
     return false
+  }
+
+  async function applyOutboxMigration(direction: 'up' | 'down'): Promise<void> {
+    const orm = await MikroORM.init({
+      entities: [EntityTranslationReindexOutbox],
+      driver: PostgreSqlDriver,
+      dbName: 'translations_test',
+      connect: false,
+    })
+    try {
+      const migration = new Migration20261216120000_translation_reindex_outbox(orm.em.getDriver(), orm.config)
+      await migration[direction]()
+      for (const statement of migration.getQueries()) {
+        await sql.raw(String(statement)).execute(db())
+      }
+    } finally {
+      await orm.close()
+    }
   }
 
   beforeAll(async () => {
@@ -233,6 +258,7 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
         coalesce(tenant_id, '00000000-0000-0000-0000-000000000000')
       )
     `.execute(db())
+    await applyOutboxMigration('up')
     jest.isolateModules(() => {
       require('../translations')
     })
@@ -250,7 +276,73 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
   })
 
   beforeEach(async () => {
+    await sql`delete from entity_translation_reindex_outbox`.execute(db())
     await sql`delete from entity_translations`.execute(db())
+  })
+
+  it('restores a deletion snapshot in one statement while preserving replacement translations', async () => {
+    const orm = await MikroORM.init({
+      driver: PostgreSqlDriver, entities: [EntityTranslation, EntityTranslationReindexOutbox], host: postgres!.getHost(),
+      port: postgres!.getMappedPort(5432), dbName: 'translations_test',
+      user: 'translations_test', password: 'translations_test',
+    })
+    try {
+      const em = orm.em.fork()
+      const rows = Array.from({ length: 3 }, () => ({
+        id: randomUUID(), entityId: randomUUID(), entityType: KEY.entityType,
+        translations: { en: { name: 'Original' } }, createdAt: new Date().toISOString(),
+      }))
+      await runSave({ en: { name: 'Replacement' } }, { ...KEY, entityId: rows[1].entityId })
+      const execute = jest.spyOn(em, 'execute')
+      await deletedTranslationHooks.restore(em, KEY, rows)
+      expect(execute).toHaveBeenCalledTimes(1)
+      for (const [i, row] of rows.entries()) {
+        const saved = await em.findOneOrFail(EntityTranslation, { entityId: row.entityId })
+        expect(saved.translations).toEqual(i === 1 ? { en: { name: 'Replacement' } } : row.translations)
+        if (i !== 1) expect(saved.id).toBe(row.id)
+      }
+    } finally {
+      await orm.close(true)
+    }
+  })
+
+  it.each(['save', 'delete'] as const)('replays an editor %s after undo and rejects later edits and replacement rows', async (action) => {
+    const original = { en: { name: 'Shoe' }, de: { name: 'Schuh' } }
+    const edited = { de: { name: 'Schuh' } }
+    await runSave(original)
+    const row = await db().selectFrom('entity_translations').selectAll().executeTakeFirstOrThrow()
+    const input = { ...KEY, translations: edited, editorVersion: translationEditorVersion(row), editableFields: ['name'] }
+    const log = action === 'save' ? await runSave(edited, input) : await runDelete(input)
+    const command = action === 'save' ? save : remove
+    await undo(command, log)
+    expect(await current()).toEqual(original)
+    const redo = () => Promise.resolve(command.redo!({ input, ctx: ctx(), logEntry: log as never }))
+    await redo()
+    expect(await current()).toEqual(action === 'save' ? edited : null)
+
+    await undo(command, log)
+    await runSave({ en: { name: 'Another edit' } })
+    await expect(redo()).rejects.toMatchObject({ status: 409 })
+    expect(await current()).toEqual({ en: { name: 'Another edit' } })
+
+    await runDelete()
+    await runSave(original)
+    await expect(redo()).rejects.toMatchObject({ status: 409 })
+    expect(await current()).toEqual(original)
+  })
+
+  it('keeps the winning editor draft when two first saves both see no translation row', async () => {
+    const editor = { ...KEY, editorVersion: 'absent', editableFields: ['name'] }
+    gate.arm()
+    const delayed = settle(save.execute({ ...editor, translations: { en: { name: 'Delayed draft' } } }, ctx()))
+    await gate.reached.promise
+    try {
+      await save.execute({ ...editor, translations: { en: { name: 'Committed draft' } } }, ctx())
+    } finally {
+      gate.release.resolve()
+    }
+    expect(await delayed).toEqual({ ok: false, status: 409, code: 'translation_editor_conflict' })
+    expect(await current()).toEqual({ en: { name: 'Committed draft' } })
   })
 
   it('keeps a save that commits while the undo is checking the row', async () => {
@@ -347,4 +439,73 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     expect(await undone).toEqual(CONFLICT)
     expect(await current()).toEqual(newer)
   })
+
+  it('drains outbox rows cleanly on real PostgreSQL with lossless dispatch_token CAS, backoff, and reconcile recovery', async () => {
+    const {
+      dispatchTranslationReindexIntent,
+      reconcileTranslationReindexOutbox,
+    } = require('../../lib/reindex-outbox') as typeof import('../../lib/reindex-outbox')
+    const countOutbox = async () => {
+      const result = await sql<{ count: string }>`select count(*)::text as count from entity_translation_reindex_outbox`.execute(db())
+      return Number(result.rows[0]?.count ?? 0)
+    }
+
+    await runSave({ en: { name: 'Shoe' } })
+    expect(await countOutbox()).toBe(0)
+
+    const log = await runSave({ en: { name: 'Sneaker' } })
+    expect(await countOutbox()).toBe(0)
+
+    await undo(save, log)
+    expect(await countOutbox()).toBe(0)
+
+    // Simulate transient queue failure: backoff & error must persist on real Postgres (microsecond-safe CAS).
+    mockEmitTranslationsEvent.mockRejectedValueOnce(new Error('broker down'))
+    await runSave({ en: { name: 'Boot' } })
+    expect(await countOutbox()).toBe(1)
+    const persisted = await sql<{ id: string; dispatch_token: string; attempts: number; last_error: string | null; next_attempt_at: Date; updated_at: Date }>`
+      select id, dispatch_token, attempts, last_error, next_attempt_at, updated_at from entity_translation_reindex_outbox
+    `.execute(db())
+    expect(persisted.rows).toHaveLength(1)
+    expect(persisted.rows[0].attempts).toBe(1)
+    expect(persisted.rows[0].last_error).toBe('broker down')
+
+    // Stale CAS delete must NOT erase a newer write's row.
+    const staleRow = persisted.rows[0]
+    mockEmitTranslationsEvent.mockRejectedValueOnce(new Error('still down'))
+    await runSave({ en: { name: 'Sandal' } })
+    await dispatchTranslationReindexIntent(db() as never, {
+      id: staleRow.id,
+      entityType: KEY.entityType,
+      entityId: KEY.entityId,
+      organizationId: KEY.organizationId,
+      tenantId: KEY.tenantId,
+      eventId: 'translations.translation.updated',
+      dispatchToken: staleRow.dispatch_token,
+      attempts: staleRow.attempts,
+      updatedAt: staleRow.updated_at,
+    })
+    expect(await countOutbox()).toBe(1)
+
+    // Reconcile once due drains the remaining row to 0.
+    const em = { getKysely: () => db() } as never
+    const afterDue = new Date(Date.now() + 60_000)
+    const reconciled = await reconcileTranslationReindexOutbox(em, { tenantId: KEY.tenantId, now: afterDue })
+    expect(reconciled).toEqual({ processed: 1, succeeded: 1, failed: 0 })
+    expect(await countOutbox()).toBe(0)
+  })
+
+  it('rolls back only the translation reindex outbox table', async () => {
+    await applyOutboxMigration('down')
+    try {
+      const result = await sql<{ outbox: string | null; translations: string | null }>`
+        select to_regclass('entity_translation_reindex_outbox')::text as outbox,
+               to_regclass('entity_translations')::text as translations
+      `.execute(db())
+      expect(result.rows).toEqual([{ outbox: null, translations: 'entity_translations' }])
+    } finally {
+      await applyOutboxMigration('up')
+    }
+  })
+
 })

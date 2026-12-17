@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { resolveOAuthStateSecretSource } from './oauth-state-secret'
 import { emitOAuthStateMemoryCacheStartupWarningIfNeeded } from './oauth-state-cache-warning'
 
 export {
@@ -88,6 +89,10 @@ export interface OAuthStatePayload {
   providerKey: string
   /** Where to redirect on success. Defaults to the profile page in the route. */
   returnUrl?: string
+  /** Optional channel id bound server-side for reconnect flows. */
+  reconnectChannelId?: string
+  /** Optional expected provider subject bound server-side for reconnect flows. */
+  expectedSubject?: string
   /** Wall-clock expiry (ms since epoch). */
   expiresAt: number
   /** Provider-specific extras (PKCE code_verifier, scopes, login_hint, …). */
@@ -134,27 +139,19 @@ function deriveKey(secret: string): Buffer {
 }
 
 function getSecret(): string {
-  const dedicated = process.env.OM_HUB_OAUTH_STATE_KEY ?? process.env.KMS_MASTER_KEY
-  if (dedicated) return dedicated
-  // No dedicated key configured. Fail closed in production rather than deriving
-  // the state-cookie key from JWT_SECRET (the platform session-signing secret) —
-  // sharing that key means a JWT_SECRET leak also lets an attacker forge OAuth
-  // state cookies, bypassing the userId/tenant binding. In non-production we fall
-  // back to JWT_SECRET so dev/test envs that only configure one secret still work.
+  const source = resolveOAuthStateSecretSource(process.env)
+  const secret = source && process.env[source]
+  if (secret) return secret
   if (process.env.NODE_ENV === 'production') {
     throw new OAuthStateError(
       '[internal] OM_HUB_OAUTH_STATE_KEY or KMS_MASTER_KEY required in production',
       'missing_secret',
     )
   }
-  const fallback = process.env.JWT_SECRET
-  if (!fallback) {
-    throw new OAuthStateError(
-      'OM_HUB_OAUTH_STATE_KEY (or fallback KMS_MASTER_KEY / JWT_SECRET) must be set',
-      'missing_secret',
-    )
-  }
-  return fallback
+  throw new OAuthStateError(
+    'OM_HUB_OAUTH_STATE_KEY (or fallback KMS_MASTER_KEY / JWT_SECRET) must be set',
+    'missing_secret',
+  )
 }
 
 /** Cache key for a consumed OAuth `state` nonce. Exported for tests. */
@@ -283,6 +280,8 @@ export function createOAuthState(params: {
   organizationId?: string | null
   providerKey: string
   returnUrl?: string
+  reconnectChannelId?: string
+  expectedSubject?: string
   extra?: Record<string, unknown>
 }): { payload: OAuthStatePayload; cookie: string; stateParam: string } {
   const state = crypto.randomBytes(32).toString('base64url')
@@ -295,6 +294,8 @@ export function createOAuthState(params: {
     organizationId: params.organizationId ?? null,
     providerKey: params.providerKey,
     returnUrl: params.returnUrl,
+    ...(params.reconnectChannelId ? { reconnectChannelId: params.reconnectChannelId } : {}),
+    ...(params.expectedSubject ? { expectedSubject: params.expectedSubject } : {}),
     extra: params.extra,
     expiresAt: Date.now() + COMMUNICATION_CHANNELS_OAUTH_STATE_TTL_MS,
   }

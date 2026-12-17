@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -12,6 +13,7 @@ import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules
 import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { registerRecordLockConflictHandler } from '@open-mercato/ui/backend/conflicts'
 import { useSearchParams } from 'next/navigation'
+import { buildConflictChangeRows } from '../../../lib/conflictPresentation'
 import { Mail } from 'lucide-react'
 import {
   RECORD_LOCKS_FORCE_RELEASED_EVENT,
@@ -21,8 +23,6 @@ import {
 } from '@open-mercato/enterprise/modules/record_locks/notifications.handlers'
 import {
   ChangedFieldsTable,
-  humanizeField,
-  normalizeChangeField,
   type ChangedFieldsTableProps,
 } from '@open-mercato/core/modules/audit_logs/lib/display-helpers'
 import {
@@ -95,15 +95,21 @@ export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_u
 
 const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
 
-const validationUnavailableTranslators = new Map<symbol, TranslateFn>()
+const recordLockTranslators = new Map<symbol, TranslateFn>()
+
+function getRecordLockTranslator(): TranslateFn | undefined {
+  return Array.from(recordLockTranslators.values()).at(-1)
+}
+
+export function translateRecordLockMessage(key: string, fallback: string): string {
+  return getRecordLockTranslator()?.(key, fallback) ?? fallback
+}
 
 export function resolveValidationUnavailableMessage(): string {
-  const translate = Array.from(validationUnavailableTranslators.values()).at(-1)
-  if (!translate) return RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
-  return translate(
+  return getRecordLockTranslator()?.(
     RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
     'Lock validation is temporarily unavailable. Try saving again in a moment.',
-  )
+  ) ?? RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
 }
 
 type ValidateResponse = {
@@ -639,9 +645,9 @@ export default function RecordLockingWidget({
   const t = useT()
   React.useEffect(() => {
     const registration = Symbol()
-    validationUnavailableTranslators.set(registration, t)
+    recordLockTranslators.set(registration, t)
     return () => {
-      validationUnavailableTranslators.delete(registration)
+      recordLockTranslators.delete(registration)
     }
   }, [t])
   const searchParams = useSearchParams()
@@ -744,6 +750,7 @@ export default function RecordLockingWidget({
     if (isPrimaryInstance) return
     if (hasAnotherOwnerForForm()) return
     const current = getRecordLockFormState(formId)
+    if (current?.conflict) return
     if (!current?.lock?.token || !current.resourceKind || !current.resourceId) {
       clearRecordLockFormState(formId)
       return
@@ -1143,9 +1150,11 @@ export default function RecordLockingWidget({
   }, [isPrimaryInstance])
 
   React.useEffect(() => {
+    const mountedPathname = window.location.pathname
     return () => {
       if (hasAnotherOwnerForForm()) return
       const current = getRecordLockFormState(formId)
+      if (current?.conflict && window.location.pathname === mountedPathname) return
       if (current?.lock?.token && current.resourceKind && current.resourceId) {
         void releaseLock({
           resourceKind: current.resourceKind,
@@ -1435,14 +1444,8 @@ export default function RecordLockingWidget({
 
   const noneLabel = t('audit_logs.common.none')
   const conflictChangeRows = React.useMemo<ChangedFieldsTableProps['changeRows']>(
-    () => (state?.conflict?.changes ?? []).map((change) => ({
-      field: change.field,
-      label: humanizeField(normalizeChangeField(change.field).replaceAll('.', ' / ')),
-      base: change.displayValue,
-      from: change.incomingValue,
-      to: change.mineValue,
-    })),
-    [state?.conflict?.changes],
+    () => buildConflictChangeRows(state?.conflict, t),
+    [state?.conflict, t],
   )
   const canKeepMyChanges = Boolean(
     state?.conflict?.allowIncomingOverride
@@ -1729,14 +1732,18 @@ export async function validateBeforeSave(
     })
     return payload
   }
+  const reviewedUpdatedAt = call.response?.headers?.get(OPTIMISTIC_LOCK_HEADER_NAME)
+  const conflict = payload.conflict && reviewedUpdatedAt
+    ? { ...payload.conflict, reviewedUpdatedAt }
+    : payload.conflict
   setRecordLockFormState(formId, {
     resourceKind,
     resourceId,
     lock: resolveLockAfterValidate(state?.lock, payload.lock),
-    conflict: payload.conflict ?? state?.conflict ?? null,
-    pendingConflictId: payload.conflict?.id ?? conflictId ?? state?.pendingConflictId ?? null,
+    conflict: conflict ?? state?.conflict ?? null,
+    pendingConflictId: conflict?.id ?? conflictId ?? state?.pendingConflictId ?? null,
     pendingResolution: resolution === 'normal' ? 'normal' : resolution,
     pendingResolutionArmed: resolution === 'normal' ? false : Boolean(state?.pendingResolutionArmed),
   })
-  return payload
+  return { ...payload, ...(conflict ? { conflict } : {}) }
 }

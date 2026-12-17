@@ -1,6 +1,7 @@
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { existsSync, readFileSync } from 'node:fs'
+import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
@@ -92,7 +93,10 @@ export const openApi: OpenApiRouteDoc = {
   tag: 'AI Assistant',
   summary: 'AI assistant settings',
   methods: {
-    GET: { summary: 'Get AI provider configuration' },
+    GET: {
+      summary: 'Get AI provider configuration',
+      errors: [{ status: 429, description: 'MCP key verification capacity is exhausted; retry after the Retry-After interval.' }],
+    },
     PUT: {
       summary: 'Upsert per-tenant AI runtime override',
       description:
@@ -208,7 +212,14 @@ export async function GET(req: NextRequest) {
           const keyEm = keyContainer.resolve<EntityManager>('em')
           mcpKeyConfigured = !!(await findApiKeyBySecret(keyEm, fileSecret))
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof ApiKeyVerificationRateLimitError) {
+          const { t } = await resolveTranslations()
+          return NextResponse.json(
+            { error: t('ai_assistant.errors.apiKeyVerificationThrottled') },
+            { status: 429, headers: { 'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
+          )
+        }
         mcpKeyConfigured = false
       }
     }
@@ -247,6 +258,7 @@ export async function GET(req: NextRequest) {
       providerId: string
       modelId: string
       baseURL: string | null
+      baseURLBlocked?: true
       source: string
     }> = []
 
@@ -254,6 +266,7 @@ export async function GET(req: NextRequest) {
       providerId: string
       modelId: string
       baseURL: string | null
+      baseURLBlocked?: true
       source: string
     } | null = null
 
@@ -293,7 +306,8 @@ export async function GET(req: NextRequest) {
         resolvedDefault = {
           providerId: defaultResolution.providerId,
           modelId: defaultResolution.modelId,
-          baseURL: defaultResolution.baseURL ?? null,
+          baseURL: defaultResolution.baseURLBlocked ? null : defaultResolution.baseURL ?? null,
+          ...(defaultResolution.baseURLBlocked ? { baseURLBlocked: true as const } : {}),
           source: defaultResolution.source,
         }
 
@@ -305,6 +319,7 @@ export async function GET(req: NextRequest) {
             organizationId,
             agentId: agent.id,
           })
+          const allowRuntimeOverride = resolveAllowRuntimeOverride(agent)
           const agentTenantOverride = agentOverrideRow
             ? {
                 providerId: agentOverrideRow.providerId ?? null,
@@ -317,7 +332,7 @@ export async function GET(req: NextRequest) {
             agentDefaultModel: agent.defaultModel,
             agentDefaultProvider: agent.defaultProvider,
             agentDefaultBaseUrl: agent.defaultBaseUrl,
-            allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
+            allowRuntimeOverride,
             tenantOverride: agentTenantOverride,
             tenantAllowlist: tenantAllowlistSnapshot,
           })
@@ -355,8 +370,8 @@ export async function GET(req: NextRequest) {
           return {
             agentId: agent.id,
             moduleId: agent.moduleId,
-            allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
-            allowRuntimeModelOverride: resolveAllowRuntimeOverride(agent),
+            allowRuntimeOverride,
+            allowRuntimeModelOverride: allowRuntimeOverride,
             codeDefaultProviderId: agent.defaultProvider ?? null,
             codeDefaultModelId: agent.defaultModel ?? null,
             override: agentOverrideRow
@@ -380,7 +395,8 @@ export async function GET(req: NextRequest) {
             },
             providerId: agentResolution.providerId,
             modelId: agentResolution.modelId,
-            baseURL: agentResolution.baseURL ?? null,
+            baseURL: agentResolution.baseURLBlocked ? null : agentResolution.baseURL ?? null,
+            ...(agentResolution.baseURLBlocked ? { baseURLBlocked: true as const } : {}),
             source: agentResolution.source,
             moderation: {
               // `untrustedInput` agents enforce moderation; the UI renders a
