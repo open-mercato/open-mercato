@@ -465,11 +465,15 @@ describe('order holds after a warehouse reassignment', () => {
     assignedWarehouseId: string | null
     holds: HoldFixture[]
     newWarehouseOnHand: string
+    holdsAfterRelease?: HoldFixture[]
   }) {
     loadExplicitWarehouseIdForOrderMock.mockResolvedValue(options.assignedWarehouseId)
+    let reservationReads = 0
     findWithDecryptionMock.mockImplementation(async (_em, entity) => {
       if (entity === InventoryReservation) {
-        return options.holds.map((hold) => ({
+        reservationReads += 1
+        const holds = reservationReads > 1 && options.holdsAfterRelease ? options.holdsAfterRelease : options.holds
+        return holds.map((hold) => ({
           id: hold.id,
           catalogVariantId: 'variant-1',
           quantity: hold.quantity,
@@ -585,6 +589,23 @@ describe('order holds after a warehouse reassignment', () => {
     })
 
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('counts an old hold a picker allocated before it could be released, and reserves nothing more', async () => {
+    execute.mockImplementationOnce(async () => {
+      throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
+    })
+    await runConfirmedOrder({
+      assignedWarehouseId: 'warehouse-new',
+      holds: [{ id: 'hold-old', warehouseId: 'warehouse-old', quantity: '2' }],
+      holdsAfterRelease: [
+        { id: 'hold-old', warehouseId: 'warehouse-old', quantity: '2', metadata: { allocationState: 'allocated' } },
+      ],
+      newWarehouseOnHand: '10',
+    })
+
+    expect(execute.mock.calls.map(([commandId]) => commandId)).toEqual(['wms.inventory.release'])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
   })
 
   it('leaves holds in any warehouse alone when the order has no explicit assignment', async () => {
@@ -1385,17 +1406,6 @@ describe('reholdInventoryForRevivedOrder', () => {
     const world = buildWorld({
       orderStatus: 'in_fulfillment',
       reservations: [releasedRow('reservation-old', 3, 'sales.order.deleted')],
-    })
-
-    await reholdInventoryForRevivedOrder(payload, world.ctx)
-
-    expect(world.activeQuantity()).toBe(3)
-  })
-
-  it('holds the stock again for a revived order whose hold a warehouse reassignment released', async () => {
-    const world = buildWorld({
-      orderStatus: 'on_hold',
-      reservations: [releasedRow('reservation-old', 3, 'wms.sales_order.warehouse_reassigned')],
     })
 
     await reholdInventoryForRevivedOrder(payload, world.ctx)

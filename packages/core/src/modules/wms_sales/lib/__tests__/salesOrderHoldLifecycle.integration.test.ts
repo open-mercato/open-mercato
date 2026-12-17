@@ -17,6 +17,7 @@ import {
   inventoryReservationCreateSchema,
   inventoryReservationReleaseSchema,
 } from '@open-mercato/core/modules/wms/data/validators'
+import { emitWmsEvent } from '@open-mercato/core/modules/wms/events'
 import { WmsReservationService } from '@open-mercato/core/modules/wms/lib/wmsReservationService'
 import {
   reconcileInventoryForUpdatedOrder,
@@ -91,6 +92,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
   let orm: TestOrm | undefined
   const service = new WmsReservationService()
   let afterReserveCommit: (() => Promise<void>) | null = null
+  let beforeRelease: (() => Promise<void>) | null = null
 
   function activeOrm(): TestOrm {
     if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
@@ -112,6 +114,11 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
         return { result }
       }
       if (commandId === 'wms.inventory.release') {
+        const pause = beforeRelease
+        if (pause) {
+          beforeRelease = null
+          await pause()
+        }
         const input = inventoryReservationReleaseSchema.parse(args.input)
         const result = await activeOrm().em.fork().transactional((trx) =>
           service.releaseInTransaction(trx as EntityManager, args.ctx, input),
@@ -306,6 +313,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
 
   afterEach(() => {
     afterReserveCommit = null
+    beforeRelease = null
   })
 
   it('waits while another connection holds the order lock and finishes after it commits', async () => {
@@ -473,29 +481,26 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     expect(state.quantityReserved).toBe(0)
   })
 
-  it('moves the hold of an order reassigned to another warehouse into that warehouse', async () => {
-    const fixture = await seedFixture('10')
-    const orderId = await seedOrder(fixture, 'confirmed', 3)
-    await holdOrder(fixture, orderId, 3)
+  async function reassignToNewWarehouse(fixture: Fixture, orderId: string) {
     const em = activeOrm().em.fork()
-    const newWarehouse = em.create(Warehouse, {
+    const warehouse = em.create(Warehouse, {
       tenantId: fixture.tenantId,
       organizationId: fixture.organizationId,
       name: 'Second',
       code: `WH-${randomUUID()}`,
     })
-    const newLocation = em.create(WarehouseLocation, {
+    const location = em.create(WarehouseLocation, {
       tenantId: fixture.tenantId,
       organizationId: fixture.organizationId,
-      warehouse: newWarehouse,
+      warehouse,
       code: 'BIN-1',
       type: 'bin',
     })
-    const newBalance = em.create(InventoryBalance, {
+    const balance = em.create(InventoryBalance, {
       tenantId: fixture.tenantId,
       organizationId: fixture.organizationId,
-      warehouse: newWarehouse,
-      location: newLocation,
+      warehouse,
+      location,
       catalogVariantId: fixture.catalogVariantId,
       quantityOnHand: '10',
       quantityReserved: '0',
@@ -505,9 +510,21 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       tenantId: fixture.tenantId,
       organizationId: fixture.organizationId,
       salesOrderId: orderId,
-      warehouse: newWarehouse,
+      warehouse,
     })
     await em.flush()
+    return {
+      warehouseId: warehouse.id,
+      quantityReserved: async () =>
+        Number((await activeOrm().em.fork().findOneOrFail(InventoryBalance, { id: balance.id })).quantityReserved),
+    }
+  }
+
+  it('moves the hold of an order reassigned to another warehouse into that warehouse', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await holdOrder(fixture, orderId, 3)
+    const newWarehouse = await reassignToNewWarehouse(fixture, orderId)
     const trusted = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
 
     await reserveInventoryForConfirmedOrder({ orderId, ...trusted }, buildEventContext(trusted))
@@ -517,9 +534,32 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     expect(state.released[0]?.metadata).toEqual(
       expect.objectContaining({ releasedReason: 'wms.sales_order.warehouse_reassigned' }),
     )
-    expect(state.active.map((hold) => [hold.warehouse.id, Number(hold.quantity)])).toEqual([[newWarehouse.id, 3]])
-    const reloadedBalance = await activeOrm().em.fork().findOneOrFail(InventoryBalance, { id: newBalance.id })
-    expect(Number(reloadedBalance.quantityReserved)).toBe(3)
+    expect(state.active.map((hold) => [hold.warehouse.id, Number(hold.quantity)])).toEqual([[newWarehouse.warehouseId, 3]])
+    expect(await newWarehouse.quantityReserved()).toBe(3)
+  })
+
+  it('keeps the old hold and reserves nothing new when a picker allocates it before the reassignment releases it', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    const oldHold = await holdOrder(fixture, orderId, 3)
+    const newWarehouse = await reassignToNewWarehouse(fixture, orderId)
+    const trusted = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    jest.mocked(emitWmsEvent).mockClear()
+    beforeRelease = async () => {
+      await activeOrm().em.fork().execute(
+        `update wms_inventory_reservations set metadata = coalesce(metadata, '{}'::jsonb) || '{"allocationState":"allocated"}'::jsonb where id = ?`,
+        [oldHold.reservationId],
+      )
+    }
+
+    await reserveInventoryForConfirmedOrder({ orderId, ...trusted }, buildEventContext(trusted))
+
+    expect(beforeRelease).toBeNull()
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.active.map((hold) => hold.id)).toEqual([oldHold.reservationId])
+    expect(state.quantityReserved).toBe(3)
+    expect(await newWarehouse.quantityReserved()).toBe(0)
+    expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.inventory.reservation_shortfall', expect.anything(), expect.anything())
   })
 
   it("leaves another organization's rows and balances untouched", async () => {

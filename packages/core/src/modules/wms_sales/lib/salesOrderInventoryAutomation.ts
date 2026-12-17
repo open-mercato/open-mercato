@@ -333,18 +333,22 @@ async function reserveMissingOrderHolds(
     resolvePrimaryWarehouseId(em, scope),
     loadExplicitWarehouseIdForOrder(em, orderId, scope),
   ])
-  const staleReservations = assignedWarehouseId
-    ? activeReservations.filter(
-      (reservation) => getWarehouseId(reservation) !== assignedWarehouseId && !isAllocatedReservation(reservation),
-    )
-    : []
-  await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
-    reason: 'wms.sales_order.warehouse_reassigned',
-    rejectIfAllocated: true,
-  })
-  const reservedByVariant = buildReservedQuantityByVariant(
-    activeReservations.filter((reservation) => !staleReservations.includes(reservation)),
-  )
+  const isOutsideAssignedWarehouse = (reservation: WarehouseInventoryReservation) =>
+    assignedWarehouseId !== null &&
+    getWarehouseId(reservation) !== assignedWarehouseId &&
+    !isAllocatedReservation(reservation)
+  const staleReservations = activeReservations.filter(isOutsideAssignedWarehouse)
+  let keptReservations = activeReservations
+  if (staleReservations.length > 0) {
+    await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
+      reason: 'wms.sales_order.warehouse_reassigned',
+      rejectIfAllocated: true,
+    })
+    const reloadEm = ctx.resolve<EntityManager>('em').fork()
+    const stillActive = await loadInventoryReservations(reloadEm, 'order', orderId, scope, 'active')
+    keptReservations = stillActive.filter((reservation) => !isOutsideAssignedWarehouse(reservation))
+  }
+  const reservedByVariant = buildReservedQuantityByVariant(keptReservations)
   const preferredWarehouseId = assignedWarehouseId ?? primaryWarehouseId
   const shortfalls: ReservationShortfallLine[] = []
 
@@ -705,7 +709,6 @@ export async function releaseInventoryForDeletedOrder(
 const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseReason>([
   'sales.order.cancelled',
   'sales.order.deleted',
-  'wms.sales_order.warehouse_reassigned',
 ])
 
 function isOrderClosedForHolds(order: SalesOrderRow): boolean {
