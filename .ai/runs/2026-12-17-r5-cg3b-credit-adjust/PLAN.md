@@ -17,7 +17,7 @@
 | 1 | 1.1 | Spec changelog, §6.5 redo line and upgrade-notes fragment | inline | done | 387bfdf5f0 |
 | 1 | 1.2 | Credit adjust request and command schemas | inline | done | 93691bd9ef |
 | 1 | 1.3 | Undoable customer_groups.credit.adjust command with redo | inline | done | 3578f0217f |
-| 2 | 2.1 | POST credit-accounts/:id/adjust route | inline | todo | — |
+| 2 | 2.1 | POST credit-accounts/:id/adjust route | inline | done | 7cbf8198ad |
 | 2 | 2.2 | TC-CGRP-033 credit-account adjust integration spec | inline | todo | — |
 
 ## Goal

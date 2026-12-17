@@ -45,7 +45,7 @@ import {
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
-import { addMoney, createMoney, moneyEquals, zeroMoney, type Money } from '@open-mercato/shared/lib/money'
+import { addMoney, createMoney, moneyEquals, restoreMoney, zeroMoney, type Money } from '@open-mercato/shared/lib/money'
 import { CustomerCreditAccount } from '../../data/entities'
 import type {
   AdjustCreditInput,
@@ -67,7 +67,7 @@ const OTHER_ORG_ID = '99999999-9999-4999-8999-999999999999'
 const ACCOUNT_ID = '33333333-3333-4333-8333-333333333333'
 const CUSTOMER_ID = '44444444-4444-4444-8444-444444444444'
 const USER_ID = '55555555-5555-4555-8555-555555555555'
-const EUR = { code: 'EUR', decimalPlaces: 2 }
+const EUR = restoreMoney({ amount: '0', currencyCode: 'EUR', currencyDecimalPlaces: 2 }).currency
 
 function makeAccount(): CustomerCreditAccount {
   return Object.assign(new CustomerCreditAccount(), {
@@ -189,7 +189,7 @@ function adjustInput(amount: unknown, extra: Record<string, unknown> = {}) {
 }
 
 async function runExecute(harness: Harness, input: unknown, outcome: TransactionOutcome = 'committed') {
-  return inTransaction(harness, () => adjustCreditCommand.execute(input as never, harness.ctx), outcome)
+  return inTransaction(harness, async () => adjustCreditCommand.execute(input as never, harness.ctx), outcome)
 }
 
 async function buildLogFor(harness: Harness, input: unknown, result: CreditAdjustCommandResult) {

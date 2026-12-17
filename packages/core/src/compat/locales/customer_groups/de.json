@@ -6,6 +6,8 @@
   "customer_groups.errors.codeDuplicate": "Eine Kundengruppe mit diesem Code existiert bereits.",
   "customer_groups.errors.creditAccountCustomerNotFound": "Der ausgewählte Kunde existiert in dieser Organisation nicht.",
   "customer_groups.errors.creditAccountNotFound": "Kreditkonto nicht gefunden.",
+  "customer_groups.errors.creditAdjustFailed": "Die Kreditanpassung konnte nicht gebucht werden.",
+  "customer_groups.errors.creditAdjustNoteRequired": "Für jede Kreditanpassung ist eine Notiz erforderlich.",
   "customer_groups.errors.creditHoldReasonRequired": "Ein Sperrgrund ist erforderlich, solange das Konto gesperrt ist.",
   "customer_groups.errors.creditLedgerLoadFailed": "Das Kreditbuch konnte nicht geladen werden.",
   "customer_groups.errors.credit_account_exists": "Für diesen Kunden und diese Währung existiert bereits ein Kreditkonto.",

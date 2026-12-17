@@ -6,6 +6,8 @@
   "customer_groups.errors.codeDuplicate": "Grupa klientów o tym kodzie już istnieje.",
   "customer_groups.errors.creditAccountCustomerNotFound": "Wybrany klient nie istnieje w tej organizacji.",
   "customer_groups.errors.creditAccountNotFound": "Nie znaleziono konta kredytowego.",
+  "customer_groups.errors.creditAdjustFailed": "Nie udało się zaksięgować korekty kredytu.",
+  "customer_groups.errors.creditAdjustNoteRequired": "Każda korekta kredytu wymaga notatki.",
   "customer_groups.errors.creditHoldReasonRequired": "Powód blokady jest wymagany, dopóki konto jest zablokowane.",
   "customer_groups.errors.creditLedgerLoadFailed": "Nie udało się wczytać księgi kredytowej.",
   "customer_groups.errors.credit_account_exists": "Dla tego klienta i tej waluty istnieje już konto kredytowe.",

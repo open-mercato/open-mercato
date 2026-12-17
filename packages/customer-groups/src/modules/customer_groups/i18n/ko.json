@@ -6,6 +6,8 @@
   "customer_groups.errors.codeDuplicate": "이 코드를 사용하는 고객 그룹이 이미 있습니다.",
   "customer_groups.errors.creditAccountCustomerNotFound": "선택한 고객이 이 조직에 없습니다.",
   "customer_groups.errors.creditAccountNotFound": "신용 계정을 찾을 수 없습니다.",
+  "customer_groups.errors.creditAdjustFailed": "신용 조정을 등록하지 못했습니다.",
+  "customer_groups.errors.creditAdjustNoteRequired": "모든 신용 조정에는 메모가 필요합니다.",
   "customer_groups.errors.creditHoldReasonRequired": "계정이 보류 상태인 동안에는 보류 사유가 필요합니다.",
   "customer_groups.errors.creditLedgerLoadFailed": "신용 원장을 불러오지 못했습니다.",
   "customer_groups.errors.credit_account_exists": "이 고객과 통화에 대한 신용 계정이 이미 있습니다.",
