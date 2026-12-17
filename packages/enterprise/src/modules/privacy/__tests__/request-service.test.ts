@@ -382,6 +382,7 @@ describe('PrivacyRequestService', () => {
       setup({ sub: staffUserId, tenantId: otherTenantId, orgId: null, isSuperAdmin: true })
       selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
       const page = await PrivacyRequestsInboxPage()
+      expect(page.props.canIntake).toBe(false)
       expect(page.props).toMatchObject({
         initialItems: [{ receipt: otherTenantReceipt }],
         initialTotal: 1,
@@ -409,6 +410,7 @@ describe('PrivacyRequestService', () => {
       setup({ sub: staffUserId, tenantId, orgId }, [orgId])
       selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
       const page = await PrivacyRequestsInboxPage()
+      expect(page.props.canIntake).toBe(false)
       expect(page.props.initialTotal).toBe(2)
       expect(page.props.initialItems).toMatchObject([{ receipt: first }, { receipt: second }])
       const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE)
@@ -424,6 +426,7 @@ describe('PrivacyRequestService', () => {
       setup({ sub: staffUserId, tenantId, orgId }, [orgId, otherOrgId])
       selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
       const page = await PrivacyRequestsInboxPage()
+      expect(page.props.canIntake).toBe(false)
       expect(page.props.initialTotal).toBe(3)
       const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherOrgReceipt}`)
       expect(response.status).toBe(200)

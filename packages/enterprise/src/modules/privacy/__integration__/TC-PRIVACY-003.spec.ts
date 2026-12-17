@@ -300,6 +300,11 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     expect(allOrganizations.status()).toBe(200)
     expect(await readJsonSafe(allOrganizations)).toMatchObject({ items: [{ id: selected.id }], total: 1 })
     expect(await readJsonSafe(await list(ALL_ORGANIZATIONS_COOKIE_VALUE, home.receipt))).toMatchObject({ items: [{ id: home.id }], total: 1 })
+    await actor.openSession(page, { selectedOrgId: ALL_ORGANIZATIONS_COOKIE_VALUE, locale: 'en' })
+    await page.goto('/backend/config/privacy/requests')
+    await expect(page.getByText(home.receipt, { exact: true })).toBeVisible()
+    await expect(page.getByText(selected.receipt, { exact: true })).toBeVisible()
+    await expect(page.getByTestId('privacy-record-request-btn')).toHaveCount(0)
     const allOrganizationsCost = readRequestCost(allOrganizations)
     expect(allOrganizationsCost).not.toBeNull()
     await testInfo.attach('privacy-all-organizations-list-request-cost', {

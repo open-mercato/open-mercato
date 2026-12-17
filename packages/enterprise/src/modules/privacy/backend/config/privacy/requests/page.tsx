@@ -76,7 +76,7 @@ export default async function PrivacyRequestsInboxPage(props: InboxPageProps = {
       isApiKey: Boolean(auth.isApiKey),
     }
     if (actorHasFeature(actor, 'privacy.requests.view') && (!organizationId || canActorAccessScope(actor, scope))) {
-      canIntake = authorizeFeatures(['privacy.requests.intake'], {
+      canIntake = organizationId !== null && authorizeFeatures(['privacy.requests.intake'], {
         grantedFeatures: acl.features,
         unrestricted: isSuperAdmin,
       })
