@@ -38,6 +38,8 @@ function pageSlice<T>(items: T[], first: number, after: string | null): {
 }
 
 const PRODUCT_ID = 'gid://shopify/Product/9001'
+const COLLECTION_ID = 'gid://shopify/Collection/9001'
+const SMART_COLLECTION_ID = 'gid://shopify/Collection/9002'
 const CUSTOMER_ID = 'gid://shopify/Customer/9001'
 const ORDER_ID = 'gid://shopify/Order/9001'
 const DISCOUNTED_ORDER_ID = 'gid://shopify/Order/9002'
@@ -53,6 +55,11 @@ const variants = Array.from({ length: 105 }, (_, index) => ({
   compareAtPrice: null,
   selectedOptions: [{ name: 'Size', value: `S${index + 1}` }],
 }))
+
+const collectionProducts = [
+  ...Array.from({ length: 54 }, (_, index) => ({ id: `gid://shopify/Product/${9800 + index}` })),
+  { id: PRODUCT_ID },
+]
 
 const lineItems = Array.from({ length: 55 }, (_, index) => ({
   id: `gid://shopify/LineItem/${9200 + index}`,
@@ -286,7 +293,9 @@ function handleGraphql(query: string, variables: Record<string, unknown>): unkno
     ? variables.variantFirst
     : typeof variables.lineFirst === 'number'
       ? variables.lineFirst
-      : first
+      : typeof variables.productFirst === 'number'
+        ? variables.productFirst
+        : first
 
   if (name === 'ShopifyShop') {
     return { shop: { name: 'QA Shopify Import', currencyCode: 'USD' } }
@@ -309,6 +318,44 @@ function handleGraphql(query: string, variables: Record<string, unknown>): unkno
     return {
       product: {
         variants: pageSlice(variants, first, after),
+      },
+    }
+  }
+
+  if (name === 'ShopifyCollections') {
+    const productPage = pageSlice(collectionProducts, nestedFirst, null)
+    return {
+      collections: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            id: COLLECTION_ID,
+            title: 'QA Shopify Collection',
+            handle: 'qa-shopify-collection',
+            descriptionHtml: '<p>Imported by TC-SS-001</p>',
+            ruleSet: null,
+            products: productPage,
+          },
+          {
+            id: SMART_COLLECTION_ID,
+            title: 'QA Shopify Smart Collection',
+            handle: 'qa-shopify-smart-collection',
+            descriptionHtml: null,
+            ruleSet: { appliedDisjunctively: false },
+            products: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ id: PRODUCT_ID }],
+            },
+          },
+        ],
+      },
+    }
+  }
+
+  if (name === 'ShopifyCollectionProducts') {
+    return {
+      collection: {
+        products: pageSlice(collectionProducts, first, after),
       },
     }
   }

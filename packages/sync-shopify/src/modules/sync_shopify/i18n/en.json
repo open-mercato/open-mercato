@@ -14,7 +14,7 @@
   "sync_shopify.health.connected": "Connected to {shopName}",
   "sync_shopify.health.failed": "Shopify connection failed: {message}",
   "sync_shopify.health.unknownError": "Unknown Shopify error",
-  "sync_shopify.integration.description": "Import Shopify products, customers, and orders into Open Mercato.",
+  "sync_shopify.integration.description": "Import Shopify products, customers, orders, and collections into Open Mercato.",
   "sync_shopify.integration.title": "Shopify",
   "sync_shopify.validation.failed": "Shopify validation failed"
 }

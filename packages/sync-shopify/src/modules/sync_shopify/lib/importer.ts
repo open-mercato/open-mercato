@@ -7,6 +7,8 @@ import type { ExternalIdMappingService } from '@open-mercato/core/modules/data_s
 import {
   CatalogPriceKind,
   CatalogProduct,
+  CatalogProductCategory,
+  CatalogProductCategoryAssignment,
   CatalogProductPrice,
   CatalogProductVariant,
 } from '@open-mercato/core/modules/catalog/data/entities'
@@ -28,12 +30,14 @@ import {
   variantPriceAmount,
   type CatalogLink,
 } from './map'
-import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyOrderNode, type ShopifyProductNode } from './types'
+import { appendCategoryId, plainTextFromHtml } from './collections'
+import { SHOPIFY_INTEGRATION_ID, type ShopifyCollectionNode, type ShopifyCustomerNode, type ShopifyOrderNode, type ShopifyProductNode } from './types'
 
 const PRODUCT_ENTITY = 'catalog_product'
 const VARIANT_ENTITY = 'catalog_product_variant'
 const PERSON_ENTITY = 'customer_person'
 const ORDER_ENTITY = 'sales_order'
+const CATEGORY_ENTITY = 'catalog_product_category'
 const PAYMENT_STATUS_DICTIONARY_KEY = 'sales.payment_status'
 
 type CommandExecutor = {
@@ -44,6 +48,7 @@ export type ShopifyImporter = {
   upsertProduct(product: ShopifyProductNode, currencyCode: string): Promise<ImportItem>
   upsertCustomer(customer: ShopifyCustomerNode): Promise<ImportItem>
   upsertOrder(order: ShopifyOrderNode): Promise<ImportItem>
+  upsertCollection(collection: ShopifyCollectionNode): Promise<ImportItem>
 }
 
 function failedItem(externalId: string, error: unknown): ImportItem {
@@ -507,7 +512,138 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
         return failedItem(order.id, error)
       }
     },
+
+    async upsertCollection(collection) {
+      try {
+        const localId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, CATEGORY_ENTITY, collection.id, scope)
+        const existing = localId
+          ? await findOneWithDecryption(em, CatalogProductCategory, {
+              id: localId,
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+              deletedAt: null,
+            }, undefined, scope)
+          : null
+        const title = (collection.title.trim() || 'Untitled collection').slice(0, 255)
+        const action = existing ? 'update' as const : 'create' as const
+        const slug = sanitizeHandle(
+          collection.handle || shopifyNumericId(collection.id),
+          `collection-${shopifyNumericId(collection.id)}`,
+        )
+        const unique = await uniqueCategorySlug(em, scope, slug, existing?.id ?? null, collection.id)
+        const description = plainTextFromHtml(collection.descriptionHtml)
+        const sharedInput = {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          name: title,
+          slug: unique,
+          description,
+        }
+        let categoryId = existing?.id ?? null
+        if (existing) {
+          await commandBus.execute('catalog.categories.update', {
+            input: { ...sharedInput, id: existing.id },
+            ctx,
+          })
+        } else {
+          const { result } = await commandBus.execute('catalog.categories.create', {
+            input: sharedInput,
+            ctx,
+          })
+          categoryId = readResultId(result, 'categoryId')
+          if (!categoryId) throw new Error('Category command did not return an id.')
+        }
+        await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, CATEGORY_ENTITY, categoryId!, collection.id, scope)
+
+        let linkedProducts = 0
+        let skippedProducts = 0
+        let overflowProducts = 0
+        for (const productGid of collection.productIds) {
+          const productLocalId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, PRODUCT_ENTITY, productGid, scope)
+          const product = productLocalId
+            ? await findOneWithDecryption(em, CatalogProduct, {
+                id: productLocalId,
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                deletedAt: null,
+              }, undefined, scope)
+            : null
+          if (!product) {
+            skippedProducts += 1
+            continue
+          }
+          const assignments = await em.find(CatalogProductCategoryAssignment, {
+            product,
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+          }, { populate: ['category'] })
+          const currentIds = assignments.flatMap((assignment) => {
+            const id = assignmentCategoryId(assignment)
+            return id ? [id] : []
+          })
+          const merged = appendCategoryId(currentIds, categoryId!)
+          if (merged.overflow) {
+            overflowProducts += 1
+            continue
+          }
+          if (merged.added) {
+            await commandBus.execute('catalog.products.update', {
+              input: {
+                id: product.id,
+                organizationId: scope.organizationId,
+                tenantId: scope.tenantId,
+                categoryIds: merged.ids,
+              },
+              ctx,
+            })
+          }
+          linkedProducts += 1
+        }
+
+        return {
+          externalId: collection.id,
+          action,
+          data: {
+            localId: categoryId,
+            title,
+            ruleBased: collection.ruleBased,
+            linkedProducts,
+            skippedProducts,
+            overflowProducts,
+          },
+        }
+      } catch (error) {
+        return failedItem(collection.id, error)
+      }
+    },
   }
+}
+
+function assignmentCategoryId(assignment: CatalogProductCategoryAssignment): string | null {
+  const category: unknown = assignment.category
+  if (typeof category === 'string' && category.length > 0) return category
+  if (category && typeof category === 'object' && 'id' in category) {
+    const id = (category as { id?: unknown }).id
+    return typeof id === 'string' && id.length > 0 ? id : null
+  }
+  return null
+}
+
+async function uniqueCategorySlug(
+  em: EntityManager,
+  scope: TenantScope,
+  slug: string,
+  currentId: string | null,
+  externalId: string,
+): Promise<string> {
+  const taken = await findOneWithDecryption(em, CatalogProductCategory, {
+    slug,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  }, undefined, scope)
+  if (!taken || taken.id === currentId) return slug
+  return sanitizeHandle(`${slug}-${shopifyNumericId(externalId)}`, `collection-${shopifyNumericId(externalId)}`)
 }
 
 async function uniqueHandle(

@@ -9,7 +9,7 @@
 
 ## TLDR
 
-`@open-mercato/sync-shopify` imports products, customers, and orders from the Shopify Admin GraphQL API into catalog, CRM, and sales. Inventory, metafields, webhooks, and export stay out of this slice.
+`@open-mercato/sync-shopify` imports products, customers, orders, and collections from the Shopify Admin GraphQL API into catalog, CRM, and sales. Inventory, metafields, webhooks, and export stay out of this slice.
 
 ## Overview
 
@@ -21,12 +21,13 @@ Operators running a Shopify storefront have no way to pull products, customers, 
 
 ## Proposed Solution
 
-One data-sync integration, `sync_shopify`, with a Dev Dashboard Client ID and client secret. The client exchanges those for a short-lived Admin API token and refreshes it before expiry. A run walks one entity type (`products`, `customers`, or `orders`) with Shopify cursor pagination. Each record is upserted by Shopify GID:
+One data-sync integration, `sync_shopify`, with a Dev Dashboard Client ID and client secret. The client exchanges those for a short-lived Admin API token and refreshes it before expiry. A run walks one entity type (`products`, `customers`, `orders`, or `collections`) with Shopify cursor pagination. Each record is upserted by Shopify GID:
 
 - products, variants, and prices go through `catalog.products.*`, `catalog.variants.*`, and `catalog.prices.*` (mutation guards, CRUD events, and indexing stay on the command path)
 - customers go through `customers.people.create` / `customers.people.update`
 - orders go through `sales.orders.create` once; a second run skips an order that already has an external-id mapping
-- product variant connections and order line-item connections are drained with nested cursors before the parent is imported
+- collections go through `catalog.categories.create` / `catalog.categories.update`. A custom collection and a smart collection both become a flat catalog category. Smart-collection rules are not stored. Each collection's product connection is drained before the category is saved. A product that already has a `catalog_product` mapping is assigned to that category through `catalog.products.update` `categoryIds`, keeping every category the product already has. A product that was not imported is counted and skipped. A product already at the catalog's 100-category limit is left unchanged. A later run does not remove a product that left the Shopify collection
+- product variant connections, order line-item connections, and collection product connections are drained with nested cursors before the parent is imported
 - order lines carry discounts (`discountAmount` / `discountAmountBasis: 'line'`), shipping adjustments, and tax amounts, respecting Shopify `taxesIncluded`
 
 The cursor is one run's page position, not a change log, so `persistsSharedCursor` is false. A finished run starts from the top next time. An interrupted run resumes from its own cursor.
@@ -38,7 +39,8 @@ packages/sync-shopify/src/modules/sync_shopify/
   integration.ts    marketplace registration
   di.ts             DataSyncAdapter + health check
   lib/client.ts     Admin GraphQL client, *.myshopify.com only
-  lib/importer.ts   catalog writes and customer/order commands
+  lib/importer.ts   catalog, customer, order, and collection commands
+  lib/collections.ts  category text and assignment merge
   lib/adapter.ts    streamImport
   lib/preset.ts     OM_INTEGRATION_SHOPIFY_* env bootstrap
 ```
@@ -65,6 +67,7 @@ No new tables. External ids are stored on the existing sync mapping:
 | ProductVariant | `catalog_product_variant` |
 | Customer | `customer_person` (customer entity id) |
 | Order | `sales_order` |
+| Collection | `catalog_product_category` |
 
 Shopify variant prices are written through `catalog.prices.create/update` with `unitPriceGross` so the catalog tax calculation service derives net/gross. Order lines use gross pricing when Shopify `taxesIncluded` is true and net pricing otherwise. Tax-inclusive line discounts are converted to net amounts for the sales command contract; source gross discounts remain the basis for detecting unallocated order discounts. Multiple tax lines on an item contribute their combined rate. Shipping and tax adjustments use `sales.orders.create`.
 
@@ -82,21 +85,22 @@ No new HTTP routes. Runs use the existing `POST /api/data_sync/run` with `provid
 | Catalog price treats the Shopify amount as both net and gross | Medium | catalog | Documented. Tax-accurate prices need a later tax mapping | Prices can disagree with a tax-excluded price kind |
 | Order import does not update an existing order | Medium | sales | Skip is explicit in the item payload (`already_imported`) | Later Shopify edits (refunds, edits) are not pulled |
 | Orders imported before their products have lines without a catalog link | Low | sales | The line still carries the title, quantity, and price | Re-running orders does not backfill the link |
-| Client secret can mint a token that reads the whole shop | High | credentials | The secret is a secret credential. Issued tokens stay in process memory. The client accepts only `*.myshopify.com` and strips the secret from token-endpoint errors | A leaked secret is a full read of products, customers, and orders until it is rotated |
+| Client secret can mint a token that reads the whole shop | High | credentials | The secret is a secret credential. Issued tokens stay in process memory. The client accepts only `*.myshopify.com` and strips the secret from token-endpoint errors | A leaked secret is a full read of products, customers, orders, and collections until it is rotated |
+| Collection import adds membership and does not remove it | Medium | catalog | Assignment merges the Shopify category into the product's current categories. A slug already used by another category gets the Shopify numeric id appended | A product removed from a Shopify collection stays in the Open Mercato category. A smart collection is a static snapshot of its current members |
 
 ## Out of scope
 
 Shopify remains enabled in the monorepo app only. The standalone template does not install `@open-mercato/sync-shopify`; template synchronization omits its registration and preserves existing scaffold defaults.
 
-Inventory and locations, collections, metafields, webhooks, export back to Shopify, and installing the connector on a shop outside the Dev Dashboard organization. Those remain on #607.
+Inventory and locations, product metafields, webhooks, export back to Shopify, and installing the connector on a shop outside the Dev Dashboard organization. Those remain on #607.
 
 ## Follow-ups
 
 This pull request stops at the import slice above. Later slices, in the order they unblock #607:
 
-1. Inventory quantities and locations, written through the existing WMS models.
-2. Collections and product metafields.
-3. Incremental updates. Webhooks so a later Shopify edit is not a full walk, and an order update instead of skipping an order that already mapped.
+1. Inventory quantities and locations, written through the existing WMS models. That slice is [#11433](https://github.com/open-mercato/open-mercato/pull/11433).
+2. Product metafields, written through catalog custom fields. Collection import does not create those definitions.
+3. Incremental updates. Webhooks so a later Shopify edit is not a full walk, and an order update instead of skipping an order that already mapped. A collection run that drops a product from a category belongs with that incremental slice.
 4. Export from Open Mercato back to Shopify.
 5. OAuth install for a shop that is not in the same Dev Dashboard organization as the app. The client credentials grant cannot do that.
 
@@ -109,7 +113,10 @@ Executable Playwright coverage lives in `packages/sync-shopify/src/modules/sync_
 | Path | Covered |
 | --- | --- |
 | Credentials save + health check | yes |
-| `POST /api/data_sync/run` for `products`, `customers`, `orders` | yes |
+| `POST /api/data_sync/run` for `products`, `customers`, `orders`, `collections` | yes |
+| Collection persistence, including a smart collection stored as a static category | yes |
+| Collection product membership for an imported product, including a nested product page | yes |
+| Repeat collection run updates the categories and does not create a second pair | yes |
 | Product/variant persistence (including >100 variants via nested pagination) | yes |
 | Customer persistence | yes |
 | Order persistence with discounts/shipping and line counts >50 | yes |
@@ -131,7 +138,7 @@ Unit tests cover nested pagination fixtures, order financial mapping (tax-inclus
 - Provider env bootstrap stays in the package (`setup.ts` + CLI), not in core.
 - Batch cancellation returns before yielding the abandoned page.
 - Catalog writes go through catalog commands; customers and orders go through their command handlers.
-- Nested variant and line-item connections are fully drained before mapping storage.
+- Nested variant, line-item, and collection-product connections are fully drained before mapping storage.
 - Credential labels/help and health/connection copy resolve through provider locale resources (`i18n/en.json`, `i18n/pl.json`) via additive `labelKey` / `helpTextKey` / `placeholderKey` fields.
 - Preset failures report `sync_shopify.preset_failed` without credential values.
 - Integration coverage is listed above and ships in the same change.
@@ -145,6 +152,7 @@ Unit tests cover nested pagination fixtures, order financial mapping (tax-inclus
 - 2026-10-20 — Tax-inclusive `taxRate` mapping (#7395), shipping tax (#7396), recreate after local delete (#7397), customer backfill (#7398), PAID → payment record (#7399). Polish health label `Nieprawidłowy`.
 
 - 2026-11-06 — Correct gross-to-net line discounts and combined item tax rates; import initial partial payments/refunds and current order totals; extend calculator, importer, and fake-API integration regressions; complete Spanish, German, and Korean locales.
+- 2026-12-17 — Collection import. Custom and smart collections become catalog categories. Imported products are assigned without dropping categories they already have. Smart-collection rules and membership removal stay out.
 
 ## Validation — 2026-11-06
 

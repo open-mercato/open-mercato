@@ -5,6 +5,7 @@ import { createShopifyImporter, type ShopifyImporter } from './importer'
 import {
   SHOPIFY_ENTITY_TYPES,
   SHOPIFY_PROVIDER_KEY,
+  type ShopifyCollectionNode,
   type ShopifyCustomerNode,
   type ShopifyEntityType,
   type ShopifyOrderNode,
@@ -48,6 +49,18 @@ function staticMapping(entityType: ShopifyEntityType): DataMapping {
       ],
     }
   }
+  if (entityType === 'collections') {
+    return {
+      entityType,
+      matchStrategy: 'externalId',
+      fields: [
+        { externalField: 'title', localField: 'name', mappingKind: 'core' },
+        { externalField: 'handle', localField: 'slug', mappingKind: 'core' },
+        { externalField: 'descriptionHtml', localField: 'description', mappingKind: 'core' },
+        { externalField: 'products', localField: 'categoryIds', mappingKind: 'core' },
+      ],
+    }
+  }
   return {
     entityType,
     matchStrategy: 'externalId',
@@ -84,6 +97,15 @@ async function importOrders(
 ): Promise<ImportItem[]> {
   const items: ImportItem[] = []
   for (const node of nodes) items.push(await importer.upsertOrder(node))
+  return items
+}
+
+async function importCollections(
+  nodes: ShopifyCollectionNode[],
+  importer: ShopifyImporter,
+): Promise<ImportItem[]> {
+  const items: ImportItem[] = []
+  for (const node of nodes) items.push(await importer.upsertCollection(node))
   return items
 }
 
@@ -149,6 +171,13 @@ export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): Dat
           const page = await client.listCustomers(cursor, input.batchSize)
           if (input.signal?.aborted) return
           items = await importCustomers(page.nodes, importer)
+          endCursor = page.endCursor
+          hasNextPage = page.hasNextPage
+          processedCount = page.nodes.length
+        } else if (entityType === 'collections') {
+          const page = await client.listCollections(cursor, input.batchSize)
+          if (input.signal?.aborted) return
+          items = await importCollections(page.nodes, importer)
           endCursor = page.endCursor
           hasNextPage = page.hasNextPage
           processedCount = page.nodes.length

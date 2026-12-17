@@ -14,7 +14,7 @@
   "sync_shopify.health.connected": "{shopName}에 연결됨",
   "sync_shopify.health.failed": "Shopify 연결 실패: {message}",
   "sync_shopify.health.unknownError": "알 수 없는 Shopify 오류",
-  "sync_shopify.integration.description": "Shopify의 제품, 고객 및 주문을 Open Mercato로 가져옵니다.",
+  "sync_shopify.integration.description": "Shopify의 제품, 고객, 주문 및 컬렉션을 Open Mercato로 가져옵니다.",
   "sync_shopify.integration.title": "Shopify",
   "sync_shopify.validation.failed": "Shopify 유효성 검사 실패"
 }

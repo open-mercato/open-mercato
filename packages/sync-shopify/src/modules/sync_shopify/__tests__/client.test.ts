@@ -338,6 +338,58 @@ describe('createShopifyClient', () => {
     ])
   })
 
+  it('drains collection products past the first page', async () => {
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string; variables: { after?: string | null } }
+      if (body.query.includes('ShopifyCollectionProducts')) {
+        return jsonResponse({
+          data: {
+            collection: {
+              products: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ id: 'gid://shopify/Product/3' }],
+              },
+            },
+          },
+        })
+      }
+      return jsonResponse({
+        data: {
+          collections: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{
+              id: 'gid://shopify/Collection/1',
+              title: 'Summer',
+              handle: 'summer',
+              descriptionHtml: '<p>Warm</p>',
+              ruleSet: { appliedDisjunctively: false },
+              products: {
+                pageInfo: { hasNextPage: true, endCursor: 'p2' },
+                nodes: [{ id: 'gid://shopify/Product/1' }, { id: 'gid://shopify/Product/2' }],
+              },
+            }],
+          },
+        },
+      })
+    })
+    const page = await createShopifyClient(credentials, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).listCollections(null, 10)
+    expect(page.nodes).toEqual([{
+      id: 'gid://shopify/Collection/1',
+      title: 'Summer',
+      handle: 'summer',
+      descriptionHtml: '<p>Warm</p>',
+      ruleBased: true,
+      productIds: [
+        'gid://shopify/Product/1',
+        'gid://shopify/Product/2',
+        'gid://shopify/Product/3',
+      ],
+    }])
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
   it('omits the client secret from a refused token exchange', async () => {
     const fetchImpl = jest.fn(async () => jsonResponse({
       error: 'shop_not_permitted',

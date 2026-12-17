@@ -29,6 +29,7 @@ function client(pages: Array<{ endCursor: string | null; hasNextPage: boolean }>
     },
     listCustomers: async () => { throw new Error('unused') },
     listOrders: async () => { throw new Error('unused') },
+    listCollections: async () => { throw new Error('unused') },
   }
 }
 
@@ -42,6 +43,7 @@ describe('shopify data sync adapter', () => {
       },
       upsertCustomer: async () => { throw new Error('unused') },
       upsertOrder: async () => { throw new Error('unused') },
+      upsertCollection: async () => { throw new Error('unused') },
     }
     const adapter = createShopifyDataSyncAdapter({
       createClient: () => client([
@@ -75,6 +77,7 @@ describe('shopify data sync adapter', () => {
       upsertProduct: async () => { throw new Error('should not import') },
       upsertCustomer: async () => { throw new Error('unused') },
       upsertOrder: async () => { throw new Error('unused') },
+      upsertCollection: async () => { throw new Error('unused') },
     }
     const adapter = createShopifyDataSyncAdapter({
       createClient: () => client([{ endCursor: null, hasNextPage: false }]),
@@ -101,6 +104,7 @@ describe('shopify data sync adapter', () => {
         listProducts: async () => { throw new Error('unused') },
         listCustomers: async () => { throw new Error('unused') },
         listOrders: async () => { throw new Error('unused') },
+        listCollections: async () => { throw new Error('unused') },
       }),
     })
     await expect(adapter.validateConnection?.({
