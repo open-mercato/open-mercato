@@ -27,7 +27,8 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
  * be denied instead of running in the resolver fallback scope.
  * Covers: GET/PUT/DELETE /api/customer_accounts/admin/users/[id],
  * POST /api/customer_accounts/admin/users/[id]/verify-email,
- * POST /api/customer_accounts/admin/users/[id]/reset-password.
+ * POST /api/customer_accounts/admin/users/[id]/reset-password,
+ * POST /api/customer_accounts/admin/users/[id]/change-email.
  */
 const BASE_URL = process.env.BASE_URL?.trim() || null
 
@@ -61,6 +62,7 @@ async function scopedRequest(
 
 type CustomerUserDetail = {
   id?: string
+  email?: string
   displayName?: string
   isActive?: boolean
   emailVerified?: boolean
@@ -159,6 +161,13 @@ test.describe('TC-CACC-ORGSCOPE-003: customer user writes require manage in the 
       })
       expect(reset.status(), 'reset-password without manage in the target organization').toBe(403)
 
+      const emailChange = await scopedRequest(request, 'POST', `${targetPath}/change-email`, {
+        token: staffToken,
+        cookie: targetScope,
+        data: { email: `qa-cacc-orgscope-denied-${suffix}@test.local` },
+      })
+      expect(emailChange.status(), 'change-email without manage in the target organization').toBe(403)
+
       const removal = await scopedRequest(request, 'DELETE', targetPath, { token: staffToken, cookie: targetScope })
       expect(removal.status(), 'DELETE without manage in the target organization').toBe(403)
 
@@ -166,6 +175,7 @@ test.describe('TC-CACC-ORGSCOPE-003: customer user writes require manage in the 
       expect(after.displayName, 'display name unchanged').toBe(before.displayName)
       expect(after.isActive, 'active flag unchanged').toBe(before.isActive)
       expect(after.emailVerified, 'email verification unchanged').toBe(before.emailVerified)
+      expect(after.email, 'sign-in email unchanged').toBe(before.email)
       expect(after.updatedAt, 'record version unchanged').toBe(before.updatedAt)
 
       // Positive control: the same actor manages users of its home organization.

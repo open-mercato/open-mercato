@@ -15,6 +15,7 @@ const mockResolveCustomerPortalRoot = jest.fn()
 const mockUrlForCustomerOrg = jest.fn()
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
+const mockResolveOrganizationScope = jest.fn()
 
 const mockCustomerSessionService = { revokeAllUserSessions: jest.fn() }
 const mockCustomerTokenService = { createEmailVerification: jest.fn() }
@@ -73,6 +74,10 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+}))
+
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerUrl', () => ({
   resolveCustomerPortalRoot: (...args: unknown[]) => mockResolveCustomerPortalRoot(...args),
   urlForCustomerOrg: (...args: unknown[]) => mockUrlForCustomerOrg(...args),
@@ -86,6 +91,11 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgId = '22222222-2222-4222-8222-222222222222'
 const adminId = '33333333-3333-4333-8333-333333333333'
 const userId = '44444444-4444-4444-8444-444444444444'
+const foreignOrgId = '55555555-5555-4555-8555-555555555555'
+
+function organizationScope(filterIds: string[] | null) {
+  return { selectedId: filterIds?.[0] ?? null, filterIds, allowedIds: filterIds, tenantId }
+}
 
 function makeRequest(body: unknown, headers?: Record<string, string>) {
   return new Request(`http://localhost:3000/api/customer_accounts/admin/users/${userId}/change-email`, {
@@ -132,8 +142,11 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     actionLogRegistered = true
     mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId })
     mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([orgId]))
     mockEmFindOne.mockResolvedValue({
       id: userId,
+      tenantId,
+      organizationId: orgId,
       anonymizedAt: null,
       deletedAt: null,
       updatedAt: new Date('2026-06-01T00:00:00.000Z'),
@@ -184,7 +197,7 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     mockEmFindOne.mockResolvedValueOnce(null)
     expect((await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })).status).toBe(404)
 
-    mockEmFindOne.mockResolvedValueOnce({ id: userId, anonymizedAt: null, deletedAt: new Date(), updatedAt: new Date() })
+    mockEmFindOne.mockResolvedValueOnce({ id: userId, tenantId, organizationId: orgId, anonymizedAt: null, deletedAt: new Date(), updatedAt: new Date() })
     expect((await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })).status).toBe(404)
 
     expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
@@ -196,6 +209,8 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
   it('returns 409 customer_accounts.user_anonymized when anonymizedAt is set', async () => {
     mockEmFindOne.mockResolvedValueOnce({
       id: userId,
+      tenantId,
+      organizationId: orgId,
       anonymizedAt: new Date('2026-05-01T00:00:00.000Z'),
       deletedAt: new Date('2026-05-01T00:00:00.000Z'),
       updatedAt: new Date(),
@@ -358,5 +373,86 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     expect(serializedLogs).not.toContain('old@example.com')
     expect(serializedLogs).not.toContain('new@example.com')
     expect(serializedLogs).not.toContain('raw-verify-token-123')
+  })
+
+  describe('target organization scope (#5577)', () => {
+    const foreignUser = {
+      id: userId,
+      tenantId,
+      organizationId: foreignOrgId,
+      anonymizedAt: null,
+      deletedAt: null,
+      updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+    }
+
+    it('changes the email of a user from another organization selected in the switcher', async () => {
+      mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+      mockEmFindOne.mockResolvedValue(foreignUser)
+      mockChangeEmail.mockResolvedValueOnce({
+        user: { id: userId, tenantId, organizationId: foreignOrgId },
+        previousEmail: 'old@example.com',
+        newEmail: 'new@example.com',
+        verificationToken: 'raw-verify-token-123',
+        updatedAt: new Date('2026-06-02T12:00:00.000Z'),
+      })
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(200)
+      const [, where] = mockEmFindOne.mock.calls[0]
+      expect(where).toMatchObject({ id: userId, tenantId, organizationId: { $in: [foreignOrgId] } })
+      expect(where).not.toHaveProperty('deletedAt')
+      expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith(
+        adminId,
+        ['customer_accounts.manage'],
+        { tenantId, organizationId: foreignOrgId },
+      )
+      expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { tenantId, organizationId: foreignOrgId, userId: adminId },
+      }))
+      expect(mockChangeEmail).toHaveBeenCalledWith(
+        userId,
+        { tenantId, organizationId: foreignOrgId },
+        'new@example.com',
+        expect.any(Object),
+      )
+    })
+
+    it('returns 404 without changing anything when the user is outside the selected organizations', async () => {
+      mockEmFindOne.mockResolvedValue(null)
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(404)
+      expect(mockEmFindOne.mock.calls[0][1]).toMatchObject({ organizationId: { $in: [orgId] } })
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(mockChangeEmail).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 when the caller lacks customer_accounts.manage in the target user organization', async () => {
+      mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
+      mockEmFindOne.mockResolvedValue(foreignUser)
+      mockUserHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === orgId,
+      )
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(403)
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(mockChangeEmail).not.toHaveBeenCalled()
+      expect(mockEmit).not.toHaveBeenCalled()
+      expect(mockSendEmail).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 before looking up the user when the organization selection was rejected', async () => {
+      mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([orgId]), selectionRejected: true })
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(403)
+      expect(mockEmFindOne).not.toHaveBeenCalled()
+      expect(mockChangeEmail).not.toHaveBeenCalled()
+    })
   })
 })

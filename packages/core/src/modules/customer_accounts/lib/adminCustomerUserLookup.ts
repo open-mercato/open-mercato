@@ -28,6 +28,9 @@ export type AdminScopedCustomerUserLookup =
  * Pass `mutation: true` from write routes: when the organization switcher selection
  * was rejected by the resolver, the write answers 403 before any record lookup instead
  * of silently running within the resolver fallback scope. Reads keep the fallback.
+ *
+ * Pass `includeDeleted: true` when the route must tell a deleted or anonymized user
+ * apart from a missing one; the route then checks `deletedAt` and `anonymizedAt` itself.
  */
 export async function findAdminScopedCustomerUser({
   container,
@@ -37,6 +40,7 @@ export async function findAdminScopedCustomerUser({
   userId,
   requiredFeatures,
   mutation = false,
+  includeDeleted = false,
 }: {
   container: AwilixContainer
   auth: NonNullable<AuthContext>
@@ -45,6 +49,7 @@ export async function findAdminScopedCustomerUser({
   userId: string
   requiredFeatures: string[]
   mutation?: boolean
+  includeDeleted?: boolean
 }): Promise<AdminScopedCustomerUserLookup> {
   const notFound = (): AdminScopedCustomerUserLookup => ({
     ok: false,
@@ -71,7 +76,7 @@ export async function findAdminScopedCustomerUser({
   const where: FilterQuery<CustomerUser> = {
     id: userId,
     tenantId: auth.tenantId,
-    deletedAt: null,
+    ...(includeDeleted ? {} : { deletedAt: null }),
   }
   if (Array.isArray(organizationScope.filterIds)) {
     if (organizationScope.filterIds.length === 0) return notFound()

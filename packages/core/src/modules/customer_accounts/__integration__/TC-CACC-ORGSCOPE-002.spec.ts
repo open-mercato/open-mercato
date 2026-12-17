@@ -19,7 +19,8 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
  * selected organization (or under "All organizations") answered 404 when opened. Those routes now
  * resolve the same organization scope as the list; a user outside that scope still answers 404.
  * Covers: GET/PUT/DELETE /api/customer_accounts/admin/users/[id],
- * POST /api/customer_accounts/admin/users/[id]/verify-email.
+ * POST /api/customer_accounts/admin/users/[id]/verify-email,
+ * POST /api/customer_accounts/admin/users/[id]/change-email.
  */
 const BASE_URL = process.env.BASE_URL?.trim() || null
 
@@ -118,6 +119,17 @@ test.describe('TC-CACC-ORGSCOPE-002: customer user detail follows the organizati
         cookie: otherScope,
       })
       expect(verify.status(), 'the selected organization verifies its own customer user email').toBe(200)
+
+      const changedEmail = `qa-cacc-orgscope-detail-changed-${suffix}@test.local`
+      const emailChange = await scopedRequest(request, 'POST', `${detailPath}/change-email`, {
+        token: adminToken,
+        cookie: otherScope,
+        data: { email: changedEmail },
+      })
+      expect(emailChange.status(), 'the selected organization changes the sign-in email of its own customer user').toBe(200)
+      const afterEmailChange = await scopedRequest(request, 'GET', detailPath, { token: adminToken, cookie: otherScope })
+      const afterEmailChangeBody = await readJsonSafe<{ email?: string }>(afterEmailChange)
+      expect(afterEmailChangeBody?.email).toBe(changedEmail)
 
       const removal = await scopedRequest(request, 'DELETE', detailPath, { token: adminToken, cookie: otherScope })
       expect(removal.status(), 'the selected organization deletes its own customer user').toBe(200)
