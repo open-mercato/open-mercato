@@ -27,13 +27,13 @@ export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'e
  */
 // Measured warm with the OSS modules. `statements` excludes encryption-policy reads;
 // `encryptionPolicyReads` is the highest count seen, because it varies by one between runs.
-// Without the CRUD response cache, repeated reads still query the database. CI measured
-// 21 list statements and 43 lookup statements in that mode on both the first run and retry.
+// Company lists always bypass the response cache to keep the VAT mirror fresh.
+// The security interceptor adds one MFA policy read in CI, bringing the list cost to 21.
 const crudCacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true;
 const BUDGETS = {
   // The one schema probe is the per-request `search_tokens` table check in
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
-  list: { statements: crudCacheEnabled ? 20 : 21, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
+  list: { statements: 20, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
   lookup: { statements: crudCacheEnabled ? 36 : 43, encryptionPolicyReads: 26, containers: 3 },
   create: { statements: 56, encryptionPolicyReads: 28, containers: 3 },
   // Raised 60 -> 64 (72 with enterprise hooks): compact_v2 writes require 2 shadow-locked
@@ -41,14 +41,14 @@ const BUDGETS = {
   update: { statements: 64, encryptionPolicyReads: 27, containers: 3 },
 } satisfies Record<string, RequestBudget>;
 
-async function writeBudget(request: APIRequestContext, token: string, operation: 'create' | 'update'): Promise<RequestBudget> {
+async function requestBudget(request: APIRequestContext, token: string, operation: 'list' | 'create' | 'update'): Promise<RequestBudget> {
   const response = await apiRequest(request, 'GET', '/api/auth/admin/nav', { token });
   expect(response.ok(), `GET /api/auth/admin/nav: HTTP ${response.status()}`).toBeTruthy();
   const nav = await readJsonSafe<{ enabledModuleIds?: string[] }>(response);
   const modules = new Set(nav?.enabledModuleIds);
   const budget = BUDGETS[operation];
   const mfaPolicyRead = modules.has('security') ? 1 : 0;
-  const processTriggerRead = modules.has('agent_orchestrator') ? 1 : 0;
+  const processTriggerRead = operation !== 'list' && modules.has('agent_orchestrator') ? 1 : 0;
   const lockAndAuditReads = operation === 'update' && modules.has('record_locks') ? 6 : 0;
   return { ...budget, statements: budget.statements + mfaPolicyRead + processTriggerRead + lockAndAuditReads };
 }
@@ -108,7 +108,7 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
         expect(readRequestCost(response)?.byTable.customer_company_identifiers ?? 0).toBe(0);
         return response;
       });
-      expectWithinBudget('GET /api/customers/companies?pageSize=10', cost, BUDGETS.list);
+      expectWithinBudget('GET /api/customers/companies?pageSize=10', cost, await requestBudget(request, token, 'list'));
     } finally {
       await cleanup(request);
     }
@@ -138,7 +138,7 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
         if (id) createdIds.push(id);
         return response;
       });
-      expectWithinBudget('POST /api/customers/companies', cost, await writeBudget(request, token, 'create'));
+      expectWithinBudget('POST /api/customers/companies', cost, await requestBudget(request, token, 'create'));
     } finally {
       await cleanup(request);
     }
@@ -156,7 +156,7 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
           data: { id, displayName: `QA Budget Update ${id.slice(0, 8)} r${revision}` },
         });
       });
-      expectWithinBudget('PUT /api/customers/companies', cost, await writeBudget(request, token, 'update'));
+      expectWithinBudget('PUT /api/customers/companies', cost, await requestBudget(request, token, 'update'));
     } finally {
       await cleanup(request);
     }
