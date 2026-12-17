@@ -1,0 +1,157 @@
+{
+  "checkedAt": "2026-12-17T19:36:59.689850+00:00",
+  "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "privatePathsAbsent": {
+    "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/ephemeral-cache.sqlite": true,
+    "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/.mercato/queue": true
+  },
+  "pidsAbsent": {
+    "1190118": true,
+    "1203605": true,
+    "1203618": true,
+    "1203630": true,
+    "1203685": true,
+    "1203686": true
+  },
+  "ownedDatabaseAbsent": true,
+  "preDisposalRetainedAuditRows": 18,
+  "evidenceParity": {
+    "evidenceRef": "refs/remotes/root-audit/qa12999-2c",
+    "prefix": "pr12999-2c557fec-9ec48e29",
+    "evidenceCommit": "d2eea0372b83399baa9b67435939f5a2d56ba7f8",
+    "all30ManifestGitBlobShasVerified": 30,
+    "sixOriginalNativeJsonExactFullEquality": true,
+    "threeOriginalRuntimeProofsExactEquality": true,
+    "threeMobileAndDesktopPngExactBytesOrSha": true,
+    "currentCorrectedRetained18AuditCleanupAndPrivateEnvironmentFullEquality": true,
+    "originalSourceCreditLedgerFullEquality": true,
+    "supplementalStagingCorrection": "InitialattempttocompareALL30againstmultipurposepublic-evidencestagingfailedatgeneratorproof:publishednewera83215.63s/RSS767948vsstagingolder446ed20.12s/RSS786216. Bothactualtestsprovedpassed; fulloriginalnative/audit/env/imagescoreparityaboveexact. No stalegeneratorresultpassedoffasnative.",
+    "files": [
+      {
+        "file": "credits-verified.json",
+        "gitBlobSha": "e946716992a2054d818f533b3c32e8975e8e57fc"
+      },
+      {
+        "file": "fixture-18-guards.log",
+        "gitBlobSha": "8b13c8696f2cbe1343ddf624c7d2e78bb8cf0fcb"
+      },
+      {
+        "file": "generator-1gb-target.json",
+        "gitBlobSha": "0609e67d6fe7ec39d796665b7a6f6aec67fb1cfb"
+      },
+      {
+        "file": "generator-1gb-target.log",
+        "gitBlobSha": "dcdbee1734007e1938d6a14f31ff62e78651efb3"
+      },
+      {
+        "file": "independent-18-guards.json",
+        "gitBlobSha": "dffa10ae8812f977aa9a76f86bb63945e3c2f1a6"
+      },
+      {
+        "file": "login-desktop.png",
+        "gitBlobSha": "6bb3a585c2bf49f938b4814c9c56bfe60b554d5e"
+      },
+      {
+        "file": "module-coupling.log",
+        "gitBlobSha": "89968243406716e5c2e03c91f030d882483736de"
+      },
+      {
+        "file": "native-cleanup.json",
+        "gitBlobSha": "32cce76bc2b9a3b79fa76d20529193fe7dc0d867"
+      },
+      {
+        "file": "native-environment-proof.json",
+        "gitBlobSha": "27e7705a1e926ac2f58a1d5ed42b183835d43481"
+      },
+      {
+        "file": "native-manifest.json",
+        "gitBlobSha": "d9457ada0de999b907a2897671e6028862f9ce27"
+      },
+      {
+        "file": "native-three-round-summary.json",
+        "gitBlobSha": "dbf299cc0a76c59449a728586e81d304bbe1e961"
+      },
+      {
+        "file": "round-1-login-mobile.png",
+        "gitBlobSha": "c9d856d0b77d1159fb86bf88b10639c70edd548b"
+      },
+      {
+        "file": "round-1-quota-raw.json",
+        "gitBlobSha": "e1ee80eba29fcf89a001d0134cf2b25c4f927100"
+      },
+      {
+        "file": "round-1-recovery-raw.json",
+        "gitBlobSha": "f92908deac52f654173766e7f489b85464d53ca8"
+      },
+      {
+        "file": "round-1-runtime.json",
+        "gitBlobSha": "d194dc11f84615654a98dab275ef38f09791c4d5"
+      },
+      {
+        "file": "round-2-login-mobile.png",
+        "gitBlobSha": "c9d856d0b77d1159fb86bf88b10639c70edd548b"
+      },
+      {
+        "file": "round-2-quota-raw.json",
+        "gitBlobSha": "2ffe3d84e4a5766956c35db9168449cf345ea5be"
+      },
+      {
+        "file": "round-2-recovery-raw.json",
+        "gitBlobSha": "e0661e5b9dec22544885c30a176ba98044228b40"
+      },
+      {
+        "file": "round-2-runtime.json",
+        "gitBlobSha": "c4ad5aa75a4cdd942677ea1706fc083a1229eae6"
+      },
+      {
+        "file": "round-3-login-mobile.png",
+        "gitBlobSha": "c9d856d0b77d1159fb86bf88b10639c70edd548b"
+      },
+      {
+        "file": "round-3-quota-raw.json",
+        "gitBlobSha": "7bec5f88f581f964ac39f9c06ab838043db3dbf8"
+      },
+      {
+        "file": "round-3-recovery-raw.json",
+        "gitBlobSha": "bfe4ec9862058f22c974019b9d4eadb4d7fdac77"
+      },
+      {
+        "file": "round-3-runtime.json",
+        "gitBlobSha": "11c4c8e92fbda937bd50318fa11bee030e14c123"
+      },
+      {
+        "file": "source-branches-retained.json",
+        "gitBlobSha": "74aafbdcbbaefad490e84f017c369b47b68f9100"
+      },
+      {
+        "file": "source-round-1-applicability.md",
+        "gitBlobSha": "47e9b8c07ee06275766daa917dd59624d8c0caf5"
+      },
+      {
+        "file": "source-round-1.md",
+        "gitBlobSha": "6dee85f7e45dc207f703d459adcc9f7e9e1214e1"
+      },
+      {
+        "file": "source-round-2.md",
+        "gitBlobSha": "e9ed2893c058474549d6f49ff3a11dcac969305b"
+      },
+      {
+        "file": "source-round-3-autofix-clearance.json",
+        "gitBlobSha": "fedbb6a251a427aff52fefd104ce61bff1996b1f"
+      },
+      {
+        "file": "source-round-3-autofix-clearance.md",
+        "gitBlobSha": "636872165011b1b1933eb876fc0075da223032b4"
+      },
+      {
+        "file": "source-round-3-initial.md",
+        "gitBlobSha": "a770ea9b0064e9e7cd5779e3de8cbc7d60c5fef3"
+      }
+    ],
+    "notNativeExecutionByRoot": true
+  },
+  "sourceReview": "round-3-source-autofix-clearance.json",
+  "nativeAudit": "round-3-corrected-9ec-native-audit.json",
+  "independent18GuardTarget": "platform-root-9ec-18guards.json",
+  "verdict": "Source findings resolved; qualified native evidence accepted at exact 9ec. Actual-main conflicts must be resolved. Full hosted validation and native independent approval not claimed."
+}
