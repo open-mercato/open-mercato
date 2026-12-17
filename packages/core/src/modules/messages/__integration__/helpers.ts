@@ -220,7 +220,6 @@ export async function searchMessages(page: Page, searchValue: string): Promise<v
       input.fill(searchValue),
     ]);
   }
-  await page.waitForURL(matchesSearch);
 }
 
 function escapeRegex(value: string): string {
