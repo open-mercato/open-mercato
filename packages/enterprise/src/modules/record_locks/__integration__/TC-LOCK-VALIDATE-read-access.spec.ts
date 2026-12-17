@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import {
+  createOrganizationFixture,
+  deleteOrganizationIfExists,
   createRoleFixture,
   createUserFixture,
   deleteRoleIfExists,
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, readJsonSafe, getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { createPersonFixture } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { cleanupPerson } from './helpers/recordLocks'
@@ -67,5 +69,59 @@ test('record-lock validation requires permission to read the target record', asy
     await cleanupPerson(request, adminToken, personId)
     await deleteUserIfExists(request, adminToken, userId)
     await deleteRoleIfExists(request, adminToken, roleId)
+  }
+})
+
+
+test('real targets in two tenants cannot authorize each other through lock APIs', async ({ request }) => {
+  test.setTimeout(150_000)
+  const adminToken = await getAuthToken(request, 'admin')
+  const superToken = await getAuthToken(request, 'superadmin')
+  const suffix = randomUUID()
+  let foreignTenantId: string | null = null
+  let foreignOrganizationId: string | null = null
+  let foreignRoleId: string | null = null
+  let foreignUserId: string | null = null
+  let foreignPersonId: string | null = null
+  let ownPersonId: string | null = null
+  let foreignToken: string | null = null
+  try {
+    ownPersonId = await createPersonFixture(request, adminToken, { firstName: 'QA', lastName: 'Own tenant', displayName: `QA tenant A ${suffix}` })
+    const createdTenant = await apiRequest(request, 'POST', '/api/directory/tenants', { token: superToken, data: { name: `QA locks tenant B ${suffix}` } })
+    expect(createdTenant.status()).toBe(201)
+    foreignTenantId = expectId((await readJsonSafe<{ id?: string }>(createdTenant))?.id, 'Foreign tenant')
+    foreignOrganizationId = await createOrganizationFixture(request, superToken, { tenantId: foreignTenantId, name: `QA locks org B ${suffix}` })
+    foreignRoleId = await createRoleFixture(request, superToken, { tenantId: foreignTenantId, name: `QA locks role B ${suffix}` })
+    await setRoleAclFeatures(request, superToken, { roleId: foreignRoleId, organizations: [foreignOrganizationId],
+      features: ['record_locks.view', 'customers.people.view', 'customers.people.manage'] })
+    const email = `qa-lock-tenant-${suffix}@example.test`
+    const password = `QaTenant!${suffix}`
+    foreignUserId = await createUserFixture(request, superToken, { email, password, organizationId: foreignOrganizationId, roles: [foreignRoleId] })
+    foreignToken = await getAuthToken(request, email, password)
+    expect(getTokenContext(foreignToken).tenantId).toBe(foreignTenantId)
+    foreignPersonId = await createPersonFixture(request, foreignToken, { firstName: 'QA', lastName: 'Other tenant', displayName: `QA tenant B ${suffix}` })
+    for (const [token, ownId, foreignId] of [[adminToken, ownPersonId, foreignPersonId], [foreignToken, foreignPersonId, ownPersonId]]) {
+      for (const operation of ['acquire', 'validate']) {
+        const allowed = await apiRequest(request, 'POST', `/api/record_locks/${operation}`, { token, data: { resourceKind: 'customers.person', resourceId: ownId } })
+        expect(allowed.status(), `${operation} same tenant`).toBe(200)
+        const denied = await apiRequest(request, 'POST', `/api/record_locks/${operation}`, { token, data: { resourceKind: 'customers.person', resourceId: foreignId } })
+        const missing = await apiRequest(request, 'POST', `/api/record_locks/${operation}`, { token, data: { resourceKind: 'customers.person', resourceId: randomUUID() } })
+        expect(denied.status(), `${operation} foreign tenant`).toBe(404)
+        expect(await readJsonSafe(denied)).toEqual(await readJsonSafe(missing))
+        if (operation === 'acquire') {
+          const body = await readJsonSafe<{ lock?: { token?: string } }>(allowed)
+          if (body?.lock?.token) await apiRequest(request, 'POST', '/api/record_locks/release', {
+            token, data: { resourceKind: 'customers.person', resourceId: ownId, token: body.lock.token, reason: 'cancelled' },
+          })
+        }
+      }
+    }
+  } finally {
+    if (foreignToken) await cleanupPerson(request, foreignToken, foreignPersonId)
+    await cleanupPerson(request, adminToken, ownPersonId)
+    await deleteUserIfExists(request, superToken, foreignUserId)
+    await deleteRoleIfExists(request, superToken, foreignRoleId)
+    await deleteOrganizationIfExists(request, superToken, foreignOrganizationId)
+    await deleteGeneralEntityIfExists(request, superToken, '/api/directory/tenants', foreignTenantId)
   }
 })
