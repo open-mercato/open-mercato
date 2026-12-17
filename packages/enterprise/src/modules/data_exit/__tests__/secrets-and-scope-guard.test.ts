@@ -82,6 +82,11 @@ describe('data exit secrets guard', () => {
     }
   })
 
+  it('excludes translation reindex replay state while keeping translations exportable', () => {
+    expect(isTableDenied('entity_translation_reindex_outbox')).toBe(true)
+    expect(isTableDenied('entity_translations')).toBe(false)
+  })
+
   it('excludes global account notice throttling data from tenant exports', () => {
     expect(isTableDenied('onboarding_existing_account_notices')).toBe(true)
   })

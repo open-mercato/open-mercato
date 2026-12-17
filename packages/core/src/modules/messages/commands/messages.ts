@@ -35,6 +35,8 @@ import {
   moveComposerAttachmentsToMessage,
   type DeletedMessageAttachmentRows,
 } from '../lib/attachments'
+import { sanitizeMessageActionHref } from '../lib/action-href'
+import { resolveMessageActionData } from '../lib/actions'
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
@@ -626,6 +628,19 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
+    if (
+      isSending &&
+      input.actionData === undefined &&
+      resolveMessageActionData(message)?.actions.some((action) =>
+        action.href != null && sanitizeMessageActionHref(action.href) == null,
+      )
+    ) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
+      })
+    }
+
     const nextMessageType = input.type ?? message.type
     if (input.objects) {
       const objectValidationError = validateMessageObjectsForType(nextMessageType, input.objects)
@@ -815,6 +830,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
           tenantId: input.tenantId,
           organizationId: input.organizationId,
           excludeIds: input.attachmentIds,
+          keepCopiesOfExcludedIds: true,
         })
         await linkAttachmentsToMessage(
           em,
@@ -1230,6 +1246,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
           forwardThreadSlice.map((item) => item.id),
           newMessage.id,
           input.tenantId,
+          resolveAttachmentLinkAccess(ctx),
         )
       }
       newMessageId = newMessage.id

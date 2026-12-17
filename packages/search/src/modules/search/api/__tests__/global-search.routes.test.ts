@@ -14,7 +14,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('../../lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 jest.mock('../../lib/global-search-config', () => ({

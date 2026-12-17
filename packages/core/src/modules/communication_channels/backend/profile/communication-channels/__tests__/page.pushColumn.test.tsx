@@ -82,7 +82,10 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => unknown }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -358,12 +361,33 @@ describe('profile communication channels — row actions menu', () => {
     expect(capturedRowActions).toBeInstanceOf(Function)
   })
 
-  it('always offers Disconnect, and marks it destructive', () => {
+  it('offers Disconnect on a connected channel and marks it destructive', () => {
     openRowActions(buildRow({}))
 
     const disconnect = screen.getByRole('menuitem', { name: 'Disconnect' })
     expect(disconnect).toBeInTheDocument()
     expect(disconnect.className).toMatch(/text-destructive/)
+  })
+
+  it('uses the non-deleting disconnect operation for a connected channel', async () => {
+    openRowActions(buildRow({ visibility: 'shared' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect', exact: true }))
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/communication_channels/channels/channel-1/disconnect', { method: 'POST' },
+    ))
+  })
+
+  it('offers separate removal on a disconnected channel', async () => {
+    openRowActions(buildRow({ status: 'disconnected', isActive: false }))
+    expect(screen.queryByRole('menuitem', { name: 'Disconnect' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove channel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove channel' }))
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/communication_channels/channels/channel-1', { method: 'DELETE' },
+    ))
   })
 
   it('omits "Set as primary" on a channel that already is primary', () => {

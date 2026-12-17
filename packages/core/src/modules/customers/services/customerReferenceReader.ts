@@ -60,6 +60,37 @@ async function resolveCustomerSnapshot(
   }
 }
 
+/**
+ * The customer entity ids a buyer's prices and groups are matched against: the customer itself,
+ * then, for a person, the company it belongs to. Empty when the customer is not live in scope.
+ */
+async function resolveBuyerCustomerIds(
+  em: EntityManager,
+  scope: Scope,
+  customerEntityId: string,
+): Promise<string[]> {
+  const { organizationId, tenantId } = scope
+  const customer = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: customerEntityId, organizationId, tenantId, deletedAt: null },
+    { populate: ['personProfile'] },
+    scope,
+  )
+  if (!customer) return []
+  const linkedCompany = customer.personProfile?.company
+  const companyId = typeof linkedCompany === 'string' ? linkedCompany : linkedCompany?.id
+  if (!companyId) return [customer.id]
+  const company = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: companyId, kind: 'company', organizationId, tenantId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  return company ? [customer.id, company.id] : [customer.id]
+}
+
 async function resolveAddressSnapshot(
   em: EntityManager,
   { organizationId, tenantId }: Scope,
@@ -188,6 +219,7 @@ async function readCustomerAddressCustomValues(
 
 export const customerReferenceReader = {
   resolveCustomerSnapshot,
+  resolveBuyerCustomerIds,
   resolveAddressSnapshot,
   readCustomerAddressCustomValues,
   loadExampleCustomers,
@@ -195,7 +227,9 @@ export const customerReferenceReader = {
   loadExampleContacts,
 }
 
-export type CustomerReferenceReader = typeof customerReferenceReader
+export type CustomerReferenceReader = Omit<typeof customerReferenceReader, 'resolveBuyerCustomerIds'> & {
+  resolveBuyerCustomerIds?: typeof resolveBuyerCustomerIds
+}
 export type ExampleCustomer = Awaited<ReturnType<typeof loadExampleCustomers>>[number]
 export type ExampleCustomerAddress = Awaited<ReturnType<typeof loadExampleAddresses>>[number]
 export type ExampleCustomerContact = Awaited<ReturnType<typeof loadExampleContacts>>[number]

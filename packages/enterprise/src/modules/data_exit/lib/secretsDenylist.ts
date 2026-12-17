@@ -25,6 +25,7 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
   consent_subjects: 'Per-subject pseudonymization salts (destroying the salt implements Art. 17 consent erasure; never export salts).',
   onboarding_existing_account_notices: 'Deployment-wide email hash and notice throttling state without tenant ownership.',
   scheduler_trigger_heartbeats: 'Deployment-wide scheduler controller health state with no tenant ownership.',
+  entity_translation_reindex_outbox: 'Operational search projection replay state, including dispatch tokens and delivery errors.',
   search_tokens: 'Derived search token index (rebuildable).',
   search_tokens_v2: 'Derived search token shadow backfill index (rebuildable).',
   search_tokens_legacy: 'Legacy derived search token index retained pending drop-legacy.',

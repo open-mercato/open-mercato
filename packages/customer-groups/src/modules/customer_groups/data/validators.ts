@@ -418,3 +418,27 @@ export const customerCreditAccountDeleteSchema = z.object({
 })
 
 export type CustomerCreditAccountDeleteInput = z.infer<typeof customerCreditAccountDeleteSchema>
+
+// Purchase approvals (spec §5.6): entity-shape enums. Requests and decisions arrive through
+// the service (§6), never through a public create route.
+export const customerPurchaseApprovalActorTypeValues = ['customer_user', 'staff_user'] as const
+export const customerPurchaseApprovalActorTypeSchema = z.enum(customerPurchaseApprovalActorTypeValues)
+
+export const customerPurchaseApprovalSubjectTypeValues = ['cart', 'quote'] as const
+export const customerPurchaseApprovalSubjectTypeSchema = z.enum(customerPurchaseApprovalSubjectTypeValues)
+
+export const customerPurchaseApprovalStatusValues = ['pending', 'approved', 'rejected', 'expired', 'withdrawn'] as const
+export const customerPurchaseApprovalStatusSchema = z.enum(customerPurchaseApprovalStatusValues)
+
+export const customerPurchaseApprovalSlotDecisionValues = ['pending', 'approved', 'rejected', 'not_required'] as const
+export const customerPurchaseApprovalSlotDecisionSchema = z.enum(customerPurchaseApprovalSlotDecisionValues)
+
+export const customerPurchaseApprovalWithdrawnReasonValues = [
+  'requester',
+  'cart_merged',
+  'cart_expired',
+  'cart_purged',
+  'cart_converted_as_quote',
+] as const
+export const customerPurchaseApprovalWithdrawnReasonSchema = z.enum(customerPurchaseApprovalWithdrawnReasonValues)
+
