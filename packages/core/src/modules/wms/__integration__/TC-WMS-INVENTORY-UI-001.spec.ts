@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import {
   createProductFixture,
   createVariantFixture,
@@ -149,30 +151,30 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
     }
   })
 
-  test('runs the 3-step cycle count wizard and updates balances and movements', async ({
+  test('requires a fresh cycle count review after the on-hand changes', async ({
     page,
     request,
   }) => {
     test.slow()
 
-    const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
-    const scope = getTokenScope(adminToken)
+    const actor = await createMinimalRoleUser(request, {
+      label: 'wms-cycle-count',
+      features: [
+        ...WMS_INVENTORY_MUTATION_FEATURES,
+        'catalog.products.view',
+        'catalog.products.manage',
+        'catalog.variants.manage',
+      ],
+    })
+    const scope = getTokenScope(actor.token)
     const suffix = randomUUID().slice(0, 8)
-
-    const restoreAdminAcl = await ensureRoleFeatures(
-      request,
-      superadminToken,
-      scope.tenantId,
-      'admin',
-      [...WMS_INVENTORY_MUTATION_FEATURES],
-    )
 
     let productId: string | null = null
     let warehouseId: string | null = null
     let zoneId: string | null = null
     let locationId: string | null = null
     let profileId: string | null = null
+    let variantId: string | null = null
     const warehouseName = `TC-WMS-INV-UI CC Warehouse ${suffix}`
     const warehouseCode = `TCIUICW${suffix}`
     const zoneName = `Inbound Zone ${suffix}`
@@ -181,19 +183,20 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
     const variantSku = `TCIUI-CC-${suffix}`
     const baselineQty = 5
     const countedQty = 2
+    const interveningQty = 4
 
     try {
-      productId = await createProductFixture(request, adminToken, {
+      productId = await createProductFixture(request, actor.token, {
         title: `TC-WMS-INV-UI Cycle ${suffix}`,
         sku: `TCIUI-CCP-${suffix}`,
       })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, actor.token, {
         productId,
         name: `TC-WMS-INV-UI Cycle Variant ${suffix}`,
         sku: variantSku,
       })
 
-      warehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
+      warehouseId = await createCrudFixture(request, actor.token, '/api/wms/warehouses', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         name: warehouseName,
@@ -204,7 +207,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         isActive: true,
       })
 
-      zoneId = await createCrudFixture(request, adminToken, '/api/wms/zones', {
+      zoneId = await createCrudFixture(request, actor.token, '/api/wms/zones', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         warehouseId,
@@ -213,7 +216,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         priority: 10,
       })
 
-      locationId = await createCrudFixture(request, adminToken, '/api/wms/locations', {
+      locationId = await createCrudFixture(request, actor.token, '/api/wms/locations', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         warehouseId,
@@ -224,7 +227,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         isActive: true,
       })
 
-      profileId = await createCrudFixture(request, adminToken, '/api/wms/inventory-profiles', {
+      profileId = await createCrudFixture(request, actor.token, '/api/wms/inventory-profiles', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         catalogProductId: productId,
@@ -233,7 +236,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         defaultStrategy: 'fifo',
       })
 
-      await postAction(request, adminToken, '/api/wms/inventory/adjust', {
+      await postAction(request, actor.token, '/api/wms/inventory/adjust', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         warehouseId,
@@ -246,7 +249,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         performedBy: scope.userId,
       })
 
-      await login(page, 'admin')
+      await actor.openSession(page, { locale: 'en' })
       await page.goto('/backend/wms/inventory')
       await waitForInventoryMutationScope(page)
 
@@ -313,7 +316,58 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
       await expect(cycleDialog.getByText('-3', { exact: true })).toBeVisible()
       await expect(cycleDialog.getByPlaceholder('Optional — leave empty to record “Cycle count”')).toHaveValue('')
 
+      await postAction(request, actor.token, '/api/wms/inventory/adjust', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        locationId,
+        catalogVariantId: variantId,
+        delta: interveningQty,
+        reason: 'Stock received after cycle count review',
+        referenceType: 'manual',
+        referenceId: randomUUID(),
+        performedBy: scope.userId,
+      })
+
+      const staleResponse = page.waitForResponse((response) =>
+        response.url().endsWith('/api/wms/inventory/cycle-count') && response.request().method() === 'POST',
+      )
       await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
+      const refused = await staleResponse
+      expect(refused.status()).toBe(409)
+      expect(await readJsonSafe(await refused.text())).toMatchObject({
+        error: 'stale_balance',
+        currentOnHand: String(baselineQty + interveningQty),
+      })
+      await expect(step2Heading).toBeVisible()
+      await expect(countedInput).toHaveValue(String(countedQty))
+      await expect(cycleDialog.getByRole('button', { name: 'Commit & count next' })).toHaveCount(0)
+      await expect(page.getByText('Stock changed after review. Review the updated variance before posting.')).toBeVisible()
+      const unchanged = await fetchBalance(request, actor.token, warehouseId, variantId)
+      expect(toNumber(unchanged?.quantity_on_hand)).toBe(baselineQty + interveningQty)
+      expect(await fetchMovements(request, actor.token, {
+        warehouseId,
+        catalogVariantId: variantId,
+        type: 'cycle_count',
+      })).toHaveLength(0)
+
+      await page.route('**/api/wms/inventory/balances?*', (route) => route.fulfill({
+        json: { items: [], total: 0, totalPages: 0 },
+      }))
+      await cycleDialog.getByRole('button', { name: 'Review variances' }).click()
+      await expect(step3Heading).toBeVisible()
+      await expect(cycleDialog.getByText('-7', { exact: true })).toBeVisible()
+      await page.unroute('**/api/wms/inventory/balances?*')
+      const committedResponse = page.waitForResponse((response) =>
+        response.url().endsWith('/api/wms/inventory/cycle-count') && response.request().method() === 'POST',
+      )
+      await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
+      const committed = await committedResponse
+      expect(committed.ok()).toBe(true)
+      const replay = await postAction(request, actor.token, '/api/wms/inventory/cycle-count',
+        committed.request().postDataJSON() as Record<string, unknown>,
+      )
+      expect(replay).toEqual(await readJsonSafe(await committed.text()))
       await expect(page.getByText(/Cycle count posted/i).first()).toBeVisible({ timeout: 10_000 })
       // After committing, the wizard resets to step 2 (multi-line mode); close it via "Finish session"
       await cycleDialog.getByRole('button', { name: /Finish session/i }).click()
@@ -323,24 +377,43 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
       await expect(balanceRow).toBeVisible({ timeout: 15_000 })
       await expect(balanceRow).toContainText(String(countedQty))
 
-      const balance = await fetchBalance(request, adminToken, warehouseId, variantId)
+      const balance = await fetchBalance(request, actor.token, warehouseId, variantId)
       expect(toNumber(balance?.quantity_on_hand)).toBe(countedQty)
 
-      const movements = await fetchMovements(request, adminToken, {
+      const movements = await fetchMovements(request, actor.token, {
         warehouseId,
         catalogVariantId: variantId,
         type: 'cycle_count',
       })
-      expect(movements.length).toBeGreaterThanOrEqual(1)
-      expect(toNumber(movements[0]?.quantity)).toBe(countedQty - baselineQty)
+      expect(movements).toHaveLength(1)
+      expect(toNumber(movements[0]?.quantity)).toBe(countedQty - baselineQty - interveningQty)
       expect(movements[0]?.reason).toBe('cycle_count')
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/zones', zoneId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        if (warehouseId && locationId && variantId) {
+          const balance = await fetchBalance(request, actor.token, warehouseId, variantId)
+          const onHand = toNumber(balance?.quantity_on_hand)
+          if (onHand > 0) {
+            await postAction(request, actor.token, '/api/wms/inventory/adjust', {
+              warehouseId,
+              locationId,
+              catalogVariantId: variantId,
+              delta: -onHand,
+              reason: 'Clean up cycle count fixture',
+              referenceType: 'manual',
+              referenceId: randomUUID(),
+              performedBy: scope.userId,
+            })
+          }
+        }
+      } finally {
+        await deleteGeneralEntityIfExists(request, actor.token, '/api/wms/inventory-profiles', profileId)
+        await deleteGeneralEntityIfExists(request, actor.token, '/api/wms/locations', locationId)
+        await deleteGeneralEntityIfExists(request, actor.token, '/api/wms/zones', zoneId)
+        await deleteGeneralEntityIfExists(request, actor.token, '/api/wms/warehouses', warehouseId)
+        await deleteCatalogProductIfExists(request, actor.token, productId)
+        await actor.cleanup()
+      }
     }
   })
 })

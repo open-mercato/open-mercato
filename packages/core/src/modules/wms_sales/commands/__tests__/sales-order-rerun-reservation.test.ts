@@ -81,4 +81,34 @@ describe('wms.sales-order.re-run-reservation (issue #4521)', () => {
     )
     expect(deleteByTags).toHaveBeenCalled()
   })
+
+  it('requires the reservation feature in the target organization before re-running', async () => {
+    const childOrgId = '44444444-4444-4444-8444-444444444444'
+    const userHasAllFeatures = jest.fn(async (_user: string, _features: string[], scope: { organizationId: string }) =>
+      scope.organizationId === input.organizationId)
+    const scopedCtx = {
+      ...ctx,
+      organizationScope: {
+        tenantId: input.tenantId,
+        selectedId: input.organizationId,
+        allowedIds: [input.organizationId, childOrgId],
+        filterIds: [input.organizationId, childOrgId],
+      },
+      container: {
+        resolve: jest.fn((name: string) =>
+          name === 'rbacService' ? { userHasAllFeatures } : undefined,
+        ),
+      },
+    }
+    const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
+    await expect(
+      handler!.execute!({ ...input, organizationId: childOrgId }, scopedCtx as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['wms.manage_reservations'], {
+      tenantId: input.tenantId,
+      organizationId: childOrgId,
+    })
+    expect(isSalesOrderCancelledMock).not.toHaveBeenCalled()
+    expect(reserveInventoryForConfirmedOrderMock).not.toHaveBeenCalled()
+  })
 })
