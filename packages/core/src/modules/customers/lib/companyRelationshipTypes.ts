@@ -14,7 +14,7 @@ import {
   CustomerCompanyRelationshipType,
   CustomerDictionaryEntry,
   CustomerDictionaryKindSetting,
-  type CustomerEntity,
+  CustomerEntity,
 } from '../data/entities'
 import {
   COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
@@ -162,6 +162,23 @@ export function stageCompanyRelationshipTypeRestore(
   for (const row of obsolete) em.remove(em.getReference(CustomerCompanyRelationshipType, row.id))
   for (const row of missing) stageRow(em, company, row)
   return { removed: obsolete.length, inserted: missing.length }
+}
+
+export async function loadCompanyListBatch(
+  em: EntityManager,
+  { companyIds, tenantId, organizationIds }: ListScope & { companyIds: string[] },
+): Promise<CustomerEntity[]> {
+  if (!companyIds.length || organizationIds?.length === 0) return []
+  const scope = { tenantId, ...(organizationIds === null ? {} : { organizationId: { $in: organizationIds } }) }
+  return findWithDecryption(em, CustomerEntity, {
+    ...scope, id: { $in: companyIds }, kind: 'company',
+  }, {
+    fields: ['id', 'tenantId', 'organizationId', 'companyProfile.*', 'companyRelationshipTypes.relationshipType'],
+    populate: ['companyProfile', 'companyRelationshipTypes'],
+    populateWhere: { companyProfile: scope, companyRelationshipTypes: scope },
+    strategy: 'joined',
+    disableIdentityMap: true,
+  }, { tenantId })
 }
 
 export async function loadRelationshipTypesByCompanyIds(

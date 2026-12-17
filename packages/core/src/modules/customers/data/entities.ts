@@ -153,6 +153,9 @@ export class CustomerEntity {
   @OneToOne(() => CustomerCompanyProfile, (profile) => profile.entity, { nullable: true, mappedBy: 'entity' })
   companyProfile?: CustomerCompanyProfile | null
 
+  @OneToMany(() => CustomerCompanyRelationshipType, (assignment) => assignment.company, { hidden: true, cascade: [] })
+  companyRelationshipTypes = new Collection<CustomerCompanyRelationshipType>(this)
+
   @OneToMany(() => CustomerAddress, (address) => address.entity)
   addresses = new Collection<CustomerAddress>(this)
 

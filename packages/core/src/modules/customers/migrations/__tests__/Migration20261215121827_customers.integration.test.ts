@@ -25,6 +25,7 @@ import {
   restoreCompanyIdentifiers,
   stageInitialIdentifiers,
 } from '../../commands/companyIdentifierRecords'
+import { loadCompanyListBatch } from '../../lib/companyRelationshipTypes'
 import { initialCompanyIdentifiers } from '../../lib/companyIdentifierValues'
 import { defaultEncryptionMaps } from '../../encryption'
 import { backfillCompanyIdentifierDigests, backfillCompanyIdentifiers } from '../../lib/backfillCompanyIdentifiers'
@@ -119,6 +120,47 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     const container = createContainer().register('tenantEncryptionService', asValue(encryptionService))
     await orm.em.fork().transactional((em) => backfillCompanyIdentifiers({ ...scope, em, container }))
   }
+
+  it('hydrates encrypted VAT and company types independently within the selected scope', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const otherOrg = { ...scope, organizationId: randomUUID() }
+    const otherTenant = { ...scope, tenantId: randomUUID() }
+    const em = orm.em.fork()
+    em.create(EncryptionMap, {
+      ...scope, entityId: profileEntity, fieldsJson: [{ field: 'tax_id' }], isActive: true,
+      createdAt: new Date(), updatedAt: new Date(),
+    })
+    await em.flush()
+    const previous = getEntityIds(false)
+    registerEntityIds({ customers: { ...previous.customers, customer_entity: 'customers:customer_entity' } })
+    try {
+      const profileId = await createCompany(scope, 'DE009')
+      const company = em.create(customers.CustomerEntity, { ...scope, kind: 'company', displayName: 'Types only' })
+      em.create(customers.CustomerCompanyRelationshipType, { ...scope, company, relationshipType: 'partner' })
+      em.create(customers.CustomerCompanyRelationshipType, { ...otherTenant, company, relationshipType: 'supplier' })
+      em.create(customers.CustomerCompanyRelationshipType, {
+        ...otherOrg, company: em.getReference(customers.CustomerEntity, profileId), relationshipType: 'reseller',
+      })
+      em.create(customers.CustomerCompanyProfile, { ...otherOrg, entity: company, taxId: 'DE999' })
+      await em.flush()
+      const [stored] = await em.execute<Array<{ tax_id: string }>>(
+        'select tax_id from customer_companies where entity_id = ?', [profileId],
+      )
+      expect(decryptWithAesGcm(stored.tax_id, dek)).toBe('DE009')
+      const rows = await loadCompanyListBatch(orm.em.fork(), {
+        tenantId: scope.tenantId, organizationIds: [scope.organizationId], companyIds: [profileId, company.id],
+      })
+      expect(rows).toHaveLength(2)
+      const withProfile = rows.find((row) => row.id === profileId)
+      const withTypes = rows.find((row) => row.id === company.id)
+      expect(withProfile?.companyProfile?.taxId).toBe('DE009')
+      expect(withProfile?.companyRelationshipTypes.getItems()).toHaveLength(0)
+      expect(withTypes?.companyProfile).toBeNull()
+      expect(withTypes?.companyRelationshipTypes.getItems().map((row) => row.relationshipType)).toEqual(['partner'])
+    } finally {
+      registerEntityIds(previous)
+    }
+  })
 
   it.each([
     { encrypted: true, keyed: false },
