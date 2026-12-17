@@ -30,6 +30,7 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatRelativeAge } from '../../../components/types'
@@ -382,6 +383,9 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
 export default function ProcessDefinitionsPage() {
   const t = useT()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const loadSeqRef = React.useRef(0)
   const { features } = useBackendChromePolicy()
   const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
   const [rows, setRows] = React.useState<ProcessDefinitionRow[]>([])
@@ -396,6 +400,7 @@ export default function ProcessDefinitionsPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const load = React.useCallback(async (opts?: { silent?: boolean }) => {
+    const seq = ++loadSeqRef.current
     if (!opts?.silent) setIsLoading(true)
     setError(null)
     try {
@@ -404,6 +409,7 @@ export default function ProcessDefinitionsPage() {
         undefined,
         { fallback: { items: [] } },
       )
+      if (seq !== loadSeqRef.current) return
       if (!call.ok) {
         setError(t('agent_orchestrator.processDefinitions.list.error'))
         return
@@ -411,18 +417,31 @@ export default function ProcessDefinitionsPage() {
       const items = Array.isArray(call.result?.items) ? call.result.items : []
       setRows(items.map(mapRow).filter((row): row is ProcessDefinitionRow => !!row))
     } catch (err) {
+      if (seq !== loadSeqRef.current) return
       setError(t('agent_orchestrator.processDefinitions.list.error'))
       reportTelemetryError(err, {
         module: 'agent_orchestrator', code: 'agent_orchestrator.process_definitions_load_failed',
       })
     } finally {
-      if (!opts?.silent) setIsLoading(false)
+      if (seq === loadSeqRef.current) setIsLoading(false)
     }
   }, [t])
 
   React.useEffect(() => {
+    if (lastScopeVersionRef.current !== scopeVersion) {
+      lastScopeVersionRef.current = scopeVersion
+      setRows([])
+      setAgents([])
+      setWorkflows([])
+      setFeatureCatalog([])
+      setEditing(null)
+      setMode('list')
+    }
     void load()
-  }, [load])
+    return () => {
+      loadSeqRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   useProcessDefinitionsLiveUpdates(
     React.useCallback(() => { void load({ silent: true }) }, [load]),
@@ -436,7 +455,11 @@ export default function ProcessDefinitionsPage() {
       undefined,
       { fallback: { items: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result.items : []
       setAgents(
         items
@@ -448,21 +471,36 @@ export default function ProcessDefinitionsPage() {
           .filter((option) => option.value !== ''),
       )
     })
-    void apiCall<{ items?: Array<Record<string, unknown>> }>(
-      '/api/workflows/definitions?pageSize=100',
+    void apiCall<{ data?: Array<Record<string, unknown>> }>(
+      '/api/workflows/definitions?limit=100',
       undefined,
-      { fallback: { items: [] } },
+      { fallback: { data: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      if (cancelled) return
+      if (!call.ok) {
+        setWorkflows([])
+        return
+      }
+      const items = Array.isArray(call.result?.data) ? call.result.data : []
+      const seen = new Set<string>()
       setWorkflows(
         items
           .map((item) => {
             const id = typeof item.workflowId === 'string' ? item.workflowId : ''
-            const label = typeof item.name === 'string' && item.name ? `${item.name} (${id})` : id
+            const name =
+              typeof item.workflowName === 'string' && item.workflowName
+                ? item.workflowName
+                : typeof item.name === 'string' && item.name
+                  ? item.name
+                  : ''
+            const label = name ? `${name} (${id})` : id
             return { value: id, label }
           })
-          .filter((option) => option.value !== ''),
+          .filter((option) => {
+            if (!option.value || seen.has(option.value)) return false
+            seen.add(option.value)
+            return true
+          }),
       )
     })
     void apiCall<{ items?: Array<Record<string, unknown>> }>(
@@ -470,7 +508,11 @@ export default function ProcessDefinitionsPage() {
       undefined,
       { fallback: { items: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setFeatureCatalog([])
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result.items : []
       setFeatureCatalog(
         items
@@ -482,7 +524,7 @@ export default function ProcessDefinitionsPage() {
       )
     })
     return () => { cancelled = true }
-  }, [canManage])
+  }, [canManage, scopeVersion])
 
   const toggleEnabled = React.useCallback(async (row: ProcessDefinitionRow, next: boolean) => {
     if (!canManage) return

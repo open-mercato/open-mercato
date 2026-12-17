@@ -164,6 +164,7 @@ function mockDevServerEnvironment() {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1162,6 +1163,7 @@ describe('init command failure output', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1221,6 +1223,7 @@ describe('init command failure output', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1291,6 +1294,7 @@ describe('init command failure output', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1416,6 +1420,7 @@ describe('init command failure output', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1508,6 +1513,7 @@ describe('init command failure output', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1837,6 +1843,43 @@ describe('init command failure output', () => {
     consoleLogSpy.mockRestore()
   })
 
+  it.each([
+    { explicitPassword: false, explicitEmail: false, wrapper: false },
+    { explicitPassword: false, explicitEmail: true, wrapper: false },
+    { explicitPassword: true, explicitEmail: true, wrapper: false },
+    { explicitPassword: false, explicitEmail: false, wrapper: true },
+    { explicitPassword: false, explicitEmail: true, wrapper: true },
+    { explicitPassword: true, explicitEmail: true, wrapper: true },
+  ])('marks init credentials as demo whenever password uses fallback (explicitEmail $explicitEmail, explicitPassword $explicitPassword, wrapper $wrapper)', async ({ explicitEmail, explicitPassword, wrapper }) => {
+    const previousEnv = process.env
+    process.env = { ...previousEnv, NODE_ENV: 'test' }
+    delete process.env.OM_INIT_SUPERADMIN_EMAIL
+    delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    process.env.OM_INIT_DEV_FALLBACK_EMAIL = wrapper ? 'wrapper-owner@example.test' : ''
+    process.env.OM_INIT_DEV_FALLBACK_PASSWORD = wrapper ? 'wrapper-demo-fixture' : ''
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+
+    try {
+      const { BOOTSTRAP_DEMO_OWNER } = await import('@open-mercato/shared/lib/auth/bootstrapDemoOwner')
+      const { resolveInitSuperadminCredentials } = await import('../lib/init-secrets')
+      const fallback = resolveInitSuperadminCredentials([], process.env)
+      const mercato = await import('../mercato')
+      const explicitArguments = [
+        ...(explicitEmail ? [`--email=${fallback.email}`] : []),
+        ...(explicitPassword ? [`--password=${fallback.password}`] : []),
+      ]
+      expect(await mercato.run(['node', 'mercato', 'init', ...explicitArguments])).toBe(0)
+      expect(authSetup).toHaveBeenCalledTimes(1)
+      const [args] = authSetup.mock.calls[0]
+      expect(Object.getOwnPropertyDescriptor(args, BOOTSTRAP_DEMO_OWNER)?.value).toBe(explicitPassword ? undefined : true)
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
   it('skips --include-demo-users when --no-demo-users is passed', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
@@ -2029,6 +2072,7 @@ describe('init on an already initialized database', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2183,6 +2227,7 @@ describe('init on a database that does not exist yet (#8974)', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2424,6 +2469,7 @@ describe('generate post-step structural invalidation', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2479,6 +2525,7 @@ describe('generate post-step structural invalidation', () => {
       generateRateLimitProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateEventTransportProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateVectorProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateFulltextProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2544,6 +2591,7 @@ describe('generate post-step structural invalidation', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2594,6 +2642,7 @@ describe('generate post-step structural invalidation', () => {
       generateRateLimitProviders: generate,
       generateEventTransportProviders: generate,
       generateVectorProviders: generate,
+      generateFulltextProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2712,6 +2761,7 @@ describe('server dev managed process exits', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2771,6 +2821,7 @@ describe('server dev managed process exits', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3154,6 +3205,7 @@ describe('server dev managed process exits', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3321,6 +3373,7 @@ describe('server dev managed process exits', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3701,6 +3754,7 @@ describe('server start managed process exits', () => {
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
