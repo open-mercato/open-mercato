@@ -112,7 +112,10 @@ export function ChartTooltipContent({
       <div className="flex flex-col gap-1">
         {payload.map((item, index) => {
           const rawName = nameKey && item.payload ? String(item.payload[nameKey]) : item.name
-          const name = categoryLabels?.[rawName] ?? rawName
+          // Cartesian series carry their stable key in `dataKey`; their `name` may
+          // already be the display label, which can collide with another series' key.
+          const lookupKey = !nameKey && typeof item.dataKey === 'string' ? item.dataKey : rawName
+          const name = categoryLabels?.[lookupKey] ?? categoryLabels?.[rawName] ?? rawName
           return (
             <div key={index} className="flex items-center justify-between gap-8">
               <div className="flex items-center gap-2">

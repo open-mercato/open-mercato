@@ -1,6 +1,9 @@
 import { collectLikeFilterFields, warnOnEncryptedLikeFilter } from '../likeFilterWarning'
 import { registerEntityIds } from '../entityIds'
 import { resetCiphertextLikeWarnCache } from '../../query/ciphertext-search-warning'
+import { findOneWithDecryption } from '../find'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 jest.mock('../../logger', () => {
   const warn = jest.fn()
@@ -167,16 +170,58 @@ describe('warnOnEncryptedLikeFilter', () => {
     expect(loggerModule.__warn).not.toHaveBeenCalled()
   })
 
-  it('skips the encryption lookup when no string operator is present', async () => {
+  it('skips the encryption lookup when no comparison candidate is present', async () => {
     const service = makeService(['subject'])
     await warnOnEncryptedLikeFilter({
       em: makeEm() as any,
       entityName: 'MailMessage',
-      where: { subject: 'Invoice' },
+      where: { subject: { $gt: 'Invoice' } },
       tenantId: 'tenant-1',
       encryptionService: service as any,
     })
     expect(service.getEncryptedFieldNames).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'synthetic-subject',
+    ['synthetic-subject'],
+    { $eq: 'synthetic-subject' },
+    { $ne: 'synthetic-subject' },
+    { $in: ['synthetic-subject'] },
+    { $nin: ['synthetic-subject'] },
+  ].map((predicate) => [predicate] as const))('warns about encrypted equality while forwarding the original ORM filter (%j)', async (predicate) => {
+    const findOne = jest.fn<Promise<null>, [string, unknown, unknown]>().mockResolvedValue(null)
+    const em = { ...makeEm(), findOne } as unknown as EntityManager
+    const service = makeService(['subject'])
+    const where = { $or: [{ subject: predicate }, { subjectHash: 'synthetic-hash' }] }
+
+    await expect(findOneWithDecryption(em, 'MailMessage', where, undefined, {
+      tenantId: 'synthetic-tenant', encryptionService: service as unknown as TenantDataEncryptionService,
+    })).resolves.toBeNull()
+    expect(findOne).toHaveBeenCalledWith('MailMessage', where, undefined)
+    expect(findOne.mock.calls[0][1]).toBe(where)
+    expect(loggerModule.__warn).toHaveBeenCalledWith('Equality filter compares against an encrypted column', {
+      entity: 'mail:mail_message', field: 'subject', reason: 'equality-on-ciphertext',
+      hint: expect.stringContaining('deterministic hash column'),
+    })
+    expect(loggerModule.__warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores null tests, empty lists and nested relation predicates', async () => {
+    const service = makeService(['subject'])
+    await warnOnEncryptedLikeFilter({
+      em: makeEm() as unknown as EntityManager,
+      entityName: 'MailMessage',
+      where: { $or: [
+        { subject: null }, { subject: { $eq: null } }, { subject: { $ne: null } },
+        { subject: { $in: [] } }, { subject: { $nin: [null] } },
+        { customer: { subject: { $eq: 'synthetic-related-value' } } },
+        { customers: { $some: { subject: { $eq: 'synthetic-related-value' } } } },
+      ] },
+      encryptionService: service as unknown as TenantDataEncryptionService,
+    })
+    expect(service.getEncryptedFieldNames).not.toHaveBeenCalled()
+    expect(loggerModule.__warn).not.toHaveBeenCalled()
   })
 
   it('stays quiet when the entity id cannot be resolved', async () => {

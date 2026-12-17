@@ -1,0 +1,19 @@
+{
+  "calendar_sync.setupErrors.google_calendar_api_disabled": "이 OAuth 클라이언트의 Google Cloud 프로젝트에서 Google Calendar API가 사용 중지되어 있습니다. Google Cloud에서 API를 사용 설정한 후 다시 시도하세요.",
+  "calendar_sync.setupErrors.google_calendar_forbidden": "Google에서 기본 캘린더에 대한 액세스를 거부했습니다. OAuth 클라이언트의 Google Cloud 프로젝트에서 Google Calendar API가 사용 설정되어 있고 계정에서 기본 캘린더에 액세스할 수 있는지 확인한 후 다시 시도하세요.",
+  "channel_google_calendar.conference.googleMeet": "Google Meet 화상 회의",
+  "channel_google_calendar.connect.connecting": "연결 중…",
+  "channel_google_calendar.consent.cancel": "취소",
+  "channel_google_calendar.consent.continue": "Google로 계속",
+  "channel_google_calendar.consent.continueReconnect": "Google로 계속",
+  "channel_google_calendar.consent.effects": "Open Mercato는 기본 캘린더의 일정을 읽고 동기화하도록 선택한 회의를 기록할 수 있습니다. 고객 외 일정은 기본적으로 팀원에게 바쁨으로 표시됩니다.",
+  "channel_google_calendar.consent.forbidden": "개인 계정을 연결할 권한이 없습니다. 관리자에게 채널 연결 권한을 요청하세요.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Google 캘린더 연동 설정 열기",
+  "channel_google_calendar.consent.reconnectAccount": "다시 연결하는 계정: {account}",
+  "channel_google_calendar.consent.separateEmail": "Gmail 접근 권한은 별도이며 Google 캘린더를 연결해도 요청되거나 변경되지 않습니다.",
+  "channel_google_calendar.consent.setupRequired": "이 워크스페이스에 Google 캘린더 OAuth가 아직 구성되지 않았습니다. 관리자에게 설정 완료를 요청하세요.",
+  "channel_google_calendar.consent.subtitle": "Google 캘린더 · 기본 캘린더",
+  "channel_google_calendar.credentials.clientId.helpText": "OAuth 클라이언트가 속한 Google Cloud 프로젝트에서 Google Calendar API를 사용 설정하세요. 웹 애플리케이션 OAuth 클라이언트의 승인된 리디렉션 URI에 앱의 기본 URL 뒤에 /api/communication_channels/oauth/google_calendar/callback을 붙인 주소를 추가하세요. Gmail OAuth 클라이언트에도 동일하게 적용됩니다. 기존 Gmail 클라이언트를 재사용하려면 두 필드를 모두 비워 두세요.",
+  "channel_google_calendar.label": "Google 캘린더",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
+}

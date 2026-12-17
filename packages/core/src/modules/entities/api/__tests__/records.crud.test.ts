@@ -73,6 +73,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScope: async () => ({ selectedId: 'org', filterIds: ['org'] }),
+  resolveOrganizationScopeForRequest: async () => ({ selectedId: 'org', filterIds: ['org'] }),
   getSelectedOrganizationFromRequest: () => 'org',
 }))
 
@@ -166,6 +167,26 @@ describe('Records API CRUD operations', () => {
       expect(res.status).toBe(400)
       const json = await res.json()
       expect(json.fields.cf_undeclared).toBe(UNKNOWN_CUSTOM_FIELD_ERROR)
+      expect(mockDataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
+    })
+
+    it('rejects a value outside the configured select options before writing the record', async () => {
+      const [definition] = mockActiveCustomFieldDefs(['status'])
+      mockEm.find.mockResolvedValueOnce([{
+        ...definition,
+        kind: 'select',
+        configJson: { options: ['open', 'closed'] },
+      }])
+      const response = await POST(new Request('http://x/api/entities/records', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: 'user:qa_entity', values: { status: 'pending' } }),
+      }))
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({
+        fields: { cf_status: 'entities.customFields.validation.invalidOption' },
+      })
       expect(mockDataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
     })
 

@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -13,6 +14,9 @@ import {
   toMoneyString,
 } from '../lib/utils'
 import { assertValidCheckoutStatusTransition } from '../lib/transaction-status-machine'
+import { decimalToString, roundDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { DEFAULT_CHECKOUT_DECIMAL_PLACES } from '../lib/amountPrecision'
 
 function resolveTransactionScope(input: { tenantId?: string | null; organizationId?: string | null }) {
   if (!input.organizationId || !input.tenantId) {
@@ -32,6 +36,7 @@ type CheckoutTerminalEventPayload = {
   status: CheckoutTransaction['status']
   paymentStatus: string | null
   amount: number
+  amountExact?: string | null
   currency: string
   gatewayProvider: string | null
   gatewayTransactionId: string | null
@@ -46,6 +51,13 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
     const { parsed } = parseCheckoutInput(rawInput, transactionCreateSchema.parse)
     const scope = resolveTransactionScope(parsed)
     const em = ctx.container.resolve('em') as EntityManager
+    const currencyDecimalPlaces =
+      (await resolveCurrencyDecimalPlaces(ctx.container, {
+        code: parsed.currencyCode,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })) ?? DEFAULT_CHECKOUT_DECIMAL_PLACES
+    const chargedAmount = roundDecimal(parsed.amountExact ?? parsed.amount, currencyDecimalPlaces)
     let lockedLinkId: string | null = null
     let lockedLinkSlug: string | null = null
     let lockedLinkTemplateId: string | null = null
@@ -68,7 +80,7 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
         ...parsed,
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
-        amount: toMoneyString(parsed.amount) ?? '0.00',
+        amount: decimalToString(chargedAmount),
         status: 'processing',
       })
       tx.persist(transaction)
@@ -115,10 +127,11 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
       linkId: transaction.linkId,
       status: transaction.status,
       amount: Number(transaction.amount),
+      amountExact: toMoneyString(transaction.amount),
       currency: transaction.currencyCode,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined)
     await emitCheckoutEvent('checkout.transaction.customerDataCaptured', {
       transactionId: transaction.id,
       linkId: transaction.linkId,
@@ -127,6 +140,7 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
       status: transaction.status,
       paymentStatus: transaction.paymentStatus ?? null,
       amount: Number(transaction.amount),
+      amountExact: toMoneyString(transaction.amount),
       currency: transaction.currencyCode,
       gatewayProvider: lockedLinkGatewayProvider,
       gatewayTransactionId: transaction.gatewayTransactionId ?? null,
@@ -134,7 +148,7 @@ const createTransactionCommand: CommandHandler<Record<string, unknown>, { id: st
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       customerDataCaptured: true,
-    }).catch(() => undefined)
+    }, scope).catch(() => undefined)
     return { id: transaction.id }
   },
 }
@@ -155,7 +169,7 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
       })
-      if (!transaction) throw new CrudHttpError(404, { error: 'Transaction not found' })
+      if (!transaction) throw new CrudHttpError(404, { error: 'Transaction not found', code: 'checkout_transaction_not_found' })
       const link = await tx.findOne(CheckoutLink, {
         id: transaction.linkId,
         organizationId: scope.organizationId,
@@ -268,6 +282,7 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
           status: transaction.status,
           paymentStatus: transaction.paymentStatus ?? null,
           amount: Number(transaction.amount),
+          amountExact: toMoneyString(transaction.amount),
           currency: transaction.currencyCode,
           gatewayProvider: link.gatewayProviderKey ?? null,
           gatewayTransactionId: transaction.gatewayTransactionId ?? null,
@@ -283,9 +298,9 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
       } else if (parsed.status === 'failed') {
         await emitCheckoutEvent('checkout.transaction.failed', terminalEventPayload).catch(() => undefined)
       } else if (parsed.status === 'cancelled') {
-        await emitCheckoutEvent('checkout.transaction.cancelled', terminalEventPayload).catch(() => undefined)
+        await emitCheckoutEvent('checkout.transaction.cancelled', terminalEventPayload, organizationEventScope(scope)).catch(() => undefined)
       } else if (parsed.status === 'expired') {
-        await emitCheckoutEvent('checkout.transaction.expired', terminalEventPayload).catch(() => undefined)
+        await emitCheckoutEvent('checkout.transaction.expired', terminalEventPayload, organizationEventScope(scope)).catch(() => undefined)
       }
     }
     if (emitUsageLimitReached && usageLimitReachedLinkId && usageLimitReachedLinkSlug) {

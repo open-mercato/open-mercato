@@ -61,9 +61,17 @@ type Scope = {
   tenantId: string
 }
 
-export type PdfSnapshotServiceErrorCode = 'NOT_FOUND' | 'NOT_SUBMITTED'
+export type PdfSnapshotServiceErrorCode = 'NOT_FOUND' | 'NOT_SUBMITTED' | 'SUBMISSION_ERASED'
+
+/**
+ * `Symbol.for` so the brand survives module duplication across bundle
+ * boundaries. `instanceof` fails when a route or worker resolves the service
+ * from a separately loaded module copy.
+ */
+const PDF_SNAPSHOT_SERVICE_ERROR_MARKER = Symbol.for('@open-mercato/forms/PdfSnapshotServiceError')
 
 export class PdfSnapshotServiceError extends Error {
+  readonly [PDF_SNAPSHOT_SERVICE_ERROR_MARKER] = true
   readonly code: PdfSnapshotServiceErrorCode
   readonly httpStatus: number
 
@@ -73,6 +81,11 @@ export class PdfSnapshotServiceError extends Error {
     this.code = code
     this.httpStatus = httpStatus
   }
+}
+
+/** Brand check for PdfSnapshotServiceError, safe across bundle boundaries. */
+export function isPdfSnapshotServiceError(error: unknown): error is PdfSnapshotServiceError {
+  return typeof error === 'object' && error !== null && (PDF_SNAPSHOT_SERVICE_ERROR_MARKER in error)
 }
 
 /** One rendered question/answer pair inside a section. */
@@ -241,7 +254,7 @@ export class PdfSnapshotService {
       tenantId: args.tenantId,
       deletedAt: null,
     })
-    if (!submission || !submission.pdfSnapshotAttachmentId) return null
+    if (!submission || submission.erasedAt || !submission.pdfSnapshotAttachmentId) return null
     return this.readStored(em, args, submission.pdfSnapshotAttachmentId)
   }
 
@@ -257,6 +270,13 @@ export class PdfSnapshotService {
     })
     if (!submission) {
       throw new PdfSnapshotServiceError('NOT_FOUND', 'Submission not found.', 404)
+    }
+    if (submission.erasedAt) {
+      throw new PdfSnapshotServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and its PDF snapshot cannot be regenerated.',
+        409,
+      )
     }
     if (submission.status !== 'submitted') {
       throw new PdfSnapshotServiceError('NOT_SUBMITTED', 'Submission is not submitted.', 409)

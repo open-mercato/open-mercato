@@ -4,6 +4,7 @@ import { tenantCreateSchema, tenantUpdateSchema } from '@open-mercato/core/modul
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { E } from '#generated/entities.ids.generated'
@@ -11,12 +12,23 @@ import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
   emitCrudSideEffects,
+  emitCrudUndoSideEffects,
   buildChanges,
   requireId,
 } from '@open-mercato/shared/lib/commands/helpers'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import {
+  acquireTenantLifecycleLock,
+  assertTenantPurgeInterlock,
+} from '@open-mercato/core/modules/directory/lib/tenantLifecycleLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { randomUUID } from 'node:crypto'
+import type { AwilixContainer } from 'awilix'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { provisionNewScopeWriteDek, type WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -44,7 +56,78 @@ function serializeTenant(entity: Tenant) {
 }
 
 type TenantPayload = Record<string, unknown>
+
+/**
+ * Provisions the new tenant's DEK before any row is written (D10, D14): the KMS call comes first, so
+ * no transaction is held open across it and a failure leaves no tenant row behind. Under
+ * `OM_ENCRYPTION_UNAVAILABLE_POLICY=reject` a missing key fails the command with
+ * `EncryptionUnavailableError`; under `plaintext` the tenant is created and the service warns. A
+ * replacement service without `requireWriteDek` provisions through `createDek` (D42).
+ */
+async function provisionTenantDek(container: AwilixContainer, tenantId: string): Promise<void> {
+  if (!isTenantDataEncryptionEnabled()) return
+  const service = tryResolve<WriteKeyService>(container, 'tenantEncryptionService')
+  if (!service) {
+    if (resolveEncryptionUnavailablePolicy() === 'plaintext') {
+      logger.warn('No tenant encryption service registered; creating the tenant without a DEK', { tenantId })
+      return
+    }
+    throw new EncryptionUnavailableError()
+  }
+  const dek = await provisionNewScopeWriteDek(service, tenantId)
+  if (dek) logger.info('Created tenant DEK', { tenantId })
+}
 type SerializedTenant = ReturnType<typeof serializeTenant>
+
+type TenantUndoPayload = {
+  before?: SerializedTenant | null
+}
+
+async function runWithTenantLifecycleInterlock<T>(
+  em: EntityManager,
+  container: AwilixContainer,
+  tenantId: string,
+  action: 'restore' | 'update' | 'delete',
+  work: (tx: EntityManager) => Promise<T>,
+): Promise<T> {
+  const isolated = typeof (em as { fork?: unknown }).fork === 'function' ? em.fork() : em
+  if (typeof (isolated as { transactional?: unknown }).transactional === 'function') {
+    return isolated.transactional(async (tx) => {
+      await acquireTenantLifecycleLock(tx, tenantId)
+      await assertTenantPurgeInterlock(container, tx, tenantId, action)
+      return work(tx)
+    })
+  }
+  await acquireTenantLifecycleLock(isolated, tenantId)
+  await assertTenantPurgeInterlock(container, isolated, tenantId, action)
+  return work(isolated)
+}
+
+async function restoreSoftDeletedTenant(
+  em: EntityManager,
+  container: AwilixContainer,
+  tenantId: string,
+): Promise<Tenant> {
+  return runWithTenantLifecycleInterlock(em, container, tenantId, 'restore', async (tx) => {
+    const tenant = await tx.findOne(
+      Tenant,
+      { id: tenantId } as FilterQuery<Tenant>,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+    if (!tenant) {
+      throw new CrudHttpError(404, { error: 'Tenant not found', code: 'tenant_not_found' })
+    }
+    tenant.deletedAt = null
+    tenant.updatedAt = new Date()
+    if (typeof (tx as { persist?: unknown }).persist === 'function') {
+      tx.persist(tenant)
+    }
+    if (typeof (tx as { flush?: unknown }).flush === 'function') {
+      await tx.flush()
+    }
+    return tenant
+  })
+}
 
 const createTenantCommand: CommandHandler<TenantPayload, Tenant> = {
   id: 'directory.tenants.create',
@@ -53,9 +136,13 @@ const createTenantCommand: CommandHandler<TenantPayload, Tenant> = {
     const { parsed, custom } = parseWithCustomFields(tenantCreateSchema, rawInput)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
 
+    const tenantId = randomUUID()
+    await provisionTenantDek(ctx.container, tenantId)
+
     const tenant = await de.createOrmEntity({
       entity: Tenant,
       data: {
+        id: tenantId,
         name: parsed.name,
         isActive: parsed.isActive ?? true,
       },
@@ -69,20 +156,6 @@ const createTenantCommand: CommandHandler<TenantPayload, Tenant> = {
       tenantId: ctx.auth?.tenantId ?? null,
       values: custom,
     })
-
-    if (isTenantDataEncryptionEnabled()) {
-      try {
-        const kms = ctx.container.resolve('kmsService') as { createTenantDek?: (id: string) => Promise<unknown>; isHealthy?: () => boolean }
-        if (kms?.isHealthy?.()) {
-          await kms?.createTenantDek?.(String(tenant.id))
-          logger.info('Created tenant DEK', { tenantId: String(tenant.id) })
-        } else {
-          logger.warn('KMS not healthy, skipping tenant DEK provisioning', { tenantId: String(tenant.id) })
-        }
-      } catch (err) {
-        logger.warn('Failed to provision tenant key', { err })
-      }
-    }
 
     const identifiers = {
       id: String(tenant.id),
@@ -135,6 +208,8 @@ const updateTenantCommand: CommandHandler<TenantPayload, Tenant> = {
   async execute(rawInput, ctx) {
     await requireSuperAdmin(ctx)
     const { parsed, custom } = parseWithCustomFields(tenantUpdateSchema, rawInput)
+    const em = ctx.container.resolve('em') as EntityManager
+    await runWithTenantLifecycleInterlock(em, ctx.container, parsed.id, 'update', async () => undefined)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     const tenant = await de.updateOrmEntity({
       entity: Tenant,
@@ -201,6 +276,8 @@ const deleteTenantCommand: CommandHandler<{ body: any; query: Record<string, str
   async execute(rawInput, ctx) {
     await requireSuperAdmin(ctx)
     const id = requireId(rawInput, 'Tenant id required')
+    const em = ctx.container.resolve('em') as EntityManager
+    await runWithTenantLifecycleInterlock(em, ctx.container, id, 'delete', async () => undefined)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     const tenant = await de.deleteOrmEntity({
       entity: Tenant,
@@ -227,6 +304,32 @@ const deleteTenantCommand: CommandHandler<{ body: any; query: Record<string, str
 
     return tenant
   },
+  async undo({ logEntry, ctx }) {
+    await requireSuperAdmin(ctx)
+    const payload = extractUndoPayload<TenantUndoPayload>(logEntry)
+    const before = payload?.before ?? null
+    const id = String(before?.id ?? logEntry?.resourceId ?? '').trim()
+    if (!id) throw new CrudHttpError(400, { error: 'Tenant id required' })
+
+    const em = ctx.container.resolve('em') as EntityManager
+    const de = ctx.container.resolve('dataEngine') as DataEngine
+    const restored = await restoreSoftDeletedTenant(em, ctx.container, id)
+
+    const identifiers = {
+      id: String(restored.id),
+      organizationId: null,
+      tenantId: null,
+    }
+
+    await emitCrudUndoSideEffects({
+      dataEngine: de,
+      action: 'updated',
+      entity: restored,
+      identifiers,
+      events: tenantCrudEvents,
+      indexer: tenantCrudIndexer,
+    })
+  },
   buildLog: async ({ snapshots, input, ctx }) => {
     const { translate } = await resolveTranslations()
     const beforeSnapshot = (snapshots.before ?? null) as SerializedTenant | null
@@ -237,6 +340,59 @@ const deleteTenantCommand: CommandHandler<{ body: any; query: Record<string, str
       resourceKind: 'directory.tenant',
       resourceId: id || fallbackId || null,
       snapshotBefore: beforeSnapshot ?? null,
+      payload: beforeSnapshot ? { undo: { before: beforeSnapshot } } : undefined,
+      tenantId: ctx.auth?.tenantId ?? null,
+    }
+  },
+}
+
+const restoreTenantCommand: CommandHandler<TenantPayload, Tenant> = {
+  id: 'directory.tenants.restore',
+  async prepare(rawInput, ctx) {
+    await requireSuperAdmin(ctx)
+    const id = requireId(rawInput, 'Tenant id required')
+    const em = ctx.container.resolve('em') as EntityManager
+    const existing = await em.findOne(Tenant, { id })
+    if (!existing) throw new CrudHttpError(404, { error: 'Tenant not found' })
+    return { before: serializeTenant(existing) }
+  },
+  async execute(rawInput, ctx) {
+    await requireSuperAdmin(ctx)
+    const id = requireId(rawInput, 'Tenant id required')
+    const em = ctx.container.resolve('em') as EntityManager
+    const de = ctx.container.resolve('dataEngine') as DataEngine
+    const restored = await restoreSoftDeletedTenant(em, ctx.container, id)
+
+    const identifiers = {
+      id: String(restored.id),
+      organizationId: null,
+      tenantId: null,
+    }
+
+    await emitCrudSideEffects({
+      dataEngine: de,
+      action: 'updated',
+      entity: restored,
+      identifiers,
+      events: tenantCrudEvents,
+      indexer: tenantCrudIndexer,
+    })
+
+    return restored
+  },
+  captureAfter: (_input, result) => serializeTenant(result),
+  buildLog: async ({ snapshots, result, ctx }) => {
+    const { translate } = await resolveTranslations()
+    const beforeRecord = (snapshots.before ?? null) as Record<string, unknown> | null
+    const after = serializeTenant(result)
+    const changes = buildChanges(beforeRecord, after as Record<string, unknown>, ['deletedAt', 'isActive'])
+    return {
+      actionLabel: translate('directory.audit.tenants.restore', 'Restore tenant'),
+      resourceKind: 'directory.tenant',
+      resourceId: String(result.id),
+      changes,
+      snapshotBefore: beforeRecord ?? null,
+      snapshotAfter: after,
       tenantId: ctx.auth?.tenantId ?? null,
     }
   },
@@ -245,3 +401,4 @@ const deleteTenantCommand: CommandHandler<{ body: any; query: Record<string, str
 registerCommand(createTenantCommand)
 registerCommand(updateTenantCommand)
 registerCommand(deleteTenantCommand)
+registerCommand(restoreTenantCommand)

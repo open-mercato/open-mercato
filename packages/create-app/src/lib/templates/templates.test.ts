@@ -1167,6 +1167,11 @@ const FOOTER_LINES = [
   '',
 ]
 
+const ENV_COPY = [
+  '  cp .env.example .env',
+  '  # TENANT_DATA_ENCRYPTION_FALLBACK_KEY stays empty in the copy; on a fresh database setup/initialize generates it (keep it).',
+]
+
 function nextStepsLines(overrides: Partial<TemplateNextStepsInput>): string[] {
   const lines: string[] = []
   printTemplateImportNextSteps({
@@ -1184,9 +1189,9 @@ function nextStepsLines(overrides: Partial<TemplateNextStepsInput>): string[] {
 test('next steps without setup print cp .env.example .env, the declared keys, yarn install, initialize and dev', () => {
   const manual = ['  yarn install', '  yarn initialize', '  yarn dev']
   assert.deepEqual(nextStepsLines({ envKeys: NEXT_STEPS_KEYS }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...KEY_LINES, ...manual, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...KEY_LINES, ...manual, ...FOOTER_LINES,
   ])
-  assert.deepEqual(nextStepsLines({}), ['Next steps:', '', '  cd my-app', '  cp .env.example .env', ...manual, ...FOOTER_LINES])
+  assert.deepEqual(nextStepsLines({}), ['Next steps:', '', '  cd my-app', ...ENV_COPY, ...manual, ...FOOTER_LINES])
   assert.deepEqual(nextStepsLines({ hasEnvExample: false }), ['Next steps:', '', '  cd my-app', ...manual, ...FOOTER_LINES])
 })
 
@@ -1205,10 +1210,10 @@ test('next steps for an infra-aware template print yarn setup and copy .env.exam
     '  # Makes no Docker calls and keeps your URLs',
   ]
   assert.deepEqual(nextStepsLines({ startup: 'infra', hasDockerCompose: true, envKeys: NEXT_STEPS_KEYS }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...KEY_LINES, ...setup, ...noInfra, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...KEY_LINES, ...setup, ...noInfra, ...FOOTER_LINES,
   ])
   assert.deepEqual(nextStepsLines({ startup: 'infra', hasDockerCompose: true }), [
-    'Next steps:', '', '  cd my-app', ...setup, '  cp .env.example .env', ...noInfra, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...setup, ...ENV_COPY, ...noInfra, ...FOOTER_LINES,
   ])
 })
 
@@ -1217,13 +1222,13 @@ test('next steps for a setup that expects running services start them first, the
   const compose = ['  docker compose up -d', "  # Starts PostgreSQL, Redis and Meilisearch from the app's Docker Compose file."]
   const ownServices = ['  # Start PostgreSQL, Redis and Meilisearch and point DATABASE_URL (and Redis/Meilisearch settings) in .env at them, then:']
   assert.deepEqual(nextStepsLines({ startup: 'setup', hasDockerCompose: true, envKeys: NEXT_STEPS_KEYS }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...KEY_LINES, ...compose, ...setup, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...KEY_LINES, ...compose, ...setup, ...FOOTER_LINES,
   ])
   assert.deepEqual(nextStepsLines({ startup: 'setup', hasDockerCompose: true }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...compose, ...setup, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...compose, ...setup, ...FOOTER_LINES,
   ])
   assert.deepEqual(nextStepsLines({ startup: 'setup', hasDockerCompose: false }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...ownServices, ...setup, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...ownServices, ...setup, ...FOOTER_LINES,
   ])
 })
 
@@ -1297,11 +1302,11 @@ test('main prints the template next steps with the declared env keys after a suc
   const { fetchImpl } = mockFetch(indexRoute(), npmRoute('0.10.0'), tarballRoute('acme/crm-template', SHA_VERIFIED, () => new Response(archive)))
   const { output } = await runMain(['crm-app', '--template', 'crm', '--no-init-git'], fetchImpl)
   const start = output.indexOf('Next steps:')
-  assert.deepEqual(output.slice(start, start + 9), [
+  assert.deepEqual(output.slice(start, start + 10), [
     'Next steps:',
     '',
     '  cd crm-app',
-    '  cp .env.example .env',
+    ...ENV_COPY,
     '  # Fill in the keys this template declares:',
     '  #   OPENAI_API_KEY  Used by the AI assistant.',
     '  yarn install',

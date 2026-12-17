@@ -3,8 +3,11 @@
  */
 import * as React from 'react'
 import { fireEvent, screen } from '@testing-library/react'
+import { z } from 'zod'
+import { ComponentOverrideProvider } from '@open-mercato/ui/backend/injection/ComponentOverrideProvider'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CompanyDetailHeader } from '../CompanyDetailHeader'
+import { COMPANY_DETAIL_HEADER_AVATAR_COMPONENT_ID } from '../DetailHeaderAvatar'
 
 const invalidateCustomerDictionaryMock = jest.fn()
 const mockSendObjectMessageDialog = jest.fn()
@@ -31,6 +34,39 @@ describe('CompanyDetailHeader', () => {
   beforeEach(() => {
     invalidateCustomerDictionaryMock.mockReset()
     mockSendObjectMessageDialog.mockReset()
+  })
+
+  it('passes the overview and heading to a replacement company logo', () => {
+    const data = {
+      company: { id: 'company-1', displayName: '' },
+      profile: null, customFields: {}, tags: [], comments: [], activities: [],
+      interactions: [], deals: [], todos: [], people: [],
+    }
+    const propsSchema = z.object({ data: z.unknown(), displayName: z.string() })
+    const replacement = jest.fn((_props: unknown) => <span role="img" aria-label="Custom company logo" />)
+    renderWithProviders(
+      <ComponentOverrideProvider overrides={[{
+        target: { componentId: COMPANY_DETAIL_HEADER_AVATAR_COMPONENT_ID },
+        priority: 0, replacement, propsSchema,
+      }]}>
+        <CompanyDetailHeader
+          data={data}
+          onTagsChange={jest.fn()}
+          tagsSectionControllerRef={{ current: null }}
+          onSave={jest.fn()}
+          onDelete={jest.fn(async () => undefined)}
+          isDirty={false}
+          isSaving={false}
+        />
+      </ComponentOverrideProvider>,
+    )
+
+    const props = propsSchema.parse(replacement.mock.calls[0][0])
+    expect(props.data).toBe(data)
+    expect(props.displayName).toBe('Untitled')
+    expect(screen.getByRole('heading', { name: props.displayName })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Custom company logo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
   })
 
   it('opens the company record tags dialog from the edit tags action', () => {
@@ -158,10 +194,10 @@ describe('CompanyDetailHeader', () => {
     }))
   })
 
-  it('triggers deletion directly from the trash action', () => {
+  it('shows company write controls only when the viewer can manage the company', () => {
     const onDelete = jest.fn(async () => undefined)
 
-    renderWithProviders(
+    const header = (
       <CompanyDetailHeader
         data={{
           company: {
@@ -189,13 +225,63 @@ describe('CompanyDetailHeader', () => {
         tagsSectionControllerRef={{ current: null }}
         onSave={jest.fn()}
         onDelete={onDelete}
-        isDirty={false}
+        isDirty
         isSaving={false}
+      />
+    )
+
+    const { rerender } = renderWithProviders(header)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete company' }))
+    expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Edit tags' })).toBeEnabled()
+
+    rerender(React.cloneElement(header, { canManageCompany: false }))
+
+    expect(screen.queryByRole('button', { name: 'Delete company' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit tags' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
+  })
+
+  it('disables delete and save when record access denies editing', () => {
+    renderWithProviders(
+      <CompanyDetailHeader
+        data={{
+          company: {
+            id: 'company-1',
+            displayName: 'Acme Corp',
+            organizationId: 'org-1',
+            status: null,
+            lifecycleStage: null,
+            source: null,
+            temperature: null,
+            renewalQuarter: null,
+          },
+          profile: null,
+          customFields: {},
+          tags: [],
+          comments: [],
+          activities: [],
+          interactions: [],
+          deals: [],
+          todos: [],
+          people: [],
+          viewer: null,
+        }}
+        onTagsChange={jest.fn()}
+        tagsSectionControllerRef={{ current: null }}
+        onSave={jest.fn()}
+        onDelete={jest.fn(async () => undefined)}
+        isDirty
+        isSaving={false}
+        canEdit={false}
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete company' }))
-
-    expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Delete company' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Edit tags' })).not.toBeInTheDocument()
   })
 })

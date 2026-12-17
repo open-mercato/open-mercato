@@ -41,6 +41,19 @@ describe('CustomerSessionService.signCustomerJwt', () => {
     })
   })
 
+  it('leaves sealed e-mail and name out of the claims during a key outage (D50)', () => {
+    const sealed = 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    const token = service.signCustomerJwt({ ...user, email: sealed, displayName: sealed }, [], 'session-3')
+    const payload = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, token)
+
+    expect(payload).toMatchObject({ email: '', displayName: '' })
+  })
+
+  it('keeps readable e-mail and name in the claims', () => {
+    const token = service.signCustomerJwt(user, [], 'session-4')
+    expect(verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, token)).toMatchObject({ email: 'customer@example.test', displayName: 'Customer' })
+  })
+
   it('produces tokens that fail verification under the staff audience', () => {
     const token = service.signCustomerJwt(user, [], 'session-2')
     expect(verifyAudienceJwt('staff', token)).toBeNull()
@@ -122,5 +135,33 @@ describe('CustomerSessionService session lookup and revocation', () => {
       },
       deletedAt: null,
     })
+  })
+})
+
+describe('CustomerSessionService.revokeOtherUserSessions', () => {
+  it('soft-deletes every other active session of the user and keeps the current one', async () => {
+    const nativeUpdate = jest.fn(async () => 2)
+    const service = new CustomerSessionService({ nativeUpdate } as unknown as EntityManager)
+
+    await service.revokeOtherUserSessions('user-1', 'session-keep')
+
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { user: { id: 'user-1' }, deletedAt: null, id: { $ne: 'session-keep' } },
+      { deletedAt: expect.any(Date) },
+    )
+  })
+
+  it('revokes every session of the user when no current session is known', async () => {
+    const nativeUpdate = jest.fn(async () => 1)
+    const service = new CustomerSessionService({ nativeUpdate } as unknown as EntityManager)
+
+    await service.revokeOtherUserSessions('user-1', null)
+
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { user: { id: 'user-1' }, deletedAt: null },
+      { deletedAt: expect.any(Date) },
+    )
   })
 })

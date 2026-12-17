@@ -1,5 +1,7 @@
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
+import { inAppNotificationsAvailable } from '../lib/inAppNotifications'
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 import { notificationTypes } from '../notifications'
 
 export const metadata = {
@@ -10,6 +12,7 @@ export const metadata = {
 
 type PasswordNotificationPayload = {
   userId: string
+  principalType?: string | null
   tenantId?: string | null
   organizationId?: string | null
   changedAt?: string
@@ -23,10 +26,13 @@ export default async function auditSubscriber(
   payload: PasswordNotificationPayload,
   ctx: ResolverContext,
 ) {
+  if (targetsPortalPrincipal(payload)) return
   if (!payload.tenantId) return
 
   const typeDef = notificationTypes.find((type) => type.type === 'security.password.changed')
   if (!typeDef) return
+
+  if (!inAppNotificationsAvailable(ctx)) return
 
   const notificationService = resolveNotificationService(ctx)
   await notificationService.create(

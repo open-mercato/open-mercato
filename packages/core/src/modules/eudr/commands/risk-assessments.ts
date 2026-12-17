@@ -40,6 +40,7 @@ import {
   type RiskAssessmentUpdateInput,
 } from '../data/validators'
 import { isUnchangedSince, lockForUndo, throwUndoConflict } from '../lib/undo-guard'
+import { guardUpdateRedo, withUpdateRedoLog } from '../lib/redo-guard'
 import { getCountryRiskTier } from '../lib/reference-data'
 
 const RISK_ASSESSMENT_ENTITY_ID = 'eudr:eudr_risk_assessment'
@@ -375,6 +376,7 @@ const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInpu
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: riskAssessmentCrudEvents,
       indexer: riskAssessmentCrudIndexer,
       sideEffect: () => ({
@@ -422,7 +424,7 @@ const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInpu
       statementId: record.statementId,
       statementTitle,
       conclusion: record.conclusion,
-    })
+    }, record)
 
     return { entityId: record.id }
   },
@@ -519,6 +521,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
       const record = await lockForUndo(entityManager, EudrRiskAssessment, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
       const before = structuredClone(await buildRiskAssessmentSnapshot(entityManager, record))
+      await guardUpdateRedo(ctx, before)
       const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
       const previousConclusion = record.conclusion
       let statementTitle = ''
@@ -530,6 +533,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: riskAssessmentCrudEvents,
         indexer: riskAssessmentCrudIndexer,
         sideEffect: () => ({
@@ -572,6 +576,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
 
       const lifecycleEvent = record.conclusion !== previousConclusion
         ? {
+          scope: { tenantId: record.tenantId, organizationId: record.organizationId },
           eventId: 'eudr.risk_assessment.concluded' as const,
           payload: {
             id: record.id,
@@ -590,10 +595,11 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
       return { result, lifecycleEvent }
     })
     if (lifecycleEvent) {
-      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload)
+      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload, lifecycleEvent.scope)
     }
     return result
   },
+  redo: ({ input, ctx, logEntry }) => updateRiskAssessmentCommand.execute(input, withUpdateRedoLog(ctx, logEntry)),
   captureAfter: async (_rawInput, result) => updateRiskAssessmentSnapshots.get(result)?.after,
   buildLog: async ({ result }) => {
     const lockedSnapshots = updateRiskAssessmentSnapshots.get(result)
@@ -626,15 +632,17 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     return entityManager.transactional(async (entityManager) => {
       let record = await lockForUndo(entityManager, EudrRiskAssessment, before)
+      if (record && !isUnchangedSince(await buildRiskAssessmentSnapshot(entityManager, record), after)) {
+        await throwUndoConflict()
+      }
+      await assertCompletedMitigationIfRequired(entityManager, before.id, before, before.criteria, before.conclusion)
       if (!record) {
         record = entityManager.create(EudrRiskAssessment, riskAssessmentSeedFromSnapshot(before))
         entityManager.persist(record)
-        await entityManager.flush()
       } else {
-        if (!isUnchangedSince(await buildRiskAssessmentSnapshot(entityManager, record), after)) await throwUndoConflict()
         restoreRiskAssessment(record, before)
-        await entityManager.flush()
       }
+      await entityManager.flush()
 
       const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
       const resetValues = buildCustomFieldResetMap(before.custom ?? undefined, after.custom ?? undefined)

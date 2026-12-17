@@ -35,6 +35,8 @@ import path from 'node:path'
 import { createLogger } from '../../logger'
 import crypto from 'node:crypto'
 import { loadBootstrapData } from '../dynamicLoader'
+import { createBootstrap, resetBootstrapState } from '../factory'
+import { getApiInterceptorsForRoute, registerApiInterceptors } from '../../crud/interceptor-registry'
 
 const mockedLogger = createLogger('shared') as unknown as {
   debug: jest.Mock
@@ -50,6 +52,20 @@ const GENERATED_MODULES: Record<string, { ts: string; compiled: string }> = {
     ts: 'export const commandInterceptorEntries = []',
     compiled: `module.exports = { commandInterceptorEntries: [
       { moduleId: 'example', interceptors: [{ id: 'example.adjust-probability' }] },
+    ] }`,
+  },
+  'interceptors.generated': {
+    ts: 'export const interceptorEntries = []',
+    compiled: `module.exports = { interceptorEntries: [
+      {
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.scope-deals',
+          targetRoute: 'customers/deals',
+          methods: ['GET'],
+          before: async () => ({ ok: true, modifiedQuery: { ownerUserId: 'caller-1' } }),
+        }],
+      },
     ] }`,
   },
 }
@@ -77,9 +93,10 @@ function writeGeneratedModule(generatedDir: string, baseName: string, source: { 
   fs.writeFileSync(sourcePath, source.ts)
   fs.writeFileSync(compiledPath, source.compiled)
   fs.writeFileSync(`${compiledPath}.cache.json`, JSON.stringify({
-    version: 5,
+    version: 6,
+    buildId: 'seeded-build',
     inputHash: hash(JSON.stringify({
-      version: 5,
+      version: 6,
       sourceHash: hash(source.ts),
       tsconfigHashes: {
         'tsconfig.json': hash(APP_TSCONFIG),
@@ -132,16 +149,112 @@ describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap 
     ])
   })
 
+  it('loads interceptorEntries from interceptors.generated and registers them on bootstrap', async () => {
+    const data = await loadBootstrapData(appRoot)
+
+    expect(data.interceptorEntries).toHaveLength(1)
+    expect(data.interceptorEntries?.[0]).toMatchObject({
+      moduleId: 'example',
+      interceptors: [expect.objectContaining({ id: 'example.scope-deals', targetRoute: 'customers/deals' })],
+    })
+
+    resetBootstrapState()
+    registerApiInterceptors([])
+    try {
+      const bootstrap = createBootstrap(data, { registrationKey: 'test-mcp-interceptors', skipUiRegistries: true })
+      bootstrap()
+      const matched = getApiInterceptorsForRoute('customers/deals', 'GET')
+      expect(matched.map((entry) => entry.interceptor.id)).toContain('example.scope-deals')
+    } finally {
+      registerApiInterceptors([])
+      resetBootstrapState()
+    }
+  })
+
+  it('loads server form-section declarations for workers without loading a client runtime registry', async () => {
+    const root = createAppRoot({
+      'crud-form-section-facts.generated': {
+        ts: 'export const crudFormSectionServerModules = []',
+        compiled: 'module.exports = { crudFormSectionServerModules: [{ moduleId: "example", sections: { sinks: [] } }] }',
+      },
+      'crud-form-section-runtime.generated': {
+        ts: 'export const crudFormSectionRuntimeEntries = []',
+        compiled: 'throw Error("workers must not load the browser registry")',
+      },
+    })
+    const data = await loadBootstrapData(root)
+    expect(data.crudFormSectionServerModules).toEqual([{ moduleId: 'example', sections: { sinks: [] } }])
+    expect(mockedLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('registers the same entity constructor exported with a worker sink', async () => {
+    const root = createAppRoot({
+      'entities.generated': {
+        ts: 'export const entities = []',
+        compiled: 'throw Error("workers must use the constructor bundled with the sink")',
+      },
+      'crud-form-section-facts.generated': {
+        ts: 'export const crudFormSectionServerModules = []; export const crudFormSectionOrmEntities = []',
+        compiled: `class OwnedMirror {}
+          module.exports = {
+            crudFormSectionOrmEntities: [OwnedMirror],
+            crudFormSectionServerModules: [{ moduleId: 'example', sections: { entity: OwnedMirror } }],
+          }`,
+      },
+    })
+
+    const data = await loadBootstrapData(root)
+    expect(data.entities).toHaveLength(1)
+    expect(data.crudFormSectionServerModules?.[0]?.sections).toMatchObject({ entity: data.entities[0] })
+    expect(mockedLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('loads declared events for persistent failure reports', async () => {
+    const root = createAppRoot({
+      'events.generated': {
+        ts: 'export const eventModuleConfigs = []',
+        compiled: `module.exports = { eventModuleConfigs: [
+          { moduleId: 'example', events: [{ id: 'example.mirror.sync_failed' }] },
+        ] }`,
+      },
+    })
+
+    const data = await loadBootstrapData(root)
+    expect(data.eventModuleConfigs).toEqual([{ moduleId: 'example', events: [{ id: 'example.mirror.sync_failed' }] }])
+    expect(mockedLogger.error).not.toHaveBeenCalled()
+  })
+
   it('falls back to an empty array (not undefined) when the generated file is absent', async () => {
     const generatedDir = path.join(appRoot, '.mercato', 'generated')
     fs.rmSync(path.join(generatedDir, 'command-interceptors.generated.ts'))
     fs.rmSync(path.join(generatedDir, 'command-interceptors.generated.mjs'))
+    fs.rmSync(path.join(generatedDir, 'interceptors.generated.ts'))
+    fs.rmSync(path.join(generatedDir, 'interceptors.generated.mjs'))
 
     const data = await loadBootstrapData(appRoot)
 
     expect(data.commandInterceptorEntries).toEqual([])
+    expect(data.interceptorEntries).toEqual([])
     expect(data.commandLoaderEntries).toEqual([])
+    expect(data.crudFormSectionServerModules).toEqual([])
+    expect(data.eventModuleConfigs).toBeUndefined()
     expect(mockedLogger.error).not.toHaveBeenCalled()
+  })
+
+  it('rejects bootstrap when interceptors.generated exists but fails to import', async () => {
+    const brokenAppRoot = createAppRoot({
+      'interceptors.generated': {
+        ts: 'export const interceptorEntries = []',
+        compiled: "throw new Error('interceptors.generated is broken')",
+      },
+    })
+
+    await expect(loadBootstrapData(brokenAppRoot)).rejects.toThrow('interceptors.generated is broken')
+    expect(mockedLogger.error).toHaveBeenCalledTimes(1)
+    const [message, fields] = mockedLogger.error.mock.calls[0] as [string, Record<string, unknown>]
+    expect(message).toContain('Failed to load generated registry')
+    expect(fields.file).toBe('interceptors.generated.ts')
+    expect((fields.err as Error).message).toContain('interceptors.generated is broken')
   })
 
   it('logs an error when the generated file exists but fails to import (#4491)', async () => {

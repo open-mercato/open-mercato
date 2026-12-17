@@ -1,9 +1,17 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { UniqueConstraintViolationException, type LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
 import { UserDevice } from '../data/entities'
+import type { CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { deactivateDeviceCommandSchema, registerDeviceCommandSchema, updateDeviceCommandSchema } from '../data/validators'
 
 export type DeviceSnapshot = {
   id: string
@@ -96,12 +104,14 @@ export async function loadExistingDevice(
   // organizationId is part of the device identity (a null value matches IS NULL, mirroring the
   // coalesce(...) bucket in the unique index), so a device is looked up per (tenant, org, user, device).
   scope: { tenantId: string; organizationId: string | null; userId: string; deviceId: string },
+  options: { lockMode?: LockMode } = {},
 ): Promise<UserDevice | null> {
   // push_token is encrypted at rest; decrypt on read so snapshots/undo payloads keep the plaintext.
   const dscope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
-  const active = await findOneWithDecryption(em, UserDevice, { ...scope, deletedAt: null }, undefined, dscope)
+  const lock = options.lockMode ? { lockMode: options.lockMode } : undefined
+  const active = await findOneWithDecryption(em, UserDevice, { ...scope, deletedAt: null }, lock, dscope)
   if (active) return active
-  return findOneWithDecryption(em, UserDevice, scope, { orderBy: { createdAt: 'desc' } }, dscope)
+  return findOneWithDecryption(em, UserDevice, scope, { ...lock, orderBy: { createdAt: 'desc' } }, dscope)
 }
 
 // Postgres SQLSTATE for unique_violation. MikroORM doesn't re-export pg error codes, so name it here.
@@ -116,4 +126,63 @@ export function isDeviceUniqueViolation(error: unknown): boolean {
   if ((error as { code?: string }).code === PG_UNIQUE_VIOLATION) return true
   const message = (error as { message?: string }).message
   return typeof message === 'string' && message.toLowerCase().includes('duplicate key')
+}
+
+type DeviceReplayCommandKind = 'register' | 'update' | 'deactivate'
+
+const deviceReplaySchemas = {
+  register: registerDeviceCommandSchema,
+  update: updateDeviceCommandSchema,
+  deactivate: deactivateDeviceCommandSchema,
+}
+
+export async function authorizeDeviceReplay(
+  commandKind: DeviceReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  const auth = ctx.auth
+  if (!auth?.tenantId || !auth.sub || auth.isApiKey) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+  }
+  if (logEntry.tenantId) ensureTenantScope(ctx, logEntry.tenantId)
+  const replayInput = operation === 'redo' ? deviceReplaySchemas[commandKind].parse(input) : null
+  if (replayInput) {
+    ensureTenantScope(ctx, replayInput.tenantId)
+    if (replayInput.organizationId) ensureOrganizationScope(ctx, replayInput.organizationId)
+  }
+  const snapshots = extractUndoPayload<DeviceUndoPayload>(logEntry)
+  const undoResourceId = commandKind === 'register' ? snapshots?.after?.id : snapshots?.before?.id
+  const resourceId = replayInput && 'id' in replayInput
+    ? replayInput.id
+    : operation === 'undo'
+      ? undoResourceId ?? logEntry.resourceId
+      : logEntry.resourceId
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+  const device = resourceId
+    ? await findOneWithDecryption(
+        em,
+        UserDevice,
+        { id: resourceId, tenantId: auth.tenantId },
+        { disableIdentityMap: true },
+        { tenantId: auth.tenantId, organizationId: null },
+      )
+    : null
+  const targetUserIds = new Set<string>()
+  if (device) {
+    if (device.organizationId) ensureOrganizationScope(ctx, device.organizationId)
+    targetUserIds.add(device.userId)
+  }
+  if (commandKind === 'register' && replayInput) targetUserIds.add(replayInput.userId)
+  for (const targetUserId of targetUserIds) {
+    if (targetUserId === auth.sub) continue
+    await assertActorCanModifySuperAdminUserTarget({
+      em,
+      rbacService: ctx.container.resolve('rbacService') as RbacService,
+      actorUserId: auth.sub,
+      tenantId: auth.tenantId,
+      organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+      targetUserId,
+    })
+  }
 }

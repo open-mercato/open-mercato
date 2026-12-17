@@ -30,6 +30,11 @@ export type PushDeliveryStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'sk
   expression:
     'create unique index "push_notification_deliveries_notif_device_unique" on "push_notification_deliveries" ("notification_id", "user_device_id") where "notification_id" is not null',
 })
+@Index({
+  name: 'push_notification_deliveries_terminal_updated_at_idx',
+  expression:
+    'create index "push_notification_deliveries_terminal_updated_at_idx" on "push_notification_deliveries" ("updated_at") where "status" in (\'sent\', \'failed\', \'skipped\', \'expired\')',
+})
 export class PushNotificationDelivery {
   [OptionalProps]?:
     | 'organizationId'

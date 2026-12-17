@@ -35,7 +35,7 @@ export function PortalCardHeader({ title, description, label, action }: PortalCa
     <div className="mb-4 flex items-start justify-between gap-4">
       <div>
         {label ? (
-          <p className="mb-1.5 text-overline font-medium uppercase tracking-widest text-muted-foreground/60">
+          <p className="mb-1.5 text-overline font-medium uppercase tracking-widest text-muted-foreground">
             {label}
           </p>
         ) : null}
@@ -60,11 +60,11 @@ type PortalStatRowProps = {
  */
 export function PortalStatRow({ label, value }: PortalStatRowProps) {
   return (
-    <div className="flex items-center justify-between gap-4 py-2.5">
-      <span className="text-overline font-medium uppercase tracking-wider text-muted-foreground/70">
+    <div className="flex min-w-0 flex-col items-start gap-1.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <span className="text-overline font-medium uppercase tracking-wider text-muted-foreground">
         {label}
       </span>
-      <span className="text-sm font-medium text-foreground">{value}</span>
+      <span className="min-w-0 max-w-full break-words text-sm font-medium text-foreground sm:text-right">{value}</span>
     </div>
   )
 }

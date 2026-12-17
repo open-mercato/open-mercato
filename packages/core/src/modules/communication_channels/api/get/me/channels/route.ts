@@ -4,8 +4,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../data/entities'
+import { isAutomaticSyncEnabledForOrganization } from '../../../../lib/automatic-sync'
 import { isHubPolledChannel } from '../../../../lib/polling-eligibility'
 import type { ChannelAdapterRegistry } from '../../../../lib/registry'
+import { inboundSourcesVersion, readStoredInboundSources } from '../../../../lib/inbound-sources'
 
 export const metadata = {
   path: '/communication_channels/me/channels',
@@ -58,6 +60,11 @@ export async function GET(req: Request): Promise<Response> {
       serialize(channel, adapterRegistry),
     ),
     total: channels.length,
+    /** `false` when no scheduler polls this organization's channels, so mail arrives only on "Poll now" (#8804). */
+    automaticSyncEnabled: await isAutomaticSyncEnabledForOrganization(
+      container,
+      (auth as { orgId?: string | null }).orgId ?? null,
+    ),
   })
 }
 
@@ -98,6 +105,8 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
   const supportsRealtimePush = !isHubPolledChannel(channel.capabilities)
   const adapter = adapterRegistry?.get(channel.providerKey)
   const supportsPushRegistration = typeof adapter?.registerPush === 'function'
+  const supportsInboundSources =
+    adapter?.capabilities?.inboundSources === true && typeof adapter?.listInboundSources === 'function'
   return {
     id: channel.id,
     providerKey: channel.providerKey,
@@ -120,6 +129,9 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
     lastPushError,
     supportsRealtimePush,
     supportsPushRegistration,
+    inboundSources: readStoredInboundSources(channel.inboundSources),
+    inboundSourcesVersion: inboundSourcesVersion(channel),
+    supportsInboundSources,
     createdAt: channel.createdAt?.toISOString?.() ?? null,
   }
 }

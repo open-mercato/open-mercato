@@ -18,7 +18,9 @@ import type { AiPendingAction } from '../../data/entities'
 const findWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
+  findWithDecryption: (em: unknown, entity: unknown, ...rest: unknown[]) => (
+    (entity as { name?: string } | undefined)?.name === 'AttachmentPartition' ? Promise.resolve([]) : findWithDecryptionMock(em, entity, ...rest)
+  ),
   findOneWithDecryption: jest.fn(),
 }))
 
@@ -100,11 +102,11 @@ function makeCtx(overrides: Partial<PendingActionAuthContext> = {}): PendingActi
     isSuperAdmin: false,
     container: {
       resolve: (name: string) => {
-        if (name === 'em') return {}
+        if (name === 'em') return { find: async () => [] }
         throw new Error(`unknown dep ${name}`)
       },
     } as unknown as AwilixContainer,
-    em: {} as never,
+    em: { find: async () => [] } as never,
     ...overrides,
   }
 }
@@ -236,6 +238,16 @@ describe('pending-action-recheck guards', () => {
   })
 
   describe('checkRecordVersion (single-record)', () => {
+    it('rejects a stored preview if its resolver disappeared', async () => {
+      const result = await checkRecordVersion(makeAction(), makeTool({ loadBeforeRecord: undefined }), makeCtx())
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'schema_drift' })
+    })
+
+    it('requires a new preview when a previously unversioned record becomes versioned', async () => {
+      const result = await checkRecordVersion(makeAction({ recordVersion: null }), makeTool(), makeCtx())
+      expect(result).toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+    })
+
     it('passes when stored version matches current', async () => {
       const result = await checkRecordVersion(makeAction(), makeTool(), makeCtx())
       expect(result.ok).toBe(true)
@@ -278,21 +290,21 @@ describe('pending-action-recheck guards', () => {
             recordId: 'r-1',
             entityType: 'catalog.product',
             label: 'P1',
-            fieldDiff: [],
+            fieldDiff: [{ field: 'title', before: 'X', after: 'a' }],
             recordVersion: 'v-1',
           },
           {
             recordId: 'r-2',
             entityType: 'catalog.product',
             label: 'P2',
-            fieldDiff: [],
+            fieldDiff: [{ field: 'title', before: 'X', after: 'b' }],
             recordVersion: 'v-1',
           },
           {
             recordId: 'r-3',
             entityType: 'catalog.product',
             label: 'P3',
-            fieldDiff: [],
+            fieldDiff: [{ field: 'title', before: 'X', after: 'c' }],
             recordVersion: 'v-1',
           },
         ],

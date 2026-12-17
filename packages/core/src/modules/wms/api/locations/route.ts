@@ -64,6 +64,10 @@ const crud = makeCrudRoute({
     sortFieldMap: {
       code: 'code',
       type: 'type',
+      capacity_units: 'capacity_units',
+      capacityUnits: 'capacity_units',
+      is_active: 'is_active',
+      isActive: 'is_active',
       createdAt: 'created_at',
       updatedAt: 'updated_at',
     },
@@ -157,15 +161,41 @@ export const openApi = createWmsCrudOpenApi({
   create: {
     schema: warehouseLocationCreateSchema,
     description: 'Creates a storage location within a warehouse hierarchy.',
+    errors: [
+      {
+        status: 422,
+        description: 'The parent location belongs to another warehouse (code `location_parent_warehouse_mismatch`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_parent_warehouse_mismatch']) }),
+      },
+    ],
   },
   update: {
     schema: warehouseLocationUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description: 'Updates a warehouse location by id.',
+    errors: [
+      {
+        status: 409,
+        description: 'Location code already exists in the warehouse, the location still has active child locations (`location_has_children`) or stock (`location_has_stock`) when moving warehouses, or the location was moved concurrently (`location_moved`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_has_children', 'location_has_stock', 'location_moved']).optional() }),
+      },
+      {
+        status: 422,
+        description: 'The parent location belongs to another warehouse (`location_parent_warehouse_mismatch`), or is the location itself or one of its descendants (`location_parent_cycle`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_parent_warehouse_mismatch', 'location_parent_cycle']) }),
+      },
+    ],
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
     responseSchema: defaultOkResponseSchema,
     description: 'Soft-deletes a warehouse location by id.',
+    errors: [
+      {
+        status: 409,
+        description: 'The location still has active child locations (code `location_has_children`), still holds stock (code `location_has_stock`) or was moved to another warehouse meanwhile (code `location_moved`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_has_children', 'location_has_stock', 'location_moved']) }),
+      },
+    ],
   },
 })

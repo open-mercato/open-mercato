@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { Binary, LockKeyhole, Plus, Play, Sparkles } from 'lucide-react'
+import { Binary, LockKeyhole, Plus, Play, Sparkles, Upload } from 'lucide-react'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
 import {
   Accordion,
@@ -18,7 +18,6 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -28,6 +27,8 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../../components/types'
 import { OPTIONAL_REQUEST_INIT } from '../../../../components/optionalRequest'
 import { useCoalescedReload } from '../../../../components/useCoalescedReload'
@@ -42,9 +43,13 @@ import { AssertionFormDrawer } from './AssertionFormDrawer'
 import { EvalCaseDrawer } from './EvalCaseDrawer'
 import { RunEvaluationDrawer } from './RunEvaluationDrawer'
 import { EvalResultsDrawer } from './EvalResultsDrawer'
+import EvalRegressionSection from './EvalRegressionSection'
+import { EvalSetExportMenu } from './EvalSetExportMenu'
+import { EvalSetImportDialog } from './EvalSetImportDialog'
 import { shortCaseId } from '../../../../components/subjectRef'
+import { IllustratedEmptyState } from '../../../../components/IllustratedEmptyState'
 
-type EvaluationSection = 'assertions' | 'cases' | 'runs'
+type EvaluationSection = 'assertions' | 'cases' | 'runs' | 'regressions'
 
 export type EvaluationTabProps = {
   agentId: string
@@ -155,9 +160,13 @@ function SummaryMetric({ label, value, tone }: { label: string; value: string; t
 export default function EvaluationTab({ agentId, agentLabel, active, initialSection }: EvaluationTabProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const reloadSeqRef = React.useRef(0)
   const [section, setSection] = React.useState<EvaluationSection>(initialSection ?? 'assertions')
 
-  const [features, setFeatures] = React.useState<{ canManage: boolean; canRun: boolean } | null>(null)
+  const [features, setFeatures] = React.useState<{ scopeVersion: number; canManage: boolean; canRun: boolean; canExport: boolean } | null>(null)
   const [assertions, setAssertions] = React.useState<AssertionRow[]>([])
   const [cases, setCases] = React.useState<EvalCaseRow[]>([])
   const [runs, setRuns] = React.useState<EvalRunRow[]>([])
@@ -168,6 +177,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   const [assertionDrawer, setAssertionDrawer] = React.useState<{ open: boolean; row: AssertionRow | null }>({ open: false, row: null })
   const [caseDrawer, setCaseDrawer] = React.useState<{ open: boolean; mode: 'view' | 'create'; id: string | null }>({ open: false, mode: 'view', id: null })
   const [runDrawerOpen, setRunDrawerOpen] = React.useState(false)
+  const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [resultsRunId, setResultsRunId] = React.useState<string | null>(null)
 
   const loadedRef = React.useRef(false)
@@ -235,9 +245,14 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   }, [agentId])
 
   const reloadAll = React.useCallback(async (opts?: { silent?: boolean }) => {
+    const seq = ++reloadSeqRef.current
     if (!opts?.silent) setIsLoading(true)
     const [a, c, r] = await Promise.all([loadAssertions(), loadCases(), loadRuns()])
+    if (seq !== reloadSeqRef.current) return
     if (a.forbidden || c.forbidden || r.forbidden) {
+      setAssertions([])
+      setCases([])
+      setRuns([])
       setForbidden(true)
       setIsLoading(false)
       return
@@ -249,42 +264,68 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
     setIsLoading(false)
   }, [loadAssertions, loadCases, loadRuns])
 
+  React.useEffect(() => {
+    if (lastScopeVersionRef.current === scopeVersion) return
+    lastScopeVersionRef.current = scopeVersion
+    reloadSeqRef.current += 1
+    loadedRef.current = false
+    setAssertions([])
+    setCases([])
+    setRuns([])
+    setForbidden(false)
+    setAssertionDrawer({ open: false, row: null })
+    setCaseDrawer({ open: false, mode: 'view', id: null })
+    setRunDrawerOpen(false)
+    setImportDialogOpen(false)
+    setResultsRunId(null)
+  }, [scopeVersion])
+
   // Feature probe — a user with only `agents.view` may open this tab; the list
   // APIs require `eval.manage`, so without it the sections are replaced by an
   // inline forbidden note rather than fake zeros or an error page.
   React.useEffect(() => {
-    if (!active || features) return
+    if (!active || features?.scopeVersion === scopeVersion) return
     let cancelled = false
     void apiCall<{ granted?: unknown }>(
       '/api/auth/feature-check',
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ features: ['agent_orchestrator.eval.manage', 'agent_orchestrator.eval.run'] }),
+        body: JSON.stringify({
+          features: ['agent_orchestrator.eval.manage', 'agent_orchestrator.eval.run', 'agent_orchestrator.eval.export'],
+        }),
       },
       { fallback: { granted: [] } },
     ).then((call) => {
       if (cancelled) return
-      const granted = Array.isArray(call.result?.granted) ? call.result.granted.map((entry) => String(entry)) : []
+      const granted = call.ok && Array.isArray(call.result?.granted)
+        ? call.result.granted.map((entry) => String(entry))
+        : []
       setFeatures({
+        scopeVersion,
         canManage: hasAllFeatures(['agent_orchestrator.eval.manage'], granted),
         canRun: hasAllFeatures(['agent_orchestrator.eval.run'], granted),
+        canExport: hasAllFeatures(['agent_orchestrator.eval.export'], granted),
       })
     })
     return () => { cancelled = true }
-  }, [active, features])
+  }, [active, features, scopeVersion])
 
-  // Lazy fetch on first activation.
+  // Lazy fetch on first activation (and after an organization scope switch).
   React.useEffect(() => {
-    if (!active || loadedRef.current || !features || !features.canManage) return
+    if (!active || loadedRef.current || features?.scopeVersion !== scopeVersion || !features.canManage) return
     loadedRef.current = true
     void reloadAll()
-  }, [active, features, reloadAll])
+  }, [active, features, reloadAll, scopeVersion])
 
   // Live refresh of the runs list — a suite finishing changes its status/outcome.
   const coalescedReload = useCoalescedReload(
     React.useCallback(() => {
-      if (loadedRef.current) void loadRuns().then((result) => { if (!result.forbidden) setRuns(result.rows) })
+      if (!loadedRef.current) return
+      const seq = reloadSeqRef.current
+      void loadRuns().then((result) => {
+        if (seq === reloadSeqRef.current && !result.forbidden) setRuns(result.rows)
+      })
     }, [loadRuns]),
   )
   useAppEvent('agent_orchestrator.eval_suite_run.completed', () => {
@@ -349,6 +390,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
 
   const canManage = features?.canManage ?? false
   const canRun = features?.canRun ?? false
+  const canExport = features?.canExport ?? false
 
   const filteredCases = React.useMemo(
     () => (caseFilter === 'all' ? cases : cases.filter((row) => row.status === caseFilter)),
@@ -411,10 +453,10 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       accessorKey: 'createdAt',
       header: t('agent_orchestrator.evalCases.col.created'),
       cell: ({ row }) => (
-        <span className="text-sm tabular-nums text-muted-foreground">{formatDateTime(row.original.createdAt, locale) ?? '—'}</span>
+        <span className="text-sm tabular-nums text-muted-foreground">{formatDateTime(row.original.createdAt, locale, dateLocaleSettings) ?? '—'}</span>
       ),
     },
-  ], [t, locale])
+  ], [t, locale, dateLocaleSettings])
 
   const runColumns = React.useMemo<ColumnDef<EvalRunRow>[]>(() => [
     {
@@ -464,11 +506,11 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       enableSorting: false,
       cell: ({ row }) => (
         <span className="text-sm tabular-nums text-muted-foreground">
-          {formatDateTime(row.original.startedAt ?? row.original.createdAt, locale) ?? '—'}
+          {formatDateTime(row.original.startedAt ?? row.original.createdAt, locale, dateLocaleSettings) ?? '—'}
         </span>
       ),
     },
-  ], [t, locale])
+  ], [t, locale, dateLocaleSettings])
 
   if (!features) {
     return <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.title', 'Evaluation')} />
@@ -523,6 +565,9 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           <TabsTrigger value="runs" count={runs.length}>
             {t('agent_orchestrator.agentDetail.evaluation.section.runs', 'Runs')}
           </TabsTrigger>
+          <TabsTrigger value="regressions">
+            {t('agent_orchestrator.agentDetail.evaluation.section.regressions', 'Regressions')}
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="assertions" className="space-y-3">
@@ -535,7 +580,8 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.assertions', 'Assertions')} />
           ) : assertions.length === 0 ? (
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-employee-rating"
               title={t('agent_orchestrator.agentDetail.evaluation.assertions.empty', 'No assertions yet')}
               description={t('agent_orchestrator.agentDetail.evaluation.assertions.emptyDescription', 'Add an assertion to score this agent’s runs.')}
             />
@@ -616,15 +662,23 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
                 </SegmentedControlItem>
               ))}
             </SegmentedControl>
-            <Button type="button" size="sm" onClick={() => setCaseDrawer({ open: true, mode: 'create', id: null })}>
-              <Plus className="mr-1.5 size-4" />
-              {t('agent_orchestrator.evalCases.actions.new')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canExport ? <EvalSetExportMenu agentId={agentId} /> : null}
+              <Button type="button" variant="outline" size="sm" onClick={() => setImportDialogOpen(true)} data-testid="eval-set-import-trigger">
+                <Upload className="mr-1.5 size-4" />
+                {t('agent_orchestrator.evalSets.import.action')}
+              </Button>
+              <Button type="button" size="sm" onClick={() => setCaseDrawer({ open: true, mode: 'create', id: null })}>
+                <Plus className="mr-1.5 size-4" />
+                {t('agent_orchestrator.evalCases.actions.new')}
+              </Button>
+            </div>
           </div>
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.cases', 'Cases')} />
           ) : cases.length === 0 ? (
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-notes"
               title={t('agent_orchestrator.agentDetail.evaluation.cases.empty', 'No cases yet')}
               description={t('agent_orchestrator.agentDetail.evaluation.cases.emptyDescription', 'Capture a case to evaluate this agent against.')}
             />
@@ -667,7 +721,8 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.runs', 'Runs')} />
           ) : runs.length === 0 ? (
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-training-analysis"
               title={t('agent_orchestrator.agentDetail.evaluation.runs.empty', 'No evaluation runs yet')}
               description={t('agent_orchestrator.agentDetail.evaluation.runs.emptyDescription', 'Run an evaluation to measure this agent’s quality.')}
             />
@@ -678,6 +733,10 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
               onRowClick={(row) => setResultsRunId(row.id)}
             />
           )}
+        </TabsContent>
+
+        <TabsContent value="regressions" className="space-y-3">
+          <EvalRegressionSection agentId={agentId} active={active && section === 'regressions'} reloadToken={runs.length} />
         </TabsContent>
       </Tabs>
 
@@ -703,6 +762,12 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
         agentId={agentId}
         agentLabel={agentLabel}
         onStarted={() => { void loadRuns().then((result) => { if (!result.forbidden) setRuns(result.rows) }) }}
+      />
+      <EvalSetImportDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        agentId={agentId}
+        onImported={() => { void reloadAll({ silent: true }) }}
       />
       <EvalResultsDrawer
         open={resultsRunId != null}

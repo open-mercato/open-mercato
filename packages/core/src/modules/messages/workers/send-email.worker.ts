@@ -1,6 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { User } from '../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent } from '../events'
@@ -8,7 +13,15 @@ import { getMessageEmailAttachments } from '../lib/attachments'
 import {
   sendMessageEmailToExternal,
   sendMessageEmailToRecipient,
+  type MessageEmailAttachmentAccess,
 } from '../lib/email-sender'
+import {
+  defaultOutboundDenialMessage,
+  evaluateOutboundPolicies,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+} from '../lib/outboundPolicy'
+import { canUseMessageEmailFeature } from '../lib/routeHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('messages').child({ component: 'send-email' })
@@ -76,8 +89,48 @@ async function resolveSender(em: EntityManager, message: Message) {
     { tenantId: message.tenantId, organizationId: message.organizationId ?? null }
   )
   return {
+    exists: Boolean(sender),
     name: sender?.name ?? null,
     email: sender?.email ?? null,
+  }
+}
+
+function resolveOptionalAttachmentAccess(
+  ctx: HandlerContext,
+  message: Message,
+): MessageEmailAttachmentAccess | undefined {
+  const service = tryResolve<AttachmentService>(ctx, 'attachmentService')
+  if (!service || typeof service.readScoped !== 'function') return undefined
+  return {
+    auth: {
+      sub: message.senderUserId,
+      tenantId: message.tenantId,
+      orgId: message.organizationId ?? null,
+    },
+    service,
+  }
+}
+
+async function assertSenderCanSendEmail(
+  ctx: HandlerContext,
+  message: Message,
+  sender: { exists: boolean },
+): Promise<void> {
+  if (
+    !sender.exists
+    || !(await canUseMessageEmailFeature({ container: ctx }, {
+      userId: message.senderUserId,
+      tenantId: message.tenantId,
+      organizationId: message.organizationId ?? null,
+    }))
+  ) {
+    const translations = await resolveTranslations()
+    const translator = translations.t ?? translations.translate
+    const fallback = 'Sending email requires the messages.email permission.'
+    const error = typeof translator === 'function'
+      ? translator('messages.errors.emailFeatureRequired', fallback)
+      : fallback
+    throw new CrudHttpError(403, { error })
   }
 }
 
@@ -109,6 +162,7 @@ export async function claimRecipientDelivery(
     {
       messageId: payload.messageId,
       recipientUserId: payload.recipientUserId,
+      deletedAt: null,
       emailSentAt: null,
     },
     {
@@ -152,6 +206,8 @@ export async function claimExternalDelivery(
       id: payload.messageId,
       tenantId: payload.tenantId,
       organizationId: payload.organizationId ?? null,
+      isDraft: false,
+      deletedAt: null,
       externalEmailSentAt: null,
     },
     {
@@ -197,6 +253,10 @@ export default async function handle(
     logger.error('Message not found', { messageId: payload.messageId })
     return
   }
+  if (message.isDraft) {
+    logger.info('Skipping email delivery for draft message', { messageId: payload.messageId })
+    return
+  }
 
   const objects = await em.find(MessageObject, { messageId: message.id })
   const attachments = await getMessageEmailAttachments(
@@ -213,13 +273,60 @@ export default async function handle(
       return
     }
 
+    if (hasOutboundPoliciesToEvaluate()) {
+      const policyDecision = await evaluateOutboundPolicies({
+        tenantId: message.tenantId,
+        organizationId: message.organizationId ?? null,
+        messageId: message.id,
+        channel: 'email',
+        recipients: normalizeOutboundRecipients({ to: [payload.email] }),
+        policyContext: {
+          version: 1,
+          channel: 'email',
+          objects: objects.map((obj) => ({
+            entityModule: obj.entityModule,
+            entityType: obj.entityType,
+            entityId: obj.entityId,
+          })),
+        },
+        container: ctx,
+      })
+      if (!policyDecision.allowed) {
+        const reasonCode =
+          policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+        const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
+        await releaseExternalClaim(
+          em,
+          payload,
+          externalClaimTimestamp,
+          denialMessage,
+        )
+        await emitEmailDeliveryEvent(ctx, 'messages.message.email_failed', {
+          messageId: message.id,
+          target: 'external',
+          email: payload.email,
+          error: denialMessage,
+          recipientUserId: message.senderUserId,
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? null,
+        })
+        logger.info('External email suppressed by outbound policy', {
+          messageId: message.id,
+          reasonCode,
+        })
+        return
+      }
+    }
+
     try {
+      await assertSenderCanSendEmail(ctx, message, sender)
       await sendMessageEmailToExternal({
         message,
         email: payload.email,
         sender,
         objects,
         attachments,
+        attachmentAccess: resolveOptionalAttachmentAccess(ctx, message),
       })
       await emitEmailDeliveryEvent(ctx, 'messages.message.email_sent', {
         messageId: message.id,
@@ -247,6 +354,7 @@ export default async function handle(
         organizationId: message.organizationId ?? null,
       })
       logger.error('External email send failed', { err: error })
+      reportTelemetryError(error, { module: 'messages', code: 'messages.external_email_failed' })
     }
     return
   }
@@ -254,6 +362,7 @@ export default async function handle(
   const recipientRecord = await em.findOne(MessageRecipient, {
     messageId: payload.messageId,
     recipientUserId: payload.recipientUserId,
+    deletedAt: null,
   })
   if (!recipientRecord) {
     logger.error('Recipient row not found', { messageId: payload.messageId, recipientUserId: payload.recipientUserId })
@@ -293,6 +402,7 @@ export default async function handle(
   }
 
   try {
+    await assertSenderCanSendEmail(ctx, message, sender)
     await sendMessageEmailToRecipient({
       em,
       message,
@@ -301,6 +411,7 @@ export default async function handle(
       sender,
       objects,
       attachments,
+      attachmentAccess: resolveOptionalAttachmentAccess(ctx, message),
     })
     await emitEmailDeliveryEvent(ctx, 'messages.message.email_sent', {
       messageId: message.id,
@@ -328,5 +439,6 @@ export default async function handle(
       organizationId: message.organizationId ?? null,
     })
     logger.error('Recipient email send failed', { err: error })
+    reportTelemetryError(error, { module: 'messages', code: 'messages.recipient_email_failed' })
   }
 }

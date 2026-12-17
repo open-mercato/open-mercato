@@ -491,3 +491,7 @@ change, not a behaviour change; an assertion covering the new prop was added alo
 - The `config.ts` parser ignores commented-out declarations, rejects a second `locales`/`defaultLocale`
   declaration, rejects declared codes that are not normalized, and requires `defaultLocale` to be a single
   string literal (an `as`/`satisfies` type suffix is allowed).
+
+### 2026-11-30
+- Follow-up #10954: an app can now **narrow** the served set with `restrictLocales(codes)`, the
+  counterpart of `registerLocales`. See [Narrow the Supported Locale Set](2026-11-30-narrow-supported-locales.md).

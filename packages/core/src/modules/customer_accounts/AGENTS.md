@@ -4,7 +4,7 @@ Customer-facing identity and portal authentication with a two-tier RBAC model. T
 
 ## Always
 
-1. **MUST hash passwords with `bcryptjs` (cost >= 10)** — never store plaintext passwords
+1. **MUST hash and verify passwords through `getPasswordHasher()` (`@open-mercato/shared/lib/auth/passwordHasher`)** — never store plaintext passwords, never call `bcryptjs` directly for passwords
 2. **MUST return minimal error messages on auth endpoints** — never reveal whether an email exists (use generic "Invalid email or password")
 3. **MUST rate-limit all public auth endpoints** (login, signup, password reset, magic link) — both per-email and per-IP
 4. **MUST validate all inputs with zod** — schemas live in `data/validators.ts`
@@ -79,7 +79,7 @@ Both have `showInSidebar: false` and `defaultEditor: false`.
 2. Validate input with `loginSchema`
 3. Look up user by email hash + tenantId
 4. Check account active and not locked
-5. Verify password with bcrypt
+5. Verify password with `passwordHasher` (outdated hashes are re-hashed after a successful login)
 6. On failure: increment failed attempts, lock after 5 failures (15 min lockout)
 7. On success: reset failed attempts, update `lastLoginAt`
 8. Resolve RBAC features via `CustomerRbacService.loadAcl`
@@ -201,54 +201,7 @@ All services are registered as **scoped** (per-request) via `di.ts`.
 
 ## API Directory Structure
 
-```
-api/
-├── post/
-│   ├── login.ts                          # Customer login
-│   ├── signup.ts                         # Self-registration
-│   ├── email/verify.ts                   # Email verification
-│   ├── password/reset-request.ts         # Request password reset
-│   ├── password/reset-confirm.ts         # Confirm password reset
-│   ├── magic-link/request.ts             # Request magic link
-│   ├── magic-link/verify.ts              # Verify magic link
-│   ├── invitations/accept.ts             # Accept invitation
-│   ├── admin/users.ts                    # Admin: create user
-│   ├── admin/users-invite.ts             # Admin: invite user
-│   ├── admin/users/[id]/reset-password.ts # Admin: reset user password
-│   ├── admin/users/[id]/verify-email.ts  # Admin: force verify email
-│   ├── admin/roles.ts                    # Admin: create role
-│   ├── portal/logout.ts                  # Portal: logout
-│   ├── portal/sessions-refresh.ts        # Portal: refresh JWT
-│   ├── portal/password-change.ts         # Portal: change password
-│   ├── portal/users-invite.ts            # Portal admin: invite user
-│   └── portal/feature-check.ts           # Portal: check feature access
-├── get/
-│   ├── admin/users.ts                    # Admin: list users
-│   ├── admin/users/[id].ts              # Admin: get user detail
-│   ├── admin/roles.ts                    # Admin: list roles
-│   ├── admin/roles/[id].ts              # Admin: get role detail
-│   ├── portal/profile.ts                # Portal: get own profile
-│   ├── portal/sessions.ts               # Portal: list own sessions
-│   ├── portal/users.ts                  # Portal admin: list company users
-│   ├── portal/events/stream.ts          # Portal: SSE event stream
-│   ├── portal/notifications.ts          # Portal: list notifications
-│   └── portal/notifications/unread-count.ts # Portal: unread count
-├── put/
-│   ├── admin/users/[id].ts              # Admin: update user
-│   ├── admin/roles/[id].ts              # Admin: update role
-│   ├── admin/roles/[id]/acl.ts          # Admin: update role ACL
-│   ├── portal/profile.ts                # Portal: update own profile
-│   ├── portal/users/[id]/roles.ts       # Portal admin: assign roles
-│   ├── portal/notifications/[id]/read.ts     # Portal: mark notification read
-│   ├── portal/notifications/[id]/dismiss.ts  # Portal: dismiss notification
-│   └── portal/notifications/mark-all-read.ts # Portal: mark all read
-└── delete/
-    ├── admin/users/[id].ts              # Admin: soft-delete user
-    ├── admin/users/[id]/sessions/[sessionId].ts # Admin: revoke a customer session
-    ├── admin/roles/[id].ts              # Admin: delete role
-    ├── portal/users/[id].ts             # Portal admin: remove user
-    └── portal/sessions/[id].ts          # Portal: revoke session
-```
+Routes are path-based files under `api/` (the file path is the URL; each file exports its HTTP method handlers): public auth at the root (`login.ts`, `signup.ts`, `password/*`, `magic-link/*`, `email/verify.ts`, `invitations/accept.ts`, `domain-*`), staff admin under `api/admin/`, customer self-service under `api/portal/`. List `api/` for the current set.
 
 ### API Scopes
 
@@ -342,15 +295,14 @@ host. Register against the normalized (dot) form only — `injection-table.test.
 
 ### Staff Navigation
 
-- Staff-facing `customer_accounts` pages belong in **Settings → Customer Portal**.
-- Keep the whole section together: **Users**, **Roles**, and **Portal Settings** as peer items.
+- **Users** and **Roles** belong in **Settings → Customer Portal** (`pageGroupKey: 'customer_accounts.settings.section'`); **Portal Settings** and its domain page sit in **Settings → Module Configs** (`settings/page.meta.ts`).
 - Do not place these pages in the main **Customers** sidebar group unless a future spec explicitly changes the information architecture.
 
 ## Security
 
 ### Password Handling
 
-- Hash with `bcryptjs` cost 10 (`BCRYPT_COST = 10`)
+- Hash with `getPasswordHasher()` (bcrypt cost 10 by default, Argon2id with `OM_PASSWORD_HASH=argon2id`)
 - Minimum 8 characters, maximum 128 characters
 - Never log password values
 
@@ -416,10 +368,7 @@ Default role assignments (from `setup.ts`):
 
 | Directory | When to modify |
 |-----------|---------------|
-| `api/post/` | When adding new public or admin write endpoints |
-| `api/get/` | When adding read endpoints (admin or portal) |
-| `api/put/` | When adding update endpoints |
-| `api/delete/` | When adding deletion endpoints |
+| `api/` | When adding or changing public, `admin/` or `portal/` endpoints |
 | `backend/` | When changing admin UI pages for customer management |
 | `data/` | When changing ORM entities or zod validators |
 | `lib/` | When modifying auth helpers, rate limiting, or token generation |

@@ -32,16 +32,20 @@ const fulltextConfig: NonNullable<FulltextSearchSectionProps['fulltextConfig']> 
   },
 }
 
-function jsonResponse(body: unknown, status = 200) {
+function textResponse(text: string, status = 200) {
   return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => body,
+    text: async () => text,
   } as Response)
 }
 
+function jsonResponse(body: unknown, status = 200) {
+  return textResponse(JSON.stringify(body), status)
+}
+
 function mockFetch(reindexBody: unknown) {
-  const fetchMock = jest.fn((url: string) => {
+  const fetchMock = jest.fn((url: string, _init?: RequestInit) => {
     if (url === '/api/search/reindex') return jsonResponse(reindexBody)
     return jsonResponse({ logs: [], errors: [] })
   })
@@ -107,13 +111,29 @@ describe('FulltextSearchSection full reindex result', () => {
     expect(flashMock).toHaveBeenCalledWith('Failed to reindex', 'error')
   })
 
+  it('flashes the localized reindex error when the server answers with a non-JSON failure', async () => {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: jest.fn((url: string) => url === '/api/search/reindex'
+        ? textResponse('<html>Internal Server Error</html>', 500)
+        : jsonResponse({ logs: [], errors: [] })),
+    })
+
+    const { onRefresh } = await runFullReindex()
+
+    expect(flashMock).toHaveBeenCalledWith('Failed to reindex', 'error')
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
   it('flashes success when the reindex is ok', async () => {
-    mockFetch({ ok: true, action: 'reindex', entityId: null, result: { entitiesProcessed: 1, recordsIndexed: 3 } })
+    const fetchMock = mockFetch({ ok: true, action: 'reindex', entityId: null, result: { entitiesProcessed: 1, recordsIndexed: 3 } })
 
     const { onRefresh } = await runFullReindex()
 
     expect(flashMock).toHaveBeenCalledWith('Operation completed successfully: 3 documents indexed', 'success')
     expect(onRefresh).toHaveBeenCalled()
+    const activityRequest = fetchMock.mock.calls.find(([url]) => url === '/api/query_index/status')
+    expect(new Headers(activityRequest?.[1]?.headers).get('x-om-forbidden-redirect')).toBe('0')
   })
 })
 
@@ -151,4 +171,102 @@ it('renders Polish environment help even when the API returns English hints', ()
     expect(screen.getByText(polishTranslations[`search.settings.fulltext.hints.${key}` as keyof typeof polishTranslations])).toBeTruthy()
   }
   expect(screen.queryByText('API key for authentication with Meilisearch')).toBeNull()
+})
+
+it('renders non-stock provider capabilities and explains unavailable state on Index Management', async () => {
+  const fetchMock = jest.fn(() => jsonResponse({ logs: [], errors: [] }))
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: fetchMock,
+  })
+  render(
+    <I18nProvider locale="en" dict={{}}>
+      <FulltextSearchSection
+        fulltextConfig={{
+          ...fulltextConfig,
+          driver: 'open-mercato/azure-ai-search',
+          activeDriver: {
+            id: 'open-mercato/azure-ai-search',
+            label: 'Azure AI Search',
+            status: 'unavailable',
+            reasonCode: 'timeout',
+            capabilities: {
+              supportsClearIndex: true,
+              supportsRecreateIndex: false,
+              supportsPurge: true,
+              supportsIndexStats: false,
+            },
+          },
+          selection: { source: 'explicit' },
+          drivers: [{
+            id: 'open-mercato/azure-ai-search',
+            settings: [
+              { name: 'OM_SEARCH_AZURE_ENDPOINT', set: true },
+              { name: 'OM_SEARCH_AZURE_AUTH', set: true },
+            ],
+          }],
+        }}
+        fulltextConfigLoading={false}
+        fulltextStats={null}
+        fulltextReindexLock={null}
+        loading={false}
+        onStatsUpdate={jest.fn()}
+        onRefresh={jest.fn().mockResolvedValue(undefined)}
+      />
+    </I18nProvider>,
+  )
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+  expect(screen.getByText(/Azure AI Search/)).toBeTruthy()
+  expect(screen.getByText('explicit')).toBeTruthy()
+  expect(screen.getByText('OM_SEARCH_AZURE_ENDPOINT')).toBeTruthy()
+  expect(screen.queryByText('MEILISEARCH_HOST')).toBeNull()
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+  expect(screen.getByText('Provider unavailable')).toBeTruthy()
+  expect(screen.getByText('timeout')).toBeTruthy()
+  expect(screen.queryByText(/No index found/)).toBeNull()
+  expect((screen.getByRole('button', { name: 'Clear Index' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Full Reindex' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.queryByRole('button', { name: 'Recreate Index' })).toBeNull()
+})
+
+it('hides Full Reindex when the provider supports no maintenance operations', async () => {
+  const fetchMock = jest.fn(() => jsonResponse({ logs: [], errors: [] }))
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, value: fetchMock })
+  render(
+    <I18nProvider locale="en" dict={{}}>
+      <FulltextSearchSection
+        fulltextConfig={{
+          ...fulltextConfig,
+          driver: 'example/readonly',
+          activeDriver: {
+            id: 'example/readonly',
+            label: 'Readonly Search',
+            status: 'ready',
+            reasonCode: null,
+            capabilities: {
+              supportsClearIndex: false,
+              supportsRecreateIndex: false,
+              supportsPurge: false,
+              supportsIndexStats: false,
+            },
+          },
+          selection: { source: 'explicit' },
+          drivers: [{ id: 'example/readonly', settings: [] }],
+        }}
+        fulltextConfigLoading={false}
+        fulltextStats={null}
+        fulltextReindexLock={null}
+        loading={false}
+        onStatsUpdate={jest.fn()}
+        onRefresh={jest.fn().mockResolvedValue(undefined)}
+      />
+    </I18nProvider>,
+  )
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+  fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+  expect(screen.queryByRole('button', { name: 'Full Reindex' })).toBeNull()
+  expect(screen.queryByText(/No index found/)).toBeNull()
 })
