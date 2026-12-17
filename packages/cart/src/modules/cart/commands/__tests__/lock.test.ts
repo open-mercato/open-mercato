@@ -1648,3 +1648,155 @@ describe('cart.lock stored-buyer identity refresh (TC-CART-TRUST-06, D-R5-CA19)'
     expect(row.priceKindId).toBeNull()
   })
 })
+
+describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-26, D-R5-CA12)', () => {
+  const SESSION = 'checkout-session-1'
+
+  function seedConvertibleCart(overrides: FakeRow = {}): FakeRow {
+    const row = seedHeldLock(overrides)
+    seededCartLines = [
+      makeLineFixture({ id: 'line-1' }),
+      makeLineFixture({ id: 'gift-1', lineNumber: 2, origin: 'promotion', unitPriceNet: '0', unitPriceGross: '0' }),
+      makeLineFixture({ id: 'line-gone', lineNumber: 3, deletedAt: new Date('2026-03-01T00:00:00.000Z') }),
+    ]
+    return row
+  }
+
+  const orderMap = [
+    { cartLineId: 'line-1', salesOrderLineId: 'order-line-1' },
+    { cartLineId: 'gift-1', salesOrderLineId: 'order-line-2' },
+  ]
+
+  function convert(input: Partial<CartMarkConvertedInput>) {
+    return attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', { checkoutSessionId: SESSION, ...input })
+  }
+
+  it('converts with a full order line map and emits the full payload', async () => {
+    const row = seedConvertibleCart()
+    const attempt = await convert({ salesOrderId: 'order-1', lineMap: orderMap })
+
+    expect(attempt.result).toEqual({ cart: expect.objectContaining({ status: 'converted' }) })
+    expect(attempt.result!.alreadyConverted).toBeUndefined()
+    expect(row).toMatchObject({ convertedDocumentId: 'order-1', convertedDocumentKind: 'order', checkoutSessionId: SESSION })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.cart.converted',
+      {
+        cartId: CART_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        checkoutSessionId: SESSION,
+        salesOrderId: 'order-1',
+        salesQuoteId: null,
+        lineMap: orderMap,
+      },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+  })
+
+  it('converts a quote with a quote line map and records the quote identity', async () => {
+    const row = seedConvertibleCart({ lockPurpose: 'quote' })
+    const quoteMap = [
+      { cartLineId: 'line-1', salesQuoteLineId: 'quote-line-1' },
+      { cartLineId: 'gift-1', salesQuoteLineId: 'quote-line-2' },
+    ]
+    const attempt = await convert({ salesQuoteId: 'quote-1', lineMap: quoteMap })
+    expect(attempt.result!.cart.status).toBe('converted')
+    expect(row).toMatchObject({ convertedDocumentId: 'quote-1', convertedDocumentKind: 'quote' })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.cart.converted',
+      expect.objectContaining({ salesOrderId: null, salesQuoteId: 'quote-1', lineMap: quoteMap }),
+      expect.anything(),
+    )
+  })
+
+  it('emits null payload fields and records no identity on a legacy conversion', async () => {
+    const row = seedConvertibleCart()
+    await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+    expect(row).toMatchObject({ status: 'converted' })
+    expect(row.convertedDocumentId ?? null).toBeNull()
+    expect(row.convertedDocumentKind ?? null).toBeNull()
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.cart.converted',
+      expect.objectContaining({ checkoutSessionId: SESSION, salesOrderId: null, salesQuoteId: null, lineMap: null }),
+      expect.anything(),
+    )
+  })
+
+  it('records no identity for a session without a document id', async () => {
+    const row = seedConvertibleCart()
+    await convert({})
+    expect(row.status).toBe('converted')
+    expect(row.convertedDocumentId ?? null).toBeNull()
+  })
+
+  it.each([
+    ['a foreign line', { salesOrderId: 'order-1', lineMap: [...orderMap, { cartLineId: 'line-foreign', salesOrderLineId: 'order-line-3' }] }],
+    ['a deleted line', { salesOrderId: 'order-1', lineMap: [...orderMap, { cartLineId: 'line-gone', salesOrderLineId: 'order-line-3' }] }],
+    ['a missing gift line', { salesOrderId: 'order-1', lineMap: [orderMap[0]] }],
+    ['a missing customer line', { salesOrderId: 'order-1', lineMap: [orderMap[1]] }],
+    ['a line named twice', { salesOrderId: 'order-1', lineMap: [orderMap[0], orderMap[0], orderMap[1]] }],
+    ['both line ids on an entry', { salesOrderId: 'order-1', lineMap: [{ ...orderMap[0], salesQuoteLineId: 'quote-line-1' }, orderMap[1]] }],
+    ['the quote line id on an order', { salesOrderId: 'order-1', lineMap: [{ cartLineId: 'line-1', salesQuoteLineId: 'q-1' }, { cartLineId: 'gift-1', salesQuoteLineId: 'q-2' }] }],
+    ['no line id on an entry', { salesOrderId: 'order-1', lineMap: [{ cartLineId: 'line-1' }, orderMap[1]] }],
+    ['a map without a document id', { lineMap: orderMap }],
+    ['both document ids', { salesOrderId: 'order-1', salesQuoteId: 'quote-1', lineMap: orderMap }],
+    ['both document ids without a map', { salesOrderId: 'order-1', salesQuoteId: 'quote-1' }],
+    ['a malformed entry', { salesOrderId: 'order-1', lineMap: [{ cartLineId: '', salesOrderLineId: 'order-line-1' }] }],
+  ])('answers 400 cart_convert_line_map_invalid for %s and writes nothing', async (_label, input) => {
+    const row = seedConvertibleCart({ lockPurpose: null })
+    const snapshot = { ...row }
+    const attempt = await convert(input as Partial<CartMarkConvertedInput>)
+    expect(attempt.error?.status).toBe(400)
+    expect(attempt.error?.body).toEqual({ error: '[internal] cart_convert_line_map_invalid', code: 'cart_convert_line_map_invalid' })
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  function seedConvertedCart(overrides: FakeRow = {}): FakeRow {
+    return seedConvertibleCart({
+      status: 'converted',
+      resolvedAt: new Date('2026-03-01T00:00:00.000Z'),
+      checkoutAttempt: null,
+      convertedCheckoutAttempt: 2,
+      convertedDocumentId: 'order-1',
+      convertedDocumentKind: 'order',
+      ...overrides,
+    })
+  }
+
+  it('replays the same session, attempt and document: alreadyConverted, nothing written or emitted', async () => {
+    const row = seedConvertedCart()
+    const snapshot = { ...row }
+    const attempt = await convert({ checkoutAttempt: 2, salesOrderId: 'order-1', lineMap: orderMap })
+    expect(attempt.result).toEqual({ cart: expect.objectContaining({ status: 'converted' }), alreadyConverted: true })
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('replays an unversioned conversion with the attempt omitted', async () => {
+    seedConvertedCart({ convertedCheckoutAttempt: null })
+    const attempt = await convert({ salesOrderId: 'order-1' })
+    expect(attempt.result!.alreadyConverted).toBe(true)
+  })
+
+  it.each([
+    ['another session', { checkoutSessionId: 'other-session', checkoutAttempt: 2, salesOrderId: 'order-1' }, {}],
+    ['another attempt', { checkoutAttempt: 1, salesOrderId: 'order-1' }, {}],
+    ['an omitted attempt', { salesOrderId: 'order-1' }, {}],
+    ['another order id', { checkoutAttempt: 2, salesOrderId: 'order-2' }, {}],
+    ['a quote id', { checkoutAttempt: 2, salesQuoteId: 'order-1' }, {}],
+    ['no document id', { checkoutAttempt: 2 }, {}],
+    ['an omitted session', { checkoutSessionId: undefined, checkoutAttempt: 2, salesOrderId: 'order-1' }, {}],
+    ['a legacy conversion without identity', { checkoutAttempt: 2, salesOrderId: 'order-1' }, { convertedDocumentId: null, convertedDocumentKind: null }],
+  ])('answers the uniform 404 to a replay with %s and changes nothing', async (_label, input, overrides) => {
+    const row = seedConvertedCart(overrides)
+    const snapshot = { ...row }
+    const attempt = await convert(input as Partial<CartMarkConvertedInput>)
+    expect(attempt.error?.status).toBe(404)
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+})

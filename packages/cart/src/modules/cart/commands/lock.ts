@@ -7,10 +7,12 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
-import { Cart } from '../data/entities'
-import type { CartLockPurpose } from '../data/entities'
+import { Cart, CartLine } from '../data/entities'
+import type { CartConvertedDocumentKind, CartLockPurpose } from '../data/entities'
+import { cartMarkConvertedLineMapSchema } from '../data/validators'
+import type { CartMarkConvertedLineMapEntry } from '../data/validators'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { warnMissingSessionBinding } from '../lib/sessionBinding'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
@@ -541,9 +543,68 @@ export type CartMarkConvertedInput = {
   salesOrderId?: string
   /** The quote this conversion created; checked against `lock_purpose` (§9.1, D-R5-CA3). */
   salesQuoteId?: string
+  /**
+   * §9.1 "Conversion payload" (K8, D-R5-26): every live line of the cart once, gift lines
+   * included, each with the one document line id that matches the outcome. Omitted, the check
+   * is skipped (Release 4 callers).
+   */
+  lineMap?: CartMarkConvertedLineMapEntry[]
 } & CartSessionBindingInput
 
-export type CartMarkConvertedResult = { cart: CartSummary }
+/** `alreadyConverted` is `true` only on a replay of the same conversion (D-R5-CA12). */
+export type CartMarkConvertedResult = { cart: CartSummary; alreadyConverted?: boolean }
+
+function lineMapInvalid(): CrudHttpError {
+  return new CrudHttpError(400, { error: '[internal] cart_convert_line_map_invalid', code: 'cart_convert_line_map_invalid' })
+}
+
+type ConversionDocument = { kind: CartConvertedDocumentKind; id: string }
+
+function conversionDocumentOf(input: CartMarkConvertedInput): ConversionDocument | null {
+  if (input.salesOrderId !== undefined && input.salesQuoteId !== undefined) throw lineMapInvalid()
+  if (input.salesOrderId !== undefined) return { kind: 'order', id: input.salesOrderId }
+  if (input.salesQuoteId !== undefined) return { kind: 'quote', id: input.salesQuoteId }
+  return null
+}
+
+/**
+ * §9.1 (K8, D-R5-26): the map covers every live line exactly once, names no other line, and each
+ * entry carries exactly the line id of the outcome. A map without a document id has no outcome
+ * to check against, so it is refused.
+ */
+export function validateConversionLineMap(
+  lineMap: CartMarkConvertedInput['lineMap'],
+  document: ConversionDocument | null,
+  liveLineIds: Set<string>,
+): void {
+  if (lineMap === undefined) return
+  const parsed = cartMarkConvertedLineMapSchema.safeParse(lineMap)
+  if (!parsed.success || !document) throw lineMapInvalid()
+  const expectedKey = document.kind === 'order' ? 'salesOrderLineId' : 'salesQuoteLineId'
+  const otherKey = document.kind === 'order' ? 'salesQuoteLineId' : 'salesOrderLineId'
+  const seen = new Set<string>()
+  for (const entry of parsed.data) {
+    if (entry[expectedKey] === undefined || entry[otherKey] !== undefined) throw lineMapInvalid()
+    if (seen.has(entry.cartLineId) || !liveLineIds.has(entry.cartLineId)) throw lineMapInvalid()
+    seen.add(entry.cartLineId)
+  }
+  if (seen.size !== liveLineIds.size) throw lineMapInvalid()
+}
+
+/**
+ * §9.1 "Conversion replay" (D-R5-CA12): the same session, attempt (`converted_checkout_attempt`,
+ * both null when unversioned) and document kind and id as the recorded conversion.
+ */
+function isConversionReplay(cart: Cart, input: CartMarkConvertedInput, document: ConversionDocument | null): boolean {
+  if (cart.status !== 'converted' || input.checkoutSessionId === undefined || !document) return false
+  if (!cart.convertedDocumentId || !cart.convertedDocumentKind) return false
+  return (
+    cart.checkoutSessionId === input.checkoutSessionId
+    && (cart.convertedCheckoutAttempt ?? null) === (input.checkoutAttempt ?? null)
+    && cart.convertedDocumentKind === document.kind
+    && cart.convertedDocumentId === document.id
+  )
+}
 
 /** §9.1 "Purpose binding": a quote lock never converts into an order, nor an order lock into a quote. */
 function assertConversionMatchesPurpose(cart: Cart, input: CartMarkConvertedInput): void {
@@ -560,14 +621,17 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
   async execute(input, ctx) {
     const scope: CartLockScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     assertCheckoutAttemptInput(input.checkoutAttempt)
+    const document = conversionDocumentOf(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const cart = await loadBasketCart(em, scope, input.cartId)
     if (!cart) throw notFound('[internal] cart not found')
     if (input.checkoutSessionId === undefined) warnMissingSessionBinding('cart.markConverted', cart.id, ctx)
 
-    // §9: `locked -> converted` only, so a converted cart (a repeated call included) is the
-    // uniform 404. §9.1 lapsed-lock table: a holding session's lapsed lock never converts.
+    // §9: `locked -> converted` only; a converted cart answers the uniform 404 unless the call
+    // replays its recorded conversion (D-R5-CA12). §9.1 lapsed-lock table: a holding session's
+    // lapsed lock never converts.
+    let replay = false
     await withCartLineMutationLock(
       em,
       cart.id,
@@ -575,10 +639,25 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
         async () => {
           const now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
+          if (isConversionReplay(cart, input, document)) {
+            replay = true
+            return
+          }
           const holder = resolveReleasableHolder(cart, input)
           const requireLive = input.checkoutSessionId !== undefined
           if (requireLive && !isLockLive(cart, now)) throw notFound('[internal] cart not found')
           assertConversionMatchesPurpose(cart, input)
+          if (input.lineMap !== undefined) {
+            const liveLines = (await findWithDecryption(
+              em,
+              CartLine,
+              { cartId: cart.id, deletedAt: null, tenantId: scope.tenantId, organizationId: scope.organizationId },
+              {},
+              scope,
+            )) as CartLine[]
+            validateConversionLineMap(input.lineMap, document, new Set(liveLines.map((line) => line.id)))
+          }
+          const recordIdentity = input.checkoutSessionId !== undefined && document !== null
           const affected = await em.nativeUpdate(
             Cart,
             {
@@ -594,6 +673,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
               updatedAt: now,
               convertedCheckoutAttempt: holder.checkoutAttempt,
               checkoutAttempt: null,
+              ...(recordIdentity ? { convertedDocumentId: document.id, convertedDocumentKind: document.kind } : {}),
             },
           )
           if (affected === 0) throw notFound('[internal] cart not found')
@@ -602,6 +682,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
       ],
       'cart.markConverted',
     )
+    if (replay) return { cart: toCartSummary(cart), alreadyConverted: true }
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -616,6 +697,10 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
       cartId: cart.id,
       tenantId: cart.tenantId,
       organizationId: cart.organizationId,
+      checkoutSessionId: cart.checkoutSessionId ?? null,
+      salesOrderId: input.salesOrderId ?? null,
+      salesQuoteId: input.salesQuoteId ?? null,
+      lineMap: input.lineMap ?? null,
     }, organizationEventScope(cart))
 
     return { cart: toCartSummary(cart) }
