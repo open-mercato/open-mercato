@@ -1,6 +1,6 @@
 {
   "changeClass": "knowledge-contract",
-  "baseRef": "f0884c8f09664b4bf5d39e22a56e9803f12555ba",
+  "baseRef": "2299f452cc8c6461b365ee71e7ced4d321a9c5a0",
   "affectedCaseIds": [
     "OMH-030",
     "OMH-221",
@@ -25,11 +25,11 @@
     },
     {
       "path": ".ai/specs/2026-07-24-standalone-ai-development-harness.md",
-      "sha256": "c2e36b16f73afd52d63b74337f83dae99fb0ebde4e2bec64ee2be7b9afdccef1"
+      "sha256": "d8d8800a50e071bac4ae241c36f1b0307ab7f2272efadba4f92d24d62d7b8b40"
     },
     {
       "path": "packages/create-app/README.md",
-      "sha256": "14fb2376cafbcd2323aa975e4e67613a59f7f66a40ad36a040e045a9f8b2ef2f"
+      "sha256": "eea4a74b128e12d7cf24b4b25d360d6666f730f501bd337a523017223d79ea59"
     },
     {
       "path": "packages/create-app/agentic/guides/backend-ui.md",
@@ -37,31 +37,31 @@
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/README.md",
-      "sha256": "da13bad5be53cb6e4d296f954e9254107948f3cbcdce6a00398b3726933c8460"
+      "sha256": "c89183d8b4d5d3a48d6b6f51be29f91fe387102ae8254840dae953eca82fe230"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/RELEASE.md",
-      "sha256": "42aef5c9c136b07c16bddac972bf64b255001a7af1e815a722e7f075af0c87c8"
+      "sha256": "f856698e0b1f6a50bec56919ec57c9492025bd953d2b36317749d91e4bc79bed"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/cases.json",
-      "sha256": "f50feff22aae4fd9baeb15ac338d8f9f15b0114db22c49d01bca2d3929fb2112"
+      "sha256": "b2d0fe28b1ad0d7662dbd500d40438e323a5e38ba92e38d33c99ac405a1a33b6"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/cases.schema.json",
-      "sha256": "ab9663f4d170d11f8b712e4e489cd0833d373ca510f46d1507efbdd894d66239"
+      "sha256": "ff3e4992de00eb717218a2f258c5a55fe3120b9e6cdf48c811be756659527be2"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/source-link-inventory.json",
-      "sha256": "275060e3e15a70db543e05ef8b034928c24fdeb52650441d3de911eda5047a12"
+      "sha256": "c5e43940448488a9cd0a76d59340f819f49956c4a50dbbf9760abb1691f3889a"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/validators.json",
-      "sha256": "7d42c0c195e1defe3b6d0c897e2f7a2c0a1a788e4972bb6ca002ab181af5f523"
+      "sha256": "3206baf3c293d76f68b7db5d4cd13ed2eca918b117730c1ec9dcebd2bcbe7d2e"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/SKILL.md",
-      "sha256": "28e9a3d26bf4cb1736873ffed8827277b5bbd5c8897f38c9421c53515e53bd17"
+      "sha256": "2d58c20eb4e19a236160f17305c6e5104fdaffbcc20292b3015f5bf3fb7ed38a"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/references/frontend-and-design-system.md",
@@ -69,11 +69,11 @@
     },
     {
       "path": "packages/create-app/scripts/source-links/source-link-inventory.json",
-      "sha256": "b6086de8c9f7b9e2f936f4fe0b754440fbf3779119e42551b94a476d48ea83c2"
+      "sha256": "228b811c7a78acb5b05c8747148eb8d579d7cebac661ae221cf161271d5f03c8"
     },
     {
       "path": "packages/create-app/scripts/source-links/source-link-topics.json",
-      "sha256": "f56679d9bd2efdf8c2b56915247aafc1616cfdcbb63a5ca9ad95caabc767c04e"
+      "sha256": "d8ec3299f1bf9b3e0cb5b84877f33dac146e285e538416de345eae24311217a3"
     }
   ],
   "generatedFiles": [],
@@ -89,9 +89,9 @@
   "sourceLinkInventory": {
     "path": "packages/create-app/scripts/source-links/source-link-inventory.json",
     "baselineRef": "f7c941570003f3abe920b1765995cbef98dcad0b",
-    "expectedOwnerCount": 34,
-    "expectedTopicCount": 172,
-    "resolvedLinkCount": 148,
+    "expectedOwnerCount": 35,
+    "expectedTopicCount": 183,
+    "resolvedLinkCount": 159,
     "baselineAssetCount": 8,
     "baselineDispositionCount": 136,
     "baselinePath": "packages/create-app/scripts/source-links/source-link-baseline.json",
