@@ -8,11 +8,11 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { FormRunner } from './FormRunner'
 import {
   createAnonymousRuntimeClient,
+  resolveRunnerLocale,
   type PublicFormContext,
   type PublicStartResponse,
   type RuntimeClient,
 } from './state/runtime-client'
-import { resolveRunnerLocale } from './state/runner-locale'
 
 /**
  * Single rendering primitive for every forms surface (spec
@@ -110,7 +110,10 @@ export function EmbeddedForm({ source, onReturnHome, className, onContextResolve
         return
       }
 
-      const initialLocale = resolveRunnerLocale(context.invitation?.locale, context.form.supportedLocales)
+      const initialLocale =
+        source.kind === 'invitation'
+          ? resolveRunnerLocale(context.invitation?.locale, context.form.supportedLocales)
+          : null
       const startLocale = initialLocale ?? context.default_locale
       const startBody =
         source.kind === 'distribution'

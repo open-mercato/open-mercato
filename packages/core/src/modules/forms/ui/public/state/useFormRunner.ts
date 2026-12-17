@@ -15,9 +15,8 @@ import type {
   RunnerSubmission,
 } from '../types'
 import { mergeOnConflict, useAutosave } from './useAutosave'
-import { createAuthRuntimeClient, type RuntimeClient } from './runtime-client'
+import { createAuthRuntimeClient, resolveRunnerLocale, type RuntimeClient } from './runtime-client'
 import { collectMissingRequired, deriveLogicState } from './logic-derivation'
-import { resolveRunnerLocale } from './runner-locale'
 import type { LogicState } from '../../../services/form-logic-evaluator'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'

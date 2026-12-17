@@ -1,9 +1,6 @@
 "use client"
 
-/* eslint-disable om-ds/require-loading-state -- Runtime clients return promises; FormRunner owns their loading presentation. */
-
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { resolveRunnerLocale } from './runner-locale'
 import type {
   RunnerActiveFormResponse,
   RunnerActor,
@@ -261,6 +258,29 @@ function uploadError(status: number): RunnerLoadError {
   if (status === 413) return makeError('VALIDATION', 'The file is too large.')
   if (status === 422) return makeError('VALIDATION', 'The file type is not allowed.')
   return makeError('UNKNOWN', `Upload failed (status ${status}).`)
+}
+
+function normalizeLocaleTag(value: string): string {
+  return value.trim().toLowerCase().replace(/_/g, '-')
+}
+
+/**
+ * Match a preferred locale (for example a personal invitation's) against the
+ * locales a form supports: the exact tag first, then its base language
+ * (`pl-PL` → `pl`). Returns `null` when the form supports neither.
+ */
+export function resolveRunnerLocale(
+  preferred: string | null | undefined,
+  supportedLocales: readonly string[] | null | undefined,
+): string | null {
+  if (!preferred || !supportedLocales?.length) return null
+  const normalized = normalizeLocaleTag(preferred)
+  if (!normalized) return null
+  const exact = supportedLocales.find((entry) => normalizeLocaleTag(entry) === normalized)
+  if (exact) return exact
+  const language = normalized.split('-')[0]
+  if (!language) return null
+  return supportedLocales.find((entry) => normalizeLocaleTag(entry) === language) ?? null
 }
 
 // ============================================================================

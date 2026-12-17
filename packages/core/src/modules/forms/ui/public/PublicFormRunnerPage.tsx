@@ -7,8 +7,7 @@ import { useLocale, useLocaleLocked, useSupportedLocales } from '@open-mercato/s
 import { resolveSupportedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { EmbeddedForm, type EmbeddedFormSource } from './EmbeddedForm'
-import { resolveRunnerLocale } from './state/runner-locale'
-import type { PublicFormContext } from './state/runtime-client'
+import { resolveRunnerLocale, type PublicFormContext } from './state/runtime-client'
 
 /**
  * Shared bootstrap for the two public runner entry points (`/f/:slug` open
