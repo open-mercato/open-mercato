@@ -124,9 +124,9 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/telemetry', () => ({
-  ...jest.requireActual('@open-mercato/telemetry'),
-  reportError: (...args: unknown[]) => mockReportError(...args),
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('@open-mercato/cache', () => ({

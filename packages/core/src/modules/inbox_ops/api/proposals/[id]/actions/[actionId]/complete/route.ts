@@ -6,7 +6,8 @@ import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/ser
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
-import { reportError } from '@open-mercato/telemetry'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { InboxProposal, InboxProposalAction } from '../../../../../../data/entities'
 import { ACTION_EXECUTABLE_STATUSES, recalculateProposalStatus } from '../../../../../../lib/executionEngine'
 import { formatZodErrors } from '../../../../../../lib/validation'
@@ -17,6 +18,8 @@ import {
   handleRouteError,
   isErrorResponse,
 } from '../../../../../routeHelpers'
+
+const logger = createLogger('inbox_ops')
 
 export const metadata = {
   PATCH: { requireAuth: true, requireFeatures: ['inbox_ops.proposals.manage'] },
@@ -112,7 +115,8 @@ export async function PATCH(req: Request) {
           ...ctx.scope,
         }, { ...organizationEventScope(ctx), persistent: true })
       } catch (error) {
-        reportError(error, { module: 'inbox_ops', code: 'inbox_ops.action_executed_emit_failed' })
+        logger.warn('Failed to publish completed action event', { err: error, actionId: action.id })
+        reportTelemetryError(error, { module: 'inbox_ops', code: 'inbox_ops.action_executed_emit_failed' })
       }
     }
 
