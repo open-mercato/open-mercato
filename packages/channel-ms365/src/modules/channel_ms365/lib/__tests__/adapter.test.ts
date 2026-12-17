@@ -346,16 +346,7 @@ describe('Ms365ChannelAdapter.refreshCredentials', () => {
       // Integrations form stores) must not replace the granted list.
       oauthClient: { clientId: 'cid', clientSecret: 'sec', scopes: ['https://graph.microsoft.com/Mail.ReadWrite'] },
     })
-    expect(requested[0]).toEqual(usScopes)
-    expect(
-      requested[0].some((s) => {
-        try {
-          return new URL(s).hostname === 'graph.microsoft.com'
-        } catch {
-          return false
-        }
-      }),
-    ).toBe(false)
+    expect(requested).toEqual([usScopes])
     expect(result.credentials.requestedScopes).toEqual(usScopes)
   })
 
