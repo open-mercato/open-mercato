@@ -1,6 +1,6 @@
 # Deployment access design consolidation
 
-Status: in-progress
+Status: complete
 Engine: om-auto-create-pr (steps: 6, --loop: no; threshold: 20)
 Source doc: .ai/specs/enterprise/2026-11-24-cloudflare-zero-trust-access.md
 Source PR: #10536 at 35bac0b5b592a244e8e907cf537ab2c3a39601b0
@@ -47,8 +47,8 @@ PR: #12992
 
 ### Phase 3: Deliver and clean up
 
-- [ ] 3.1 Publish ready replacement and reconcile source closure
-- [ ] 3.2 Report evidence and release owned claims
+- [x] 3.1 Publish ready replacement and reconcile source closure — #12992 ready; #10536 closed 2026-12-17T13:57:54Z, source branch/haxiorz retained
+- [x] 3.2 Report evidence and release owned claims — parent Assets deployment-access-autonomous-final.md/json; source claim released; replacement compare-delete is the final publication transaction and its result is verified in those reports
 
 ## Source reconciliation
 
@@ -74,3 +74,7 @@ Five meaningful source commits use `cherry-pick -x`, preserving author/date and 
 All three reviews are native COMMENT events on the author's own PR, with specification findings/recommendations; none counts as independent native approval. All eight screens and sixteen provider/protection combinations exercised headlessly; rounds 2/3 assert admission-unavailable and changed-authority completion disabled. Round 3 includes settings lifecycle/secret cancel/keyboard theme and narrow-screen authority-state reachability. Zero console/page errors, external requests or document overflow. Markdown/GFM AST, local refs, JS syntax, generated token sync and exact source/asset/credit assertions pass. No app, database, runtime provider tests or broad gates run. Draft CI deliberately fails a draft assertion; final hosted status is reported separately after ready, never waived.
 
 Only source design changes after the exact snapshot: SSO admission reconciliation, KMS reference repair, planned provider package locations aligned to current rules, explicit simulated/pending acceptance copy, two illustrative denial states and mobile wrapping, and generated prototype token refresh. Every other source edit and all twelve PNGs remain intact. Human acceptance and live pilots remain future implementation gates. Infrastructure provisioning stays separate in open-mercato/terraform-modules#5, as noted by the source maintainer; no infrastructure delivery is claimed.
+
+## Final handback
+
+Source #10536 is closed as superseded, never merged; source branch and human assignee retained. Replacement #12992 is ready for independent review. It remains in `review`, not an invented approving/merge state. Three native COMMENT reviews and documentary QA evidence do not supply native independent approval or human acceptance. Current hosted checks and final ownership-aware cleanup results are recorded in parent Assets `deployment-access-autonomous-final.md/json`; no CI gate is waived. Local static server and every browser started here are stopped; the assigned Cez worktree is reused and retained. Final pushes affect this task branch only. Exact-SHA owned-lock release follows the final plan push, with no later project mutations.
