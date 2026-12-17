@@ -1,4 +1,5 @@
 import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import type { CustomEntityPrivacyPolicy } from '@open-mercato/shared/modules/entities'
 
 // Definitions of custom fields scoped to an entity type and organization
 @Entity({ tableName: 'custom_field_defs' })
@@ -142,6 +143,11 @@ export class CustomEntity {
   @Property({ name: 'access_restricted', type: 'boolean', default: false })
   accessRestricted: boolean = false
 
+  // Explicit GDPR privacy classification and subject-ownership policy.
+  // Null means unclassified (existing records default to unclassified and fail closed on erasure).
+  @Property({ name: 'privacy_policy_json', type: 'jsonb', nullable: true })
+  privacyPolicyJson?: CustomEntityPrivacyPolicy | null
+
   // Note: Per-field UI preferences (list visibility, filter visibility, form editability)
   // are stored in CustomFieldDef.configJson, not at entity level.
 
@@ -186,6 +192,9 @@ export class CustomEntityStorage {
 
   @Property({ name: 'doc', type: 'json' })
   doc!: any
+
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

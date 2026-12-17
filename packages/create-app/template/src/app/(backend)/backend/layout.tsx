@@ -25,7 +25,10 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { BrowserTelemetry } from '@open-mercato/telemetry/browser'
 import { resolveBrowserTelemetryConfig } from '@open-mercato/telemetry/browser/server'
 import { DemoFeedbackWidget } from '@/components/DemoFeedbackWidget'
+import { EnterpriseGdprNotice } from '@/components/EnterpriseGdprNotice'
 import { BackendHeaderChrome } from '@/components/BackendHeaderChrome'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
+import { resolveEnterpriseGdprWarningState } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 
 function collectStaticSettingsPathPrefixes(): string[] {
   const prefixes = new Set<string>()
@@ -140,6 +143,9 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   // toggled per environment without a rebuild. Null keeps the SDK chunk from
   // ever being requested.
   const browserTelemetryConfig = resolveBrowserTelemetryConfig({ cookieHeader: cookieStore.toString() })
+  const enterpriseGdprWarningState = resolveEnterpriseGdprWarningState({ env: process.env })
+  const enterpriseGdprNoticeAcknowledged = Boolean(cookieStore.get(ENTERPRISE_GDPR_NOTICE_ACK_COOKIE)?.value)
+  const showEnterpriseGdprNotice = enterpriseGdprWarningState.shouldWarn && !enterpriseGdprNoticeAcknowledged
 
   return (
     <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
@@ -177,6 +183,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
             {children}
           </PageInjectionBoundary>
           {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
+          {showEnterpriseGdprNotice ? <EnterpriseGdprNotice /> : null}
           <BrowserTelemetry config={browserTelemetryConfig} />
         </AppShell>
       </DateLocaleSettingsProvider>
