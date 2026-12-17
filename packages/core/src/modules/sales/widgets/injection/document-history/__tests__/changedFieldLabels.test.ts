@@ -6,6 +6,7 @@ import pl from '../../../../i18n/pl.json'
 import de from '../../../../i18n/de.json'
 import es from '../../../../i18n/es.json'
 import ko from '../../../../i18n/ko.json'
+import { formatChangeFieldValue } from '@open-mercato/core/modules/audit_logs/lib/changeRows'
 import { CHANGED_FIELD_LABELS, translateChangedField } from '../widget.client'
 
 const dictionaries: Record<string, Record<string, string>> = {
@@ -18,7 +19,11 @@ const dictionaries: Record<string, Record<string, string>> = {
 
 function translatorFor(locale: string) {
   const dict = dictionaries[locale]
-  return (key: string, fallback?: string) => dict[key] ?? fallback ?? key
+  return (key: string, fallback?: string, params?: Record<string, string | number>) => {
+    const template = dict[key] ?? fallback ?? key
+    if (!params) return template
+    return template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
+  }
 }
 
 // Snapshot diffs persist raw column names; these are the document-level fields
@@ -29,6 +34,7 @@ const DOCUMENT_FIELDS = [
   'customer_snapshot',
   'metadata',
   'adjustments',
+  'recurrence',
   'grand_total_gross_amount',
   'grand_total_net_amount',
   'outstanding_amount',
@@ -60,6 +66,40 @@ describe('document history changed-field labels', () => {
   test('still humanizes fields that have no declared label', () => {
     const translate = translatorFor('en')
     expect(translateChangedField(translate, 'some_unmapped_column')).toBe('Some Unmapped Column')
+    expect(translateChangedField(translate, 'some_unmapped_column_exact')).toBe('Some Unmapped Column Exact')
+  })
+
+  test.each(Object.keys(dictionaries))('reuses existing labels for exact money fields in %s', (locale) => {
+    const translate = translatorFor(locale)
+    const fields = [
+      'subtotalNetAmount', 'subtotalGrossAmount', 'discountTotalAmount', 'taxTotalAmount',
+      'grandTotalNetAmount', 'grandTotalGrossAmount', 'paidTotalAmount', 'outstandingAmount',
+      'unitPriceNet', 'unitPriceGross', 'discountAmount', 'exchangeRate',
+    ]
+    for (const field of fields) {
+      const expected = dictionaries[locale][CHANGED_FIELD_LABELS[field].key]
+      const snakeCase = field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)
+      for (const variant of [`${field}Exact`, `${snakeCase}_exact`, `order.${snakeCase}_exact`]) {
+        expect(translateChangedField(translate, variant)).toBe(expected)
+      }
+    }
+  })
+
+  test.each(Object.keys(dictionaries))('reuses the items label for lines in %s', (locale) => {
+    expect(translateChangedField(translatorFor(locale), 'lines')).toBe(dictionaries[locale]['sales.documents.items.title'])
+  })
+
+  test('registers human-readable localized conflict value formatting for recurrence', () => {
+    const value = { frequency: 'quarterly', startsOn: '2026-12-31', anchorDay: null, periodCount: 4 }
+    const formattedPl = formatChangeFieldValue('recurrence', value, translatorFor('pl'), 'pl')
+    expect(typeof formattedPl).toBe('string')
+    expect(formattedPl).toContain('Co kwartał')
+    expect(formattedPl).toContain('liczba płatności: 4')
+    expect(formattedPl).not.toContain('{')
+
+    const formattedEn = formatChangeFieldValue('recurrence', value, translatorFor('en'), 'en-US')
+    expect(formattedEn).toBe('Quarterly from Dec 31, 2026, 4 payments')
+    expect(formatChangeFieldValue('recurrence', null, translatorFor('en'), 'en-US')).toBeNull()
   })
 })
 

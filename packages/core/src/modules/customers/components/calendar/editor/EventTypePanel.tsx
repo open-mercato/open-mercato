@@ -2,15 +2,18 @@
 
 import * as React from 'react'
 import { z } from 'zod'
+import { Video } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { Input } from '@open-mercato/ui/primitives/input'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { CalendarEventTypePanelProps, EffectiveCalendarEventType } from '../../../calendar-event-types'
-import { defaultRepeatDaysForDateInput, type EditorFormState } from '../../../lib/calendar/editorPayload'
+import { defaultRepeatDaysForDateInput, type EditorFormState, type EditorParticipant } from '../../../lib/calendar/editorPayload'
 import { extensionPoints } from '../../../extension-points'
+import { CreatePersonDialog, type CreatedPersonSummary } from '../../detail/CreatePersonDialog'
 import { Field } from './inputs'
 import { LocationField } from './LocationField'
-import { PeopleField } from './PeopleField'
+import { PeopleField, type PeopleFieldAvailability } from './PeopleField'
 import { PriorityField } from './PriorityField'
 import { RepeatField } from './RepeatField'
 import { ResourcesField } from './ResourcesField'
@@ -23,6 +26,8 @@ const PEOPLE_FIELD_TEXT = {
   to: { labelKey: 'customers.calendar.editor.to', label: 'To', placeholderKey: 'customers.calendar.editor.addRecipientPlaceholder', placeholder: 'Add recipient…' },
 } as const
 
+const StaffAvailabilityContext = React.createContext<PeopleFieldAvailability | null>(null)
+
 const MemoScheduleSection = React.memo(ScheduleSection)
 const MemoRepeatField = React.memo(RepeatField)
 const MemoPeopleField = React.memo(PeopleField)
@@ -32,6 +37,7 @@ const MemoPriorityField = React.memo(PriorityField)
 
 export function DefaultEventTypePanel({ definition, values, errors, disabled, capabilities, setValue }: CalendarEventTypePanelProps) {
   const t = useT()
+  const staffAvailability = React.useContext(StaffAvailabilityContext)
   const form = values as unknown as EditorFormState
   const config = eventTypeConfig(definition)
   // The handlers read the latest draft through a ref so their identities depend
@@ -39,6 +45,12 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
   // unrelated field (title, description) re-renders none of them.
   const formRef = React.useRef(form)
   formRef.current = form
+  const [createPersonGuest, setCreatePersonGuest] = React.useState<{
+    index: number
+    email: string
+    displayName: string
+  } | null>(null)
+  const supportsMeetingLink = definition.behavior.baseKind === 'meeting' || definition.behavior.baseKind === 'event'
   const handlers = React.useMemo(() => {
     const update = (patch: Partial<EditorFormState>) => {
       for (const [key, value] of Object.entries(patch)) setValue(key, value)
@@ -68,6 +80,7 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
         update({ assigneeUserId: next?.userId ?? null, assigneeName: next?.name ?? null })
       },
       location: (location: string) => update({ location }),
+      meetingUrl: (meetingUrl: string) => update({ meetingUrl }),
       resources: (resources: EditorFormState['resources']) => update({ resources }),
       priority: (priority: EditorFormState['priority']) => update({ priority }),
     }
@@ -92,7 +105,44 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
     high: t('customers.calendar.editor.priority.high', 'High'),
   }), [t])
 
+  const handleCreatePersonForGuest = React.useCallback((participant: EditorParticipant, index: number) => {
+    const email = participant.email?.trim() ?? ''
+    if (!email) return
+    const displayName = participant.name && participant.name !== email
+      ? participant.name
+      : email.split('@')[0] ?? email
+    setCreatePersonGuest({ index, email, displayName })
+  }, [])
+
+  const handlePersonCreated = React.useCallback((created?: CreatedPersonSummary) => {
+    if (!created?.id || !createPersonGuest) return
+    const current = formRef.current
+    const updatedParticipants = current.participants.map((entry, idx) =>
+      idx === createPersonGuest.index
+        ? {
+            ...entry,
+            userId: created.id,
+            name: created.displayName || entry.name,
+            isCustomer: true,
+          }
+        : entry,
+    )
+    const alreadyLinked = current.preservedLinkedEntities.some(
+      (link) => link.type === 'person' && link.id === created.id,
+    )
+    const nextPreserved = alreadyLinked
+      ? current.preservedLinkedEntities
+      : [
+          ...current.preservedLinkedEntities,
+          { id: created.id, type: 'person', label: created.displayName || createPersonGuest.email },
+        ]
+    setValue('participants', updatedParticipants)
+    setValue('preservedLinkedEntities', nextPreserved)
+    setCreatePersonGuest(null)
+  }, [createPersonGuest, setValue])
+
   return (
+    <>
     <fieldset disabled={disabled} className="grid min-w-0 grid-cols-1 items-start gap-4 border-0 p-0 lg:grid-cols-2 lg:gap-x-6">
       <div className="flex w-full flex-col gap-4">
         <MemoScheduleSection
@@ -135,10 +185,12 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
               mode="multi"
               includeCustomers
               includeStaff={capabilities.staffEnabled}
+              staffAvailability={staffAvailability}
               placeholder={t(PEOPLE_FIELD_TEXT[config.people].placeholderKey, PEOPLE_FIELD_TEXT[config.people].placeholder)}
               ariaLabel={t(PEOPLE_FIELD_TEXT[config.people].labelKey, PEOPLE_FIELD_TEXT[config.people].label)}
               value={form.participants}
               onChange={handlers.participants}
+              onCreatePersonForGuest={handleCreatePersonForGuest}
               disabled={disabled}
             />
           </Field>
@@ -149,6 +201,7 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
               mode="single"
               includeCustomers={false}
               includeStaff
+              staffAvailability={staffAvailability}
               placeholder={t('customers.calendar.editor.assigneePlaceholder', 'Assign to a team member…')}
               ariaLabel={t('customers.calendar.editor.assignee', 'Assignee')}
               value={assigneeValue}
@@ -167,6 +220,19 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
             phoneContactIds={phoneContactIds}
             disabled={disabled}
           />
+        ) : null}
+        {supportsMeetingLink ? (
+          <Field label={t('customers.calendar.editor.meetingLink', 'Meeting link')} error={errors.meetingUrl}>
+            <Input
+              type="url"
+              value={form.meetingUrl ?? ''}
+              onChange={(event) => handlers.meetingUrl(event.target.value)}
+              placeholder={t('customers.calendar.editor.meetingLinkPlaceholder', 'https://meet.google.com/…')}
+              aria-label={t('customers.calendar.editor.meetingLink', 'Meeting link')}
+              disabled={disabled}
+              leftIcon={<Video />}
+            />
+          </Field>
         ) : null}
         {capabilities.resourcesEnabled && definition.behavior.fields.resources ? (
           <Field label={t('customers.calendar.editor.resources', 'Resources')}>
@@ -192,6 +258,16 @@ export function DefaultEventTypePanel({ definition, values, errors, disabled, ca
         ) : null}
       </div>
     </fieldset>
+    {createPersonGuest ? (
+      <CreatePersonDialog
+        open
+        initialEmail={createPersonGuest.email}
+        initialDisplayName={createPersonGuest.displayName}
+        onClose={() => setCreatePersonGuest(null)}
+        onPersonCreated={handlePersonCreated}
+      />
+    ) : null}
+    </>
   )
 }
 
@@ -221,10 +297,17 @@ registerComponent<CalendarEventTypePanelProps>({
   },
 })
 
-export function EventTypePanel(props: CalendarEventTypePanelProps) {
+export function EventTypePanel({
+  staffAvailability,
+  ...props
+}: CalendarEventTypePanelProps & { staffAvailability?: PeopleFieldAvailability | null }) {
   const Resolved = useRegisteredComponent<CalendarEventTypePanelProps>(
     extensionPoints.hosts.calendarEventTypePanel.componentId,
     DefaultEventTypePanel,
   )
-  return <Resolved {...props} />
+  return (
+    <StaffAvailabilityContext.Provider value={staffAvailability ?? null}>
+      <Resolved {...props} />
+    </StaffAvailabilityContext.Provider>
+  )
 }

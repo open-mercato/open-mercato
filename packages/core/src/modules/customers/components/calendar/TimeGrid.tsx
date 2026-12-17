@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { TZDate } from '@date-fns/tz'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { addDays } from 'date-fns/addDays'
 import { isSameDay } from 'date-fns/isSameDay'
@@ -9,6 +10,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
 import {
   collapseDenseClusters,
@@ -16,6 +18,7 @@ import {
   packedColumnGeometry,
   resolveMaxPackedColumns,
 } from '../../lib/calendar/layout'
+import { formatTimeLabel } from '../../lib/calendar/format'
 import { getVisibleRange } from '../../lib/calendar/range'
 import {
   applyWeekendVisibility,
@@ -27,6 +30,7 @@ import {
 import { EventBlock, formatTimeRange, resolveEventTone } from './EventBlock'
 import { EventPeekPopover } from './EventPeekPopover'
 import { OverflowBlock } from './OverflowBlock'
+import { resolveCalendarJoinUrl } from '../../lib/calendar/externalItems'
 import type { CalendarItem, TimeGridProps } from './types'
 
 const HOUR_HEIGHT_PX = 120
@@ -36,6 +40,8 @@ const INITIAL_SCROLL_HOUR = 8
 const BLOCK_VERTICAL_GAP_PX = 1
 const MIN_BLOCK_HEIGHT_PX = 32
 const BLOCK_INSET_PX = 8
+const SLOT_MINUTES = 30
+const LAST_SLOT_START_MINUTES = HOURS_PER_DAY * 60 - SLOT_MINUTES
 const COMPACT_SLOT_MAX_WIDTH_PX = 110
 
 const NON_WORKING_HATCH_BACKGROUND =
@@ -68,11 +74,20 @@ type DayColumnData = {
   overflows: PositionedOverflow[]
 }
 
-type DragState = { dayMs: number; startMin: number; endMin: number; moved: boolean }
+type DragState = { dayMs: number; startMin: number; endMin: number; pressSlotStartMin: number; moved: boolean }
 
-function verticalGeometry(dayStartMs: number, startMs: number, endMs: number): { top: number; height: number } {
-  const startMinutes = (startMs - dayStartMs) / 60000
-  const durationMinutes = (endMs - startMs) / 60000
+type HoverSlot = { dayMs: number; startMin: number }
+
+function slotStartFor(minute: number): number {
+  return Math.min(LAST_SLOT_START_MINUTES, Math.floor(minute / SLOT_MINUTES) * SLOT_MINUTES)
+}
+
+function wallMinutes(instant: Date, timeZone: string): number {
+  const wall = new TZDate(instant.getTime(), timeZone)
+  return wall.getHours() * 60 + wall.getMinutes() + wall.getSeconds() / 60
+}
+
+function verticalGeometry(startMinutes: number, durationMinutes: number): { top: number; height: number } {
   const rawTop = (startMinutes / 60) * HOUR_HEIGHT_PX
   const rawHeight = (durationMinutes / 60) * HOUR_HEIGHT_PX
   return {
@@ -86,10 +101,17 @@ function buildDayColumn(
   items: CalendarItem[],
   maxPackedColumns: number,
   usableWidthPx: number | null,
+  timeZone: string,
 ): DayColumnData {
   const dayEnd = addDays(dayStart, 1)
   const dayStartMs = dayStart.getTime()
   const dayEndMs = dayEnd.getTime()
+  const project = (start: Date, end: Date) => {
+    const from = start.getTime() === dayStartMs ? 0 : wallMinutes(start, timeZone)
+    const to = end.getTime() === dayEndMs ? HOURS_PER_DAY * 60 : wallMinutes(end, timeZone)
+    const elapsed = (end.getTime() - start.getTime()) / 60_000
+    return { start: new Date(from * 60_000), end: new Date(Math.min(HOURS_PER_DAY * 60, Math.max(to, from + elapsed)) * 60_000) }
+  }
   const allDayItems: CalendarItem[] = []
   const segments: Array<{ original: CalendarItem; start: Date; end: Date }> = []
 
@@ -110,7 +132,11 @@ function buildDayColumn(
 
   allDayItems.sort((first, second) => first.start.getTime() - second.start.getTime())
 
-  const clones = segments.map((segment) => ({ ...segment.original, start: segment.start, end: segment.end }))
+  const clones = segments.map((segment) => ({ ...segment.original, ...project(segment.start, segment.end) }))
+  const geometry = (start: Date, end: Date) => verticalGeometry(
+    start.getTime() / 60_000,
+    (end.getTime() - start.getTime()) / 60_000,
+  )
   const originalByClone = new Map<CalendarItem, CalendarItem>()
   clones.forEach((clone, index) => originalByClone.set(clone, segments[index].original))
 
@@ -118,7 +144,7 @@ function buildDayColumn(
 
   const blocks: PositionedBlock[] = visible.map(({ item: clone, column, columns }) => ({
     item: originalByClone.get(clone) ?? clone,
-    ...verticalGeometry(dayStartMs, clone.start.getTime(), clone.end.getTime()),
+    ...geometry(clone.start, clone.end),
     ...packedColumnGeometry(column, columns),
     compact: columns > 1 && usableWidthPx != null && usableWidthPx / columns < COMPACT_SLOT_MAX_WIDTH_PX,
   }))
@@ -126,9 +152,9 @@ function buildDayColumn(
   const overflows: PositionedOverflow[] = overflow.map((entry) => ({
     key: `${dayStartMs}-${entry.cluster}-${entry.group}`,
     items: entry.items.map((clone) => originalByClone.get(clone) ?? clone),
-    start: entry.start,
-    end: entry.end,
-    ...verticalGeometry(dayStartMs, entry.start.getTime(), entry.end.getTime()),
+    start: new Date(Math.max(dayStartMs, Math.min(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).start.getTime())))),
+    end: new Date(Math.min(dayEndMs, Math.max(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).end.getTime())))),
+    ...geometry(entry.start, entry.end),
     ...packedColumnGeometry(entry.column, entry.columns),
   }))
 
@@ -196,28 +222,35 @@ export function TimeGrid({
   anchor,
   items,
   conflictIds,
+  conflictDescriptions,
   showWeekends,
   showConflicts,
   aiSummaries,
   canManage = true,
   highlightItemId,
+  typeIcons,
   onItemClick,
+  onCancelItem,
+  onExternalMutated,
   onJoin,
   onNavigate,
   onCreateRange,
 }: TimeGridProps) {
   const t = useT()
   const locale = useLocale()
+  const dateSettings = useDateLocaleSettings()
+  const timeZone = useDisplayTimeZone()
   const isMobile = useIsMobile()
   const peekSide = isMobile ? 'bottom' : 'right'
   const scrollRef = React.useRef<HTMLDivElement | null>(null)
   const nowMs = Date.now()
-  const today = startOfDay(new Date())
+  const today = startOfDay(new TZDate(nowMs, timeZone))
   const todayMs = today.getTime()
   const anchorMs = anchor.getTime()
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [openOverflowKey, setOpenOverflowKey] = React.useState<string | null>(null)
   const [drag, setDrag] = React.useState<DragState | null>(null)
+  const [hoverSlot, setHoverSlot] = React.useState<HoverSlot | null>(null)
   const floatingScrollOriginRef = React.useRef<{ top: number; left: number } | null>(null)
   const measureRef = React.useRef<HTMLDivElement | null>(null)
   const [columnWidthPx, setColumnWidthPx] = React.useState<number | null>(null)
@@ -227,11 +260,12 @@ export function TimeGrid({
     setDrag(next)
   }
 
+  const weekStartsOn = useWeekStartsOn()
   const dayStarts = React.useMemo(() => {
-    const rangeStart = getVisibleRange(days === 7 ? 'week' : 'day', new Date(anchorMs), 0).from
+    const rangeStart = getVisibleRange(days === 7 ? 'week' : 'day', new TZDate(anchorMs, timeZone), 0, weekStartsOn).from
     const all = Array.from({ length: days }, (_, index) => addDays(rangeStart, index))
-    return days === 7 ? applyWeekendVisibility(all, showWeekends, new Date(todayMs)) : all
-  }, [days, anchorMs, showWeekends, todayMs])
+    return days === 7 ? applyWeekendVisibility(all, showWeekends, new TZDate(todayMs, timeZone)) : all
+  }, [days, anchorMs, showWeekends, todayMs, weekStartsOn, timeZone])
 
   React.useEffect(() => {
     const node = scrollRef.current
@@ -253,8 +287,8 @@ export function TimeGrid({
   const maxPackedColumns = React.useMemo(() => resolveMaxPackedColumns(usableWidthPx), [usableWidthPx])
 
   const dayColumns = React.useMemo(
-    () => dayStarts.map((dayStart) => buildDayColumn(dayStart, items, maxPackedColumns, usableWidthPx)),
-    [dayStarts, items, maxPackedColumns, usableWidthPx],
+    () => dayStarts.map((dayStart) => buildDayColumn(dayStart, items, maxPackedColumns, usableWidthPx, timeZone)),
+    [dayStarts, items, maxPackedColumns, usableWidthPx, timeZone],
   )
 
   const resolveJoinUrl = React.useCallback((location: string | null): string | null => {
@@ -269,17 +303,18 @@ export function TimeGrid({
 
   const formatters = React.useMemo(
     () => ({
-      dayNumber: new Intl.DateTimeFormat(locale, { day: '2-digit' }),
-      weekdayShort: new Intl.DateTimeFormat(locale, { weekday: 'short' }),
-      weekdayLong: new Intl.DateTimeFormat(locale, { weekday: 'long' }),
+      dayNumber: new Intl.DateTimeFormat(locale, { timeZone, day: '2-digit' }),
+      weekdayShort: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'short' }),
+      weekdayLong: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'long' }),
     }),
-    [locale],
+    [locale, timeZone],
   )
 
   const hourLabels = React.useMemo(() => {
-    const formatter = new Intl.DateTimeFormat(locale, { hour: 'numeric' })
-    return Array.from({ length: HOURS_PER_DAY }, (_, hour) => formatter.format(new Date(2024, 0, 1, hour)))
-  }, [locale])
+    return Array.from({ length: HOURS_PER_DAY }, (_, hour) =>
+      formatTimeLabel(locale, new TZDate(2024, 0, 1, hour, timeZone), { ...dateSettings, timeZone }),
+    )
+  }, [locale, dateSettings, timeZone])
 
   React.useEffect(() => {
     const node = scrollRef.current
@@ -293,12 +328,12 @@ export function TimeGrid({
     if (!node) return
     const target = items.find((item) => item.id === highlightItemId && !item.allDay)
     if (!target) return
-    const minutes = (target.start.getTime() - startOfDay(target.start).getTime()) / 60000
+    const minutes = wallMinutes(target.start, timeZone)
     const top = (minutes / 60) * HOUR_HEIGHT_PX
     const reduceMotion =
       typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     node.scrollTo({ top: Math.max(0, top - HOUR_HEIGHT_PX), behavior: reduceMotion ? 'auto' : 'smooth' })
-  }, [highlightItemId, items])
+  }, [highlightItemId, items, timeZone])
 
   const nonWorkingLabel = t('customers.calendar.grid.nonWorking', 'Non-working day')
   const previousLabel =
@@ -310,7 +345,7 @@ export function TimeGrid({
 
   const headerLabelFor = (dayStart: Date): string => {
     const dayNumber = formatters.dayNumber.format(dayStart)
-    if (days === 1) return `${formatters.weekdayLong.format(dayStart).toUpperCase()} · ${dayNumber}`
+    if (days === 1) return `${dayNumber} ${formatters.weekdayLong.format(dayStart).toUpperCase()}`
     return `${dayNumber} ${formatters.weekdayShort.format(dayStart).toUpperCase()}`
   }
 
@@ -318,22 +353,43 @@ export function TimeGrid({
 
   const beginDrag = (event: React.PointerEvent<HTMLDivElement>, dayStart: Date) => {
     if (!canCreateRange || event.button !== 0) return
+    // A click beside an open peek or overflow list only dismisses it; it must
+    // not double as "create an event in this slot".
+    if (selectedId !== null || openOverflowKey !== null) {
+      closeFloating()
+      return
+    }
     const layer = event.currentTarget
     const rect = layer.getBoundingClientRect()
-    const minute = offsetYToMinutes(event.clientY - rect.top, HOUR_HEIGHT_PX)
+    const offsetY = event.clientY - rect.top
+    const minute = offsetYToMinutes(offsetY, HOUR_HEIGHT_PX)
     try {
       layer.setPointerCapture(event.pointerId)
     } catch {
       // Pointer capture is best-effort; ignore environments that reject it.
     }
     setSelectedId(null)
-    updateDrag({ dayMs: dayStart.getTime(), startMin: minute, endMin: minute, moved: false })
+    updateDrag({
+      dayMs: dayStart.getTime(),
+      startMin: minute,
+      endMin: minute,
+      pressSlotStartMin: slotStartFor(offsetYToMinutes(offsetY, HOUR_HEIGHT_PX, 1)),
+      moved: false,
+    })
   }
 
-  const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+  const moveDrag = (event: React.PointerEvent<HTMLDivElement>, dayStart: Date) => {
     const previous = dragRef.current
-    if (!previous) return
     const rect = event.currentTarget.getBoundingClientRect()
+    if (!previous) {
+      const slotStart = slotStartFor(offsetYToMinutes(event.clientY - rect.top, HOUR_HEIGHT_PX, 1))
+      setHoverSlot((current) =>
+        current && current.dayMs === dayStart.getTime() && current.startMin === slotStart
+          ? current
+          : { dayMs: dayStart.getTime(), startMin: slotStart },
+      )
+      return
+    }
     const minute = offsetYToMinutes(event.clientY - rect.top, HOUR_HEIGHT_PX)
     if (minute === previous.endMin) return
     updateDrag({
@@ -363,10 +419,16 @@ export function TimeGrid({
   const endDrag = (dayStart: Date) => {
     const previous = dragRef.current
     updateDrag(null)
-    if (previous && previous.moved && onCreateRange) {
+    if (!previous || !onCreateRange) return
+    if (previous.moved) {
       const range = buildDragRange(dayStart, previous.startMin, previous.endMin)
       onCreateRange(range.start, range.end)
+      return
     }
+    // A plain click creates the half-hour slot under the pointer, so the user
+    // never has to discover drag-to-create first.
+    const range = buildDragRange(dayStart, previous.pressSlotStartMin, previous.pressSlotStartMin + SLOT_MINUTES)
+    onCreateRange(range.start, range.end)
   }
 
   return (
@@ -434,16 +496,21 @@ export function TimeGrid({
                       side={peekSide}
                       item={item}
                       open={selectedId === item.id}
-                      joinUrl={resolveJoinUrl(item.location)}
+                      joinUrl={resolveCalendarJoinUrl(item)}
                       aiSummaries={aiSummaries}
                       canManage={canManage}
+                      typeIcon={typeIcons?.[item.interactionType]}
                       onOpenChange={(open) => setSelectedId(open ? item.id : null)}
                       onJoin={onJoin}
                       onEdit={onItemClick}
+                      onCancel={onCancelItem}
+                      onExternalMutated={onExternalMutated}
                     >
                       <AllDayChip
                         item={item}
                         conflicted={showConflicts && conflictIds.has(item.id)}
+                        aria-description={showConflicts ? conflictDescriptions?.get(item.id) : undefined}
+                        title={showConflicts ? conflictDescriptions?.get(item.id) : undefined}
                         highlighted={highlightItemId === item.id}
                         selected={selectedId === item.id}
                         nowMs={nowMs}
@@ -483,10 +550,10 @@ export function TimeGrid({
             const dragActive = drag && drag.moved && drag.dayMs === dayStart.getTime()
             const dragRange = dragActive ? buildDragRange(dayStart, drag.startMin, drag.endMin) : null
             const dragStartMinutes = dragRange
-              ? (dragRange.start.getTime() - startOfDay(dragRange.start).getTime()) / 60000
+              ? wallMinutes(dragRange.start, timeZone)
               : 0
             const dragDurationMinutes = dragRange
-              ? (dragRange.end.getTime() - dragRange.start.getTime()) / 60000
+              ? (dragRange.end.getTime() === addDays(dayStart, 1).getTime() ? HOURS_PER_DAY * 60 : wallMinutes(dragRange.end, timeZone)) - dragStartMinutes
               : 0
             return (
               <div
@@ -513,13 +580,22 @@ export function TimeGrid({
                     style={{ backgroundImage: NON_WORKING_HATCH_BACKGROUND }}
                   />
                 ) : null}
+                {canCreateRange && !dragActive && hoverSlot && hoverSlot.dayMs === dayStart.getTime() ? (
+                  <div
+                    aria-hidden
+                    data-calendar-hover-slot={hoverSlot.startMin}
+                    className="pointer-events-none absolute inset-x-0 rounded-sm bg-muted/50"
+                    style={{ top: (hoverSlot.startMin / 60) * HOUR_HEIGHT_PX, height: HOUR_HEIGHT_PX / 2 }}
+                  />
+                ) : null}
                 {canCreateRange ? (
                   <div
                     className="absolute inset-0 cursor-cell"
                     onPointerDown={(event) => beginDrag(event, dayStart)}
-                    onPointerMove={moveDrag}
+                    onPointerMove={(event) => moveDrag(event, dayStart)}
                     onPointerUp={() => endDrag(dayStart)}
                     onPointerCancel={() => updateDrag(null)}
+                    onPointerLeave={() => setHoverSlot(null)}
                     aria-hidden
                   />
                 ) : null}
@@ -538,7 +614,7 @@ export function TimeGrid({
                       {t('customers.calendar.actions.newEvent', 'New event')}
                     </span>
                     <span className="text-overline text-muted-foreground">
-                      {formatTimeRange(locale, dragRange.start, dragRange.end)}
+                      {formatTimeRange(locale, dragRange.start, dragRange.end, dateSettings)}
                     </span>
                   </div>
                 ) : null}
@@ -555,12 +631,15 @@ export function TimeGrid({
                       side={peekSide}
                       item={block.item}
                       open={selectedId === block.item.id}
-                      joinUrl={resolveJoinUrl(block.item.location)}
+                      joinUrl={resolveCalendarJoinUrl(block.item)}
                       aiSummaries={aiSummaries}
                       canManage={canManage}
+                      typeIcon={typeIcons?.[block.item.interactionType]}
                       onOpenChange={(open) => setSelectedId(open ? block.item.id : null)}
                       onJoin={onJoin}
                       onEdit={onItemClick}
+                      onCancel={onCancelItem}
+                      onExternalMutated={onExternalMutated}
                     >
                       <EventBlock
                         item={block.item}
@@ -570,6 +649,7 @@ export function TimeGrid({
                         width={block.width}
                         compact={block.compact}
                         conflicted={showConflicts && conflictIds.has(block.item.id)}
+                        conflictDescription={showConflicts ? conflictDescriptions?.get(block.item.id) : undefined}
                         highlighted={highlightItemId === block.item.id}
                         selected={selectedId === block.item.id}
                         nowMs={nowMs}
@@ -588,11 +668,14 @@ export function TimeGrid({
                       width={overflow.width}
                       open={openOverflowKey === overflow.key}
                       conflictIds={conflictIds}
+                      conflictDescriptions={conflictDescriptions}
                       showConflicts={showConflicts}
                       highlightItemId={highlightItemId}
+                      typeIcons={typeIcons}
                       canManage={canManage}
                       aiSummaries={aiSummaries}
                       nowMs={nowMs}
+                      onExternalMutated={onExternalMutated}
                       resolveJoinUrl={resolveJoinUrl}
                       onOpenChange={(open) => setOpenOverflowKey(open ? overflow.key : null)}
                       onJoin={onJoin}

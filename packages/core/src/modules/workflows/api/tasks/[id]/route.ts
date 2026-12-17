@@ -5,6 +5,7 @@
  * - GET /api/workflows/tasks/[id] - Get task details
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { z } from 'zod'
@@ -15,6 +16,8 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { UserTask } from '../../../data/entities'
 import { serializeUserTask } from '../serialize'
 import { loadTaskDecisionContext } from '../../../lib/task-decision-context'
+import { withEntityRecordHrefs } from '../../../lib/work-inbox/entity-links'
+import { evaluateTaskCompletionGuards } from '../../../lib/task-completion-guards'
 import {
   workflowsTag,
   userTaskDetailResponseSchema,
@@ -66,6 +69,10 @@ export async function GET(
       )
     }
 
+    if (!z.guid().safeParse(params.id).success) {
+      return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
+    }
+
     const task = await em.findOne(UserTask, {
       id: params.id,
       tenantId,
@@ -101,16 +108,36 @@ export async function GET(
     // definition version, so re-resolving here always yields the buttons the
     // author wrote for this step. A task on a step that authored none gets an
     // empty list and completes through the plain form exactly as before.
-    const { decisions, stepId, formKey } = await loadTaskDecisionContext(em, task)
+    const { decisions, stepId, formKey } = await loadTaskDecisionContext(em, task, { tenantId: task.tenantId, organizationId: task.organizationId })
 
     // The predicate already answered "may this caller act on this row" above.
     // Sending it is what stops the page offering a Complete button that 409s for
     // an administrator, and what lets it name the remedy (reassignment) instead.
-    const affordances = resolveTaskAffordancesForRequest(visibility, task, decision)
+    //
+    // Host completion guards are consulted only when visibility would let this
+    // caller complete, in `preview` mode on a never-flushed fork — reading the
+    // page must not change the task.
+    const completionBlock =
+      decision.visible && decision.actable
+        ? await evaluateTaskCompletionGuards(em, container, task, {
+            mode: 'preview',
+            userId: auth.sub,
+          })
+        : null
+    const affordances = resolveTaskAffordancesForRequest(
+      visibility,
+      task,
+      decision,
+      {},
+      completionBlock,
+    )
+
+    const serialized = serializeUserTask(task)
 
     return NextResponse.json({
       data: {
-        ...serializeUserTask(task),
+        ...serialized,
+        entityBindings: withEntityRecordHrefs(serialized.entityBindings),
         stepId,
         decisions,
         formKey,
@@ -119,13 +146,12 @@ export async function GET(
     })
   } catch (error) {
     logger.error('Error fetching user task', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to fetch user task',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_fetch_failed',
+      body: (message) => ({ error: 'Failed to fetch user task', details: message }),
+    })
   }
 }
 

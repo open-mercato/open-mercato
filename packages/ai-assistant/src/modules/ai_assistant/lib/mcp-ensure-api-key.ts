@@ -72,9 +72,11 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
     }
   }
 
+  const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
   const ownerEmail =
     options.ownerEmail?.trim() ||
     process.env.OM_INIT_SUPERADMIN_EMAIL?.trim() ||
+    (!isProduction ? process.env.OM_INIT_DEV_FALLBACK_EMAIL?.trim() : undefined) ||
     DEFAULT_MCP_KEY_OWNER_EMAIL
   // User.email is encrypted at rest with an email_hash lookup column, and
   // findOneWithDecryption does not rewrite filters — a plaintext { email }

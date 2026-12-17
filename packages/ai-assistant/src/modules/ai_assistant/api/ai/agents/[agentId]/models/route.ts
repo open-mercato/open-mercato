@@ -9,8 +9,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { llmProviderRegistry } from '../../../../../lib/llm-registry'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
-import { createModelFactory, resolveAllowRuntimeOverride } from '../../../../../lib/model-factory'
-import { resolveAllowlistedBaseurl } from '../../../../../lib/baseurl-allowlist'
+import { AiModelFactoryError, createModelFactory, resolveAllowRuntimeOverride } from '../../../../../lib/model-factory'
 import {
   hasAllowlistSnapshotRestrictions,
   intersectEffectiveAllowlistWithSnapshot,
@@ -53,7 +52,7 @@ export const openApi: OpenApiRouteDoc = {
         'that have an API key configured in the current environment. When the agent declares ' +
         '`allowRuntimeOverride: false`, the response reflects that constraint so the ' +
         'UI picker can hide itself. Includes the agent\'s resolved default provider/model so ' +
-        'the picker can render a "(default)" badge next to the right entry. ' +
+        'the picker can render a "(default)" badge next to the right entry. Default fields are null when credentials for the resolved model are unavailable. ' +
         'When a tenant-scoped lookup (the allowlist snapshot or the per-agent runtime override) ' +
         'cannot be loaded, the route still answers 200 with a partially resolved provider list ' +
         'and sets `degraded: true` plus a `degradedReason` code, so callers can tell a full ' +
@@ -165,7 +164,7 @@ export async function GET(
           ? {
               providerId: runtimeOverrideDefaultRow.providerId ?? null,
               modelId: runtimeOverrideDefaultRow.modelId ?? null,
-              baseURL: resolveAllowlistedBaseurl(runtimeOverrideDefaultRow.baseUrl),
+              baseURL: runtimeOverrideDefaultRow.baseUrl ?? null,
             }
           : null
         const runtimeOverrideRow = await runtimeOverrideRepo.getExact({
@@ -195,17 +194,24 @@ export async function GET(
 
     // Resolve the agent's current default provider/model for the "(default)" badge
     const factory = createModelFactory(container)
-    const defaultResolution = factory.resolveModel({
-      moduleId: agent.moduleId,
-      agentDefaultModel: agent.defaultModel,
-      agentDefaultProvider: agent.defaultProvider,
-      agentDefaultBaseUrl: agent.defaultBaseUrl,
-      allowRuntimeOverride,
-      tenantOverride: tenantRuntimeOverride ?? undefined,
-      tenantAllowlist: tenantAllowlistSnapshot,
-    })
-    const defaultProviderId = defaultResolution.providerId
-    const defaultModelId = defaultResolution.modelId
+    let defaultResolution: ReturnType<typeof factory.resolveModel> | undefined
+    try {
+      defaultResolution = factory.resolveModel({
+        moduleId: agent.moduleId,
+        agentDefaultModel: agent.defaultModel,
+        agentDefaultProvider: agent.defaultProvider,
+        agentDefaultBaseUrl: agent.defaultBaseUrl,
+        allowRuntimeOverride,
+        tenantOverride: tenantRuntimeOverride ?? undefined,
+        tenantAllowlist: tenantAllowlistSnapshot,
+      })
+    } catch (error) {
+      if (!(error instanceof AiModelFactoryError)
+        || (error.code !== 'no_provider_configured' && error.code !== 'api_key_missing')) throw error
+    }
+    const defaultProviderId = defaultResolution?.providerId ?? null
+    const defaultModelId = defaultResolution?.modelId ?? null
+    const defaultProvider = defaultProviderId ? llmProviderRegistry.get(defaultProviderId) : null
 
     // Build provider list — only configured providers, with curated model
     // catalogs, clipped to the EFFECTIVE allowlist (env ∩ tenant) so the
@@ -257,11 +263,8 @@ export async function GET(
       allowRuntimeModelOverride: allowRuntimeOverride,
       defaultProviderId,
       defaultModelId,
-      defaultProviderName: llmProviderRegistry.get(defaultProviderId)?.name ?? defaultProviderId,
-      defaultModelName:
-        llmProviderRegistry
-          .get(defaultProviderId)
-          ?.defaultModels.find((model) => model.id === defaultModelId)?.name ?? defaultModelId,
+      defaultProviderName: defaultProvider?.name ?? defaultProviderId,
+      defaultModelName: defaultProvider?.defaultModels.find((model) => model.id === defaultModelId)?.name ?? defaultModelId,
       providers,
       degraded: tenantAllowlistDegraded,
       degradedReason: tenantAllowlistDegraded ? 'tenant_allowlist_unavailable' : null,

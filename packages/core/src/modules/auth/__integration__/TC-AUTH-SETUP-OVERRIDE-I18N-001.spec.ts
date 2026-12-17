@@ -3,6 +3,8 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 /**
  * TC-AUTH-SETUP-OVERRIDE-I18N-001: a `modules.ts` setup override does not let a translation-only
  * module registration replace the runtime registry (#7243).

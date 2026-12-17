@@ -16,16 +16,24 @@ const foreignOrganizationId = '22222222-2222-4222-8222-222222222223'
 const userId = '33333333-3333-4333-8333-333333333333'
 const roleId = '44444444-4444-4444-8444-444444444444'
 const aclRowId = '55555555-5555-4555-8555-555555555555'
+const selectedOrganizationId = '22222222-2222-4222-8222-222222222224'
 
 const CURRENT_VERSION = '2026-06-18T08:42:20.999Z'
 const STALE_VERSION = '2026-06-18T08:42:18.123Z'
 
+import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 class CustomerRoleStub {}
 class CustomerRoleAclStub {}
 
+const committed = jest.fn()
 const em = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof em) => Promise<Result>): Promise<Result> => {
+    const result = await work(em)
+    committed()
+    return result
+  }),
   findOne: jest.fn(),
   nativeUpdate: jest.fn(async () => 1),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: aclRowId, ...data })),
@@ -44,6 +52,7 @@ const customerRbacService = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return { validateMutation: validateMutationMock, afterMutationSuccess: afterMutationSuccessMock }
     if (name === 'em') return em
     if (name === 'rbacService') return rbacService
     if (name === 'customerRbacService') return customerRbacService
@@ -51,8 +60,9 @@ const container = {
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn(async () => null as unknown)
-const runCrudMutationGuardAfterSuccessMock = jest.fn(async () => undefined)
+const validateMutationMock = jest.fn(async () => null as unknown)
+const afterMutationSuccessMock = jest.fn(async () => undefined)
+const mockResolveOrganizationScope = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -62,17 +72,14 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: userId, tenantId, orgId: organizationId })),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 jest.mock('@open-mercato/core/modules/customer_accounts/data/entities', () => ({
   CustomerRole: CustomerRoleStub,
   CustomerRoleAcl: CustomerRoleAclStub,
 }))
 
-jest.mock('@open-mercato/core/modules/auth/services/rbacService', () => ({ RbacService: class {} }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (args: unknown) => mockResolveOrganizationScope(args),
+}))
 jest.mock('@open-mercato/core/modules/customer_accounts/services/customerRbacService', () => ({ CustomerRbacService: class {} }))
 
 import { PUT } from '../acl'
@@ -91,6 +98,7 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.OM_OPTIMISTIC_LOCK = 'all'
+    mockResolveOrganizationScope.mockResolvedValue({ selectedId: organizationId, tenantId })
     em.findOne.mockImplementation(async (entity: unknown) => {
       if (entity === CustomerRoleStub) {
         return { id: roleId, tenantId, updatedAt: new Date(CURRENT_VERSION), name: 'Buyer' }
@@ -100,11 +108,21 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       }
       return null
     })
-    validateCrudMutationGuardMock.mockResolvedValue(null)
+    validateMutationMock.mockResolvedValue(null)
   })
 
   afterAll(() => {
     delete process.env.OM_OPTIMISTIC_LOCK
+  })
+
+  it('uses creation time to reject a stale ACL write on a legacy null-version role', async () => {
+    em.findOne.mockImplementation(async (entity: unknown) => entity === CustomerRoleStub
+      ? { id: roleId, tenantId, createdAt: new Date(CURRENT_VERSION), updatedAt: null }
+      : null)
+    const response = await PUT(makeRequest(['portal.orders.view'], STALE_VERSION), { params: { id: roleId } })
+    expect(response.status).toBe(409)
+    expect((await response.json()).currentUpdatedAt).toBe(CURRENT_VERSION)
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
   })
 
   it('returns the structured 409 conflict body when the expected version is stale', async () => {
@@ -113,6 +131,22 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
     const body = await res.json()
     expect(body.code).toBe('optimistic_lock_conflict')
     expect(body.currentUpdatedAt).toBe(CURRENT_VERSION)
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
+  })
+
+  it('uses the creation timestamp to protect a legacy role before its first edit', async () => {
+    em.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === CustomerRoleStub) {
+        return { id: roleId, tenantId, createdAt: new Date(CURRENT_VERSION), updatedAt: null, name: 'Buyer' }
+      }
+      return null
+    })
+
+    const response = await PUT(makeRequest(['portal.orders.view'], STALE_VERSION), { params: { id: roleId } })
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).currentUpdatedAt).toBe(CURRENT_VERSION)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })
@@ -127,37 +161,61 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
 
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       CustomerRoleAclStub,
-      { id: aclRowId },
+      { id: aclRowId, tenantId },
       expect.objectContaining({ featuresJson: ['portal.orders.view'] }),
     )
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       CustomerRoleStub,
-      { id: roleId },
+      { id: roleId, tenantId, organizationId },
       expect.objectContaining({ updatedAt: expect.any(Date) }),
     )
-    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId)
+    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId, tenantId)
+  })
+
+  it('uses the selected organization for the manage check, role lookup and mutation guard', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
+    const scope = { tenantId, organizationId: selectedOrganizationId }
+    const response = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
+
+    expect(response.status).toBe(200)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(userId, ['customer_accounts.roles.manage'], scope)
+    expect(em.findOne).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope, deletedAt: null }, {
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      refresh: true,
+    })
+    expect(validateMutationMock).toHaveBeenCalledWith(expect.objectContaining(scope))
+    expect(em.nativeUpdate).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope }, expect.anything())
+  })
+
+  it('stops before loading or mutating the role when the selected organization lacks the manage grant', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
+    rbacService.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    expect((await PUT(makeRequest([], CURRENT_VERSION), { params: { id: roleId } })).status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(validateMutationMock).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
   })
 
   it('succeeds without a version header (strictly additive — plain API consumers keep working)', async () => {
     const res = await PUT(makeRequest(['portal.orders.view'], null), { params: { id: roleId } })
     expect(res.status).toBe(200)
-    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId)
+    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId, tenantId)
   })
 
   it('blocks the write when the generic mutation guard rejects it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    validateMutationMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
     const res = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(423)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })
 
-  it('runs the mutation-guard after-success hook when the guard requests it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
+  it('invalidates and runs the mutation-guard after-success hook after commit', async () => {
+    validateMutationMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
     const res = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(200)
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(afterMutationSuccessMock).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'customer_accounts.role',
         resourceId: roleId,
@@ -165,6 +223,9 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
         metadata: { trace: 'x' },
       }),
     )
+    const commitOrder = committed.mock.invocationCallOrder[0]
+    expect(invalidateRoleCacheMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
+    expect(afterMutationSuccessMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
   })
 
   it('returns 404 when the role does not exist', async () => {
@@ -196,8 +257,8 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       tenantId,
       organizationId,
       deletedAt: null,
-    })
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(validateMutationMock).not.toHaveBeenCalled()
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })

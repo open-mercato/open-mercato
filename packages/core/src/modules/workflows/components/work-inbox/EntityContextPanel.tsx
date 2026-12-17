@@ -15,9 +15,9 @@
  * construction rather than by a third copy.
  *
  * Deep links DEGRADE rather than guess: a binding with no id, or one whose
- * record type has no enumerated detail page, renders as a labelled row that
- * says so. Sending an operator to the wrong record is worse than not offering
- * the link.
+ * record type has neither a server-resolved `href` (a registered link builder)
+ * nor an enumerated detail page, renders as a labelled row that says so.
+ * Sending an operator to the wrong record is worse than not offering the link.
  */
 
 import * as React from 'react'
@@ -33,6 +33,7 @@ import {
 import type { WorkInboxStatusDescriptor } from '../../lib/work-inbox/presentation'
 import { normalizeWorkInboxPriority } from '../../lib/work-inbox/provider'
 import type { UserTaskEntityBinding } from '../../data/types'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 export type EntityContextChip = {
   descriptor: WorkInboxStatusDescriptor
@@ -123,7 +124,7 @@ export function bindingsToEntityContextItems(
     id: `${binding.entityType}:${binding.entityId}:${index}`,
     title: flattenTaskText(binding.label ?? null) ?? binding.entityType,
     subtitle: binding.entityType,
-    href: buildEntityRecordHref(binding.entityType, binding.entityId),
+    href: typeof binding.href === 'string' ? binding.href : buildEntityRecordHref(binding.entityType, binding.entityId),
     noLinkLabel: labels.noLink,
   }))
 }
@@ -152,6 +153,7 @@ export function workItemsToEntityContextItems(
     overdue: string
     due: (formatted: string) => string
   },
+  locale?: string,
 ): EntityContextItem[] {
   if (!rows?.length) return []
   return rows.map((row) => {
@@ -169,7 +171,7 @@ export function workItemsToEntityContextItems(
     return {
       id: row.id,
       title: row.title,
-      subtitle: row.dueDate ? labels.due(new Date(row.dueDate).toLocaleString()) : null,
+      subtitle: row.dueDate ? labels.due(formatDisplayDateTime(row.dueDate, locale) ?? row.dueDate) : null,
       href: row.detailHref,
       chips,
     }

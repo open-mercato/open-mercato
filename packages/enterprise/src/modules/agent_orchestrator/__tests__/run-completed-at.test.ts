@@ -12,6 +12,8 @@ import { completeAgentRunCommand, failAgentRunCommand } from '../commands/runs'
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const RUN_ID = '55555555-5555-4555-8555-555555555555'
+const OTHER_ORG = '33333333-3333-4333-8333-333333333333'
+const OTHER_TENANT = '44444444-4444-4444-8444-444444444444'
 
 /** Minimal in-memory EntityManager fake (see run-flag-rerun.test.ts). */
 function createFakeEm() {
@@ -63,7 +65,7 @@ function makeCtx(em: EntityManager): CommandRuntimeContext {
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }
-  return { container } as unknown as CommandRuntimeContext
+  return { container, auth: { tenantId: TENANT }, selectedOrganizationId: ORG } as unknown as CommandRuntimeContext
 }
 
 function seedRunningRun(
@@ -114,5 +116,42 @@ describe('runs.complete / runs.fail — forensic completed_at stamping', () => {
       makeCtx(em),
     )
     expect(row.completedAt).toBe(original)
+  })
+})
+
+describe('runs.complete / runs.fail — tenant and organization scoping', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  const completeInput = { runId: RUN_ID, status: 'ok' as const, output: { kind: 'research' as const, data: {} }, resultKind: 'research' as const }
+
+  it.each([
+    ['another organization', { organizationId: OTHER_ORG }],
+    ['another tenant', { tenantId: OTHER_TENANT }],
+  ])('runs.complete does not touch a run from %s', async (_label, owner) => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor, owner)
+    await expect(completeAgentRunCommand.execute(completeInput, makeCtx(em))).rejects.toThrow('agent run not found')
+    expect(row.status).toBe('running')
+    expect(row.completedAt).toBeNull()
+  })
+
+  it.each([
+    ['another organization', { organizationId: OTHER_ORG }],
+    ['another tenant', { tenantId: OTHER_TENANT }],
+  ])('runs.fail does not touch a run from %s', async (_label, owner) => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor, owner)
+    await expect(failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'boom' }, makeCtx(em))).rejects.toThrow('agent run not found')
+    expect(row.status).toBe('running')
+    expect(row).not.toHaveProperty('errorMessage')
+  })
+
+  it('refuses to run without a tenant and organization in the command context', async () => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor)
+    const unscoped = { container: makeCtx(em).container } as unknown as CommandRuntimeContext
+    await expect(completeAgentRunCommand.execute(completeInput, unscoped)).rejects.toThrow('requires tenant and organization')
+    await expect(failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'boom' }, unscoped)).rejects.toThrow('requires tenant and organization')
+    expect(row.status).toBe('running')
   })
 })

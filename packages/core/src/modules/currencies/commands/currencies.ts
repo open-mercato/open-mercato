@@ -7,7 +7,8 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, conflict, forbidden, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { Currency, ExchangeRate } from '../data/entities'
 import {
   currencyCreateSchema,
@@ -20,6 +21,14 @@ import {
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
+import {
+  enforceBaseCurrencyFence,
+  lockBaseCurrencyScope,
+  readLiveBaseCurrencyIds,
+  type BaseCurrencyChangeOperation,
+} from '../lib/baseCurrencyFence'
+
+const logger = createLogger('currencies').child({ component: 'currency-commands' })
 
 const currencyCrudEvents: CrudEventsConfig = {
   module: 'currencies',
@@ -97,8 +106,6 @@ type CurrencyUndoPayload = UndoPayload<CurrencySnapshot> & {
 
 const NO_BASE_TRANSITION: BaseCurrencyTransition = { promoted: false, demotedBaseCurrencyIds: [] }
 
-const BASE_CURRENCY_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
-
 const UPDATABLE_CURRENCY_FIELDS = [
   'code',
   'name',
@@ -110,20 +117,37 @@ const UPDATABLE_CURRENCY_FIELDS = [
   'isActive',
 ] as const
 
-function baseCurrencyLockKey(scope: CurrencyScope): string {
-  return `currencies:base:${scope.tenantId}:${scope.organizationId}`
-}
+type FlushPhase = Parameters<typeof withAtomicFlush>[1][number]
 
 /**
- * Serialize every currency write inside one tenant and organization so the
- * "exactly one live base currency" invariant is decided on fresh rows. The
- * transaction owns the lock, so PostgreSQL releases it on commit/rollback.
+ * Runs a currency write's phases under the scope's exclusive base lock and the
+ * base-currency fence (lib/baseCurrencyFence.ts): the live base is read before
+ * the first phase and checked after the last one; if it changed, registered
+ * guards (e.g. the ledger's "postings exist" guard) can refuse, which rolls
+ * the whole write back. Every currency write path goes through here.
  */
-async function lockBaseCurrencyScope(em: EntityManager, scope: CurrencyScope): Promise<void> {
-  if (!em.isInTransaction()) {
-    throw new Error('[internal] Currency base lock requires an active transaction')
-  }
-  await em.execute(BASE_CURRENCY_LOCK_SQL, [baseCurrencyLockKey(scope)])
+async function withBaseCurrencyFence(
+  em: EntityManager,
+  scope: CurrencyScope,
+  operation: BaseCurrencyChangeOperation,
+  phases: FlushPhase[],
+  options: Parameters<typeof withAtomicFlush>[2],
+): Promise<void> {
+  let before: string[] = []
+  const [firstPhase, ...restPhases] = phases
+  await withAtomicFlush(
+    em,
+    [
+      async () => {
+        await lockBaseCurrencyScope(em, scope)
+        before = await readLiveBaseCurrencyIds(em, scope)
+        if (firstPhase) await firstPhase()
+      },
+      ...restPhases,
+      () => enforceBaseCurrencyFence(em, scope, before, operation),
+    ],
+    options,
+  )
 }
 
 async function findLiveBaseCurrencyIds(
@@ -248,12 +272,12 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     if (ctx.auth && ctx.auth.isSuperAdmin !== true) {
-      const organization = await em.findOne(
-        Organization,
-        { id: parsed.organizationId, deletedAt: null },
-        { populate: ['tenant'] },
-      )
-      if (!organization || String(organization.tenant.id) !== parsed.tenantId) {
+      const organizationHierarchy = ctx.container.resolve('organizationHierarchyService') as OrganizationHierarchyService
+      const ancestorIds = await organizationHierarchy.resolveAncestorIds({
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+      if (ancestorIds === null) {
         throw forbidden()
       }
     }
@@ -263,8 +287,10 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
     let record!: Currency
 
     try {
-      await withAtomicFlush(
+      await withBaseCurrencyFence(
         em,
+        scope,
+        'create',
         [
           async () => {
             await lockBaseCurrencyScope(em, scope)
@@ -356,8 +382,10 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
     let record: Currency | null = null
     let restoredBaseId: string | null = null
 
-    await withAtomicFlush(
+    await withBaseCurrencyFence(
       em,
+      scope,
+      'create.undo',
       [
         async () => {
           await lockBaseCurrencyScope(em, scope)
@@ -399,8 +427,10 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
     let record!: Currency
 
     try {
-      await withAtomicFlush(
+      await withBaseCurrencyFence(
         em,
+        scope,
+        'create.redo',
         [
           async () => {
             await lockBaseCurrencyScope(em, scope)
@@ -452,6 +482,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
   id: 'currencies.currencies.update',
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
+    currencyUpdateSchema.shape.id.parse(input.id)
     const em = ctx.container.resolve('em') as EntityManager
     const before = await loadCurrencySnapshot(em, input.id, ctx)
     return { before }
@@ -476,8 +507,10 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
     let promoted = false
     let demotedBaseCurrencyIds: string[] = []
 
-    await withAtomicFlush(
+    await withBaseCurrencyFence(
       em,
+      scope,
+      'update',
       [
         async () => {
           await lockBaseCurrencyScope(em, scope)
@@ -522,6 +555,14 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           ) as Record<string, { from: unknown; to: unknown }>
 
           promoted = changes.isBase?.to === true
+          if (changes.isActive?.to === false && (record.isBase || promoted)) {
+            logger.warn('[deprecated] Deactivating the base currency will be rejected in a future minor release', {
+              currencyId: record.id,
+              tenantId: record.tenantId,
+              organizationId: record.organizationId,
+              promoted,
+            })
+          }
           if (promoted) {
             demotedBaseCurrencyIds = await findLiveBaseCurrencyIds(em, scope, record.id)
           }
@@ -595,8 +636,10 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
     let restoredBaseId: string | null = null
     let repromote = false
 
-    await withAtomicFlush(
+    await withBaseCurrencyFence(
       em,
+      scope,
+      'update.undo',
       [
         async () => {
           await lockBaseCurrencyScope(em, scope)
@@ -636,6 +679,7 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
   id: 'currencies.currencies.delete',
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
+    currencyDeleteSchema.shape.id.parse(input.id)
     const em = ctx.container.resolve('em') as EntityManager
     const before = await loadCurrencySnapshot(em, input.id, ctx)
     return { before }
@@ -657,8 +701,10 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let record!: Currency
 
-    await withAtomicFlush(
+    await withBaseCurrencyFence(
       em,
+      scope,
+      'delete',
       [
         async () => {
           await lockBaseCurrencyScope(em, scope)
@@ -729,8 +775,10 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
     let record: Currency | null = null
     let reviveAsNonBase = false
 
-    await withAtomicFlush(
+    await withBaseCurrencyFence(
       em,
+      scope,
+      'delete.undo',
       [
         async () => {
           await lockBaseCurrencyScope(em, scope)

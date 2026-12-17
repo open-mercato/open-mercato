@@ -1,25 +1,13 @@
-# Traefik static configuration for Open Mercato custom-domain routing.
-# Phase 3 of `.ai/specs/implemented/2026-04-08-portal-custom-domain-routing.md`.
-#
-# Routers, services, and middlewares are declared via Docker labels on the
-# `app` service in starters/docker/compose.fullapp.yml / compose.fullapp.dev.yml,
-# which lets compose-level ${ENV} substitution inject secrets like
-# DOMAIN_CHECK_SECRET. Operators who prefer a file provider can mount
-# `dynamic.example.yml` instead — see docker/traefik/README.md.
-#
-# Required environment for the Traefik container:
-#   - ACME_EMAIL              contact email for Let's Encrypt
-#   - TRAEFIK_LOG_LEVEL       (optional) defaults to INFO
-#   - TRAEFIK_CA_SERVER       (optional) override ACME directory; set to the
-#                             staging URL when iterating to avoid hitting LE
-#                             rate limits
+# Reference install configuration for a manually configured Traefik edge.
+# Set the ACME email and provider network for the deployment before use.
+# For the file provider, see dynamic.example.yml.
 
 global:
   checkNewVersion: false
   sendAnonymousUsage: false
 
 log:
-  level: ${TRAEFIK_LOG_LEVEL:-INFO}
+  level: INFO
 
 accessLog: {}
 
@@ -42,14 +30,14 @@ entryPoints:
 certificatesResolvers:
   letsencrypt:
     acme:
-      email: ${ACME_EMAIL}
+      email: admin@example.com
       storage: /letsencrypt/acme.json
       # TLS-ALPN-01 keeps the challenge on port 443 only — no HTTP serving
       # required, and survives the HTTP→HTTPS redirect on the `web` entrypoint.
       tlsChallenge: {}
-      caServer: ${TRAEFIK_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      caServer: https://acme-v02.api.letsencrypt.org/directory
 
 providers:
   docker:
     exposedByDefault: false
-    network: ${TRAEFIK_DOCKER_NETWORK:-mercato-network-fullapp}
+    network: mercato-network-fullapp

@@ -8,6 +8,8 @@ import { CommunicationChannel } from '../data/entities'
 import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ChannelCredentialsService } from '../lib/channel-credentials'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels').child({ component: 'disconnect-channel' })
 
@@ -132,12 +134,14 @@ const disconnectChannelCommand: CommandHandler<
       }
     }
 
-    channel.status = 'disconnected'
-    channel.isActive = false
     channel.isPrimary = false
-    channel.credentialsRef = null
     channel.lastError = 'user-disconnected'
     channel.lastPolledAt = new Date()
+    bumpChannelLifecycleGeneration(channel, {
+      status: 'disconnected',
+      isActive: false,
+      credentialsRef: null,
+    })
     await em.flush()
 
     // Emit AFTER flush so subscribers observe a committed state. Persistent
@@ -187,12 +191,58 @@ const disconnectChannelCommand: CommandHandler<
     )
     if (!channel) return
 
-    channel.status = snapshot.previousStatus as CommunicationChannel['status']
-    channel.isActive = snapshot.previousIsActive
-    channel.isPrimary = snapshot.previousIsPrimary
-    channel.credentialsRef = snapshot.previousCredentialsRef
-    channel.lastError = snapshot.previousLastError
+    const credentialsRef = snapshot.previousCredentialsRef
+    const credentialsService = ctx.container.resolve<Pick<ChannelCredentialsService, 'hasInstance'> | undefined>(
+      'integrationCredentialsService',
+      { allowUnregistered: true },
+    )
+    const requiresReconnect = Boolean(channel.userId && credentialsRef && !await credentialsService?.hasInstance?.(
+      credentialsRef,
+      `channel_${channel.providerKey}`,
+      channel.id,
+      {
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId ?? channel.tenantId,
+        userId: channel.userId,
+      },
+    ))
+    const nextStatus = requiresReconnect ? 'requires_reauth' : snapshot.previousStatus as CommunicationChannel['status']
+    channel.isPrimary = !requiresReconnect && snapshot.previousIsPrimary
+    channel.lastError = requiresReconnect ? 'credentials_shared_reconnect_required' : snapshot.previousLastError
+    bumpChannelLifecycleGeneration(channel, {
+      status: nextStatus,
+      isActive: !requiresReconnect && snapshot.previousIsActive,
+      credentialsRef: requiresReconnect ? null : credentialsRef,
+    })
     await em.flush()
+
+    if (nextStatus === 'connected') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: channel.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          userId: channel.userId ?? null,
+          tenantId: channel.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    } else if (nextStatus === 'requires_reauth') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.requires_reauth',
+        {
+          channelId: channel.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          reason: channel.lastError ?? 'credentials_shared_reconnect_required',
+          tenantId: channel.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
   },
 }
 

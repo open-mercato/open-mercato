@@ -10,6 +10,12 @@ const surfaceRecordConflictMock = jest.fn()
 const mockDataTableProps = jest.fn()
 const translateMock = (key: string) => key
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: (props: unknown) => {
     mockDataTableProps(props)
@@ -44,7 +50,7 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => translateMock }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useLocale: () => 'en', useT: () => translateMock }))
 
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useTemplatesPage } from '../backend/documents/templates/useTemplatesPage'

@@ -3,12 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  bridgeLegacyGuard,
-  runMutationGuards,
-  type MutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard-registry'
-import { getAllMutationGuardInstances } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -24,6 +19,8 @@ import {
   type OmnibusConfigEvaluation,
 } from '../../../lib/omnibusConfig'
 import { invalidateOmnibusTenantCache, resolveOmnibusCache } from '../../../lib/omnibusCache'
+import { tryResolve } from '../../../lib/tryResolve'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('catalog')
 
@@ -34,12 +31,6 @@ const OMNIBUS_CONFIG_READ_FEATURES = ['catalog.settings.view', 'catalog.settings
 export const metadata = {
   GET: { requireAuth: true },
   PATCH: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
-}
-
-function resolveUserFeatures(auth: unknown): string[] {
-  const features = (auth as { features?: unknown })?.features
-  if (!Array.isArray(features)) return []
-  return features.filter((value): value is string => typeof value === 'string')
 }
 
 async function readStoredConfig(service: ModuleConfigService, tenantId: string): Promise<OmnibusConfig | null> {
@@ -74,7 +65,8 @@ export async function GET(req: Request) {
       }
     }
     if (!canRead) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    const service = container.resolve('moduleConfigService') as ModuleConfigService
+    const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
+    if (!service) return NextResponse.json({})
     const config = await readStoredConfig(service, auth.tenantId)
     return NextResponse.json(config ?? {})
   } catch (err) {
@@ -101,35 +93,36 @@ export async function PATCH(req: Request) {
     }
 
     const container = await createRequestContainer()
-    const service = container.resolve('moduleConfigService') as ModuleConfigService
+    const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
+    if (!service) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'catalog.config.omnibus.errors.storageUnavailable',
+            'Omnibus settings cannot be saved because the configs module is not enabled.',
+          ),
+        },
+        { status: 503 },
+      )
+    }
     const existing = await readStoredConfig(service, tenantId)
 
     let evaluation = evaluatePatch(existing, body)
     if (!evaluation.ok) return NextResponse.json(evaluation.body, { status: evaluation.status })
 
-    const legacyGuard = bridgeLegacyGuard(container)
-    const guards: MutationGuard[] = [...getAllMutationGuardInstances()]
-    if (legacyGuard) guards.push(legacyGuard)
-    const guardInput = {
-      tenantId,
-      organizationId,
-      userId: auth.sub ?? '',
-      resourceKind: OMNIBUS_CONFIG_RESOURCE_KIND,
-      resourceId: OMNIBUS_CONFIG_NAME,
-      operation: 'update' as const,
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-    }
-    const guardResult = await runMutationGuards(
-      guards,
-      { ...guardInput, mutationPayload: evaluation.patch ?? null },
-      { userFeatures: resolveUserFeatures(auth) },
-    )
-    if (!guardResult.ok) {
-      return NextResponse.json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, {
-        status: guardResult.errorStatus ?? 422,
-      })
-    }
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { userId: auth.sub, tenantId, organizationId },
+      input: {
+        resourceKind: OMNIBUS_CONFIG_RESOURCE_KIND,
+        resourceId: OMNIBUS_CONFIG_NAME,
+        operation: 'update',
+        mutationPayload: evaluation.patch ?? null,
+      },
+    })
+    if (!guardResult.ok) return guardResult.response
     if (guardResult.modifiedPayload) {
       evaluation = evaluatePatch(existing, { ...evaluation.patch, ...guardResult.modifiedPayload })
       if (!evaluation.ok) return NextResponse.json(evaluation.body, { status: evaluation.status })
@@ -140,18 +133,7 @@ export async function PATCH(req: Request) {
     await service.setValue(OMNIBUS_CONFIG_MODULE_ID, OMNIBUS_CONFIG_NAME, nextConfig, { tenantId })
     await invalidateOmnibusTenantCache(resolveOmnibusCache(container), tenantId)
 
-    for (const callback of guardResult.afterSuccessCallbacks) {
-      if (!callback.guard.afterSuccess) continue
-      try {
-        await callback.guard.afterSuccess({ ...guardInput, metadata: callback.metadata ?? null })
-      } catch (callbackError) {
-        logger.error('Mutation guard afterSuccess callback failed', {
-          component: 'catalog.config.omnibus',
-          guardId: callback.guard.id,
-          err: callbackError,
-        })
-      }
-    }
+    await guardResult.runAfterSuccess(OMNIBUS_CONFIG_NAME)
 
     return NextResponse.json(nextConfig)
   } catch (err) {
@@ -190,7 +172,7 @@ export const openApi: OpenApiRouteDoc = {
     PATCH: {
       summary: 'Update the tenant Omnibus configuration',
       description:
-        'Shallow-merges the provided top-level fields into the stored tenant configuration (a provided `channels` map replaces the stored one; `null` clears `defaultPresentedPriceKindId`). Member-state derogation fields and `backfillCoverage` are rejected. Enabling requires a resolvable presented price kind and completed backfill coverage for every in-scope EU channel.',
+        'Shallow-merges the provided top-level fields into the stored tenant configuration (a provided `channels` map replaces the stored one; `null` clears `defaultPresentedPriceKindId`). Per-channel member-state derogation rules (`progressiveReductionRule`, `progressiveMaxGapDays`, `perishableGoodsRule`, `newArrivalRule`, `newArrivalsLookbackDays`) are accepted; `backfillCoverage` is rejected. Enabling requires a resolvable presented price kind and completed backfill coverage for every in-scope EU channel.',
       tags: ['Catalog'],
       requestBody: { schema: omnibusConfigPatchSchema },
       responses: [{ status: 200, description: 'Merged Omnibus configuration', schema: omnibusConfigSchema }],
@@ -198,6 +180,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid JSON body or invalid config', schema: invalidConfigSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 422, description: 'Backfill required before enabling, or blocked by a mutation guard', schema: backfillRequiredSchema },
+        { status: 503, description: 'Omnibus config storage unavailable (configs module disabled)', schema: errorSchema },
       ],
     },
   },

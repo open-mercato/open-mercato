@@ -47,6 +47,8 @@ export const actionLogListSchema = z.object({
   actionTypes: z.array(z.enum(['create', 'edit', 'delete', 'assign'])).optional(),
   fieldName: z.string().min(1).optional(),
   fieldNames: z.array(z.string().min(1)).optional(),
+  correlationKeys: z.array(z.string().min(1).max(300)).max(100).optional(),
+  ids: z.array(uuid).max(100).optional(),
   sortField: z.enum(['createdAt', 'user', 'action', 'field', 'source']).optional(),
   sortDir: z.enum(['asc', 'desc']).optional(),
   limit: z.number().int().positive().max(1000).optional(),
@@ -55,6 +57,11 @@ export const actionLogListSchema = z.object({
   pageSize: z.number().int().positive().max(200).default(50),
   before: z.date().optional(),
   after: z.date().optional(),
+})
+
+export const actionLogListQuerySchema = actionLogListSchema.extend({
+  page: z.number().int().positive().optional(),
+  pageSize: z.number().int().positive().max(200).optional(),
 })
 
 export const accessLogCreateSchema = baseScopeSchema.extend({
@@ -68,6 +75,7 @@ export const accessLogCreateSchema = baseScopeSchema.extend({
 export const accessLogListSchema = z.object({
   tenantId: uuid.optional(),
   organizationId: uuid.optional(),
+  organizationIds: z.array(uuid).max(1000).optional(),
   actorUserId: uuid.optional(),
   resourceKind: z.string().optional(),
   accessType: z.string().optional(),
@@ -82,3 +90,5 @@ export type ActionLogCreateInput = z.infer<typeof actionLogCreateSchema>
 export type ActionLogListQuery = z.infer<typeof actionLogListSchema>
 export type AccessLogCreateInput = z.infer<typeof accessLogCreateSchema>
 export type AccessLogListQuery = z.infer<typeof accessLogListSchema>
+export type AccessLogScopedFilters = Omit<z.input<typeof accessLogListSchema>, 'tenantId' | 'organizationId' | 'organizationIds'>
+export type ActionLogScopedFilters = Omit<z.input<typeof actionLogListQuerySchema>, 'tenantId' | 'organizationId'>

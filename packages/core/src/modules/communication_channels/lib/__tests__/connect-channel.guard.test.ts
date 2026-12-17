@@ -1,3 +1,6 @@
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  withAdvisoryXactLock: jest.fn((em: unknown, _key: string, fn: (txEm: unknown) => Promise<unknown>) => fn(em)),
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
   findOneWithDecryption: jest.fn(),
@@ -64,12 +67,26 @@ describe('createConnectedChannelRow — cross-provider mailbox guard', () => {
 
   it('allows a different provider when the mailbox address differs', async () => {
     ;(findWithDecryption as jest.Mock).mockResolvedValue([
-      { providerKey: 'gmail', externalIdentifier: 'someone-else@gmail.com' },
+      { providerKey: 'gmail', channelType: 'email', externalIdentifier: 'someone-else@gmail.com' },
     ])
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
     const em = makeEm()
     const channel = await createConnectedChannelRow(
       args(em, { providerKey: 'imap', externalIdentifier: 'user@gmail.com' }),
+    )
+    expect(channel).toBeTruthy()
+    expect(em.create).toHaveBeenCalled()
+  })
+
+  it('allows connecting the same email address for a different channelType (e.g. calendar vs email)', async () => {
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      { providerKey: 'gmail', channelType: 'email', externalIdentifier: 'user@gmail.com' },
+    ])
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
+    const em = makeEm()
+    const calendarAdapter = { channelType: 'calendar', capabilities: { realtimePush: true } } as never
+    const channel = await createConnectedChannelRow(
+      args(em, { adapter: calendarAdapter, providerKey: 'google_calendar', externalIdentifier: 'user@gmail.com' }),
     )
     expect(channel).toBeTruthy()
     expect(em.create).toHaveBeenCalled()

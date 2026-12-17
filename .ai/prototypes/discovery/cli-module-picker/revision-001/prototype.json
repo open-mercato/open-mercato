@@ -1,0 +1,50 @@
+{
+  "format": "discovery-prototype-v1",
+  "skill": "om-mockup-prototype",
+  "slug": "cli-module-picker",
+  "revision": 1,
+  "revisionPath": ".ai/prototypes/discovery/cli-module-picker/revision-001",
+  "previousRevision": null,
+  "brief": ".ai/specs/2026-11-05-structured-catalog-module-installation.md",
+  "flow": "Find catalog modules and review the manual scaffold plan",
+  "panelReport": null,
+  "verification": "passed",
+  "files": [
+    {
+      "path": "index.html",
+      "sha256": "01bd6b05e2927c6c11603bdf9bf9d348b323cbc12d122bfb9cbc5258f9bf64ac"
+    },
+    {
+      "path": "README.md",
+      "sha256": "ad10a6b2e8800be0026ee24d1aebcd581f2dbf21b828f0d01d40137c2f666d61"
+    },
+    {
+      "path": "evidence/01-search-entry.png",
+      "sha256": "4abbf4f67dad3add76dcb55646a595a4b8bab566419de91b1bd98016b6e518a6"
+    },
+    {
+      "path": "evidence/02-filtered-selection.png",
+      "sha256": "216f9c5d853a449ba73d006a2779b451ce905d0f6832e33364805247c800c967"
+    },
+    {
+      "path": "evidence/03-no-matches.png",
+      "sha256": "af366da952d4619fa0e9cc22fab4942a75bc2f4912b8bcfb6cd0363bf989b7d1"
+    },
+    {
+      "path": "evidence/04-manual-plan.png",
+      "sha256": "8d0116521a29d11bf456f7889005315083700e7734d8aaa9e810c1899dbd8309"
+    },
+    {
+      "path": "evidence/05-current-numbered-list.png",
+      "sha256": "f9c3c8dcbbbd1d08488eb6bc9dde0526576cd0b8642445dbe99a135f32f6b973"
+    },
+    {
+      "path": "evidence/06-narrow-light.png",
+      "sha256": "561047e05600e1fc3aa3635fef8cf634674d37a624c386f85dd42678a458e423"
+    },
+    {
+      "path": "evidence/07-narrow-plan.png",
+      "sha256": "c9fb859ea111b52a1621e4d83c59bd98904e23eec02d4f80248f17336d5bdf14"
+    }
+  ]
+}

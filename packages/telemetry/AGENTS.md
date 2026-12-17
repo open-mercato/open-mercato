@@ -16,7 +16,7 @@ off by default. Spec:
 - Treat an unset, `noop`, or unregistered backend as absolute off. A custom
   provider activates only after an explicit bootstrap registers the exact
   configured name and calls `initTelemetry()`.
-- Name spans `module.entity.action` (lowercase, dot-separated).
+- Name spans `module.entity.action` (lowercase, dot-separated). Exception: `CommandBus` spans intentionally use `command <commandId>` (see `.ai/specs/2026-12-10-command-bus-telemetry.md`).
 - Root the repeating unit of a long-lived job (batch/page) with
   `withSpan(name, fn, { root: true, links: [runCarrier] })`. Without it the whole
   job inherits one sampling decision from its trigger — a blind spot below ratio
@@ -31,6 +31,8 @@ off by default. Spec:
   two instruments must never share a name.
 - Keep the built-in metric names, units, and fixed labels synchronized with the
   catalog in `packages/telemetry/README.md`.
+- Keep access-log backlog stages fixed to `crud_dispatch` and `service_write`,
+  and the dropped-reason label fixed to `capacity`.
 - Keep metric labels low-cardinality. Tenant, organization, and user IDs belong
   on span attributes, never metric labels.
 - Apply redaction at the provider boundary as well as at facade call sites.
