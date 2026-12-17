@@ -35,7 +35,7 @@ Static prototype is illustrative and cannot establish security correctness or pr
 
 ### Phase 1: Preserve and reconcile
 
-- [ ] 1.1 Preserve credited source and merge snapshot
+- [x] 1.1 Preserve credited source and merge snapshot — 1262facb3c, b4d834993b, 404dc51045, b7b18d556f, 1e362a65ea, 861cc55aa4
 - [ ] 1.2 Reconcile SSO admission and acceptance
 
 ### Phase 2: Review and QA
@@ -47,3 +47,16 @@ Static prototype is illustrative and cannot establish security correctness or pr
 
 - [ ] 3.1 Publish ready replacement and reconcile source closure
 - [ ] 3.2 Report evidence and release owned claims
+
+## Source reconciliation
+
+| Source SHA | Exact original author | Original author date | Replacement SHA |
+|---|---|---|---|
+| 14d2410305b5b4a37a214b1469ed54b02ff573d1 | open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com> | 2026-11-24T15:26:05+01:00 | 1262facb3c |
+| 9c74969f2d6d8410ed8ebe494081dcf1eb8f9951 | Piotr Karwatka <piotr@catchthetornado.com> | 2026-12-02T12:13:48+01:00 | b4d834993b |
+| d2a0b7d0c7355ad6f30d8eca6661f943818f633a | Piotr Karwatka <piotr@catchthetornado.com> | 2026-12-02T17:29:15+01:00 | 404dc51045 |
+| e889fcd84777659f3a0c9dbb50bed7b3be9026ad | Piotr Karwatka <piotr@catchthetornado.com> | 2026-12-02T17:41:59+01:00 | b7b18d556f |
+| ebdaf33555f4da549bbb4e9d49df0480b51a687d | Piotr Karwatka <piotr@catchthetornado.com> | 2026-12-02T18:22:49+01:00 | 1e362a65ea |
+| 35bac0b5b592a244e8e907cf537ab2c3a39601b0 | open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com> | 2026-12-15T18:43:04+01:00 | 861cc55aa4 |
+
+Five meaningful source commits use `cherry-pick -x`, preserving author/date and full messages. No source commit has a Co-authored-by trailer. The merge has zero additional delta in the 23 scoped paths: all final blobs were compared exactly before reconciliation. Its credited empty provenance commit retains the source author and instant; no unrelated old main history is imported. The removed discovery wireframes remain in credited history; final tree contains the source's nine prototype files, two specs and twelve screenshots. Original screenshots remain historical source evidence; fresh QA screenshots are published separately.
