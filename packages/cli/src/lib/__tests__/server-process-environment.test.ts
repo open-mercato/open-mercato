@@ -20,6 +20,13 @@ describe('buildServerProcessEnvironment', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  it('strips the mercato server dev marker so server start children are treated as production', () => {
+    const input: NodeJS.ProcessEnv = { OM_DEV_SERVER_CHILD: '1' }
+    const result = buildServerProcessEnvironment(input, jest.fn())
+    expect(result.OM_DEV_SERVER_CHILD).toBeUndefined()
+    expect(input.OM_DEV_SERVER_CHILD).toBe('1')
+  })
+
   it('strips a manual newrelic preload when no license key is configured', () => {
     const warn = jest.fn()
     const result = buildServerProcessEnvironment(
