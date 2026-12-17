@@ -3564,9 +3564,7 @@ export default function SalesDocumentDetailPage({
           !!record.shippingAddressId ||
           !!record.billingAddressId ||
           !!record.shippingAddressSnapshot ||
-          !!record.billingAddressSnapshot ||
-          !!record.shippingAddressCustomValues ||
-          !!record.billingAddressCustomValues
+          !!record.billingAddressSnapshot
         if (hasAddresses) {
           if (addressGuardMessage) {
             setCustomerError(addressGuardMessage)

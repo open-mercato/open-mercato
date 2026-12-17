@@ -1,31 +1,21 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-<<<<<<< HEAD
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
-=======
 import { assertCommandFeatures, withRequiredFeatures } from './featureGuard'
 import type { CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+import { CrudHttpError, conflict, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput } from '../data/validators'
 import { z } from 'zod'
-<<<<<<< HEAD
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
-=======
 import {
-  WMS_SALES_ORDER_SCOPE_LOOKUP,
-  type WmsSalesOrderScopeLookup,
-} from '../lib/integrationLabels'
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+  isSalesOrderCancelled,
+  loadOrderViaQueryEngine,
+  reserveInventoryForConfirmedOrder,
+} from '../lib/salesOrderInventoryAutomation'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 
 const assignmentFeatures = [['wms.manage_reservations']] as const
@@ -124,8 +114,6 @@ function snapshotAssignment(
   }
 }
 
-<<<<<<< HEAD
-=======
 function isAssignmentSnapshot(value: unknown): value is AssignmentSnapshot {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -163,7 +151,6 @@ async function authorizeAssignmentReplay({
   await assertCommandFeatures(ctx, assignmentFeatures, resolveAssignmentFeatureScope(snapshot, ctx))
 }
 
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 const assignWarehouseHandler: CommandHandler<
   SalesOrderWarehouseAssignInput,
   { assignmentId: string; warehouseId: string }
@@ -203,23 +190,11 @@ const assignWarehouseHandler: CommandHandler<
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
 
-    const checkSalesOrderExists = tryResolve<WmsSalesOrderScopeLookup>(
-      ctx.container,
-      WMS_SALES_ORDER_SCOPE_LOOKUP,
-    )
-    if (!checkSalesOrderExists) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(503, {
-        error: translate('wms.errors.internalServerError', 'Internal server error'),
-        code: 'sales_order_scope_verification_unavailable',
-      })
-    }
-    const orderExists = await checkSalesOrderExists(
-      input.salesOrderId,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      ctx.container,
-    )
-    if (!orderExists) {
+    const order = await loadOrderViaQueryEngine(ctx.container, input.salesOrderId, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (!order) {
       const { translate } = await resolveTranslations()
       throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
     }
@@ -426,15 +401,8 @@ const unassignWarehouseHandler: CommandHandler<
   },
 }
 
-<<<<<<< HEAD
-registerCommand(assignWarehouseHandler)
-registerCommand(unassignWarehouseHandler)
-=======
-export function registerSalesOrderWarehouseAssignmentCommands(): void {
-  registerCommand(withRequiredFeatures(assignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
-  registerCommand(withRequiredFeatures(unassignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
-}
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+registerCommand(withRequiredFeatures(assignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
+registerCommand(withRequiredFeatures(unassignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
 
 export const reRunReservationInputSchema = z.object({
   salesOrderId: z.string().uuid(),

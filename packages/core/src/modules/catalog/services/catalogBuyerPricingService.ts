@@ -1,10 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import {
-<<<<<<< HEAD
   addDecimals,
-=======
   compareDecimals,
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
   decimalToNumber,
   decimalToString,
   decimalsEqual,
@@ -15,13 +12,9 @@ import {
   resolveIsoCurrencyDecimalPlaces,
   roundDecimal,
 } from '@open-mercato/shared/lib/decimal'
-<<<<<<< HEAD
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
-=======
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { deriveBuyerPriceSide } from '../lib/buyerPriceDerivation'
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
@@ -239,19 +232,9 @@ async function resolveBothSides(
   if (rate === null) return toSides(net0, gross0, null)
   if (compareDecimals(rate, 0) < 0) return toSides(null, null, null, true)
   const ratePercent = decimalToNumber(rate)
-<<<<<<< HEAD
-  if (net0 !== null) return toSides(net0, deriveSide(net0, rate, 'gross', decimalPlaces), ratePercent)
-  return toSides(deriveSide(gross0 as string, rate, 'net', decimalPlaces), gross0, ratePercent)
-=======
   try {
-    if (net0 !== null) {
-      return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
-    }
-    return toSides(
-      deriveBuyerPriceSide({ amount: gross0 as string, ratePercent: rate, target: 'net', decimalPlaces }),
-      gross0,
-      ratePercent,
-    )
+    if (net0 !== null) return toSides(net0, deriveSide(net0, rate, 'gross', decimalPlaces), ratePercent)
+    return toSides(deriveSide(gross0 as string, rate, 'net', decimalPlaces), gross0, ratePercent)
   } catch (error) {
     if (!(error instanceof Error) || error.message !== '[internal] Decimal result out of range') throw error
     getTelemetryRuntime()?.reportError(error, {
@@ -260,7 +243,6 @@ async function resolveBothSides(
     })
     return toSides(null, null, null, true)
   }
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 }
 
 function sameExactAmount(left: string | null, right: string | null): boolean {

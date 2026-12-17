@@ -7,12 +7,7 @@ import {
   BalanceLookupError,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
-<<<<<<< HEAD
-=======
   fetchCycleCountOnHand,
-  loadAssigneeOptions,
-  loadLocationOptions,
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
 } from '../inventoryMutationLoaders'

@@ -969,7 +969,6 @@ export function CycleCountWizardDialog({
         },
         context: mutationContext,
         mutationPayload: payload,
-        isCurrent: () => balanceIsCurrent,
       })
 
       const deltaLabel = formatSignedQuantity(variance)

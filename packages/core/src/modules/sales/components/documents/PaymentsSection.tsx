@@ -336,7 +336,6 @@ export function SalesDocumentPaymentsSection({
       ...(canManagePayments ? [{
         id: 'actions',
         header: t('ui.dataTable.actionsColumn', 'Actions'),
-<<<<<<< HEAD
         cell: ({ row }) => {
           return (
             <RowActions
@@ -352,15 +351,9 @@ export function SalesDocumentPaymentsSection({
             />
           )
         },
-      },
+      }] satisfies ColumnDef<PaymentRow>[] : []),
     ],
-    [currencyCode, deleteActionLabel, editActionLabel, handleDelete, locale, openEditPayment, t]
-=======
-        cell: PaymentActionsCell,
-      }] : []),
-    ],
-    [canManagePayments, currencyCode, locale, t]
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+    [canManagePayments, currencyCode, deleteActionLabel, editActionLabel, handleDelete, locale, openEditPayment, t]
   )
 
   if (loading) {
@@ -388,30 +381,12 @@ export function SalesDocumentPaymentsSection({
   return (
     <div className="space-y-4">
       {payments.length ? (
-<<<<<<< HEAD
         <DataTable<PaymentRow>
           columns={columns}
           data={payments}
-          onRowClick={openEditPayment}
+          onRowClick={canManagePayments ? openEditPayment : undefined}
           extensionTableId={extensionPoints.hosts.paymentsTable.tableId}
         />
-=======
-        <PaymentActionsContext.Provider value={(payment) => canManagePayments ? (
-          <RowActions
-            items={[
-              { id: 'edit', label: editActionLabel, onSelect: () => openEditPayment(payment) },
-              { id: 'delete', label: deleteActionLabel, destructive: true, onSelect: () => void handleDelete(payment) },
-            ]}
-          />
-        ) : null}>
-          <DataTable<PaymentRow>
-            columns={columns}
-            data={payments}
-            onRowClick={canManagePayments ? openEditPayment : undefined}
-            extensionTableId={extensionPoints.hosts.paymentsTable.tableId}
-          />
-        </PaymentActionsContext.Provider>
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
       ) : (
         <TabEmptyState
           title={t('sales.documents.payments.emptyTitle', 'No payments yet.')}

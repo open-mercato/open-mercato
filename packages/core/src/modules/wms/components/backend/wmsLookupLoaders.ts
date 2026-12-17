@@ -1,6 +1,5 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 
 type PagedResponse<T> = {
   items: T[]
@@ -40,29 +39,8 @@ export function mergeLabelCacheEntries(
   return next ?? prev
 }
 
-export async function loadWarehouseOptions(query?: string, organizationId?: string | null): Promise<CrudFieldOption[]> {
-  const organizationFilter = organizationId
-    ? serializeTree({
-        root: {
-          id: 'root',
-          type: 'group',
-          combinator: 'and',
-          children: [{
-            id: 'organization',
-            type: 'rule',
-            field: 'organization_id',
-            operator: 'is',
-            value: organizationId,
-          }],
-        },
-      })
-    : {}
-  const params = buildQuery({
-    page: 1,
-    pageSize: 50,
-    search: query?.trim() || undefined,
-    ...organizationFilter,
-  })
+export async function loadWarehouseOptions(query?: string): Promise<CrudFieldOption[]> {
+  const params = buildQuery({ page: 1, pageSize: 50, search: query?.trim() || undefined })
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; code?: string | null }>>(
     `/api/wms/warehouses?${params}`,
   )

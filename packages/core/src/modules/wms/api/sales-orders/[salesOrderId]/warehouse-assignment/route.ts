@@ -16,19 +16,13 @@ import {
 } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-<<<<<<< HEAD:packages/core/src/modules/wms/api/sales-orders/[salesOrderId]/warehouse-assignment/route.ts
-import { salesOrderWarehouseAssignBodySchema } from '../../../../data/validators'
-import { loadSalesOrderWarehouseAssignmentView } from '../../../../lib/salesOrderWarehouseAssignment'
-import { executeWmsCustomPostRoute } from '../../../inventory/helpers'
-=======
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { salesOrderWarehouseAssignBodySchema, salesOrderWarehouseUnassignSchema } from '@open-mercato/core/modules/wms/data/validators'
-import { loadSalesOrderWarehouseAssignmentView } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
-import { executeWmsCustomPostRoute } from '@open-mercato/core/modules/wms/api/inventory/helpers'
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772)):packages/core/src/modules/wms_sales/api/sales-orders/[salesOrderId]/warehouse-assignment/route.ts
+import { salesOrderWarehouseAssignBodySchema, salesOrderWarehouseUnassignSchema } from '../../../../data/validators'
+import { loadSalesOrderWarehouseAssignmentView } from '../../../../lib/salesOrderWarehouseAssignment'
+import { executeWmsCustomPostRoute } from '../../../inventory/helpers'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { assertCommandFeatures, hasCommandFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
+import { assertCommandFeatures, hasCommandFeatures } from '../../../../commands/featureGuard'
 
 const logger = createLogger('wms')
 
@@ -59,11 +53,6 @@ const assignSuccessSchema = z.object({
 
 const okSchema = z.object({ ok: z.literal(true) })
 const errorSchema = z.object({ error: z.string() })
-const scopeVerificationUnavailable = {
-  status: 503,
-  description: 'Sales order scope verification is unavailable',
-  schema: errorSchema.extend({ code: z.literal('sales_order_scope_verification_unavailable') }),
-}
 const readQuerySchema = z.object({ organizationId: z.string().uuid().optional() })
 const unassignBodySchema = salesOrderWarehouseUnassignSchema.pick({ organizationId: true }).partial()
 
@@ -135,7 +124,7 @@ export async function GET(
       return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
     }
     logger.error('GET warehouse-assignment failed', { err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'wms_sales', code: 'wms_sales.warehouse_assignment_get_failed' })
+    getTelemetryRuntime()?.reportError(error, { module: 'wms', code: 'wms.warehouse_assignment_get_failed' })
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('wms.errors.internalServerError', 'Internal server error') }, { status: 500 })
   }
@@ -286,7 +275,7 @@ export async function DELETE(
       return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
     }
     logger.error('DELETE warehouse-assignment failed', { err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'wms_sales', code: 'wms_sales.warehouse_assignment_delete_failed' })
+    getTelemetryRuntime()?.reportError(error, { module: 'wms', code: 'wms.warehouse_assignment_delete_failed' })
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('wms.errors.internalServerError', 'Internal server error') }, { status: 500 })
   }
@@ -324,7 +313,6 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
         { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
-        scopeVerificationUnavailable,
       ],
     },
     PATCH: {
@@ -337,7 +325,6 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
         { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
-        scopeVerificationUnavailable,
       ],
     },
     DELETE: {

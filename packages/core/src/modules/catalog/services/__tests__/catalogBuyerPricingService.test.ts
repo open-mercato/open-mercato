@@ -165,7 +165,7 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
     const failure = new Error('[internal] pricing backend unavailable')
     const pricingService = new DefaultCatalogPricingService(null)
     jest.spyOn(pricingService, 'resolvePrice').mockRejectedValueOnce(failure)
-    const service = new DefaultCatalogBuyerPricingService(pricingService, salesCatalogCommerceLookup)
+    const service = new DefaultCatalogBuyerPricingService(pricingService)
 
     await expect(service.resolveLinePrice(em, [baseRow()], baseContext(), scope)).rejects.toBe(failure)
   })

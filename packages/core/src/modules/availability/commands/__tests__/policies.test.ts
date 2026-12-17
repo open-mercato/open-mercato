@@ -50,19 +50,7 @@ function makeCtx(options: ContainerOptions = {}) {
     return null
   })
   const flush = jest.fn<Promise<void>, []>(async () => {})
-<<<<<<< HEAD:packages/core/src/modules/availability/commands/__tests__/policies.test.ts
   const em = { findOne, flush, fork: () => em }
-=======
-  const tx = { findOne, flush }
-  const em = {
-    ...tx,
-    begin: jest.fn(async () => {}),
-    commit: jest.fn(async () => {}),
-    rollback: jest.fn(async () => {}),
-    fork: () => em,
-    transactional: async (work: (tx: unknown) => Promise<unknown>) => work(tx),
-  }
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772)):packages/availability/src/modules/availability/commands/__tests__/policies.test.ts
   const dataEngine = { markOrmEntityChange: jest.fn() }
   const container = {
     resolve: (name: string) => {
@@ -79,11 +67,7 @@ function makeCtx(options: ContainerOptions = {}) {
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   } as unknown as CommandRuntimeContext
-<<<<<<< HEAD:packages/core/src/modules/availability/commands/__tests__/policies.test.ts
-  return { ctx, findOne, flush }
-=======
-  return { ctx, em, tx, findOne, flush, dataEngine }
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772)):packages/availability/src/modules/availability/commands/__tests__/policies.test.ts
+  return { ctx, em, findOne, flush }
 }
 
 function createdRecord(): AvailabilityPolicy {
@@ -213,15 +197,15 @@ describe('availability.policies — catalog target (#6805)', () => {
     expect(findCatalogTargetIssueMock).not.toHaveBeenCalled()
   })
 
-  it('validates a different catalog target in the undo transaction before restoring it', async () => {
+  it('validates a different catalog target before restoring it', async () => {
     const record = makePolicyRecord()
-    const { ctx, flush, tx } = makeCtx({ policyRecord: record })
+    const { ctx, flush, em } = makeCtx({ policyRecord: record })
     const after = makeSnapshot()
     const before = { ...after, variantId: VARIANT_ID }
 
     await updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before, after }) } as never)
 
-    expect(findCatalogTargetIssueMock).toHaveBeenCalledWith(tx, ctx.container, before, { checkProduct: false })
+    expect(findCatalogTargetIssueMock).toHaveBeenCalledWith(em, ctx.container, before, { checkProduct: false })
     expect(record.variantId).toBe(VARIANT_ID)
     expect(flush).toHaveBeenCalledTimes(1)
     expect(emitCrudUndoSideEffects).toHaveBeenCalledTimes(1)
@@ -234,13 +218,14 @@ describe('availability.policies — catalog target (#6805)', () => {
     const after = makeSnapshot()
     const before = { ...after, variantId: VARIANT_ID }
     record.variantId = after.variantId
+    const updatedAt = record.updatedAt
 
     await expect(
       updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before, after }) } as never),
     ).rejects.toMatchObject({ status: 400, body: { error: 'No such variant' } })
 
     expect(record.variantId).toBeNull()
-    expect(record.updatedAt.toISOString()).toBe(LOGGED_UPDATED_AT)
+    expect(record.updatedAt).toBe(updatedAt)
     expect(flush).not.toHaveBeenCalled()
     expect(emitCrudUndoSideEffects).not.toHaveBeenCalled()
   })
@@ -329,12 +314,8 @@ describe('availability.policies undo — emits availability.policy.* side effect
   it('undoing an update restores the snapshot and emits updated', async () => {
     const record = makePolicyRecord()
     const { ctx } = makeCtx({ policyRecord: record })
-<<<<<<< HEAD:packages/core/src/modules/availability/commands/__tests__/policies.test.ts
-    await updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before: { ...makeSnapshot(), isStockManaged: null } }) } as never)
-=======
     await updatePolicyCommand.undo!({ input: {}, ctx, logEntry: makeLogEntry({ before: { ...makeSnapshot(), isStockManaged: null }, after: makeSnapshot() }) } as never)
     expect(findCatalogTargetIssueMock).not.toHaveBeenCalled()
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772)):packages/availability/src/modules/availability/commands/__tests__/policies.test.ts
     expect(record.isStockManaged).toBeNull()
     expectUndoEmit('updated')
   })

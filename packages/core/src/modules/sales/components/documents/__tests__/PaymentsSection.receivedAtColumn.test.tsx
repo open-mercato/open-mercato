@@ -2,11 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-<<<<<<< HEAD
-import { render, screen, waitFor } from '@testing-library/react'
-=======
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { SalesDocumentPaymentsSection } from '../PaymentsSection'
@@ -80,21 +76,12 @@ const STORED_RECEIVED_AT = '2026-07-01T00:00:00.000Z'
 const DIALOG_SEEDS_DAY = '1 lip 2026'
 const LOCAL_READING_WOULD_SAY = '30 cze 2026'
 
-<<<<<<< HEAD
-function renderSection() {
-=======
 function renderSection(onTotalsChange?: () => void, onActionChange?: (action: SectionAction | null) => void) {
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
-<<<<<<< HEAD
       <I18nProvider locale="pl" dict={{}}>
-        <SalesDocumentPaymentsSection orderId="order-1" currencyCode="EUR" />
-=======
-      <I18nProvider locale="pl" dict={dict}>
-        <SalesDocumentPaymentsSection orderId="order-1" currencyCode="EUR" onTotalsChange={refreshTotals} onActionChange={onActionChange} />
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+        <SalesDocumentPaymentsSection orderId="order-1" currencyCode="EUR" onTotalsChange={onTotalsChange} onActionChange={onActionChange} />
       </I18nProvider>
     </QueryClientProvider>,
   )

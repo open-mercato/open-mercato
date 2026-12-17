@@ -36,9 +36,6 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: (...args: unknown[]) => mockFlash(...args),
 }))
-jest.mock('@open-mercato/ui/backend/hooks/useUrlSearchState', () => ({
-  useUrlSearchState: () => ['', jest.fn()],
-}))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({ runMutation: mockRunMutation }),
 }))

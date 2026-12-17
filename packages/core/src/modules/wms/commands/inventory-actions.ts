@@ -353,7 +353,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, deletedAt: null },
+    { id: warehouseId, ...resolvedScope, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -378,7 +378,6 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-<<<<<<< HEAD
 async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext, reservationId: string, scope?: Scope, lock = false) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const reservation = await findOneWithDecryption(
@@ -412,7 +411,8 @@ async function loadProfileForVariant(
   ensureTenantScope(ctx, profile.tenantId)
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
-=======
+}
+
 async function loadScopedCatalogProductId(
   em: EntityManager,
   catalogVariantId: string,
@@ -426,13 +426,6 @@ async function loadScopedCatalogProductId(
     ? await em.execute<Array<{ product_id: string }>>(sql, params)
     : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
   return rows[0]?.product_id ?? null
-}
-
-function assertLocationAcceptsStock(location: WarehouseLocation) {
-  if (!location.isActive) {
-    throw new CrudHttpError(422, { error: 'inactive_location' })
-  }
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 }
 
 async function loadEffectiveProfileForVariant(
@@ -2056,19 +2049,12 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
-<<<<<<< HEAD
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
-=======
-      if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
-      }
       const existingBalance = await lockBalanceBucket(trx, scope, input)
       const currentOnHand = decimalToString(existingBalance?.quantityOnHand ?? '0')
       const movementKey = (quantity: number) => buildMovementIdempotencyKey({
         referenceType: 'manual',
         referenceId: input.referenceId,
         type: 'cycle_count',
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
         warehouseId: input.warehouseId,
         locationToId: input.locationId,
         catalogVariantId: input.catalogVariantId,
@@ -2132,39 +2118,8 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         reason: input.reason,
         metadata: input.metadata ?? null,
       }
-<<<<<<< HEAD
-      const idempotencyKey = buildMovementIdempotencyKey({
-        referenceType: movementInput.referenceType,
-        referenceId: movementInput.referenceId,
-        type: movementInput.type,
-        warehouseId: movementInput.warehouseId,
-        locationFromId: movementInput.locationFromId,
-        locationToId: movementInput.locationToId,
-        catalogVariantId: movementInput.catalogVariantId,
-        lotId: movementInput.lotId,
-        serialNumber: movementInput.serialNumber,
-        quantity: movementInput.quantity,
-      })
-      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
-      if (existingMovement) {
-        return {
-          adjustmentDelta: toNumericString(delta),
-          movementId: existingMovement.id,
-          warehouseId: input.warehouseId,
-          catalogVariantId: input.catalogVariantId,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          movementEntity: existingMovement,
-          balanceEntity: balance,
-          balanceAction: ('updated' as const),
-          idempotentReplay: true,
-        }
-      }
-=======
       const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(delta))
       if (existingMovement) return replay(existingMovement, delta)
-      if (delta > 0) assertLocationAcceptsStock(location)
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
@@ -2241,7 +2196,6 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     }),
 }
 
-<<<<<<< HEAD
 registerCommand(reserveInventoryCommand)
 registerCommand(releaseInventoryReservationCommand)
 registerCommand(allocateInventoryReservationCommand)
@@ -2249,16 +2203,3 @@ registerCommand(adjustInventoryCommand)
 registerCommand(receiveInventoryCommand)
 registerCommand(moveInventoryCommand)
 registerCommand(cycleCountInventoryCommand)
-=======
-registerCommand(withRequiredFeatures(reserveInventoryCommand, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(releaseInventoryReservationCommand, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(allocateInventoryReservationCommand, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(adjustInventoryCommand, [['wms.adjust_inventory'], ['wms.import']]))
-registerCommand(withRequiredFeatures(receiveInventoryCommand, [['wms.receive_inventory']]))
-registerCommand(withRequiredFeatures(moveInventoryCommand, [['wms.adjust_inventory']]))
-registerCommand(withRequiredFeatures(
-  cycleCountInventoryCommand,
-  [['wms.cycle_count']],
-  (input, ctx) => resolveScope(ctx, input),
-))
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))

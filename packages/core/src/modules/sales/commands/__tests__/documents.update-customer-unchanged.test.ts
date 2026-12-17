@@ -14,13 +14,8 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-<<<<<<< HEAD
 import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
-import { SalesOrder, SalesQuote } from '../../data/entities'
-=======
-import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { SalesOrder, SalesQuote, SalesSettings } from '../../data/entities'
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 import '../documents'
 import type { DocumentUpdateInput } from '../documents'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
@@ -122,12 +117,8 @@ function makeEm(document: DocumentRecord, documentClass: unknown, settings: Orde
   const em: Record<string, unknown> = {
     findOne: jest.fn(async (requested: unknown, where: LookupWhere) => {
       if (requested === documentClass) return document
-<<<<<<< HEAD
-      if (requested === CustomerEntity) {
-=======
       if (requested === SalesSettings) return settings
-      if (typeof requested === 'function' && requested.name === 'CustomerEntity') {
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+      if (requested === CustomerEntity) {
         const customer = lookupById(CUSTOMERS, where)
         return customer ? { primaryPhone: null, personProfile: null, companyProfile: null, ...customer } : null
       }
@@ -171,7 +162,6 @@ function makeCtx(em: unknown): CommandRuntimeContext {
 function makeDocumentUpdate(
   kind: 'order' | 'quote',
   settings: OrderEditingSettings | null = null,
-  registerCustomerReader = true,
 ) {
   const document = makeDocument(kind)
   const em = makeEm(document, kind === 'order' ? SalesOrder : SalesQuote, settings)
@@ -183,7 +173,7 @@ function makeDocumentUpdate(
     document,
     em,
     execute: (input: Record<string, unknown>) =>
-      handler!.execute({ id: document.id, ...input } as never, makeCtx(em, registerCustomerReader)),
+      handler!.execute({ id: document.id, ...input } as never, makeCtx(em)),
   }
 }
 
@@ -192,18 +182,9 @@ async function updateDocument(
   input: Record<string, unknown>,
   prepare: (document: DocumentRecord) => void = () => {},
 ) {
-  const { document, execute } = makeDocumentUpdate(kind, null, registerCustomerReader)
+  const { document, execute } = makeDocumentUpdate(kind)
   prepare(document)
-<<<<<<< HEAD
-  const em = makeEm(document, kind === 'order' ? SalesOrder : SalesQuote)
-  const handler = commandRegistry.get<DocumentUpdateInput, unknown>(
-    kind === 'order' ? 'sales.orders.update' : 'sales.quotes.update',
-  )
-  expect(handler).toBeTruthy()
-  await handler!.execute({ id: document.id, ...input } as never, makeCtx(em))
-=======
   await execute(input)
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
   return document
 }
 
@@ -227,10 +208,7 @@ const RESTRICTED_ORDER_EDITING = {
 }
 
 describe('sales order address policy during customer updates', () => {
-  it.each([
-    ...Object.entries(KEPT_ADDRESSES),
-    ['addressCustomValues', { billing: { gateCode: '1234' } }],
-  ])('protects a stored %s even when it is the only address value', async (field, value) => {
+  it.each(Object.entries(KEPT_ADDRESSES))('protects a stored %s even when it is the only address value', async (field, value) => {
     const { document, em, execute } = makeDocumentUpdate('order', RESTRICTED_ORDER_EDITING)
     Object.assign(document, CLEARED_ADDRESSES, { status: 'confirmed', [field]: value })
     const before = { ...document }

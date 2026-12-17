@@ -387,13 +387,9 @@ Cached results set `isAuthoritative: false`. A caller that needs certainty calls
 
 **Staleness budget: 60 seconds.** A storefront may display availability up to 60s stale. This is a deliberate trade against issuing a live aggregation per listing render. Cart re-validation and checkout bypass the cache.
 
-<<<<<<< HEAD
-`wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating.
-=======
 WMS only includes balances whose warehouse is live and belongs to the balance's tenant and organization. This also excludes balances left by warehouses archived before stocked-warehouse deletion was guarded (#11336).
 
-`wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating. The invalidation rides on the balance CRUD side effect: every balance row a reservation write touches goes through `emitCrudSideEffects` with `inventoryBalanceCrudEvents`, which emits `wms.inventory_balance.updated`, and the `wms:invalidate-availability-cache` subscriber listens to `wms.inventory_balance.*`. Reservation writes made through `wmsReservationService` return their touched balances in `sideEffects`, and `emitSideEffects` runs them after the owning transaction commits (§4.1b, A19), so a hold, release, commit, recovery or expiry invalidates browse reads like any other `wms` movement. The `wms.inventory.reserved` / `.released` domain events (D-R5-AV8) are emitted by the same call for their own consumers; the cache does not depend on them.
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
+`wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating.
 
 ---
 
@@ -650,112 +646,11 @@ Ops/support keep abandoned holds from locking up stock.
 
 ## 18) Changelog
 
-<<<<<<< HEAD
-=======
-### 2026-12-16 (WS1 implemented, #12775)
-- `wms_sales/lib/salesOrderInventoryAutomation.ts`: `releaseInventoryForDeletedOrder` and `reholdInventoryForRevivedOrder` behind the persistent subscribers `wms:sales-order-deleted-release` and `wms:sales-order-revived-rehold`; the lock-free bodies `reserveMissingOrderHolds` and `releaseActiveOrderHolds`; `reserveInventoryForConfirmedOrder` and `releaseInventoryForCancelledOrder` keep their signatures and gates and now run under the order-hold lock.
-- The lock transaction is opened with an explicit `begin()` on a dedicated fork, not with `em.transactional(cb)`: in MikroORM 7, `transactional()` publishes its fork through the async transaction context, so a command that resolves the global `em` inside the callback would run as a savepoint of the lock transaction, with its writes and post-commit events held until the lock commits. The real-Postgres suite shows the command's row visible from another connection while the lock is held.
-- The new entry points read tenant and organization from the trusted event context first and fall back to the payload only when the context carries none.
-- `wms/lib/inventoryRead.ts`: `WarehouseInventoryReservation` also exposes `metadata`, so the RL-24 gate reads `releasedReason` through `loadInventoryReservations`.
-- §12 real-Postgres cases: `wms_sales/lib/__tests__/salesOrderHoldLifecycle.integration.test.ts`, selected by core's `test:pg-integration` (`wms_sales` added to its pattern). API case: Playwright `TC-WMS-045`. The reservation list does not return `metadata`, so the release reason `sales.order.deleted` is asserted by the unit and real-Postgres suites, not by TC-WMS-045.
-
-### 2026-12-16 (WS1: order lifecycle inverses for stock, D-R5-RM3, owner decisions RL-24 and RL-25)
-- TLDR: `wms` releases `order` holds on `sales.order.deleted` too, and holds them again when the order is revived or its delete is undone.
-- §4.4: new paragraphs "Order lifecycle inverses (D-R5-RM3, step WS1)", "Short stock on a re-hold" and "Serialization" (the per-order advisory lock on every entry point that writes an order's holds).
-- §7: the t5 line of the timeline names the delete release and the revival re-hold.
-- §12: new block "Order lifecycle inverses (step WS1, D-R5-RM3)".
-- §13 Phase 3: eight steps; new step WS1 with its gate.
-- §15: the two new persistent subscribers and the behaviour change for tenants with the toggle on; the WS1 upgrade line.
-- Owner decision RL-24 (2026-12-16): only an order whose holds the lifecycle automation released (`order` rows with `releasedReason` `sales.order.cancelled` or `sales.order.deleted`) is held again; a draft that never held stock, or holds released by hand, get nothing.
-- Owner decision RL-25 (2026-12-16): a re-hold with short stock holds what is free, emits `wms.inventory.reservation_shortfall`, and the order stays live; later stock tops up only `confirmed` orders.
-- The `sales` emission of `sales.order.revived` for an order restored by the undo of a delete (`restoredFromDeletion`, `previousStatus: null`) is carried by open PR #12644 (item 21), not by WS1. Until it merges, a delete undone to a live status other than `confirmed` is not held again.
-
-### 2026-12-16 (AV1: hold table and system-only 'checkout' source)
-- §5.3 is implemented as written: `availability_reservations` with the `stock_lost` status, `expires_at` NOT NULL, `warehouse_ids` and `shortfall` nullable, no `deleted_at`, and exactly three indexes (the idempotency key unique over every status, declared with `@Unique`; the partial `expires_at` index on active holds; the source lookup). The migration has a `down()` that drops the table, and its real-Postgres suite (`availability/migrations/__tests__/`, selected by `test:pg-integration`) proves the columns, the indexes, the key uniqueness across statuses and the revert. The table is declared in `availability/privacy.ts` `exemptTables`; there is no encryption map and no optimistic-lock header.
-- §4.1 "Validation": the snapshot quantities use one decimal helper, `availabilityDecimalQuantitySchema` in `availability/data/validators.ts` (finite, at most 4 decimal places, positive or non-negative). AV2a's input schemas reuse it. Quantities computed by the gate carry floating-point noise, so AV2a rounds them to 4 places before it writes the snapshot. `AvailabilityShortfallLine` and its schema live in the same file; AV2a's `lib/reservationCommands.ts` re-exports the type where §4.1 places it.
-- §4.4, §8, §12: `wms.inventory.allocate` refuses a `'checkout'` row too (D-R5-AV5). The check runs right after the row is loaded and before the `409 invalid_reservation_state` status check. On release, `releaseInTransaction` checks `options.rejectSourceTypes` under the row lock, before the `alreadyReleased` branch. A `'checkout'` row therefore answers 400 whatever its status, never 409. Reserve refuses `sourceType: 'checkout'` after the parse and before any lookup. None of the three writes a row, a balance change, an event, a side effect or an audit entry: the command bus logs only after a successful `execute`.
-- §12 "UI paths": `WmsInventoryConsolePage` offers no Allocate and no Release on a `'checkout'` row, so the console never surfaces the 400. Proof: `WmsInventoryConsolePage.checkoutRowActions.test.tsx` and TC-WMS-CHECKOUT-SOURCE-001, which sets `source_type` through the database because no route can create such a row.
-
 ### 2026-12-16 (#9248, #11336)
 
-- Undo of a policy target change validates the previous variant in the policy scope before restoring it. `TC-AVAIL-006` verifies that a deleted target is refused and the current policy is preserved.
+- Undo of a policy target change validates the previous variant in the policy scope before restoring it.
 - WMS availability excludes balances belonging to archived warehouses.
 
-### 2026-12-14 (W2: one sellable computation on the read path)
-- §4.1a: `locationIds` names the real table, `wms_warehouse_locations.id`. The read provider applies `warehouseIds`, keys its 60 s cache on it, and treats `[]` like an omitted field; only the reserve input rejects `[]`.
-- §4.2: the lot and location joins are scoped by the balance's tenant and organization, the staging/dock list comes from `NON_RESERVABLE_LOCATION_TYPES`, and the SQL treats an empty `warehouseIds` or `locationIds` like `null`. A soft-deleted lot is not eligible on the read path (the join's `l.deleted_at IS NULL`); `isLotEligible` on the reserve path checks only status and expiry, a gap left to a follow-up outside W2. New "Aggregation grain" paragraph: the read provider groups by variant (the reference shape kept by W2), the gate groups by `(variant, warehouse)`, and both feed `computeSellableQuantities`. The gate never calls `loadBalanceAggregates`, which runs on a separate pooled connection.
-- §13 Phase 2: the alignment is done (W2). The staging/dock exclusion is part of it although the re-landing card deferred it (C1). The real-Postgres proof is `wms/lib/__tests__/availabilityCalculation.integration.test.ts`, selected by core's `test:pg-integration`.
-- §15: the W2 upgrade line, and the `warehouseIds` bullet now says the `wms` read provider applies it.
-- Open upstream fixes for the same statement are superseded by W2: #11041 (staging/dock, #11040) and #11487 (lots, #11451; its lot events and cache subscriber are not part of W2).
-
-### 2026-12-11 (W1b: repeated release keeps #9385's 409, owner decision RL-12)
-- §4.1b, §8, §12, §13 W1b, §15: #9385 (merged 2026-11-20, after the Release 5 revision) already answers a release of a non-`active` row with `409 invalid_reservation_state` inside the reservation lock, and the release dialog, the inventory console, TC-WMS-028 and the cancelled-order automation rely on it. Owner decision RL-12 ("Both"): `releaseInTransaction` returns the no-op with the additive `ReleaseInTransactionResult.alreadyReleased`, and the `wms.inventory.release` command and route keep the 409, with no event, side effect or audit row. The §12 reserve test also names the savepoint replay of an insert that loses the key after the pre-check: on `main` the warehouse row lock already serializes two reserves with the same key, so the replay is reached when another writer commits the same active key between the pre-check and the insert.
-
-### 2026-12-11 (#12082)
-
-- The check tool explains order quantity refusals and describes untracked stock independently of whether the requested quantity can be fulfilled.
-
-### 2026-12-07 (eCommerce package move)
-
-- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
-
-### 2026-12-04 (review 6187068225 on #10020)
-- §13 W1: release and allocate resolve the bucket balance of a legacy parent-organization reservation within the actor's authorized organization set.
-
-### 2026-11-24 (W1 review on #10020)
-- §13 W1: `emitSideEffects` deferred to AV2a; the service validates input scope at both entry points and scopes every reservation, warehouse and balance lookup.
-
-### 2026-11-19 (Re-landing audit — remediation of `.ai/analysis/pre-implement-2026-08-14-availability-contract-release-5.md`)
-- C1 — §4.2: "one SQL builder" replaced by one sellable computation with two inputs (the read provider's SQL and the gate's locked ORM read); staging/dock locations excluded on both paths, matching `isBalanceLocationReservable`; §12 step-W2 test "staging/dock stock is not sellable"; R9, R13 updated.
-- C2 — §4.1b Deadlocks: the gate locks in the global `wms` order (variant id, then `(created_at, id)`); advisory-lock rule (blocking before balance locks, try-lock after); no deadlock retry (D-R5-AV7); R17.
-- C3 — §4.1b, §6, R15: cache invalidation comes from the balance CRUD side effect (`wms.inventory_balance.updated` → `wms:invalidate-availability-cache`); the domain events are a separate step (I8).
-- I1 — §4.1b step 1: hold row first in a savepoint, then the gate (D-R5-AV1).
-- I2 — §4.1 outcome table: the selected provider is resolved as `resolveAvailability()` does; `catalog-only` gives `not_tracked`.
-- I3 — §4.1b "Called inside a caller's transaction", §9: commands run on `ctx.transactionalEm`; post-commit work deferred with `onTransactionLifetimeComplete`, dropped on rollback; "One connection" invariant; R18, R19.
-- I4 — §4.1 error table per command (`403` scope, `404 reservation_not_found`, `409 commit_conflict`, `409 idempotency_key_mismatch`), `isCrudHttpError` across DI.
-- I5, O2 — §4.4 rewritten to the confirmed-first protocol (D-R5-AV2); §15 drops the public `quantity` input on `wms.inventory.release`; R20.
-- I6 — §4.1 commit recovery: leftover checkout rows released first; `not_convertible` on an `active` hold goes to recovery; `wms_reservation_ids` rewritten; automation rows netted (D-R5-AV4); §10 drift (d) not triggered by a recovered hold.
-- I7, O3 — `stock_lost` is a terminal hold status (§4.1 type, §5.3 column `shortfall` and state machine, §9) (D-R5-AV3).
-- I8 — §4.1b, §6, §9: the service path emits `wms.inventory.reserved`/`.released` and runs the low-stock check (D-R5-AV8).
-- I9 — §13 W1 (`isCrudHttpError` at the six `wms/api` catch sites and the automation predicates; TC-WMS-002/021/027 in the gate) and W1b (savepoint replay, non-`active` release no-op); "no behaviour change" kept only for W1; §15 names both fixes.
-- I10, O5 — §4.4, §8, §12, R14: one command guard refuses `'checkout'` on reserve, release and allocate with `400 checkout_reservation_is_system_only`; OpenAPI marks the value system-only; the console hides release and allocate (D-R5-AV5).
-- I11 — §12 "Real-Postgres execution": CI selection in `test:pg-integration`, `jest --listTests` evidence, pool-sized-to-concurrency suite; AV2a gate runs in CI.
-- I12 — §10 Schedules, §15: `seedDefaults` plus the upgrade action `availability.register-reservation-sweep-schedules`, versioned to the release it ships in; scheduler-scope assertion.
-- I13 — §10: per-hold `try/catch` with `reportError` in the expiry sweep and the drift repairs.
-- I14, O6 — §4.1: optional `storeId` on `reserve`; policies resolve with it (D-R5-AV6).
-- I15 — §13 AV2a: F1 (`buildTrustedCommandContext`) is a prerequisite.
-- I16 — §4.1, §9, §13, §16: `reportError` in the notification catch; i18n audit labels; `reason` in the audit log.
-- I17 — §4.1 Validation, §5.3: decimal quantity (4 places) in input and snapshot; `warehouseIds: []` rejected; `duplicateLine` key in every locale.
-- I18 — §13 landing order: checkout submit (CH4) is not reachable on `main` before AV3; R21.
-- I19 — §4.1b, §15: real file `wms/lib/wmsReservationService.ts`, signatures `(trx, ctx, input[, options])`, `emitSideEffects(ctx, sideEffects)`, real result shapes; `findReservationsByIds` / `listActiveReservationsBySourceType` marked `@internal`.
-- B1–B5 — §15: frozen service surface (B1); `sourceTargetQuantity` / `sourceHeldQuantity` / `409 source_reservation_busy` (B2); the two W1b behaviour fixes (B3); command guard and OpenAPI note (B4); category 2 for the union (B5); the `UPGRADE_NOTES.md` lines per step. B6 is covered by I8.
-- N1 category fix (§4.4, §15). N2 `status_reason` `ttl`, `expires_at` not null, no extra scope index, `down()` (§5.3). N3 notification carries a line count, five locales (§9). N4 checkout's release reason `'quote'` (§4.1, §7); `reason` capped at 120 like `wms.inventory.release`. N5 `warehouse_ids` stored on the hold and used by recovery (§5.3, §4.1). N6 no personal data, no encryption map (§5.3). N7 API-level `400` tests (§12). N8 §13 Phase 3 aligned to the seven steps W1, W1b, W2, AV1, AV2a, AV2b, AV3, each with its gate. N9 drift (d) report-only, telemetry codes, drift (b) tenant-wide (§10).
-
-#### Owner decisions (2026-11-19)
-- **D-R5-AV1** — Inside `availability.reserve` the hold row is inserted first, then the gate runs; the reference order must change when ported. (O1, I1) — owner, 2026-11-19
-- **D-R5-AV2** — The confirmed-first path adopts the reference protocol: source-variant advisory lock, `sourceTargetQuantity`, `|converted|<id>` key suffix, private newest-first `shrinkReservationBuckets`, `sourceHeldQuantity`, `409 source_reservation_busy` with bounded retries; no public `quantity` on `wms.inventory.release`. (O2, I5) — owner, 2026-11-19
-- **D-R5-AV3** — `stock_lost` is a terminal hold status; a repeated `commit` returns it without re-gating or a second notification. (O3, I7) — owner, 2026-11-19
-- **D-R5-AV4** — Commit recovery re-reserves `heldQuantity` in `exact` mode and subtracts active `order` rows the automation already holds, under the conversion advisory lock. (O4, I6) — owner, 2026-11-19
-- **D-R5-AV5** — `'checkout'` rows are refused by `wms.inventory.reserve`, `.release` and `.allocate` with `400 checkout_reservation_is_system_only` (command guard; OpenAPI marks the value system-only); the console hides release and allocate. (O5, I10, B4) — owner, 2026-11-19
-- **D-R5-AV6** — `availability.reserve` takes an optional `storeId`; policies resolve with it; checkout passes the session's store. (O6, I14) — owner, 2026-11-19
-- **D-R5-AV7** — The gate locks balance rows in the global `wms` order: variants by variant id, within a variant by `(created_at, id)`; no deadlock retry. (C2) — owner, 2026-11-19
-- **D-R5-AV8** — The service path emits the same post-commit `wms.inventory.reserved` / `.released` events as the command wrappers and runs the low-stock check. (I8) — owner, 2026-11-19
-
-### 2026-10-26 (Release 5 spec revision)
-Source: `ANALYSIS-2026-10-26-availability-release-5.md` (A1–A21), owner decisions D-R5-8, -9, -10, -18, -20, -31, -32, -34 (`ANALYSIS-2026-10-26-ecommerce-release-5-decisions.md`), cross-spec review `ANALYSIS-2026-10-26-ecommerce-release-5-cross-spec.md`.
-- Reconciliation note, §4.1, §16: `availability.reserve`/`.release`/`.commit` are `isUndoable: false`, audited counter-actions (D-R5-10). The undo design of 2026-08-17/2026-10-11 and the claim that the commands compose `wms.inventory.reserve` "in the same transaction" are withdrawn.
-- §4.1b (new): the gate and the `wms` writes run in one transaction through the additive `wmsReservationService` (`reserveInTransaction`, `releaseInTransaction`, `convertInTransaction`, `reserveLinesForCheckout`, `emitSideEffects`), with lock order, service boundary and failure modes; `wms` side effects run after commit (A1, A19).
-- §4.1: signatures rewritten. Scope on `release`/`commit` (A4); per-line outcomes `held | not_tracked | preorder | backorder | shortfall`, backorder holds `min(requested, sellable)` (D-R5-9, A6); no `wms` means `not_tracked` (D-R5-18); allocation primary warehouse first via `sortWarehouseAvailabilityForReservation`, one row per `(variant, warehouse)`, store-to-warehouse out of scope (A7); `409 idempotency_key_mismatch` (A15); `ttlSeconds` 60–3600, default 900 (A17); release on a non-active hold is a no-op (A21); commit at order-document creation with CAS on `status = 'active'`, one fresh reserve on loss and `stock_lost_after_payment` (D-R5-8, A5); quote outcome releases the hold (D-R5-20, A9).
-- §4.1a, §4.2: `locationIds` documented as location ids, additive `warehouseIds` (D-R5-31); one shared SQL builder for the read provider and the gate (A2).
-- §4.4: `'checkout'` is system-only on `POST /api/wms/inventory/reserve`, kept off `ReserveInventoryDialog`, with an i18n label (A16). The confirmed-first path leaves the checkout flow and is kept only for integrators who confirm first, with the automation conflict, key collision and partial-release bucket rules specified (A8).
-- §5.3 (new): `AvailabilityReservation` (`availability_reservations`) with indexes and a CAS state machine (A3).
-- §7: timeline shows the checkout hold from submit to the order document, then the order hold until payment or cancellation, plus the quote row (D-R5-8, A5, A9).
-- §8: Phase 3 adds no routes; the admin reservations list is out of Release 5 (A18, D-R5-34).
-- §9: event payloads with `tenantId`/`organizationId` (A13, D-R5-32), the distinction from `wms.inventory.reservation_shortfall`, the `availability.stock_lost_after_payment` notification; `availability.state.changed` stays with spec 9.
-- §10: expiry worker over a partial index with CAS (A11); reconciliation redefined as a hold ↔ `wms` drift check (A12); tenant-scoped tick payloads.
-- §11: R6, R7, R9 updated; R10–R16 added. §12: Phase 3 coverage per A20 plus step 0/1 tests. §13: Phase 3 split into step 0 (Phase 2 alignment), step 1 (`wmsReservationService` extraction), step 2 (hold, commands, jobs), each with a gate; roadmap R5 is corrected in its own file (A10). §14: Open Question 2 narrowed, 3 updated, decisions recorded. §15: new DI key, table, system-only source, `warehouseIds`, events and notification type. §17: US-C2, US-D1, US-D2 updated.
-
->>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 ### 2026-10-11 (post-merge review of #5384)
 - Reconciliation note, §4.1 and §16: corrected the claim that the `wms` reservation commands are already undoable and named them by id. `wms.inventory.reserve`/`wms.inventory.release` are deliberately `isUndoable: false` (`wms/commands/inventory-actions.ts`) — counter-actions over an append-only ledger. `availability.reserve`/`.release`/`.commit` stay this module's own undoable commands; each `extractUndoPayload()` records what its undo needs, and undo is per command: `reserve` → `wms.inventory.release`; `release` → re-reserve via `availability.reserve` from the original reserve input recorded in its undo payload (`items`, `sourceId`, `ttlSeconds`, scope) under a fresh idempotency key (the released row is not `active`, and `wms`'s idempotent replay matches only active holds), failing with `shortfall` when the stock is gone by then; `commit` → restore `source_type`/`source_id`/`idempotency_key`, or, on the already-confirmed path, re-reserve the released remainder via `availability.reserve` (failing with `shortfall` if the stock is gone).
 - TLDR and §1: the `availabilityService` DI contract is replaced by the shared `resolveAvailability()` read contract plus the `availability.reserve`/`.release`/`.commit` commands.
