@@ -21,6 +21,7 @@ import { isPublishedEncryptionKeyError } from '../encryption/keyPolicy'
 import { isCacheProviderError } from '../cache/providers'
 import { isFulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
+import { isTenantEncryptionKeyMissingError } from '../encryption/keyRequirement'
 import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
 import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
@@ -734,6 +735,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           isPublishedEncryptionKeyError(error)
           || isCacheProviderError(error)
           || isKmsDriverError(error)
+          || isTenantEncryptionKeyMissingError(error)
           || isFulltextProviderError(error)
           || isRateLimitProviderError(error)
           || isRateLimitAdmissionProviderError(error)

@@ -1002,6 +1002,106 @@ describe('db command failure output', () => {
   })
 })
 
+describe('service commands refuse production without a tenant encryption key (#10176)', () => {
+  const keyEnvNames = [
+    'NODE_ENV',
+    'TENANT_DATA_ENCRYPTION',
+    'TENANT_DATA_ENCRYPTION_KEY',
+    'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+    'VAULT_ADDR',
+    'VAULT_TOKEN',
+    'VAULT_TOKEN_FILE',
+    'OM_KMS_DRIVER',
+    'NEXT_PHASE',
+    'OM_DEV_SERVER_CHILD',
+  ] as const
+  const savedValues = new Map<string, string | undefined>()
+  let consoleErrorSpy: jest.SpyInstance
+  let consoleLogSpy: jest.SpyInstance
+
+  beforeEach(() => {
+    jest.restoreAllMocks()
+    for (const name of keyEnvNames) {
+      savedValues.set(name, process.env[name])
+      delete process.env[name]
+    }
+    consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+  })
+
+  afterEach(() => {
+    for (const [name, value] of savedValues) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    consoleErrorSpy.mockRestore()
+    consoleLogSpy.mockRestore()
+  })
+
+  function registerServiceCommands() {
+    const worker = jest.fn().mockResolvedValue(undefined)
+    const scheduler = jest.fn().mockResolvedValue(undefined)
+    registerCliModules([
+      { id: 'queue', cli: [{ command: 'worker', run: worker }] } as Module,
+      { id: 'scheduler', cli: [{ command: 'start', run: scheduler }] } as Module,
+    ])
+    return { worker, scheduler }
+  }
+
+  it.each([
+    ['queue', 'worker', 'events'],
+    ['scheduler', 'start', ''],
+  ])('exits 1 from %s %s before running when production has no key or Vault', async (modName, cmdName, arg) => {
+    const commands = registerServiceCommands()
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+
+    const exitCode = await run(['node', 'mercato', modName, cmdName, ...(arg ? [arg] : [])])
+
+    expect(exitCode).toBe(1)
+    expect(commands.worker).not.toHaveBeenCalled()
+    expect(commands.scheduler).not.toHaveBeenCalled()
+    const errors = consoleErrorSpy.mock.calls.flat().map(String).join('\n')
+    expect(errors).toContain('TENANT_DATA_ENCRYPTION_KEY')
+    expect(errors).toContain('VAULT_ADDR')
+    expect(errors).toContain('TENANT_DATA_ENCRYPTION=no')
+  })
+
+  it('starts the worker in production when a tenant key is configured', async () => {
+    const commands = registerServiceCommands()
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    process.env.TENANT_DATA_ENCRYPTION_KEY = 'cli-test-tenant-key'
+
+    expect(await run(['node', 'mercato', 'queue', 'worker', 'events'])).toBe(0)
+    expect(commands.worker).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the worker in production when encryption is explicitly off', async () => {
+    const commands = registerServiceCommands()
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+
+    expect(await run(['node', 'mercato', 'queue', 'worker', 'events'])).toBe(0)
+    expect(commands.worker).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps starting the worker outside production without a key', async () => {
+    const commands = registerServiceCommands()
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'development'
+
+    expect(await run(['node', 'mercato', 'queue', 'worker', 'events'])).toBe(0)
+    expect(commands.worker).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps starting production-mode workers spawned by mercato server dev', async () => {
+    const commands = registerServiceCommands()
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    process.env.OM_DEV_SERVER_CHILD = '1'
+
+    expect(await run(['node', 'mercato', 'queue', 'worker', 'events'])).toBe(0)
+    expect(commands.worker).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('module command exit signal propagation', () => {
   let consoleErrorSpy: jest.SpyInstance
   let consoleLogSpy: jest.SpyInstance
