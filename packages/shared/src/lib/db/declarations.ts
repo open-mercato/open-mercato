@@ -67,6 +67,10 @@ export function registerDatabaseModuleDeclarations(entries: readonly DatabaseMod
   }
 }
 
+export function getDatabaseModuleDeclarations(): ReadonlyMap<string, DatabaseModuleDeclarations> {
+  return new Map(declarations())
+}
+
 export async function resolveDeclaredDatabaseRequestContext(input: DatabaseRequestInput): Promise<DatabaseExecutionContext> {
   const providers = [...declarations().values()].flatMap((entry) => entry.requestProviders ?? []).filter((provider) => provider.matches(input))
   if (providers.length > 1) throw new Error('[internal] Ambiguous database request identity providers')

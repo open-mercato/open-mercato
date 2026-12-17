@@ -401,4 +401,63 @@ describe('CompletePutawayTaskDialog', () => {
     expect(screen.getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' })).toBeTruthy()
   })
+
+  it('keeps the destination combobox mounted and its in-flight lookup alive when scope hydrates from null', async () => {
+    let resolveLookup: (options: Array<{ value: string; label: string }>) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLookup = resolve
+    }))
+    const unhydratedAccess = {
+      ...access,
+      tenantId: null,
+      organizationId: null,
+      scopeReady: false,
+    }
+    const { rerender } = render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={unhydratedAccess} task={task} />,
+    )
+    const inputBefore = screen.getByPlaceholderText('Select destination location')
+    const loaderBefore = capturedLoadSuggestions['Select destination location']!
+    const pending = loaderBefore('BIN-1')
+
+    rerender(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+
+    expect(screen.getByPlaceholderText('Select destination location')).toBe(inputBefore)
+    expect(capturedLoadSuggestions['Select destination location']).toBe(loaderBefore)
+    let loaded: unknown
+    await act(async () => {
+      resolveLookup([{ value: 'loc-1', label: 'BIN-1' }])
+      loaded = await pending
+    })
+    expect(loaded).toEqual([{ value: 'loc-1', label: 'BIN-1' }])
+  })
+
+  it('remounts the destination combobox and drops stale lookups on an actual organization switch', async () => {
+    let resolveOldLookup: (options: Array<{ value: string; label: string }>) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOldLookup = resolve
+    }))
+    const { rerender } = render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />,
+    )
+    const inputBefore = screen.getByPlaceholderText('Select destination location')
+    const pending = capturedLoadSuggestions['Select destination location']!('BIN-1')
+
+    rerender(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={{ ...access, organizationId: 'org-2' }}
+        task={task}
+      />,
+    )
+
+    expect(screen.getByPlaceholderText('Select destination location')).not.toBe(inputBefore)
+    let loaded: unknown
+    await act(async () => {
+      resolveOldLookup([{ value: 'loc-1', label: 'BIN-1' }])
+      loaded = await pending
+    })
+    expect(loaded).toEqual([])
+  })
 })

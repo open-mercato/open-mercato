@@ -45,11 +45,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Reserve inventory',
-      description: 'Creates an inventory reservation and assigns available buckets using the configured stock strategy.',
+      description:
+        "Creates an inventory reservation and assigns available buckets using the configured stock strategy. The `checkout` source type is system-only: availability's checkout holds create such rows, and this route refuses `sourceType: 'checkout'` with 400 `checkout_reservation_is_system_only`.",
       requestBody: { contentType: 'application/json', schema: inventoryReservationCreateSchema },
       responses: [{ status: 200, description: 'Inventory reserved', schema: successSchema }],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed, or `checkout_reservation_is_system_only` when `sourceType` is `checkout`', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 409, description: 'Insufficient stock', schema: errorSchema },
         { status: 422, description: 'Invalid tracking state', schema: errorSchema },

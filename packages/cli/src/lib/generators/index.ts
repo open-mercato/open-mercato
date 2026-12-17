@@ -23,6 +23,7 @@ export {
   type StaticStorageProviderFact,
 } from './storage-providers'
 export { generateSearchTokenProviders, type SearchTokenProvidersOptions } from './search-token-providers'
+export { generateFulltextProviders, type FulltextProvidersOptions } from './fulltext-providers'
 export { generateSchedulerProviders, type SchedulerProvidersOptions } from './scheduler-providers'
 export {
   generateRateLimitAdmissionProviders,

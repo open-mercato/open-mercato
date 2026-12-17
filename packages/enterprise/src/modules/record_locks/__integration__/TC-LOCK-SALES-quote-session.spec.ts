@@ -60,7 +60,7 @@ async function addLine(page: Page, taxRateName: string, name: string) {
   await dialog.getByRole('button', { name: 'Custom line', exact: true }).click()
   await dialog.getByRole('combobox').filter({ hasText: 'Gross' }).click()
   await page.getByRole('option', { name: 'Net', exact: true }).click()
-  await dialog.getByRole('combobox').filter({ hasText: 'No tax class selected' }).click()
+  await dialog.getByTitle('Manage tax classes', { exact: true }).locator('..').getByRole('combobox').click()
   await page.getByRole('option').filter({ hasText: taxRateName }).click()
   await dialog.getByPlaceholder('Optional line name', { exact: true }).fill(name)
   await dialog.getByRole('textbox', { name: '0.00', exact: true }).fill('50')

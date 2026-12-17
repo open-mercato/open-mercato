@@ -26,7 +26,6 @@ import {
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
-import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import {
   INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
   INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,

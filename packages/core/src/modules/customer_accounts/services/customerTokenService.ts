@@ -92,7 +92,7 @@ export class CustomerTokenService {
     tenantId?: string,
     em = this.em,
     beforeConsume?: (tenantId: string) => Promise<void>,
-  ): Promise<{ userId: string; tenantId: string } | null> {
+  ): Promise<{ userId: string; tenantId: string; organizationId?: string } | null> {
     const tokenHashed = hashToken(token)
     const record = await em.findOne(CustomerUserEmailVerification, {
       token: tokenHashed,
@@ -121,7 +121,11 @@ export class CustomerTokenService {
 
     const resolvedUserId = typeof user === 'string' ? user : user.id
     const resolvedTenantId = typeof user === 'string' ? '' : user.tenantId
-    return { userId: resolvedUserId, tenantId: resolvedTenantId }
+    return {
+      userId: resolvedUserId,
+      tenantId: resolvedTenantId,
+      ...(purpose === 'email_verification' && typeof user !== 'string' ? { organizationId: user.organizationId } : {}),
+    }
   }
 
   /**

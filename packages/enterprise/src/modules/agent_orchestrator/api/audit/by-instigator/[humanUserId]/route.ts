@@ -10,6 +10,7 @@ import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { canViewTenantAuditLogs } from '@open-mercato/core/modules/audit_logs/api/audit-logs/readScope'
 import { resolveActionAgentAttribution } from '../../../../lib/identity/actionAgentAttribution'
+import { displayNameOf, loadUserDisplayNames } from '../../../../lib/identity/userDisplayNames'
 import {
   RUN_CORRELATION_KEY,
   parseCorrelationKeys,
@@ -53,7 +54,11 @@ const entrySchema = z.object({
   resourceKind: z.string().nullable(),
   resourceId: z.string().nullable(),
   actorUserId: z.string().nullable(),
+  /** Display name of `actorUserId` (user name, else email, else API-key label); null when unresolvable. */
+  actorUserName: z.string().nullable(),
   onBehalfOfUserId: z.string().nullable(),
+  /** Display name of `onBehalfOfUserId`; null when unresolvable. */
+  onBehalfOfUserName: z.string().nullable(),
   createdAt: z.string().nullable(),
   /** `'direct'` when the human is the actor; `'via_agent'` when an agent acted on their behalf. */
   via: z.enum(['direct', 'via_agent']),
@@ -88,6 +93,8 @@ async function canReadOtherUsersTrail(
 
 export const responseSchema = z.object({
   humanUserId: z.string(),
+  /** Display name of `humanUserId` (user name, else email, else API-key label); null when unresolvable. */
+  humanUserName: z.string().nullable(),
   items: z.array(entrySchema),
   total: z.number(),
 })
@@ -109,7 +116,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const scopedOrganizationIds = scope.selectedId ? [scope.selectedId] : scope.filterIds
   const organizationId = scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : null
   if (Array.isArray(scopedOrganizationIds) && scopedOrganizationIds.length === 0) {
-    return NextResponse.json({ humanUserId: parsedId.data, items: [], total: 0 })
+    return NextResponse.json({ humanUserId: parsedId.data, humanUserName: null, items: [], total: 0 })
   }
   if (parsedId.data !== auth.sub) {
     const rbac = container.resolve('rbacService') as RbacService
@@ -174,9 +181,21 @@ export async function GET(req: Request, ctx: RouteContext) {
     { tenantId: auth.tenantId, organizationId, organizationIds: scopedOrganizationIds ?? undefined },
     typedRows.map((row) => parseCorrelationKeys(readKeys(row))),
   )
+  const userNames = await loadUserDisplayNames(
+    em,
+    { tenantId: auth.tenantId, organizationId },
+    [
+      parsedId.data,
+      ...typedRows.flatMap((row) => [
+        (row.actorUserId as string | null) ?? null,
+        (row.onBehalfOfUserId as string | null) ?? null,
+      ]),
+    ],
+  )
 
   const items = typedRows.map((row, index) => {
     const decrypted = decryptedById.get(String(row.id))
+    const actorUserId = (row.actorUserId as string | null) ?? null
     const onBehalfOf = (row.onBehalfOfUserId as string | null) ?? null
     const createdAt = row.createdAt
     const correlationKeys = readKeys(row)
@@ -189,8 +208,10 @@ export async function GET(req: Request, ctx: RouteContext) {
       sourceKey: (row.sourceKey as string | null) ?? null,
       resourceKind: (row.resourceKind as string | null) ?? null,
       resourceId: (row.resourceId as string | null) ?? null,
-      actorUserId: (row.actorUserId as string | null) ?? null,
+      actorUserId,
+      actorUserName: displayNameOf(userNames, actorUserId),
       onBehalfOfUserId: onBehalfOf,
+      onBehalfOfUserName: displayNameOf(userNames, onBehalfOf),
       createdAt:
         createdAt instanceof Date
           ? createdAt.toISOString()
@@ -205,7 +226,12 @@ export async function GET(req: Request, ctx: RouteContext) {
     }
   })
 
-  return NextResponse.json({ humanUserId: parsedId.data, items, total: items.length })
+  return NextResponse.json({
+    humanUserId: parsedId.data,
+    humanUserName: displayNameOf(userNames, parsedId.data),
+    items,
+    total: items.length,
+  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -215,7 +241,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List actions a human caused directly and via agents',
       description:
-        'Returns ActionLog entries where the human is either the direct actor or the on-behalf-of principal of an agent action, joined on action_logs.on_behalf_of_user_id. `agentRunId` carries the run correlation recorded on the entry, or null. `proposalId` carries the proposal correlation only when a server record verifies it (the proposal belongs to the run or to the workflow instance named on the entry); an unverified id is returned as null. `agentId` / `agentVersion` name the agent and version behind the entry: stamped on it, else read from its run, else from a proposal that belongs to the same workflow instance as the entry; null when none can be verified. `via` keeps its on-behalf-of meaning. Org-scoped; gated by agent_orchestrator.identity.read. Reading another user\'s chain additionally requires audit_logs.view_tenant in every organization the read covers.',
+        'Returns ActionLog entries where the human is either the direct actor or the on-behalf-of principal of an agent action, joined on action_logs.on_behalf_of_user_id. `humanUserName` / `actorUserName` / `onBehalfOfUserName` carry the server-resolved display names of `humanUserId` / `actorUserId` / `onBehalfOfUserId` (null when unresolvable). `agentRunId` carries the run correlation recorded on the entry, or null. `proposalId` carries the proposal correlation only when a server record verifies it (the proposal belongs to the run or to the workflow instance named on the entry); an unverified id is returned as null. `agentId` / `agentVersion` name the agent and version behind the entry: stamped on it, else read from its run, else from a proposal that belongs to the same workflow instance as the entry; null when none can be verified. `via` keeps its on-behalf-of meaning. Org-scoped; gated by agent_orchestrator.identity.read. Reading another user\'s chain additionally requires audit_logs.view_tenant in every organization the read covers.',
       responses: [{ status: 200, description: 'Instigator audit chain', schema: responseSchema }],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },

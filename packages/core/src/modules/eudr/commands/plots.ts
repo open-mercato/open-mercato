@@ -308,6 +308,7 @@ const createPlotCommand: CommandHandler<ScopedPlotCreateInput, PlotCommandResult
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: plotCrudEvents,
       indexer: plotCrudIndexer,
       sideEffect: () => ({
@@ -450,6 +451,7 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
         action: 'updated',
         scope: { tenantId: record.tenantId, organizationId: record.organizationId },
         customFields: custom,
+      atomicCustomFields: true,
         events: plotCrudEvents,
         indexer: plotCrudIndexer,
         sideEffect: () => ({

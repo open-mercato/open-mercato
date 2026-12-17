@@ -445,7 +445,7 @@ export const SelectManyRenderer: ComponentType<RunnerFieldRendererProps> = (prop
 }
 
 export const ScaleRenderer: ComponentType<RunnerFieldRendererProps> = (props) => {
-  const { value, onChange, disabled, fieldNode, inputId } = props
+  const { value, onChange, disabled, field, fieldNode, locale, defaultLocale, inputId } = props
   const min = typeof fieldNode['x-om-min'] === 'number' ? (fieldNode['x-om-min'] as number) : 0
   const max = typeof fieldNode['x-om-max'] === 'number' ? (fieldNode['x-om-max'] as number) : 10
   const current = typeof value === 'number' && Number.isFinite(value) ? (value as number) : null
@@ -458,6 +458,7 @@ export const ScaleRenderer: ComponentType<RunnerFieldRendererProps> = (props) =>
         value={current}
         onChange={onChange}
         disabled={disabled}
+        ariaLabel={labelFor(fieldNode, locale, defaultLocale, field.key)}
       />
     </FieldShell>
   )
