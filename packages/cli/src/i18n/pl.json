@@ -10,6 +10,7 @@
   "cli.reset.greenfieldRequiresYes": "Greenfield usuwa dane i pliki migracji. Użyj --yes (-y), aby potwierdzić.",
   "cli.reset.redisDatabaseFlushed": "   Wyczyszczono logiczną bazę Redis {database}.",
   "cli.reset.reinstallCancelled": "Anulowano ponowną instalację.",
+  "cli.reset.reinstallHelp": "Reinstalacja wymaga potwierdzenia w terminalu; zatwierdzanie bez terminala jest przestarzałe w 0.12.x. Podaj --yes, aby jawnie zatwierdzić.",
   "cli.reset.reinstallPrompt": "Wpisz nazwę bazy danych {database}, aby potwierdzić ponowną instalację: ",
   "cli.reset.reinstallRequiresYes": "Ponowna instalacja wymaga --yes, gdy standardowe wejście nie jest terminalem.",
   "cli.reset.reinstallTargetChanged": "Baza danych zmieniła się od wyświetlenia podglądu. Sprawdź cel i spróbuj ponownie.",

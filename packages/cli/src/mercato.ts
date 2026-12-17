@@ -1195,7 +1195,7 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
   init: [
     'Usage: mercato init [--reinstall|-r [--yes]] [--skip-if-initialized] [--no-examples] [--no-demo-users] [--stresstest [--lite] [--count=<n>]]',
     'Initializes this app: installs dependencies, runs generators, applies migrations and seeds data.',
-    'Reinstall requires typing the database name interactively or passing --yes.',
+    createInitTranslator(process.env)('cli.reset.reinstallHelp'),
   ],
   'agentic:init': [
     'Usage: mercato agentic:init [--force]',

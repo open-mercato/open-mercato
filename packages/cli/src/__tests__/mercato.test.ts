@@ -799,6 +799,7 @@ describe('--help never triggers side effects (issue #5581)', () => {
       const printed = consoleLogSpy.mock.calls.map((call) => String(call[0])).join('\n')
       expect(printed).toContain('Usage: mercato init')
       expect(printed).toContain('--skip-if-initialized')
+      expect(printed).toContain('non-terminal approval is deprecated during 0.12.x')
 
       consoleLogSpy.mockRestore()
       consoleErrorSpy.mockRestore()
