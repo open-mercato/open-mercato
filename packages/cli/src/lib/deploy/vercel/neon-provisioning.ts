@@ -5,7 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ProjectLink } from './live'
 import { readNeonUrl } from './release'
 
-export async function pullProvisionedPreview(
+export async function pullProvisionedNeon(
+  target: 'Preview' | 'Production',
   pull: (signal: AbortSignal) => Promise<NodeJS.ProcessEnv>,
   wait: (ms: number) => Promise<void> = sleep,
 ) {
@@ -19,16 +20,20 @@ export async function pullProvisionedPreview(
     if (direct !== undefined) readNeonUrl(direct)
     if (pooled && direct) return env
     if (attempt === delays.length || signal.aborted) {
-      throw new Error('Vercel has not published both Preview Neon connection bindings. Retry this deployment after the integration finishes connecting.')
+      throw new Error(`Vercel has not published both ${target} Neon connection bindings. Retry this deployment after the integration finishes connecting.`)
     }
-    if (attempt === 0) console.log('Waiting for Vercel to publish the new Neon Preview bindings…')
+    if (attempt === 0) console.log(`Waiting for Vercel to publish the new Neon ${target} bindings…`)
     await wait(delays[attempt])
   }
 }
 
-export function neonProvisioning(cwd: string, project: ProjectLink) {
-  const name = `mercato-preview-${project.projectId.toLowerCase().replace(/^prj_/, '')}`
-  const path = join(cwd, '.vercel', `mercato-neon-${project.projectId}.json`)
+export function pullProvisionedPreview(pull: (signal: AbortSignal) => Promise<NodeJS.ProcessEnv>, wait?: (ms: number) => Promise<void>) {
+  return pullProvisionedNeon('Preview', pull, wait)
+}
+
+export function neonProvisioning(cwd: string, project: ProjectLink, target: 'preview' | 'production' = 'preview') {
+  const name = `mercato-${target}-${project.projectId.toLowerCase().replace(/^prj_/, '')}`
+  const path = join(cwd, '.vercel', `mercato-neon-${target === 'production' ? 'production-' : ''}${project.projectId}.json`)
   const contents = JSON.stringify({ team: project.orgId, project: project.projectId, resource: name }) + '\n'
 
   async function pending() {

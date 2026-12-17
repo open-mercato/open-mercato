@@ -107,6 +107,30 @@ yarn mercato deploy vercel --verify https://<deployment-host>.vercel.app
 
 If Vercel Deployment Protection requires authentication, repeat the command with `--allow-protection-bypass` to authorize Vercel CLI to use or create a protection bypass. Verification makes up to four health-check attempts, with delays of one, two, and four seconds. A temporary HTTP 503 can recover during that window. Success requires HTTP 200 and a JSON `status` of `ok`. You can repeat verification after resolving a persistent failure without submitting another build or running database migrations.
 
+## Deploy the standalone app to Production
+
+From the standalone app directory, run:
+
+```bash
+yarn mercato deploy vercel --environment production
+```
+
+The CLI deploys the current source to Preview first. It verifies the Preview, prepares a dedicated Neon database for Production, initializes the first administrator or applies pending migrations, then builds and checks the Production candidate. The existing Production URL switches only after the candidate passes. On a new Vercel project the first deployment is a static 404 placeholder. The same project URL serves the app after promotion.
+
+To resume from a healthy Preview of the same local source, supply its immutable URL:
+
+```bash
+yarn mercato deploy vercel --environment production --promote <immutable-preview-url>
+```
+
+Add `--dry-run` to inspect the plan offline. For protected deployments in unattended runs, add `--allow-protection-bypass`. Vercel CLI can create a persistent project automation bypass. Remove that credential from the project when you finish using it.
+
+Production has its own administrator and encryption keys. Back up the generated credentials in `~/.open-mercato/vercel-production/<team-id>/<project-id>.json` or supply the Production inputs from your secret manager. For unattended first initialization, set `OM_VERCEL_PRODUCTION_SUPERADMIN_EMAIL`, `OM_VERCEL_PRODUCTION_SUPERADMIN_PASSWORD`, `OM_VERCEL_PRODUCTION_TENANT_DATA_ENCRYPTION_FALLBACK_KEY` and `OM_VERCEL_PRODUCTION_LOOKUP_HASH_PEPPER` in the operator environment. The two encryption inputs each require at least 32 characters.
+
+Retain the project's `.vercel/mercato-*.json` receipts with its project link when moving to another checkout or CI runner. These files identify the Marketplace resource and endpoint that the CLI may migrate. For a database that you manage separately, use the promotion-only workflow below.
+
+The database release happens before cutover, so migrations must remain compatible with the currently running app. Rolling back a deployment switches the application version and leaves the database at the migrated version.
+
 ## Promote a verified release to Production
 
 Use a linked standalone app and a verified immutable Preview built with a CLI that records its source fingerprint. Restore that revision locally, including uncommitted source files if the Preview included them. The fingerprint covers the staged source, lockfile, build profile, and executable bits. Earlier Preview deployments need a new Preview build before promotion.

@@ -14,7 +14,9 @@ const record = z.object({
 type Values = z.infer<typeof record>
 type Target = { projectId: string; orgId: string }
 
-export function requireFreshInputs(env: NodeJS.ProcessEnv) {
+type Environment = 'Preview' | 'Production'
+
+export function requireFreshInputs(env: NodeJS.ProcessEnv, environment: Environment = 'Preview') {
   for (const key of keys) {
     const value = env[key]
     if (!value || value.trim().length < 32 || /[\r\n]/.test(value)) {
@@ -22,24 +24,24 @@ export function requireFreshInputs(env: NodeJS.ProcessEnv) {
     }
   }
   if (!env.OM_INIT_SUPERADMIN_PASSWORD?.trim() || !z.string().email().safeParse(env.OM_INIT_SUPERADMIN_EMAIL).success) {
-    throw new Error('Set OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD before provisioning a fresh Preview database.')
+    throw new Error(`Set OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD before provisioning a fresh ${environment} database.`)
   }
   resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production' })
 }
 
-export function previewCredentialStore(cwd: string, target: Target, home = process.platform === 'win32' ? homedir() : process.env.HOME || homedir()) {
-  if (!/^team_[\w-]+$/.test(target.orgId) || !/^prj_[\w-]+$/.test(target.projectId)) throw new Error('Invalid Preview credential target.')
+export function vercelCredentialStore(cwd: string, target: Target, environment: Environment, home = process.platform === 'win32' ? homedir() : process.env.HOME || homedir()) {
+  if (!/^team_[\w-]+$/.test(target.orgId) || !/^prj_[\w-]+$/.test(target.projectId)) throw new Error(`Invalid ${environment} credential target.`)
   const base = join(home, '.open-mercato')
-  const root = join(base, 'vercel-preview')
+  const root = join(base, `vercel-${environment.toLowerCase()}`)
   const directory = join(root, target.orgId)
   const path = join(directory, target.projectId + '.json')
 
   async function checkDirectories(create: boolean) {
     const app = await realpath(cwd)
-    const resolvedDirectory = join(await realpath(home), '.open-mercato', 'vercel-preview', target.orgId)
+    const resolvedDirectory = join(await realpath(home), '.open-mercato', `vercel-${environment.toLowerCase()}`, target.orgId)
     const suffix = relative(app, resolvedDirectory)
     if (suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix)) {
-      throw new Error('Keep Preview credentials outside the standalone source tree. Use an operator environment or a different checkout.')
+      throw new Error(`Keep ${environment} credentials outside the standalone source tree. Use an operator environment or a different checkout.`)
     }
     if (create) {
       for (let folder = resolvedDirectory; ; folder = dirname(folder)) {
@@ -47,7 +49,7 @@ export function previewCredentialStore(cwd: string, target: Target, home = proce
           if (error.code !== 'ENOENT') throw error
           return undefined
         })
-        if (git) throw new Error('Keep Preview credentials outside Git repositories. Supply all four inputs from your secret manager.')
+        if (git) throw new Error(`Keep ${environment} credentials outside Git repositories. Supply all four inputs from your secret manager.`)
         if (dirname(folder) === folder) break
       }
     }
@@ -57,7 +59,7 @@ export function previewCredentialStore(cwd: string, target: Target, home = proce
       })
       const stat = await lstat(folder)
       if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & (folder === base ? 0o022 : 0o077)) !== 0))) {
-        throw new Error(`Expected a private operator-owned Preview credentials directory at ${folder}.`)
+        throw new Error(`Expected a private operator-owned ${environment} credentials directory at ${folder}.`)
       }
     }
   }
@@ -67,21 +69,21 @@ export function previewCredentialStore(cwd: string, target: Target, home = proce
       const stat = await lstat(path)
       await checkDirectories(false)
       if (!stat.isFile() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))) {
-        throw new Error(`Expected a private operator-owned Preview credentials file at ${path}.`)
+        throw new Error(`Expected a private operator-owned ${environment} credentials file at ${path}.`)
       }
       const result = record.safeParse(JSON.parse(await readFile(path, 'utf8')))
       if (!result.success) throw new Error()
-      requireFreshInputs(result.data)
+      requireFreshInputs(result.data, environment)
       return result.data
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw new Error(`Could not safely read the Preview credentials at ${path}. Verify the file, ownership and permissions.`)
+      throw new Error(`Could not safely read the ${environment} credentials at ${path}. Verify the file, ownership and permissions.`)
     }
   }
 
   async function provision(env: NodeJS.ProcessEnv, requestAdminEmail?: () => Promise<string>): Promise<Values> {
     if (!requestAdminEmail || names.every(name => env[name] !== undefined)) {
-      requireFreshInputs(env)
+      requireFreshInputs(env, environment)
       return record.parse(env)
     }
     const candidate: Values = {
@@ -90,7 +92,7 @@ export function previewCredentialStore(cwd: string, target: Target, home = proce
       OM_INIT_SUPERADMIN_EMAIL: env.OM_INIT_SUPERADMIN_EMAIL ?? (await requestAdminEmail()).trim(),
       OM_INIT_SUPERADMIN_PASSWORD: env.OM_INIT_SUPERADMIN_PASSWORD ?? 'Aa1!' + randomBytes(32).toString('base64url'),
     }
-    requireFreshInputs(candidate)
+    requireFreshInputs(candidate, environment)
     await checkDirectories(true)
     const temporary = join(directory, randomBytes(16).toString('hex') + '.tmp')
     try {
@@ -100,15 +102,19 @@ export function previewCredentialStore(cwd: string, target: Target, home = proce
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       const winner = await read()
       if (!winner || names.some(name => env[name] !== undefined && winner[name] !== env[name])) {
-        throw new Error('Concurrent Preview provisioning supplied different credentials. Check the existing credential file before retrying.')
+        throw new Error(`Concurrent ${environment} provisioning supplied different credentials. Check the existing credential file before retrying.`)
       }
       return winner
     } finally {
       await rm(temporary, { force: true })
     }
-    console.log(`Preview admin login and release keys saved to ${path}. Keep a private backup.`)
+    console.log(`${environment} admin login and release keys saved to ${path}. Keep a private backup.`)
     return candidate
   }
 
   return { read, provision }
+}
+
+export function previewCredentialStore(cwd: string, target: Target, home?: string) {
+  return vercelCredentialStore(cwd, target, 'Preview', home)
 }

@@ -221,6 +221,7 @@ const previewLookupSchema = z.object({
 export async function inspectHealthyPreview(
   cwd: string, link: ProjectLink, input: string, allowProtectionBypass: boolean,
   dependencies = { run, fetch: globalThis.fetch },
+  approveProtectionBypass?: (url: URL) => Promise<boolean>,
 ) {
   const url = previewUrl(input)
   if (!/^team_[\w-]+$/.test(link.orgId) || !/^prj_[\w-]+$/.test(link.projectId)) {
@@ -231,7 +232,7 @@ export async function inspectHealthyPreview(
   if (deployment.ownerId !== link.orgId || deployment.projectId !== link.projectId || deployment.url !== url.hostname) {
     throw new Error('Supply the immutable Preview deployment URL belonging to the linked team and project.')
   }
-  await verifyDeploymentHealth({ url, scope: link.orgId, cwd, allowProtectionBypass }, dependencies)
+  await verifyDeploymentHealth({ url, scope: link.orgId, cwd, allowProtectionBypass, approveProtectionBypass }, dependencies)
   return { ...deployment, url: url.origin }
 }
 
@@ -445,7 +446,7 @@ export async function runVercelPreview(options: Options, dependencies = {
       throw new Error(`${message}\nVerify this deployment again: mercato deploy vercel --verify ${url.origin}${bypass}`)
     }
     await saveVerifiedEndpoint(cwd, selected, expected)
-    return { url: url.origin, projectId: project.id, orgId: team.id }
+    return { url: url.origin, ...selected }
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

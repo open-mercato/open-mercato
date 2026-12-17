@@ -10,9 +10,15 @@ const staged = { id: 'dpl_staged', url: 'https://staged.vercel.app' }
 const preview = { ...old, id: 'dpl_preview', url: 'https://preview.vercel.app', ownerId: link.orgId, projectId: link.projectId,
   readyState: 'READY' as const, target: null, meta: { omSourceDigest: digest, omPreviewEndpoint: 'ep-preview' } }
 
-function setup(withWorker = false) {
+function setup(withWorker = false, prepareProduction = false) {
   const events: string[] = []
   const deps = {
+    assertManagedProductionKeys: jest.fn(async () => 'original'),
+    ensureVercelProductionDatabase: jest.fn(async () => {
+      events.push('isolate')
+      return { databaseUrl: 'pooled', directDatabaseUrl: 'direct', expectedNeonEndpointId: 'ep-production' }
+    }),
+    prepareVercelProductionRelease: jest.fn(async () => { events.push('release') }),
     run: jest.fn(), fetch: jest.fn(),
     readActiveProduction: jest.fn(async () => { events.push('baseline'); return old }),
     inspectHealthyPreview: jest.fn(async () => { events.push('preview'); return preview }),
@@ -26,7 +32,7 @@ function setup(withWorker = false) {
     verifyDeploymentHealth: jest.fn(async () => { events.push('health') }),
     promoteStagedProduction: jest.fn(async () => { events.push('route') }),
   }
-  return { deps, events, execute: () => promoteVercelPreview(cwd, link, preview.url, true, deps, withWorker) }
+  return { deps, events, execute: () => promoteVercelPreview(cwd, link, preview.url, true, deps, withWorker, { prepareProduction }) }
 }
 
 it('routes only the staged and health-checked release and retains the rollback ID', async () => {
@@ -70,5 +76,30 @@ it('stops cutover when worker bindings change after the staged build', async () 
     previewEndpoint: 'ep-preview', productionEndpoint: 'ep-production', workerBindingFingerprint: 'previous',
   })
   await expect(execute()).rejects.toThrow('Worker bindings changed')
+  expect(deps.promoteStagedProduction).not.toHaveBeenCalled()
+})
+
+it('releases the isolated Production database after matching the source and before staging traffic', async () => {
+  const { execute, events } = setup(false, true)
+  await execute()
+  expect(events).toEqual(['baseline', 'preview', 'source', 'isolate', 'release', 'database', 'build', 'health', 'database', 'route'])
+})
+
+it.each(['source', 'isolation', 'migration', 'rebound'] as const)('blocks managed cutover on %s failure', async issue => {
+  const { execute, deps } = setup(false, true)
+  if (issue === 'source') deps.stageSource.mockResolvedValue('0'.repeat(64))
+  if (issue === 'isolation') deps.ensureVercelProductionDatabase.mockRejectedValue(new Error('same branch'))
+  if (issue === 'migration') deps.prepareVercelProductionRelease.mockRejectedValue(new Error('migration failed'))
+  if (issue === 'rebound') deps.checkVercelProductionReadiness.mockResolvedValue({ previewEndpoint: 'ep-preview', productionEndpoint: 'ep-other' })
+  await expect(execute()).rejects.toThrow()
+  if (issue === 'source' || issue === 'isolation') expect(deps.prepareVercelProductionRelease).not.toHaveBeenCalled()
+  expect(deps.stageProductionBuild).not.toHaveBeenCalled()
+  expect(deps.promoteStagedProduction).not.toHaveBeenCalled()
+})
+
+it('checks that the managed release keys still match before cutover', async () => {
+  const { execute, deps } = setup(false, true)
+  deps.assertManagedProductionKeys.mockResolvedValueOnce('original').mockResolvedValueOnce('rotated')
+  await expect(execute()).rejects.toThrow('release keys changed')
   expect(deps.promoteStagedProduction).not.toHaveBeenCalled()
 })

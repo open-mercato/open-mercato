@@ -3,23 +3,29 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
+import type { ProjectLink } from './live'
 
-const help = `Usage: mercato deploy vercel [--dry-run | --verify <deployment-url> | --promote <preview-url>] [--scope <team>] [--project <name>] [--environment preview]
+const help = `Usage: mercato deploy vercel [--dry-run | --verify <deployment-url> | --promote <preview-url>] [--scope <team>] [--project <name>] [--environment <preview|production>]
 
-Deploy a standalone app to a Vercel Preview. First-time setup can publish an empty static 404 to Production before the app is deployed to Preview.
+Deploy a standalone app to Vercel. Preview is the default. Production deploys a Preview of the current app, prepares its independent Production database and promotes the verified build.
   --bootstrap-empty-project      Approve the static 404 for an empty project selected with --scope and --project.
   --with-worker                  Include the BullMQ worker image. Repeat on promotion to run one paid Production daemon.
   --dry-run                      Inspect the plan without contacting Vercel or changing files.
   --verify <deployment-url>      Check an existing immutable Preview URL from its linked app.
   --promote <preview-url>        Stage and promote a matching release using Production configuration.
-                                 Combine with --dry-run to display the offline promotion plan.
+                                 Add --environment production to provision and release the Production database.
   --check-production-isolation   Authorize checking both database bindings before a Preview release.
   --scope <team>                 Vercel team slug or ID. Prompted for unlinked apps in a terminal.
   --project <name>               Vercel project name or ID. Prompted for unlinked apps in a terminal.
-  --environment, --env <target>  Deployment target (preview).
+  --environment, --env <target>  Deployment target (preview or production).
   --existing-neon-endpoint <id>  Confirm the ep-... endpoint of an existing preview database.
   --allow-protection-bypass      Allow Vercel CLI to create or use its automation bypass for health verification.
   -h, --help                     Show this help.`
+
+const productionReleasePlan = [
+  '  Production database: provision or reuse dedicated Neon bindings and verify isolation from Preview.',
+  '  Production release: initialize or migrate the database under its release lock using Production credentials.',
+]
 
 const manifestSchema = z.object({
   name: z.string().min(1),
@@ -100,18 +106,20 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     console.log(help)
     return
   }
-  if ([options.environment, options.env].some((value) => value !== undefined && value !== 'preview')) {
-    throw new Error('Only the preview environment is supported.')
+  const environment = options.environment ?? options.env ?? 'preview'
+  if (!['preview', 'production'].includes(environment) || (options.environment !== undefined && options.env !== undefined && options.environment !== options.env)) {
+    throw new Error('Select one Vercel environment: preview or production.')
   }
+  const prepareProduction = environment === 'production'
   if ([options.project, options.scope].some((value) => value !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(value))) {
     throw new Error('Use a Vercel project name or ID and a team slug or ID.')
   }
 
-  if (options.promote !== undefined && (options['bootstrap-empty-project'] || options.verify !== undefined || options.scope || options.project || options['existing-neon-endpoint'] !== undefined || options['check-production-isolation'] || options.environment || options.env)) {
-    throw new Error('--promote accepts a linked Preview URL, --with-worker, --dry-run and --allow-protection-bypass.')
+  if (options.promote !== undefined && (options['bootstrap-empty-project'] || options.verify !== undefined || options.scope || options.project || options['existing-neon-endpoint'] !== undefined || options['check-production-isolation'] || (!prepareProduction && (options.environment || options.env)))) {
+    throw new Error('--promote accepts a linked Preview URL, --environment production, --with-worker, --dry-run and --allow-protection-bypass.')
   }
-  if (options.verify !== undefined && (options['bootstrap-empty-project'] || options['with-worker'] || options['check-production-isolation'] || options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
-    throw new Error('--verify uses the local project link. Omit --with-worker, --dry-run, --existing-neon-endpoint, --scope and --project.')
+  if (options.verify !== undefined && (prepareProduction || options['bootstrap-empty-project'] || options['with-worker'] || options['check-production-isolation'] || options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
+    throw new Error('--verify uses the local project link and checks Preview deployments. Omit --environment production, --with-worker, --dry-run, --existing-neon-endpoint, --scope and --project.')
   }
 
   if (options['bootstrap-empty-project'] && (!options.scope || !options.project)) {
@@ -124,6 +132,26 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     throw new Error('Run this command from a standalone Open Mercato Next.js app with build and generate scripts.')
   }
   const link = await readProjectLink(cwd)
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+  const allowProtectionBypass = options['allow-protection-bypass'] === true
+  let projectBypassApproved = allowProtectionBypass
+  const approveProtectionBypass = async (url: URL) => {
+    if (!projectBypassApproved) {
+      projectBypassApproved = await confirm(`Allow Vercel CLI to use or create a persistent automation bypass for this project's health checks, starting with ${url.hostname}?`)
+    }
+    return projectBypassApproved
+  }
+  const promote = async (target: ProjectLink, source: string) => {
+    const { promoteVercelPreview } = await import('./production')
+    const { previous, staged } = await promoteVercelPreview(cwd, target, source, allowProtectionBypass, undefined, options['with-worker'] === true, {
+      prepareProduction,
+      ...(interactive && prepareProduction ? {
+        requestAdminEmail: () => ask('Email for the first Production administrator: '),
+        approveProtectionBypass,
+      } : {}),
+    })
+    console.log(`Vercel Production: ${staged.url}\nPrevious Production deployment: ${previous.id}`)
+  }
   if (options.promote !== undefined) {
     if (!link) throw new Error('--promote requires a linked standalone app with .vercel/project.json.')
     const { previewUrl } = await import('./live')
@@ -132,6 +160,7 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
       console.log([
         `Production promotion plan for ${link.orgId}/${link.projectId}`,
         `Verify immutable Preview ${source} and match its recorded source fingerprint.`,
+        ...(prepareProduction ? productionReleasePlan : []),
         'Check the current rollback target, independent database branches and applied Production migration journals.',
         'Build with Production configuration and automatic domain assignment disabled.',
         'Verify the staged app and switch traffic only after its health check passes.',
@@ -139,9 +168,7 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
       ].join('\n'))
       return
     }
-    const { promoteVercelPreview } = await import('./production')
-    const { previous, staged } = await promoteVercelPreview(cwd, link, source, options['allow-protection-bypass'] === true, undefined, options['with-worker'] === true)
-    console.log(`Vercel Production: ${staged.url}\nPrevious Production deployment: ${previous.id}`)
+    await promote(link, source)
     return
   }
   if (options.verify !== undefined) {
@@ -167,7 +194,6 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
   if (!options['dry-run']) {
     let scope = options.scope ?? link?.orgId
     let project = options.project ?? link?.projectName ?? link?.projectId
-    const interactive = process.stdin.isTTY && process.stdout.isTTY
     if (interactive && (!scope || !project)) {
       if (!scope) {
         const { run } = await import('./live')
@@ -187,17 +213,21 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
       cwd, scope, project, link, expectedNeonEndpointId,
       ...(interactive ? {
         requestAdminEmail: () => ask('Email for the first Preview administrator: '),
-        approveProtectionBypass: (url: URL) => confirm(`Allow Vercel CLI to use or create a persistent automation bypass to verify ${url.hostname}?`),
+        approveProtectionBypass,
       } : {}),
       ...(options['bootstrap-empty-project'] ? { approveFirstProduction: async () => true } : interactive ? {
         approveFirstProduction: (target: {orgId: string; projectId: string; projectName?: string}) =>
-          confirm(`Publish an empty static 404 as the first Production deployment for ${target.orgId}/${target.projectName ?? target.projectId}? The app will deploy to Preview.`),
+          confirm(`Publish an empty static 404 as the first Production deployment for ${target.orgId}/${target.projectName ?? target.projectId}? The app will deploy to Preview first.`),
       } : {}),
       ...(options['with-worker'] ? { withWorker: true } : {}),
-      ...(options['check-production-isolation'] ? { checkProductionIsolation: true } : {}),
-      allowProtectionBypass: options['allow-protection-bypass'] === true,
+      ...(prepareProduction || options['check-production-isolation'] ? { checkProductionIsolation: true } : {}),
+      allowProtectionBypass,
     })
     console.log(`Vercel Preview: ${result.url}`)
+    if (prepareProduction) {
+      const { url, ...target } = result
+      await promote(target, url)
+    }
     return
   }
 
@@ -207,7 +237,7 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
 
   console.log([
     'Vercel deployment plan (dry run)',
-    '  Environment: preview',
+    `  Environment: ${environment}`,
     `  Scope: ${options.scope ?? link?.orgId ?? '(select a Vercel team when linking)'}${scopeNote}`,
     `  Project: ${options.project ?? link?.projectName ?? link?.projectId ?? manifest.data.name}${projectNote}`,
     `  Local link: ${link ? `${link.orgId}/${link.projectId}` : 'unlinked'}`,
@@ -218,6 +248,12 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     '  Release: initialize or migrate the preview database once under an environment lock using a direct connection.',
     '  Web database: use a pooled connection to the same preview database.',
     '  Services: configure PostgreSQL, shared cache, object storage and a worker for background jobs.',
-    ...(options['with-worker'] ? ['  Worker: stage the standalone BullMQ worker image. Vercel runs daemons only in Production. Repeat --with-worker on promotion to start one billable worker in iad1.'] : []),
+    ...(prepareProduction ? [
+      ...productionReleasePlan,
+      '  Cutover: verify the staged Production build and switch the project domain after its health check passes.',
+    ] : []),
+    ...(options['with-worker'] ? [prepareProduction
+      ? '  Worker: starts one billable BullMQ worker daemon in iad1 using Production Redis.'
+      : '  Worker: stage the standalone BullMQ worker image. Vercel runs daemons only in Production. Repeat --with-worker on promotion to start one billable worker in iad1.'] : []),
   ].join('\n'))
 }

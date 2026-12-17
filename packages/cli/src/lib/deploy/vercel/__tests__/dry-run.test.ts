@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runVercelDeploy, selectVercelTeam } from '..'
 import * as live from '../live'
+import * as production from '../production'
+
+jest.mock('../production', () => ({ promoteVercelPreview: jest.fn() }))
 
 describe('mercato deploy vercel', () => {
   let cwd: string
@@ -25,9 +28,10 @@ describe('mercato deploy vercel', () => {
     }))
   }
 
-  it('explains the preview-only command outside an app', async () => {
+  it('explains the deployment targets outside an app', async () => {
     await runVercelDeploy(['--help'], cwd)
     expect(output).toHaveBeenCalledWith(expect.stringContaining('--dry-run'))
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('--environment <preview|production>'))
     expect(await readdir(cwd)).toEqual([])
   })
 
@@ -42,6 +46,46 @@ describe('mercato deploy vercel', () => {
     expect(await readdir(join(cwd, '.vercel'))).toEqual(['project.json'])
     await expect(runVercelDeploy([...args, '--verify=https://other.vercel.app'], cwd)).rejects.toThrow('--promote accepts')
     await expect(runVercelDeploy(['--promote', 'https://example.com', '--dry-run'], cwd)).rejects.toThrow('immutable')
+  })
+
+  it('plans the Production database release and domain cutover offline', async () => {
+    await createScaffold()
+    await runVercelDeploy(['--environment=production', '--dry-run'], cwd)
+    expect(output.mock.calls[0][0]).toContain('Environment: production')
+    expect(output.mock.calls[0][0]).toContain('verify isolation from Preview')
+    expect(output.mock.calls[0][0]).toContain('using Production credentials')
+    expect(output.mock.calls[0][0]).toContain('switch the project domain')
+    expect(await readdir(cwd)).toEqual(['package.json'])
+    await expect(runVercelDeploy(['--environment=production', '--env=preview', '--dry-run'], cwd)).rejects.toThrow('Select one')
+  })
+
+  it('prepares Production only after verifying a Preview in the selected project', async () => {
+    await createScaffold()
+    const target = { orgId: 'team_456', projectId: 'prj_123', projectName: 'shop' }
+    const url = 'https://shop-123.vercel.app'
+    const preview = jest.spyOn(live, 'runVercelPreview').mockRejectedValueOnce(new Error('Preview failed')).mockResolvedValue({ ...target, url })
+    const promote = jest.spyOn(production, 'promoteVercelPreview').mockResolvedValue({
+      previous: { id: 'dpl_old', url }, staged: { id: 'dpl_new', url: 'https://production-123.vercel.app' },
+    })
+    try {
+      const args = ['--environment=production', '--scope=commerce', '--project=shop', '--with-worker', '--allow-protection-bypass']
+      await expect(runVercelDeploy(args, cwd)).rejects.toThrow('Preview failed')
+      expect(promote).not.toHaveBeenCalled()
+      await runVercelDeploy(args, cwd)
+      expect(preview).toHaveBeenCalledWith(expect.objectContaining({ checkProductionIsolation: true, withWorker: true }))
+      expect(promote).toHaveBeenCalledWith(cwd, target, url, true, undefined, true, { prepareProduction: true })
+      await mkdir(join(cwd, '.vercel'))
+      await writeFile(join(cwd, '.vercel/project.json'), JSON.stringify(target))
+      preview.mockClear()
+      await runVercelDeploy(['--env=production', '--promote', url], cwd)
+      expect(preview).not.toHaveBeenCalled()
+      expect(promote).toHaveBeenLastCalledWith(cwd, target, url, false, undefined, false, { prepareProduction: true })
+      await runVercelDeploy(['--promote', url], cwd)
+      expect(promote).toHaveBeenLastCalledWith(cwd, target, url, false, undefined, false, { prepareProduction: false })
+    } finally {
+      preview.mockRestore()
+      promote.mockRestore()
+    }
   })
 
   it('requires an explicit team and project to deploy an unlinked app', async () => {
@@ -70,7 +114,7 @@ describe('mercato deploy vercel', () => {
     }
   })
 
-  it.each(['--with-worker', '--dry-run', '--scope=commerce', '--project=shop', '--existing-neon-endpoint=ep-shop-test'])(
+  it.each(['--environment=production', '--with-worker', '--dry-run', '--scope=commerce', '--project=shop', '--existing-neon-endpoint=ep-shop-test'])(
     'rejects --verify combined with %s before reading the app', async argument => {
       await expect(runVercelDeploy(['--verify=https://shop-123.vercel.app', argument], cwd)).rejects.toThrow('--verify uses the local project link')
     },
@@ -170,7 +214,7 @@ describe('mercato deploy vercel', () => {
   })
 
   it.each([
-    ['--environment=production', 'Only the preview'],
+    ['--environment=staging', 'Select one Vercel environment'],
     ['--project=', 'Use a Vercel project'],
     ['--token=secret-placeholder', 'Invalid Vercel deploy arguments'],
   ])('rejects unsupported arguments before reading files (%s)', async (argument, message) => {

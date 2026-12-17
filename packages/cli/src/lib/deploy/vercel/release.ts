@@ -6,14 +6,17 @@ import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './qu
 import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
-export type VercelPreviewReleaseOptions = {
+export type VercelDatabaseReleaseOptions = {
   cwd: string
+  environment?: 'Preview' | 'Production'
   withWorker?: boolean
   databaseUrl: string
   directDatabaseUrl: string
   expectedNeonEndpointId: string
   runtimeEnv: Readonly<Record<string, string | undefined>>
 }
+
+export type VercelPreviewReleaseOptions = VercelDatabaseReleaseOptions
 
 export function readNeonUrl(value: string) {
   try {
@@ -44,9 +47,16 @@ export function resolveNeonDatabasePair(pooledValue: string, directValue: string
   return { endpoint, direct }
 }
 
-export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions): NodeJS.ProcessEnv {
+const releaseKey = /^(LOOKUP_HASH_PEPPER|TENANT_DATA_ENCRYPTION(?:_KEY|_FALLBACK_KEY)?|FORMS_ENCRYPTION_MASTER_KEY|OM_INIT_SUPERADMIN_(?:EMAIL|PASSWORD)|OM_SEARCH_(?:ENABLED|TOKEN_INSTANCE_KEY)|OM_ENABLE_ENTERPRISE_MODULES|OM_KMS_DRIVER|VAULT_(?:ADDR|TOKEN|KV_PATH)|REDIS_URL|CACHE_PROVIDER(?:_NAMESPACE)?|QUEUE_PROVIDER)$/
+
+export function isVercelReleaseKey(key: string) {
+  return releaseKey.test(key)
+}
+
+export function vercelReleaseEnvironment(options: VercelDatabaseReleaseOptions): NodeJS.ProcessEnv {
+  const environment = options.environment ?? 'Preview'
   const { endpoint, direct } = resolveNeonDatabasePair(options.databaseUrl, options.directDatabaseUrl)
-  if (endpoint !== options.expectedNeonEndpointId) throw new Error('Verify the confirmed Preview Neon endpoint.')
+  if (endpoint !== options.expectedNeonEndpointId) throw new Error(`Verify the confirmed ${environment} Neon endpoint.`)
   const source = options.runtimeEnv
   if (source.OM_TENANT_RLS && parseBooleanToken(source.OM_TENANT_RLS) !== false) {
     throw new Error('Enterprise tenant RLS needs a separate deployment profile.')
@@ -54,8 +64,8 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
   const env: NodeJS.ProcessEnv = {}
   for (const [name, value] of Object.entries(source)) {
     if (!value) continue
-    if (/^(LOOKUP_HASH_PEPPER|TENANT_DATA_ENCRYPTION(?:_KEY|_FALLBACK_KEY)?|FORMS_ENCRYPTION_MASTER_KEY|OM_INIT_SUPERADMIN_(?:EMAIL|PASSWORD)|OM_SEARCH_(?:ENABLED|TOKEN_INSTANCE_KEY)|OM_ENABLE_ENTERPRISE_MODULES|OM_KMS_DRIVER|VAULT_(?:ADDR|TOKEN|KV_PATH)|REDIS_URL|CACHE_PROVIDER(?:_NAMESPACE)?|QUEUE_PROVIDER)$/.test(name)) {
-      if (/^(?:\[sensitive\]|\[redacted\]|\*+)$/i.test(value.trim())) throw new Error(`The Preview release needs an actual value for ${name}.`)
+    if (isVercelReleaseKey(name)) {
+      if (/^(?:\[sensitive\]|\[redacted\]|\*+)$/i.test(value.trim())) throw new Error(`The ${environment} release needs an actual value for ${name}.`)
       env[name] = value
     }
   }
@@ -66,10 +76,10 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
     }
   }
   if (env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID && (!env.REDIS_URL || !env.CACHE_PROVIDER_NAMESPACE?.trim())) {
-    throw new Error('The Redis Preview release needs REDIS_URL and CACHE_PROVIDER_NAMESPACE in its environment.')
+    throw new Error(`The Redis ${environment} release needs REDIS_URL and CACHE_PROVIDER_NAMESPACE in its environment.`)
   }
   if (!(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY || env.TENANT_DATA_ENCRYPTION_KEY || (env.VAULT_ADDR && env.VAULT_TOKEN))) {
-    throw new Error('Configure the same stable encryption key or Vault credentials for the Preview application and its release.')
+    throw new Error(`Configure the same stable encryption key or Vault credentials for the ${environment} application and its release.`)
   }
   return {
     ...env, DATABASE_URL: direct.toString(), DB_SSL: 'true', NODE_ENV: 'production',
@@ -80,35 +90,40 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
 export const releaseFailureSchema = z.enum(['queue', 'cache', 'connection', 'lock', 'state', 'credentials', 'preflight', 'init', 'migration'])
 export type ReleaseStage = z.infer<typeof releaseFailureSchema>
 
-const stageMessage: Record<ReleaseStage, string> = {
-  queue: 'Checking the selected Preview BullMQ broker connection…',
-  cache: 'Checking the selected Preview Redis cache provider…',
-  connection: 'Connecting to the Preview database…',
-  lock: 'Acquiring the Preview database release lock…',
-  state: 'Checking the Preview database installation…',
-  credentials: 'Checking initialization credentials…',
-  preflight: 'Checking encryption compatibility…',
-  init: 'Initializing the Preview database…',
-  migration: 'Applying Preview database migrations…',
+function stageMessage(environment: string): Record<ReleaseStage, string> {
+  return {
+    queue: `Checking the selected ${environment} BullMQ broker connection…`,
+    cache: `Checking the selected ${environment} Redis cache provider…`,
+    connection: `Connecting to the ${environment} database…`,
+    lock: `Acquiring the ${environment} database release lock…`,
+    state: `Checking the ${environment} database installation…`,
+    credentials: 'Checking initialization credentials…',
+    preflight: 'Checking encryption compatibility…',
+    init: `Initializing the ${environment} database…`,
+    migration: `Applying ${environment} database migrations…`,
+  }
 }
 
-const failureMessage: Record<ReleaseStage, string> = {
-  queue: 'Could not verify the stock Preview BullMQ registration and TLS broker connection.',
-  cache: 'Could not verify the Preview Redis cache. Check the standalone registration, namespace, TLS binding and connectivity.',
-  connection: 'Could not connect to the confirmed direct Preview database.',
-  lock: 'Could not acquire or retain the Preview database release lock. Retry after the active release finishes.',
-  state: 'The Preview database contains an unrecognized or incomplete installation. Inspect it before retrying.',
-  credentials: 'Fresh Preview initialization requires OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD.',
-  preflight: 'The encryption compatibility check failed. Verify the Preview keys, KMS access and standalone preflight script.',
-  init: 'Preview initialization failed. Check the bootstrap credentials, database privileges and enabled modules.',
-  migration: 'Preview database migrations failed. Check the database privileges and enabled modules.',
+function failureMessage(environment: string): Record<ReleaseStage, string> {
+  return {
+    queue: `Could not verify the stock ${environment} BullMQ registration and TLS broker connection.`,
+    cache: `Could not verify the ${environment} Redis cache. Check the standalone registration, namespace, TLS binding and connectivity.`,
+    connection: `Could not connect to the confirmed direct ${environment} database.`,
+    lock: `Could not acquire or retain the ${environment} database release lock. Retry after the active release finishes.`,
+    state: `The ${environment} database contains an unrecognized or incomplete installation. Inspect it before retrying.`,
+    credentials: `Fresh ${environment} initialization requires OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD.`,
+    preflight: `The encryption compatibility check failed. Verify the ${environment} keys, KMS access and standalone preflight script.`,
+    init: `${environment} initialization failed. Check the bootstrap credentials, database privileges and enabled modules.`,
+    migration: `${environment} database migrations failed. Check the database privileges and enabled modules.`,
+  }
 }
 
-export async function runVercelPreviewRelease(options: VercelPreviewReleaseOptions): Promise<void> {
-  const env = previewReleaseEnvironment(options)
+export async function runVercelDatabaseRelease(options: VercelDatabaseReleaseOptions): Promise<void> {
+  const environment = options.environment ?? 'Preview'
+  const env = vercelReleaseEnvironment(options)
   const files = await readdir(options.cwd)
   if (files.some((file) => ['.env', '.env.local', '.env.production', '.env.production.local'].includes(file))) {
-    throw new Error('Run the Preview release from prepared standalone source without local dotenv files.')
+    throw new Error(`Run the ${environment} release from prepared standalone source without local dotenv files.`)
   }
 
   await new Promise<void>((resolve, reject) => {
@@ -116,16 +131,16 @@ export async function runVercelPreviewRelease(options: VercelPreviewReleaseOptio
       cwd: options.cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     let stage: ReleaseStage = env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID ? 'cache' : options.withWorker ? 'queue' : 'connection'
-    console.log(stageMessage[stage])
+    console.log(stageMessage(environment)[stage])
     let heartbeat: NodeJS.Timeout | undefined
     const onMessage = (message: unknown) => {
       const result = releaseFailureSchema.safeParse(message)
       if (!result.success || result.data === stage) return
       clearInterval(heartbeat)
       stage = result.data
-      console.log(stageMessage[stage])
+      console.log(stageMessage(environment)[stage])
       if (stage === 'init' || stage === 'migration') {
-        const operation = stage === 'init' ? 'Preview database initialization' : 'Preview database migration'
+        const operation = stage === 'init' ? `${environment} database initialization` : `${environment} database migration`
         const startedAt = performance.now()
         heartbeat = setInterval(() => {
           const minutes = Math.round((performance.now() - startedAt) / 60_000)
@@ -138,10 +153,13 @@ export async function runVercelPreviewRelease(options: VercelPreviewReleaseOptio
       clearInterval(heartbeat)
       child.off('message', onMessage)
       if (code === 0 && (stage === 'init' || stage === 'migration')) resolve()
-      else reject(new Error(failureMessage[stage]))
+      else reject(new Error(failureMessage(environment)[stage]))
     }
     child.on('message', onMessage)
     child.once('error', () => finish(null))
     child.once('exit', finish)
   })
 }
+
+export const previewReleaseEnvironment = vercelReleaseEnvironment
+export const runVercelPreviewRelease = runVercelDatabaseRelease

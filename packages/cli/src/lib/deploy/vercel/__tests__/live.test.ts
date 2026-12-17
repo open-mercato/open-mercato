@@ -64,7 +64,7 @@ it.each([false, true])('links an empty project and stops before all Preview oper
 
 it('provisions free Neon on a previously deployed project and reuses stable secrets on the next release', async () => {
   const { deps, opts, bindings } = setup(true)
-  expect(await runVercelPreview(opts, deps)).toEqual({ url, orgId: team.id, projectId: serverProject.id })
+  expect(await runVercelPreview(opts, deps)).toEqual({ url, orgId: team.id, projectId: serverProject.id, projectName: serverProject.name })
   const link = JSON.parse(await readFile(join(cwd, '.vercel/project.json'), 'utf8'))
   expect(link).toEqual({ orgId: team.id, projectId: serverProject.id, projectName: 'shop' })
   const firstKeys = { ...bindings }

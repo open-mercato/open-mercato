@@ -15,7 +15,7 @@ const variable = z.object({
 })
 type Variable = z.infer<typeof variable>
 
-function binding(inventory: Variable[], target: Target, key: string, secret = true) {
+export function binding(inventory: Variable[], target: Target, key: string, secret = true) {
   const matches = inventory.filter(item => item.key === key && item.target?.includes(target))
   const [record] = matches
   if (matches.length !== 1 || record.target?.length !== 1 || record.gitBranch || record.customEnvironmentIds?.length
@@ -25,7 +25,7 @@ function binding(inventory: Variable[], target: Target, key: string, secret = tr
   return record
 }
 
-async function projectBindings(ctx: Project, run: Run) {
+export async function projectBindings(ctx: Project, run: Run) {
   if (!/^prj_[\w-]+$/.test(ctx.projectId) || !/^team_[\w-]+$/.test(ctx.orgId)) throw new Error('Invalid Vercel project or team ID.')
   async function get(path: string): Promise<unknown> {
     try {
