@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Client } from 'pg';
+import { resolveMcpExposureConfig } from '../../lib/mcp-exposure';
 
 /**
  * Direct-Postgres fixtures for AI Assistant integration specs.
@@ -285,8 +286,9 @@ export type IntegrationMcpMutationMode = 'direct' | 'deny' | 'approval';
  * process env to the app server it spawns, so a spec can gate on this value.
  */
 export function resolveIntegrationMcpMutationMode(): IntegrationMcpMutationMode {
-  const raw = (readEnvValue('OM_MCP_MUTATION_MODE') ?? '').trim().toLowerCase();
-  return raw === 'deny' || raw === 'approval' ? raw : 'direct';
+  return resolveMcpExposureConfig({
+    OM_MCP_MUTATION_MODE: readEnvValue('OM_MCP_MUTATION_MODE'),
+  }).mutationMode;
 }
 
 export type SeededAgentRunChannel = 'chat' | 'playground' | 'run-object' | 'mcp' | 'tools-api' | 'internal';
