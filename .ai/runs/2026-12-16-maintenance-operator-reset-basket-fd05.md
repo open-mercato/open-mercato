@@ -81,3 +81,9 @@ Starting exact PR head: 0b171f95f1558992f56398ac56801fdd0c6cae8e
 - [ ] 4.4 Complete substantive review/autofix and real CLI/service QA round two.
 - [ ] 4.5 Complete substantive review/autofix and real CLI/service QA round three.
 - [ ] 4.6 Publish current evidence, normalize labels/body, account for and close superseded #12629 when justified; stop own resources and release claim last.
+
+### Live-harness isolation correction
+
+The first preliminary harness linked the shared dependency tree into the temporary app; its symlinked core package made createResolver choose the shared checkout for generator output. Actual database/Redis reset connections stayed on the disposable fixtures, but the generator isolation/full-init statements were invalid. Shared tracked git status is clean, .env mtime unchanged; ignored generated artifacts were refreshed and are not blindly reverted while other tasks are active. Parent notified.
+
+Preliminary native reviews/QA were explicitly marked superseded on the PR and do not count toward the three final rounds. The corrected harness has no app dependency link and asserts actual source resolver standalone mode, exact temporary appDir and zero modules BEFORE any invocation. Final rounds run at this corrected code; the production compatibility bridge is unchanged.

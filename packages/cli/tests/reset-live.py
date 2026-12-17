@@ -72,7 +72,6 @@ try:
         (app / 'src').mkdir()
         (app / 'src/modules.ts').write_text('export const enabledModules = []\n')
         (app / 'package.json').write_text('{"name":"disposable-reset-probe","private":true,"type":"module"}\n')
-        (app / 'node_modules').symlink_to(root / 'node_modules', target_is_directory=True)
         (app / '.env').write_text('TENANT_DATA_ENCRYPTION=off\nOM_SEARCH_ENABLED=false\nDISPOSABLE_RESET_PROBE=true\n')
         environment = {
             'PATH': str(pathlib.Path(args.node).parent) + ':/usr/bin:/bin',
@@ -89,6 +88,13 @@ try:
             'DOTENV_CONFIG_QUIET': '1',
             'TELEMETRY_BACKEND': '',
         }
+        resolver_probe = app / 'assert-resolver.ts'
+        resolver_probe.write_text(
+            'import { createResolver } from ' + json.dumps(str(root / 'packages/cli/src/lib/resolver.ts')) + '\n'
+            + 'const resolver = createResolver()\n'
+            + 'if (resolver.isMonorepo() || resolver.getAppDir() !== process.cwd() || resolver.loadEnabledModules().length !== 0) throw new Error("Disposable app resolver escaped its fixture")\n'
+        )
+        checked(command[:-1] + [str(resolver_probe)], cwd=app, env=environment)
 
         def sql(statement):
             return checked(['docker', 'exec', postgres, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'reset_probe', '-d', 'reset_probe', '-c', statement])
