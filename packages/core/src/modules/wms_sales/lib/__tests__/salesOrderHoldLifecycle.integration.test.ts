@@ -291,12 +291,6 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     }) as TestOrm
     await orm.schema.create()
     const em = orm.em.fork()
-    await em.execute(`create table catalog_product_variants (
-      id uuid primary key,
-      tenant_id uuid not null,
-      organization_id uuid not null,
-      deleted_at timestamptz
-    )`)
     await em.execute(
       'create table catalog_product_variants (id uuid primary key, product_id uuid, organization_id uuid not null, tenant_id uuid not null, deleted_at timestamptz)',
     )
