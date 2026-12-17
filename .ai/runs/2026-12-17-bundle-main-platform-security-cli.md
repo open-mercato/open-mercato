@@ -93,7 +93,7 @@ waiver is implied by any source-review verdict.
 
 - [x] 5.1 Prepare one managed CLI environment with disposable owned database, local Node24, all build gates on, 12GiB supported build heap and Cez heavy serialization. — 9ec48e290b; owner1190118, Node24.22.3, normal gates and12GiB supported build setting, Cez serialization.
 - [x] 5.2 Run three actual native QA rounds with fresh fixtures, exact-head proof, raw reports and screenshots: shared/identifier no-IP auth quota and readiness budget; encryption post-commit HTTP503/Retry-After; command recovery actor/mode/command/replay-source/org and snapshots/undoable gating; Vite/Rolldown smoke; opt-in hostname startup. — 9ec48e290b; three actual rounds,15 required passes/0fail/0flake; four other-profile skips per round excluded.
-- [ ] 5.3 Publish one honest outcome/evidence, preserve human QA and CI gates, stop only owned resources, release exact owned lease last, and report to parent for acceptance. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
+- [x] 5.3 Publish one honest outcome/evidence, preserve human QA and CI gates, stop only owned resources, release exact owned lease last, and report to parent for acceptance. — terminal completion at5243d46e, root independently accepted; single outcome7818680684 and exact lease release19:52:55 UTC are externally verified in platform-root-terminal-acceptance.json.
 
 Non-goals: no new feature, dependency, base push, PR merge, source reopening,
 history rewrite, QA/CI waiver or native selfapproval. Excluded files remain auth
@@ -281,7 +281,7 @@ approval, packed-preset/certified-lane or human-QA claim follows from that gate.
 
 - [x] 6.1 Integrate accepted harness branch and revalidate the exact eight-file gate. — merge `446ed630b0`; 245 passed, zero failed/skipped; instruction-budget check passed.
 - [x] 6.2 Record final head, rebuild the owned native environment, and verify three distinct complete rounds. — 9ec48e290b; actual head proof, same environment and three complete native rounds retained.
-- [ ] 6.3 Reconcile three source-engine reports at that head, publish evidence, and perform owned cleanup/claim handback. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
+- [x] 6.3 Reconcile three source-engine reports at that head, publish evidence, and perform owned cleanup/claim handback. — terminal completion at5243d46e, root independently accepted; single outcome7818680684 and exact lease release19:52:55 UTC are externally verified in platform-root-terminal-acceptance.json.
 
 The original generator LRU fix remains intact at `b3ea8f975959f5f510784e77d59e56bf3e185431`,
 authored by Bernard van der Esch <b.vanderesch@gmail.com> on
@@ -320,7 +320,7 @@ production surfaces have no changes in the fresh-base delta.
 
 - [x] 7.1 Merge the verified current base and cherry-pick only the credited registration test repair; run its exact target. — base merge `f7ec1a14b5`, credited cherry-pick `a832be3256`; exact registration 10 passed, generator 37 passed under the CI 1 GiB heap cap.
 - [x] 7.2 Rebuild one fenced managed environment and execute three distinct native rounds at the resulting code head. — 9ec48e290b after normal base2bcc integration and accepted Sales inventory repair.
-- [ ] 7.3 Reconcile source rounds, publish one final evidence outcome, clean owned resources and hand back the exact claim last. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
+- [x] 7.3 Reconcile source rounds, publish one final evidence outcome, clean owned resources and hand back the exact claim last. — terminal completion at5243d46e, root independently accepted; single outcome7818680684 and exact lease release19:52:55 UTC are externally verified in platform-root-terminal-acceptance.json.
 
 Own fresh-base validation passed: registration 10/10 (5.0 s), generator
 37/37 (15.3 s, peak RSS 767948 KiB), both at `a832be3256` with the
@@ -400,7 +400,7 @@ A relevant runtime delta or failure would require fresh qualification.
 
 - [x] 9.1 Merge the verified current main normally and resolve only the owned harness conflicts, preserving upstream rules and stronger assertions. — e025d1897d; normal mergeec3, stronger accepted harness obligations/tests retained with all unrelated upstream changes.
 - [x] 9.2 Revalidate the exact harness/budget targets and prove scoped runtime/native/config identity to the actual live QA head. — e025d1897d;245 harness tests pass, budget pass,18 guards pass, coupling0new;34 owned changed blobs and19 named runtime/native/config blobs equal actualQA9ec.
-- [ ] 9.3 Publish final source/evidence applicability, update actual progress, and complete the terminal owned claim handback after parent acceptance. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
+- [x] 9.3 Publish final source/evidence applicability, update actual progress, and complete the terminal owned claim handback after parent acceptance. — terminal completion at5243d46e, root independently accepted; single outcome7818680684 and exact lease release19:52:55 UTC are externally verified in platform-root-terminal-acceptance.json.
 
 ## Scoped completion and remaining delivery gates
 
@@ -439,8 +439,8 @@ checkout, not same-login reentry or age-based recovery.
 
 ### Phase 10: Resolve only the new actual-main CLI conflict
 
-- [ ] 10.1 Commit this bounded continuation plan, then normally merge verified actual main; resolve only `module-extension-facts.ts` to the exact upstream blob and retain its new LRU regression plus all nonconflicting upstream work.
-- [ ] 10.2 Run exactly `module-extension-facts.test.ts` and `module-facts.example-fact-coverage.test.ts` on own source with Node24 and the actual1024MiB V8 heap cap; prove all33 other previously owned changed blobs and named native/helper/config/lock blobs unchanged.
+- [x] 10.1 Commit this bounded continuation plan, then normally merge verified actual main; resolve only `module-extension-facts.ts` to the exact upstream blob and retain its new LRU regression plus all nonconflicting upstream work. — plan0423460470, normal merge3926c5402f; canonical blobbc9a95833e034b525d989632194820630ff0f663.
+- [x] 10.2 Run exactly `module-extension-facts.test.ts` and `module-facts.example-fact-coverage.test.ts` on own source with Node24 and the actual1024MiB V8 heap cap; prove all33 other previously owned changed blobs and named native/helper/config/lock blobs unchanged. — merge3926c5402f:58/58 tests (21 extensioninclLRU +37 examplecoverage),0fail/skip;13.94sec,maxRSS882952KiB;33owned and18named blobs exact9ec/5243,4strongharness exact.
 - [ ] 10.3 Update the existing single outcome/body/current-head triage through guards, publish ordinary non-force existing-head update, record provenance/current CI/cleanup, and release only this exact owned lease last.
 
 Both generator versions already implement the same bounded256-entry LRU,
@@ -460,3 +460,45 @@ remain pending and unwaived. No install/build/service/full-suite/CLI borrowing,
 new feature/dependency/governance/runtime-permission change, history rewrite,
 base push or PR merge is authorized. Unexpected relevant deltas or failing
 targets stop this repair and go to root without a broader fix or waiver.
+
+
+### Phase 10 verification and external terminal handback
+
+The normal merge is `3926c5402f1733e27316279491510950c0280b7d`, with
+parents `04234604704fc5530727d85588ebd048abec739c` (plan-only) and
+`bff920de6b1f9dc46d4f070ab35c031fa4583bd8` (actual main).
+The new regression test blob is `56a481b082d6b61e70e92c0cb9cc57362cb82fdf`,
+identical to upstream. It exercises257 source files, hits/promotes entry0,
+evicts entry1 on overflow, proves entry0 stays hot without another read,
+reparses entry1 and checks equal extracted facts. Full old/new generator files
+are identical after replacing only the cache-hit guard block; bounded256LRU,
+missing-path null, parse and insertion/eviction code are otherwise byte-identical.
+
+Own two-target Jest run on that merge:58passed/0failed/0skipped under
+`NODE_OPTIONS=--max-old-space-size=1024`, Node24.22.3, local runner. Own source,
+transformer and config paths and own CLI workspace link were fenced before
+Jest. Existing third-party dependencies were reused without installing or
+building. The cap is1024MiB old-space; V8 reports1216MiB total heap including
+young space on this build. An initial missing timing utility and overly strict
+preload total-heap assumption both stopped before Jest; no test assertion or
+heap flag was changed. The actual run used Python resource timing and passed.
+
+All33 other previously owned changed blobs and18 named native/helper/config/
+lock blobs match both9ec and5243, including the4 stronger harness files. The
+12-source credit ledger remains byte-identical. Bernard's original b3ea8f9759
+commit remains an ancestor with unchanged author/date and342dde source trailer;
+342dde itself is not a local object, so no additional ancestor claim is made.
+Current main's kmrosiek CLI, Patryk Sales and Rafal WMS commits are ancestors;
+all unrelated upstream changes were retained. No duplicate cache implementation
+was authored, and no relevant unexpected runtime/config/dependency delta arose.
+
+Historical3source/autofix rounds and3actualNative rounds/15requiredpasses stay
+at9ec with scoped applicability plus this sole generator semantic equivalence.
+This final update changes only the progress plan after the tested merge.
+No native execution at3926 or the later documentation head is claimed.
+Full hosted9gate, independent native approval and human QA remain unwaived.
+Phase10.3 is deliberately an external final action after this last source
+commit: read back the ordinary head push, update existing outcome/body/triage,
+record current hosted CI and cleanup, then release only own exact lease last.
+Its completion is recorded externally in platform-cli-base-followup-final.md/json
+and the single existing PR outcome; no source write follows lease release.
