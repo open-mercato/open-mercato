@@ -756,7 +756,8 @@ export interface PlannerAvailabilityService {
 
 - **Name.** `getUnavailabilityWindows`, next to `getMergedAvailabilityWindows`.
 - **Optional on the interface.** `PlannerAvailabilityService` is an exported type, so another
-  implementation registered under the same key must keep compiling. The default implementation
+  implementation registered under the same key must keep compiling; `BACKWARD_COMPATIBILITY.md`
+  allows exactly this ("MAY add optional methods to existing service interfaces"). The default implementation
   always has the method; the `resources` and `staff` plugins of this module check for it and answer
   "unknown" when it is missing, as they do when the provider's module is disabled (section 6).
 - **Subjects.** A type, an identifier, and — if the subject has one — the identifier of its
@@ -4528,8 +4529,9 @@ front of the one pull request (section 21). After the corrections of 17 December
 **Three rules hold for every step,** instead of being steps of their own:
 
 - *Guards ship with the route.* A step that adds a hand-written write route wires the mutation
-  guard registry, the command interceptors and the "before" lifecycle events on that route in the
-  same step, through the shared write path (section 20). No route exists, even between two steps,
+  guard registry (`runRouteMutationGuards`, as `packages/core/AGENTS.md` requires of custom write
+  routes), the command interceptors and the "before" lifecycle events on that route in the same
+  step, through the shared write path (section 20). No route exists, even between two steps,
   that writes without them.
 - *Translations ship with the screen.* A step that adds user-visible text adds its keys in every
   locale the sync check requires.
@@ -4917,6 +4919,19 @@ Risks of phase 1 come first; later phases are marked.
 - **Residual risk**: rows written before #8110 by a server in a third zone, for subjects far from
   UTC. Planner does not re-anchor them; each goes away when its date is saved again.
 
+#### The timeline and the `staff` calendar disagree about a person
+- **Scenario**: the planner read method and `staff/lib/availabilityWindows.ts` turn the same rules
+  into unavailability by different code. A one-off rule that is not exactly one day — a window from
+  23:00 to 01:00, or a three-day rule written by our form — blocks different days in the two.
+- **Severity**: Medium
+- **Affected area**: conflicts with unavailability; the staff rows of the CRM calendar
+- **Mitigation**: the method adopts the precedence `staff` uses, so leaves, whole-day rules and
+  repeating rules agree; a cross-check test feeds both the same rules and pins the agreement and
+  the known differences (sections 5, 13); a follow-up moves `staff` to planner's shared expansion.
+- **Residual risk**: until that follow-up, a multi-day unavailability entered from our form shows
+  in the `staff` calendar as its first day only. The bookings timeline and conflict detection are
+  right in both cases.
+
 #### Noisy organization in the hourly scan
 - **Scenario**: one organization has far more reservations than others and slows the scan for all.
 - **Severity**: Medium
@@ -5013,90 +5028,171 @@ Risks of phase 1 come first; later phases are marked.
   (section 13).
 - **Residual risk**: none accepted.
 
-## 26. Final compliance report — 2026-10-27
+## 26. Final compliance report — 2026-12-17
 
-This is a proposal, not an implementation. The report checks the design against the rules of the
-core repository; each row is verified again against the code of each phase.
+This is a proposal, not an implementation. The report checks the design of phase 1 against the
+rules of the core repository as they stand on `main` at `146e75f63f`; each row is verified again
+against the code of each phase. It replaces the report of 27 October 2026 (version 4.3, against
+`9117e4b0b`), which is in the history of this file.
 
-Re-checked for version 4.3 against `main` (`9117e4b0b`): the availability override uses the platform's own
-`overrides.di` in `modules.ts` and its precedence (`packages/shared/src/lib/di/container.ts`,
-`packages/shared/src/modules/overrides.ts`); the source and strategy registries follow
-`registerCatalogPricingResolver`; the external calendar relies on the existing per-user integration
-credentials, external id mappings and persistent event subscribers; seeding services uses the
-standard `seedDefaults` hook, its `modules.ts` override and `mercato seed:defaults`. The new public
-surface is listed in section 23. The review also checked the existing planner timezone options,
-shared advisory-lock transaction isolation, canonical optimistic-lock wire contract and sensitive
-field inventory. The changes below are design corrections, not implementation or dependency approval.
+**What was re-checked for this report**, by reading the code on that revision — no build, no test
+and no application was run:
+
+- the planner availability service, its registrar, the merge function and the date-specific
+  editor; the `staff` availability route and window builder; the leave command that writes rules
+  on a member;
+- `createForFeature` in `notifications`, its batch size, its default organization restriction and
+  its empty-result paths;
+- the extension points of `customers` and the person page;
+- the dependencies of `packages/core` and `packages/ui`, and `yarn.lock`, for the date and timeline
+  libraries; the npm registry for the `vis-timeline` tree, with sizes measured from the published
+  tarballs;
+- the editable-entities guard, the record-locks coverage test, the privacy coverage test and the
+  module-source helper they share;
+- the inventories and guard tests under `packages/enterprise` that read other packages;
+- how the packages `availability` and `ledger` are wired into the application, the template,
+  Docker, CI scope and the lint configuration;
+- the upstream pull requests #8063, #11480, #12757, #5868, #8110 and #11503 and the issues #5862
+  and #4350, read-only.
+
+Not re-checked: phases 2–4 beyond the facts above; sections 7, 9, 12, 16–20 against the code, which
+carry over from the report of 27 October; the `external/official-modules` submodule; the
+repository's branch-protection settings.
 
 ### Files reviewed
 - `AGENTS.md` (root)
-- `BACKWARD_COMPATIBILITY.md`
+- `BACKWARD_COMPATIBILITY.md` — categories 2, 3, 4 and 9 for the changes to `planner` and `staff`
 - `.ai/specs/AGENTS.md`
-- `.ai/review-checklist.md`
-- `.ai/docs/module-development.md`
-- `packages/core/src/modules/staff/AGENTS.md` — the dependency rule of section 5
-- the Task Router guides for notifications, widgets, encryption and the queue
-- `packages/core/AGENTS.md`
-- `packages/ui/AGENTS.md`
-- `packages/events/AGENTS.md`
+- `.ai/docs/pr-workflow.md`
+- `packages/core/AGENTS.md` — API Routes (custom write routes), privacy and encryption
+- `packages/core/src/modules/staff/AGENTS.md` — the dependency rule and the DI table
+- `.ai/specs/2026-07-15-staff-member-directory.md`
+- `.ai/specs/2026-11-15-modularize-core-business-modules.md` — status and the recorded exception
+- `upgrade-notes/versions/0.8.0-to-0.9.0.md` — the planner zone change
+- carried over from 27 October, not re-read: `.ai/review-checklist.md`,
+  `.ai/docs/module-development.md`, `packages/ui/AGENTS.md`, `packages/events/AGENTS.md`, the Task
+  Router guides for notifications, widgets, encryption and the queue
 
 ### Compliance matrix
+
+Rows marked ↻ were re-checked or changed on 17 December; the others carry over.
 
 | Rule source | Rule | Status | Notes |
 |---|---|---|---|
 | root AGENTS.md | No direct ORM relationships between modules | Compliant | identifiers only; `resources` read through the query engine, `staff` through its directory service under a local contract type (sections 6, 15) |
-| `.ai/ds-rules.md` | Design system tokens and primitives | N/A until the mockups | the `om-mockup-prototype` mockups must pass it before implementation (section 21) |
-| root AGENTS.md | Filter by organization and tenant | Compliant | every table and query (section 7) |
+| ↻ `.ai/ds-rules.md` | Design system tokens and primitives | Compliant for phase 1 on the prototype; re-checked on the code | the phase 1 screens of the prototype were approved by design in #11480; phase 2 screens are not approved (section 21) |
+| root AGENTS.md | Filter by organization and tenant | Compliant | every table and query (section 7); ↻ the planner read method and the staff directory methods take tenant and organization as required input (sections 5, 6) |
 | packages/core/AGENTS.md | Every mutation is a command; side effects after commit | Compliant | sections 9, 15 |
 | packages/core/AGENTS.md | API routes export `openApi` | Compliant | factory and hand-written routes (section 12) |
 | packages/core/AGENTS.md | CRUD routes use `makeCrudRoute` with an indexer | Compliant | targets and categories, the subject list, services and pages; adding a subject and the reservation actions are hand-written routes over commands (section 12) |
+| ↻ packages/core/AGENTS.md → API Routes; root AGENTS.md → Never | Custom write routes wire the mutation guard registry (`runRouteMutationGuards`); guards are never bypassed | Compliant | every hand-written write route gets its guards in the step that adds it, not in a later step (section 22) |
 | packages/core/AGENTS.md | Schema snapshot in the same change as the migration | Compliant | constraints declared on entities so they reach the snapshot (section 7.1) |
 | packages/core/AGENTS.md | Sensitive fields declared in encryption maps | Compliant in design | `defaultEncryptionMaps` covers target and all subject names, booking note, phase-2 override reason, phase-4 contact fields; scoped decrypting reads, hashed-token name search and no plaintext external projections (6, 7.1, 7.7, 13); confirmed-warning snapshots omit personal display fields |
-| root AGENTS.md | Optimistic locking on every new user-editable entity | Compliant | `updated_at` on every user-editable table — not on the bookkeeping tables (idempotency keys, reported conflicts, scan state, pool cursors) or the replaced-whole holidays and policy exceptions, which nobody edits row by row (7) — `updatedAt` in list/detail/mutation responses and timeline bars; standard header and canonical 409, guarded command enforcement and per-record compound tokens (12, 13) |
-| staff AGENTS.md | Core modules must not depend directly on `staff` | Compliant | soft dependency through a `staff` read service, no `requires`, no entity access (sections 5, 6) |
+| ↻ packages/core/AGENTS.md; privacy coverage test | Every new table registered in `privacy.ts` | Compliant | `privacy.ts` is part of the module skeleton (section 22, step 2) |
+| root AGENTS.md | Optimistic locking on every new user-editable entity | Compliant | `updated_at` on every user-editable table — not on the bookkeeping tables (idempotency keys, reported conflicts, scan state, pool cursors) or the replaced-whole holidays and policy exceptions, which nobody edits row by row (7) — `updatedAt` in list/detail/mutation responses and timeline bars; standard header and canonical 409, guarded command enforcement and per-record compound tokens (12, 13); ↻ entries in the editable-entities map and in `RECORD_LOCKS_DECISIONS` (section 22, step 2) |
+| ↻ staff AGENTS.md | Core modules must not depend directly on `staff`; new DI services are documented as a contract surface | Compliant | soft dependency through `staffMemberDirectory`, no `requires`, no entity access; the service is added to the DI table of the staff guide (sections 5, 6, 23) |
 | events AGENTS.md / browser stream | Browser events reach every user of the organization | Compliant | only `bookings.booking.changed` is marked for the browser, and it carries no names; screens refetch through checked routes (section 12) |
-| notifications | Recipients scoped to the organization, not the tenant | Compliant | organization restriction always on; the 200-candidate cap lifted by an additive change to `notifications` (sections 12, 23) |
+| ↻ notifications | Recipients scoped to the organization, not the tenant | Compliant | the existing `createForFeature`, always organization-restricted and always called with an explicit tenant and organization; no change to `notifications` (sections 12, 22) |
 | repo checklist § indexes | Every query pattern names its index | Compliant | 7.6 |
 | repo checklist § search | Every searchable entity has a search configuration | Compliant | 7.7 |
 | packages/core/AGENTS.md → ACL Grant Sync | Features in `acl.ts` also in `setup.ts` defaults, sync command for existing tenants | Compliant | section 14 |
-| .ai/docs/module-development.md | A new module adds an `error`-severity `om-ds/*` override in `eslint.ds.config.mjs` | Compliant | section 14 |
-| BACKWARD_COMPATIBILITY.md | New contract surfaces listed; changes to existing modules additive | Compliant | section 23 |
-| root AGENTS.md → Ask First | Adding a production dependency needs approval | Pending approval | the `vis-timeline` tree with `moment` (section 11) and `@date-fns/tz` (section 8); `date-fns` itself is already a core dependency |
+| .ai/docs/module-development.md | A new module adds an `error`-severity `om-ds/*` override in `eslint.ds.config.mjs` | Compliant | sections 14, 22 |
+| ↻ BACKWARD_COMPATIBILITY.md §2, §3, §9 | Existing service interfaces change only by optional additions; new DI keys are additive | Compliant | `getUnavailabilityWindows` is optional on `PlannerAvailabilityService` ("MAY add optional methods to existing service interfaces"); the existing method is untouched; `staffMemberDirectory` is a new key (sections 5, 6, 23) |
+| ↻ BACKWARD_COMPATIBILITY.md; UPGRADE_NOTES.md | Enabling steps for existing installations are documented | Compliant | a fragment under `upgrade-notes/unreleased/` (sections 22, 23). No deprecation applies: nothing is renamed or removed |
+| ↻ root AGENTS.md → Ask First | Adding a production dependency needs approval | **Pending approval** | the `vis-timeline` tree (section 11, decision 6 of section 21). `@date-fns/tz` is no longer pending: it is already a dependency of `core` and `ui` |
+| ↻ root AGENTS.md → Ask First | Changing public contracts and touching several modules needs a covering specification | **Pending approval** | the planner method and the staff directory are specified here as proposals; the merge of this document did not approve them (decisions 1–5 of section 21) |
+| ↻ root AGENTS.md → Ask First | Changing branch or PR automation needs approval | **Pending approval** | entries in `.github/ci-scope.json` and the package preview workflow (decision 9 of section 21) |
+| ↻ root AGENTS.md → Never; enterprise contribution guard | A contribution from outside the core team does not change `packages/enterprise` | Compliant | nothing there changes; the one enterprise test that reads other packages' snapshots is satisfied by column naming (section 22, step 2) |
 | root AGENTS.md | Personal data and consents handled explicitly | Compliant | consents with their proof on the page request; the contact fields are the only copy of what the customer typed and are cleared by a delayed job after the page's retention, scheduler or not; audit entries, notifications and events of a request carry identifiers only (section 19) |
 | platform convention (`catalog`, `customers`, … `extension-points.ts`) | Extension hosts declared with `defineModuleExtensionPoints` | Compliant | section 20 |
 | packages/ui/AGENTS.md | Forms with `CrudForm`, lists with `DataTable` and stable table ids, guarded mutations elsewhere | Compliant | section 12 |
 | packages/events/AGENTS.md | Cross-module side effects through events and subscribers | Compliant | notifications, payment completion (sections 12, 19) |
-| core guard test for heavy libraries | Heavy libraries loaded lazily with an import-boundary test | Compliant | `vis-timeline` (section 11) |
-| repository translation sync check | Translations in every locale the check requires | Compliant | section 14 |
+| ↻ core guard test for heavy libraries | Heavy libraries loaded lazily with an import-boundary test | Compliant | `vis-timeline` and every package of its tree (sections 11, 24) |
+| ↻ root AGENTS.md | Never hard-code user-facing strings; translations in every locale the check requires | Compliant | each step ships the keys of its own screens (sections 14, 22) |
+| ↻ root AGENTS.md → Documentation and Specifications | Integration tests ship in the same change as the feature | Compliant | each step ships its rows of section 13 (section 22) |
 
 ### Internal consistency check
 
 | Check | Status | Notes |
 |---|---|---|
 | Data models match API contracts | Partial | phase 1: routes, inputs, the conflict object and error codes in section 12 match section 7; field-level zod schemas come with the code. Phases 2–4: routes named, shapes pending |
-| API contracts match the screens | Pending | mockups come after the spec (section 21) |
+| API contracts match the screens | Pass for phase 1 | the prototype's phase 1 screens are approved (section 21); phases 2–4 pending |
+| The plan matches sections 5, 6, 12 and 23 | Pass | steps 1, 5, 8 and 11 name the same surfaces as those sections; no step changes `notifications` or `customers` |
 | Risks cover all write operations | Pass | section 25 |
 | Commands defined for all mutations | Pass | every command id listed in section 12 — reservations, targets, subjects, categories, settings; phase 4 requests, services, pages |
 | Cache strategy covers all read APIs | N/A | no cache; reads run on committed state by design (section 9) |
 
 ### Non-compliant and pending items
 
-- **Rule**: adding a production dependency needs approval. **Source**: root AGENTS.md. **Gap**:
-  the `vis-timeline` tree, `moment` included, and `@date-fns/tz` are new. **Recommendation**:
-  maintainers decide; the timeline library is closed in one file (section 11), and the zone library
-  behind one adapter (section 8).
-- **Rule**: a spec covers one independently deployable capability; otherwise splitting is an open
-  question. **Source**: `om-spec-writing`. **Gap**: phases 3–4 are separate capabilities.
-  **Recommendation**: see section 21.
-- **Rule**: API contracts at schema level. **Gap**: phases 2–4. **Recommendation**: each phase's own
-  specification adds them before its code.
+Nothing in the design of phase 1 is non-compliant. Three things are pending a maintainer's
+approval, and one is pending for later phases:
+
+- **Rule**: adding a production dependency needs approval. **Source**: root AGENTS.md → Ask First.
+  **Gap**: the `vis-timeline` tree is new, `moment` aside, which is already in the lockfile.
+  **Recommendation**: decision 6 of section 21; the library is closed in one file (section 11).
+- **Rule**: public contracts of other modules change only with approval. **Source**: root
+  AGENTS.md → Ask First; the review of #8063. **Gap**: the planner read method and the staff
+  directory service are proposals. **Recommendation**: decisions 1–5 and 8 of section 21.
+- **Rule**: CI and PR automation change only with approval. **Source**: root AGENTS.md → Ask First.
+  **Gap**: two CI configuration entries in the module skeleton. **Recommendation**: decision 9.
+- **Rule**: a spec covers one independently deployable capability, and API contracts are at schema
+  level. **Source**: `om-spec-writing`. **Gap**: phases 2–4 are capabilities of their own with
+  routes named and shapes pending. **Recommendation**: decision 13 of section 21 — each phase gets
+  its own specification before its code.
 
 ### Verdict
 
-Ready for review as a design of phase 1 and a plan of phases 2–4. Each phase re-runs this report
-against its code.
+Ready for the maintainers' decisions on phase 1. With decisions 1–5 and 7 answered, steps 1–8, 10
+and 11 can start; step 9 also needs decision 6. The document's status stays `Proposed` until the
+maintainers change it. Each phase re-runs this report against its code.
 
 ## Changelog
+
+### 2026-12-17
+- Bring the document in line with `main` (`146e75f63f`) so that phase 1 can be decided. Six
+  statements no longer matched the code and are corrected, with their consequences in the plan:
+  PR #5868 was closed and its successor #8110 is merged (8, 25); planner's availability service has
+  a production caller in `staff` (5, 23); `notifications` already reaches every holder of a feature
+  in an organization, so step 8 no longer changes it (12, 22, 23); `customers` already declares
+  `detail:customers.person:tabs`, so step 11 changes no file of it (7.4, 22, 23); `@date-fns/tz`
+  is already a dependency of `core` and `ui` (8); the editable-entities guard and the record-locks
+  audit already reach modules outside `packages/core` (14, 22).
+- Specify the planner read method as a proposal: `getUnavailabilityWindows`, its signature and
+  database access, the behaviour for rules written before #8110, and its relation to the
+  calculation `staff` already has, with two options (5). Replace the precedence rule "the subject's
+  own rules when it has any": an approved leave or a rule from the module's own form would have
+  switched the schedule off. The proposed rule is the one `staff` uses (5, 13).
+- Specify the `staff` directory service as a proposal: the key `staffMemberDirectory`, four
+  optional read methods, and who delivers the base contract of
+  `2026-07-15-staff-member-directory.md`, with two options (6, 23).
+- Rewrite the `vis-timeline` subsection as a dependency request: the whole peer-dependency tree
+  with versions, licences and lockfile status, the measured size, the alternative, and the
+  consequence of a refusal (11). The chunk budget moves from 150 KB to 170 KB gzipped, because the
+  library's standalone build measures about 161 KB (11, 24).
+- Rework the phase 1 plan: guards, translations and tests ship with each step instead of in steps
+  12 and 13; step 2 lists `privacy.ts`, the `RECORD_LOCKS_DECISIONS` entries and every file outside
+  the package that the build and CI need; nothing under `packages/enterprise` changes; the scan
+  calls `createForFeature` with an explicit organization (12, 22).
+- Reorganise the open questions into what the repository has answered, sixteen decisions for the
+  maintainers — each with a proposal, an alternative and the step it holds up — and two questions
+  left to the proposal's owner (21). New compliance report (26). Add the row for this
+  specification to `.ai/specs/README.md`.
+- Scope, data model, API contracts and phases 2–4 are unchanged. The status stays `Proposed`. No
+  runtime implementation.
+
+### Review — 2026-12-17
+- **Reviewer**: Agent, with a fresh-context review of scope cohesion and of the changed sections.
+- **Security**: No new sensitive field. The planner read method returns no note and no reason; the
+  staff directory methods are scoped by tenant and organization and leave authorization to the
+  consumer, which checks `staff.view`.
+- **Performance**: The planner read method is one statement per 500 subjects; the directory lookups
+  one per 500 ids; lists are paged at no more than 100.
+- **Cache**: Unchanged; no cache.
+- **Commands**: Unchanged; guards now ship with each hand-written route.
+- **Risks**: Two calculations of a person's unavailability are named and bounded by a cross-check
+  test (5); the timeline chunk is above the earlier budget and the budget is corrected (11, 24).
+- **Verdict**: Needs maintainer decisions (section 21) before implementation; no revision of the
+  design is outstanding.
 
 ### 2026-12-16
 - Move the planned module from `packages/core/src/modules/bookings` to its own package,
