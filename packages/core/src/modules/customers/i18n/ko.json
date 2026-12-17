@@ -776,6 +776,7 @@
   "customers.companies.detail.relativeTime.today": "오늘",
   "customers.companies.detail.relativeTime.weeksAgo": "{{weeks}}주 전",
   "customers.companies.detail.roleInCompany": "이 회사에서 {{name}}의 역할",
+  "customers.companies.detail.sectionLoadError": "이 섹션을 불러오지 못했습니다.",
   "customers.companies.detail.sectionLoading": "불러오는 중…",
   "customers.companies.detail.sections.customFields": "사용자 정의 필드",
   "customers.companies.detail.sections.details": "회사 상세 정보",

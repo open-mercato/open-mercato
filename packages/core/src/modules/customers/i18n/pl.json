@@ -776,6 +776,7 @@
   "customers.companies.detail.relativeTime.today": "dziś",
   "customers.companies.detail.relativeTime.weeksAgo": "{{weeks}} tyg. temu",
   "customers.companies.detail.roleInCompany": "ROLA {{name}} W TEJ FIRMIE",
+  "customers.companies.detail.sectionLoadError": "Nie udało się wczytać tej sekcji.",
   "customers.companies.detail.sectionLoading": "Ładowanie…",
   "customers.companies.detail.sections.customFields": "Pola niestandardowe",
   "customers.companies.detail.sections.details": "Szczegóły firmy",

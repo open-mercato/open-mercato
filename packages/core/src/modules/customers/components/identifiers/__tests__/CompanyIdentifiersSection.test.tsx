@@ -26,7 +26,7 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ updateCrud: jest.fn() 
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: CrudFormProps<Record<string, unknown>>) => {
     form = props
-    return null
+    return <div data-testid="identifier-form" />
   },
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
@@ -120,11 +120,25 @@ describe('Company identifier projections', () => {
     expect(screen.queryByRole('button', { name: 'Delete identifier' })).not.toBeInTheDocument()
   })
 
+  it('opens a modal immediately and cancels while the editor is still loading', async () => {
+    renderRow()
+    const opener = await screen.findByRole('button', { name: 'Add identifier' })
+    fireEvent.click(opener)
+    const dialog = screen.getByRole('dialog', { name: 'Add identifier' })
+    expect(within(dialog).queryByTestId('identifier-form')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete identifier' })).not.toBeInTheDocument()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('identifier-form')).not.toBeInTheDocument()
+  })
+
   it('ignores callbacks from a dismissed editor when a save guard resolves later', async () => {
     jest.mocked(updateCrud).mockClear()
     renderRow()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit identifier' }))
     const dialog = await screen.findByRole('dialog')
+    await screen.findByTestId('identifier-form')
     const previous = form
     fireEvent.keyDown(dialog, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -140,7 +154,7 @@ describe('Company identifier projections', () => {
   it('keeps the original child version and entered value in an editable form', async () => {
     renderRow()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit identifier' }))
-    await screen.findByRole('dialog')
+    await screen.findByTestId('identifier-form')
     await waitFor(() => expect(form.initialValues).toMatchObject({
       id: identifier.id, updatedAt: identifier.updatedAt, identifier: { value: identifier.rawValue },
     }))

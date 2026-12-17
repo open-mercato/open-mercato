@@ -5,17 +5,15 @@ import { Plus, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { CrudCustomFieldRenderProps, CrudField } from '@open-mercato/ui/backend/CrudForm'
-import { LoadingMessage } from '@open-mercato/ui/backend/detail/LoadingMessage'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import type { CompanyIdentifierDraft } from '../../data/validators'
+import { lazyCompanySection } from '../detail/lazyCompanySection'
 import type { IdentifierPreviews } from './useIdentifierPreviews'
 import { checkIdentifier, editorInputSchema, emptyIdentifier } from './identifierInputs'
 
-const CompanyIdentifierEditor = React.lazy(async () => ({
-  default: (await import('./CompanyIdentifierEditor')).CompanyIdentifierEditor,
-}))
+const CompanyIdentifierEditor = lazyCompanySection(async () => (await import('./CompanyIdentifierEditor')).CompanyIdentifierEditor)
 
 const MAX_DRAFTS = 32
 const draftsSchema = z.array(editorInputSchema.extend({ draftId: z.string().optional() })).max(MAX_DRAFTS)
@@ -78,16 +76,10 @@ function CompanyIdentifierDrafts({ value, values, setValue: commitDrafts, disabl
               </IconButton>
             </span>
           </legend>
-          <React.Suspense fallback={(
-            <div data-identifier-loading tabIndex={-1}>
-              <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
-            </div>
-          )}>
-            <CompanyIdentifierEditor
-              draft={draft} previews={previews} disabled={disabled} showErrors={Boolean(error)} autoFocus={Boolean(draftId)}
-              onChange={(next) => setValue(drafts.map((existing, position) => position === index ? { ...next, draftId } : existing))}
-            />
-          </React.Suspense>
+          <CompanyIdentifierEditor
+            draft={draft} previews={previews} disabled={disabled} showErrors={Boolean(error)} autoFocus={Boolean(draftId)}
+            onChange={(next) => setValue(drafts.map((existing, position) => position === index ? { ...next, draftId } : existing))}
+          />
         </fieldset>
       ))}
       <Button type="button" variant="outline" disabled={disabled || drafts.length >= MAX_DRAFTS} onClick={addDraft}>

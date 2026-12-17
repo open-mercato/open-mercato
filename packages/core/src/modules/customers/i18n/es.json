@@ -776,6 +776,7 @@
   "customers.companies.detail.relativeTime.today": "hoy",
   "customers.companies.detail.relativeTime.weeksAgo": "hace {{weeks}} sem.",
   "customers.companies.detail.roleInCompany": "ROL DE {{name}} EN ESTA EMPRESA",
+  "customers.companies.detail.sectionLoadError": "No se pudo cargar esta sección.",
   "customers.companies.detail.sectionLoading": "Cargando…",
   "customers.companies.detail.sections.customFields": "Campos personalizados",
   "customers.companies.detail.sections.details": "Detalles de la empresa",

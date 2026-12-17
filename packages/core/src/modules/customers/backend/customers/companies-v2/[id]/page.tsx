@@ -31,6 +31,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
+import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -68,10 +69,8 @@ type CompanyDetailOverview = CompanyOverview & {
   }
 }
 
-const CompanyHierarchySection = React.lazy(async () => ({
-  default: (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection,
-}))
-const CompanyIdentifiersSection = React.lazy(() => import('../../../../components/identifiers/CompanyIdentifiersSection'))
+const CompanyHierarchySection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection)
+const CompanyIdentifiersSection = lazyCompanySection(async () => (await import('../../../../components/identifiers/CompanyIdentifiersSection')).default)
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -657,23 +656,19 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 )}
 
                 {activeTab === 'hierarchy' && (
-                  <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
-                    <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
-                  </React.Suspense>
+                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
                 )}
 
                 {activeTab === 'identifiers' && showIdentifiers && (
-                  <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
-                    <CompanyIdentifiersSection
-                      key={`${scopeVersion}:${companyId}`}
-                      companyId={companyId}
-                      canManage={manageIdentifiers}
-                      companyBusy={isDirty || isSaving}
-                      refreshKey={companyRefreshKey}
-                      onChange={loadData}
-                      runGuardedMutation={runMutationWithContext}
-                    />
-                  </React.Suspense>
+                  <CompanyIdentifiersSection
+                    key={`${scopeVersion}:${companyId}`}
+                    companyId={companyId}
+                    canManage={manageIdentifiers}
+                    companyBusy={isDirty || isSaving}
+                    refreshKey={companyRefreshKey}
+                    onChange={loadData}
+                    runGuardedMutation={runMutationWithContext}
+                  />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (

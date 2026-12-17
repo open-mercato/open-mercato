@@ -1,19 +1,15 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { LoadingMessage } from '@open-mercato/ui/backend/detail/LoadingMessage'
 import { Page } from '@open-mercato/ui/backend/Page'
+import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 
-const CreateCompanyForm = React.lazy(() => import('./CreateCompanyForm'))
+const CreateCompanyForm = lazyCompanySection(async () => (await import('./CreateCompanyForm')).default)
 
 export default function CreateCompanyPage() {
-  const t = useT()
   return (
     <Page>
-      <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
-        <CreateCompanyForm />
-      </React.Suspense>
+      <CreateCompanyForm />
     </Page>
   )
 }

@@ -72,7 +72,7 @@ export function useIdentifierPreviews(enabled = true) {
     async function onSubmitCapture(event: React.FormEvent<HTMLElement>) {
       const form = event.target
       if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return
-      const loading = form.querySelector<HTMLElement>('[data-identifier-loading]')
+      const loading = form.querySelector<HTMLElement>('[data-company-section-pending]')
       if (loading) {
         event.preventDefault()
         event.stopPropagation()

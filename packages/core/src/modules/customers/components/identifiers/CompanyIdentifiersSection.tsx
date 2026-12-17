@@ -19,11 +19,9 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { listCompanyIdentifierTypes } from '../../lib/companyIdentifierTypes'
 import type { GuardedMutationRunner } from '../detail/hooks/useInteractionMutations'
+import { IdentifierDialog } from './CompanyIdentifierDialog'
 import { canEditRow, identifierResource, identifierPageSchema, type EditableIdentifier, type Identifier } from './identifierRows'
 
-const IdentifierDialog = React.lazy(async () => ({
-  default: (await import('./CompanyIdentifierDialog')).IdentifierDialog,
-}))
 const pageSize = 20
 
 type Props = {
@@ -184,7 +182,7 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
           actions={(
             <>
               {addAction}
-              <span className="text-xs text-muted-foreground sm:hidden">{t('customers.identifiers.scrollColumns')}</span>
+              <span className="text-xs text-muted-foreground md:hidden">{t('customers.identifiers.scrollColumns')}</span>
             </>
           )}
           showQueryTime={false}
@@ -205,19 +203,17 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
         />
       )}
       {canManage && !companyBusy && editor !== undefined && (
-        <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
-          <IdentifierDialog companyId={companyId} row={editor} close={() => setEditor(undefined)} restoreFocus={() => {
-            const cell = editor && section.current?.querySelector(`[data-identifier-id="${editor.id}"]`)
-            const opener = cell?.closest('tr')?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
-            const button = opener ?? addButton.current
-            if (button && !button.disabled) button.focus()
-            else section.current?.focus()
-          }} saved={() => {
-            setEditor(undefined)
-            flash(t('customers.identifiers.saved'), 'success')
-            refresh()
-          }} />
-        </React.Suspense>
+        <IdentifierDialog companyId={companyId} row={editor} close={() => setEditor(undefined)} restoreFocus={() => {
+          const cell = editor && section.current?.querySelector(`[data-identifier-id="${editor.id}"]`)
+          const opener = cell?.closest('tr')?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+          const button = opener ?? addButton.current
+          if (button && !button.disabled) button.focus()
+          else section.current?.focus()
+        }} saved={() => {
+          setEditor(undefined)
+          flash(t('customers.identifiers.saved'), 'success')
+          refresh()
+        }} />
       )}
       {ConfirmDialogElement}
     </div>

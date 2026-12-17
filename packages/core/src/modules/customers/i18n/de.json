@@ -776,6 +776,7 @@
   "customers.companies.detail.relativeTime.today": "heute",
   "customers.companies.detail.relativeTime.weeksAgo": "vor {{weeks}} Wo.",
   "customers.companies.detail.roleInCompany": "ROLLE VON {{name}} IN DIESEM UNTERNEHMEN",
+  "customers.companies.detail.sectionLoadError": "Dieser Abschnitt konnte nicht geladen werden.",
   "customers.companies.detail.sectionLoading": "Wird geladen…",
   "customers.companies.detail.sections.customFields": "Benutzerdefinierte Felder",
   "customers.companies.detail.sections.details": "Unternehmensdetails",

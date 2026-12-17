@@ -38,7 +38,7 @@ function IdentifierForm({ save, loading = false }: { save: () => void; loading?:
   return (
     <div onSubmitCapture={previews.onSubmitCapture}>
       <form aria-label="Identifier" onSubmit={(event) => { event.preventDefault(); save() }}>
-        {loading ? <div data-identifier-loading role="status" tabIndex={-1} /> : field.component({ id: field.id, value, setValue })}
+        {loading ? <div data-company-section-pending role="status" tabIndex={-1} /> : field.component({ id: field.id, value, setValue })}
       </form>
     </div>
   )

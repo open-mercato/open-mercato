@@ -146,7 +146,7 @@ test('TC-CRM-IDENTIFIERS-UI saves a company without identifiers after the switch
   expect(await rows(id)).toEqual([])
 })
 
-for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 }]) {
+for (const viewport of [{ width: 1440, height: 980 }, { width: 640, height: 900 }, { width: 390, height: 844 }]) {
   test(`TC-CRM-IDENTIFIERS-UI creates, warns, edits and deletes at ${viewport.width}px`, async ({ page, company, track, rows }, testInfo) => {
     test.slow()
     await page.setViewportSize(viewport)
@@ -172,7 +172,7 @@ for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 
     const row = item(page, value)
     await expect(row).toContainText('Unverified')
     await expect(row).toContainText(registerType)
-    await expect(page.getByText('Swipe for more columns', { exact: true })).toBeVisible({ visible: viewport.width === 390 })
+    await expect(page.getByText('Swipe for more columns', { exact: true })).toBeVisible({ visible: viewport.width < 768 })
     const [initial] = await rows(id)
     expect(initial.rawValue).toBe(value)
     await rowAction(page, value, 'Edit')
