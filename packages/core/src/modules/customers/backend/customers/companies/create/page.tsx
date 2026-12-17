@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { Page } from '@open-mercato/ui/backend/Page'
+import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 
 const CreateCompanyForm = lazyCompanySection(async () => (await import('./CreateCompanyForm')).default)
@@ -9,7 +9,9 @@ const CreateCompanyForm = lazyCompanySection(async () => (await import('./Create
 export default function CreateCompanyPage() {
   return (
     <Page>
-      <CreateCompanyForm />
+      <PageBody>
+        <CreateCompanyForm />
+      </PageBody>
     </Page>
   )
 }

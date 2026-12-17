@@ -1,7 +1,8 @@
+'use client'
+
 import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -68,7 +69,7 @@ export default function CreateCompanyForm() {
   if (!mounted) return <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
 
   return (
-    <PageBody onInputCapture={previews.onInputCapture} onSubmitCapture={previews.onSubmitCapture}>
+    <div onInputCapture={previews.onInputCapture} onSubmitCapture={previews.onSubmitCapture}>
       <CrudForm<CompanyFormValues>
         title={t('customers.companies.create.title')}
         titleHeadingLevel={1}
@@ -133,6 +134,6 @@ export default function CreateCompanyForm() {
           return returnTo ?? (newId ? `/backend/customers/companies-v2/${newId}` : LIST_HREF)
         }}
       />
-    </PageBody>
+    </div>
   )
 }
