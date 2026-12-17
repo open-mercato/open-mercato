@@ -262,6 +262,29 @@ function uploadError(status: number): RunnerLoadError {
   return makeError('UNKNOWN', `Upload failed (status ${status}).`)
 }
 
+function normalizeLocaleTag(value: string): string {
+  return value.trim().toLowerCase().replace(/_/g, '-')
+}
+
+/**
+ * Match a preferred locale (for example a personal invitation's) against the
+ * locales a form supports: the exact tag first, then its base language
+ * (`pl-PL` → `pl`). Returns `null` when the form supports neither.
+ */
+export function resolveRunnerLocale(
+  preferred: string | null | undefined,
+  supportedLocales: readonly string[] | null | undefined,
+): string | null {
+  if (!preferred || !supportedLocales?.length) return null
+  const normalized = normalizeLocaleTag(preferred)
+  if (!normalized) return null
+  const exact = supportedLocales.find((entry) => normalizeLocaleTag(entry) === normalized)
+  if (exact) return exact
+  const language = normalized.split('-')[0]
+  if (!language) return null
+  return supportedLocales.find((entry) => normalizeLocaleTag(entry) === language) ?? null
+}
+
 // ============================================================================
 // Anonymous client — public token endpoints (`/api/forms/public/*`).
 //
@@ -379,7 +402,10 @@ export function createAnonymousRuntimeClient(
     const body: { slug?: string; token?: string; locale?: string } = {}
     if (mode === 'personal' && token) body.token = token
     else if (slug) body.slug = slug
-    if (context.default_locale) body.locale = context.default_locale
+    const startLocale =
+      resolveRunnerLocale(context.invitation?.locale, context.form.supportedLocales)
+      ?? context.default_locale
+    if (startLocale) body.locale = startLocale
     const response = await apiCall<PublicStartResponse>('/api/forms/public/start', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
