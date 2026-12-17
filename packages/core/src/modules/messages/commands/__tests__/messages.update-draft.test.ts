@@ -409,6 +409,7 @@ describe('messages.messages.update_draft command send transition', () => {
       tenantId,
       organizationId,
       excludeIds: [keptAttachmentId],
+      keepCopiesOfExcludedIds: true,
     })
     expect(enqueueMessageAttachmentSectionCleanupMock).toHaveBeenCalledWith(deleted)
     expect(emFork.begin.mock.invocationCallOrder[0]).toBeLessThan(
