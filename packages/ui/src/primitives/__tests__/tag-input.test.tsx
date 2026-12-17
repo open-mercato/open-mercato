@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { TagInput } from '../tag-input'
 
 function Harness({
@@ -236,12 +237,48 @@ describe('TagInput primitive', () => {
       const [text, setText] = React.useState('')
       return (
         <>
-          <TagInput aria-label="tags" value={value} onChange={setValue} inputValue={text} onInputValueChange={setText} />
+          <TagInput aria-label="tags" value={value} onChange={setValue} inputValue={text} onInputValueChange={setText} separator={/[,;]/} maxTags={10} />
           <output data-testid="pending">{text}</output>
           <button type="button" onClick={() => setText('')}>clear</button>
         </>
       )
     }
+
+    it('preserves the third address after two separators with no delay between keys (#11002)', async () => {
+      const consoleError = jest.spyOn(console, 'error')
+      try {
+        const user = userEvent.setup({ delay: null })
+        render(<React.StrictMode><ControlledHarness /></React.StrictMode>)
+        const input = getInput()
+        await user.type(input, 'a-10845@example.test;b-10845@example.test;typed-10845@example.test')
+
+        expect(screen.getByRole('button', { name: 'Remove a-10845@example.test' })).toBeVisible()
+        expect(screen.getByRole('button', { name: 'Remove b-10845@example.test' })).toBeVisible()
+        expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(2)
+        expect(input).toHaveValue('typed-10845@example.test')
+        expect(screen.getByTestId('pending').textContent).toBe('typed-10845@example.test')
+        expect(input).toHaveFocus()
+        expect(input.selectionStart).toBe('typed-10845@example.test'.length)
+        expect(consoleError).not.toHaveBeenCalled()
+      } finally {
+        consoleError.mockRestore()
+      }
+    })
+
+    it('keeps controlled typing, paste and external clearing in sync', async () => {
+      const user = userEvent.setup({ delay: null })
+      render(<ControlledHarness />)
+      const input = getInput()
+      await user.type(input, 'ordinary@example.test')
+      expect(input).toHaveValue('ordinary@example.test')
+      await user.click(screen.getByRole('button', { name: 'clear' }))
+      expect(input).toHaveValue('')
+      await user.click(input)
+      await user.paste('first@example.test;second@example.test,remaining@example.test')
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(2)
+      expect(input).toHaveValue('remaining@example.test')
+      expect(screen.getByTestId('pending').textContent).toBe('remaining@example.test')
+    })
 
     it('reports typed text and renders the value the caller holds', () => {
       render(<ControlledHarness />)
@@ -268,6 +305,44 @@ describe('TagInput primitive', () => {
       fireEvent.change(getInput(), { target: { value: 'one,two' } })
       expect(screen.getByText('one')).toBeInTheDocument()
       expect(screen.getByTestId('pending')).toHaveTextContent('two')
+    })
+
+    it('preserves newer DOM keystrokes when a controlled inputValue echo commits late', () => {
+      const reported: string[] = []
+      const { rerender } = render(
+        <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="" onInputValueChange={(t) => reported.push(t)} />,
+      )
+      const input = getInput()
+      fireEvent.change(input, { target: { value: 'a' } })
+      fireEvent.change(input, { target: { value: 'a-' } })
+      expect(reported).toEqual(['a', 'a-'])
+      expect(input.value).toBe('a-')
+
+      // Late echo of the first keystroke must not rewind the DOM input back to 'a'
+      rerender(
+        <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="a" onInputValueChange={(t) => reported.push(t)} />,
+      )
+      expect(input.value).toBe('a-')
+
+      // External programmatic clear still clears the DOM input
+      rerender(
+        <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="" onInputValueChange={(t) => reported.push(t)} />,
+      )
+      expect(input.value).toBe('')
+    })
+
+    it('removes two tags clicked back-to-back before the parent commits the first removal', () => {
+      const updates: string[][] = []
+      render(
+        <TagInput
+          aria-label="tags"
+          value={['first@example.test', 'second@example.test']}
+          onChange={(next) => updates.push(next)}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Remove first@example.test' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Remove second@example.test' }))
+      expect(updates).toEqual([['second@example.test'], []])
     })
   })
 })

@@ -498,6 +498,8 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
   createOnly: z.boolean().optional(),
+  expectedOperation: z.enum(['create', 'update']).optional(),
+  expectedEntryId: uuid().nullable().optional(),
 }).superRefine(validateDictionaryBehavior).refine(
   (entry) => !entry.createOnly || entry.kind === 'activity_type',
   { path: ['createOnly'], message: 'Create-only is only supported for activity types' },

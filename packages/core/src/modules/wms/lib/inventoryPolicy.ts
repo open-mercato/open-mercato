@@ -7,6 +7,7 @@ import type {
 type LotEligibilityInput = {
   status?: InventoryLotStatus | null
   expiresAt?: Date | null
+  deletedAt?: Date | null
 } | null | undefined
 
 /** Staging/dock hold inbound stock; Phase 2 must not treat them as pick/reserve candidates. */
@@ -37,6 +38,7 @@ export function isBalanceLocationReservable(balance: { location?: unknown }): bo
 
 export function isLotEligible(lot: LotEligibilityInput, now: Date = new Date()): boolean {
   if (!lot) return true
+  if (lot.deletedAt) return false
   if (lot.status !== 'available') return false
   if (lot.expiresAt && lot.expiresAt.getTime() <= now.getTime()) return false
   return true
