@@ -634,6 +634,16 @@ Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper
 - **OSS-only build unaffected.** record_locks lives in `@open-mercato/enterprise`; with it absent, nothing registers the service and migrated async-seam calls run only the OSS compare.
 - **Deprecation protocol:** N/A for this spec as written (no surface deprecated). If a future release wants to deprecate direct `enforceCommandOptimisticLock` usage in internal code, it must add `@deprecated` JSDoc, bridge for at least one minor, and document in RELEASE_NOTES.md.
 
+### Target read authorization
+
+Record Locks uses the target resource's read grant and checks that the target is visible in the caller's tenant and organization. It checks acquisition and heartbeat before reading or modifying lock state. An unavailable target produces the same acquire response whether the record is absent, unrecognized or outside the caller's read access. A heartbeat without current read access returns no expiry and leaves the lock untouched.
+
+Validation checks the same target policy before consulting lock or conflict history. Missing and unreadable records receive a generic HTTP 404 with `record_not_found`. The endpoint still returns HTTP 403 for a denied request scope. Authorized requests preserve their existing response contract. `TC-LOCK-VALIDATE-read-access.spec.ts` covers permitted and denied reads and the missing-record response.
+
+Field-bearing notifications require a fresh target-read decision for each recipient during queued delivery. A current or recently released lock identifies a potential recipient. The recipient's current grants and record visibility determine whether the subscriber can persist the notification. Notification IDs, successful API responses and the OSS version check retain their existing contracts.
+
+When scoped audit history is found through the authorized tenant-level lookup, the service confirms the audit entry's organization before checking recipient access and emitting the notification. Mocked regressions cover readable targets, revoked access, and an audit entry whose exact organization cannot be confirmed.
+
 ## Implementation Status
 - **Phases 0–7 landed** in the working tree (branch `feat/2187-record-locks-unified-coverage`; implementation ledger `.ai/runs/2026-06-09-record-locks-IMPL-ledger.md`). Phase 0 (floor-chaining CRUD decorator + async command seam + DI registration + AppShell context transport + `surfaceRecordConflict` deferral + fail-safe tests); Phase 1 CRM v2; Phases 2–6 per-module rollout; Phase 6b command/raw-helper sweep; Phase 7 cross-cutting delete sweep + coverage matrix + the `record-locks-coverage.test.ts` entity decision-map guard + TC-LOCK-OSS-026 realignment.
 - **Phase 10 (docker integration QA) closed three product no-lock holes the unit guards missed** and made the coverage guard catch the class statically — see the 2026-06-18 changelog entry below. The `optimistic-lock-editable-entities.test.ts` guard now also asserts the generic reader can **resolve** (deleted_at OR `softDeleteField: null` OR command-layer/custom reader), not just that `updated_at` exists.
@@ -654,6 +664,12 @@ Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper
 
 - The merge dialog retries the guarded action that reported the conflict through the active record-lock session. A conflict from a form still resubmits that form. After a successful stage retry, the deal header reloads the saved stage.
 - The browser regression checks the stage-only payload and `accept_mine` resolution with the deal form expanded and collapsed. The server-side acceptance of a verified retry carrying a stale `updated_at` is tracked in [PR #10489](https://github.com/open-mercato/open-mercato/pull/10489).
+
+### 2026-11-26 (validation target read authorization — #10603)
+- Reused the target read policy for validation before the service consults record-lock state. Added route and API coverage for the authorization boundary.
+
+### 2026-11-25 (target read authorization — #8674)
+- Added read checks for lock acquisition and renewal and for field-bearing notification delivery. Isolated regression tests cover scoped and wildcard grants, denied acquisition under either strategy, renewal after revocation and queued recipient reauthorization.
 
 ### 2026-11-25 (command snapshot conflict details, #3651)
 - The fallback diff compares nested action-log snapshots at the field level and matches a flat form value to an unambiguous incoming snapshot path when a recorded diff is unavailable.
