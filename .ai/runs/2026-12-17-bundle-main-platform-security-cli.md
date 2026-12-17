@@ -513,8 +513,8 @@ normal create-only acquisition; no force or foreign-owner recovery is used.
 
 ### Phase 11: Deduplicate one lesson topic without changing its rules
 
-- [ ] 11.1 Reproduce the exact hosted lesson-schema failure with own-source Node24, remove redundant `module-coupling` from the one lesson and its matching index row, retaining six important concepts and every byte of lesson prose.
-- [ ] 11.2 Run the actual targeted Node24 lesson test and catalog validator; prove unchanged validator/caps/tests, runtime/CLI/native/harness blobs, original credit records and source ancestry.
+- [x] 11.1 Reproduce the exact hosted lesson-schema failure with own-source Node24, remove redundant `module-coupling` from the one lesson and its matching index row, retaining six important concepts and every byte of lesson prose. — e7f181beef; actual Node24 red reproduced the sole2..6topics error.
+- [x] 11.2 Run the actual targeted Node24 lesson test and catalog validator; prove unchanged validator/caps/tests, runtime/CLI/native/harness blobs, original credit records and source ancestry. — e7f181beef;5/5tests,0failed/skipped, validator green;31/33owned blobs exact and2metadata-only,18native/helper+4harness+canonicalCLI/regression exact, prose/12-source ledger byte-identical.
 - [ ] 11.3 Publish ordinary existing-branch update after the fresh head fence, update the existing single outcome/body/current-head triage/rationale, preserve QA/changes-requested, report current hosted CI and cleanup, then release only this exact owned lease last.
 
 Scope is exactly the lesson front matter, its necessary matching catalog row
@@ -531,3 +531,34 @@ human-QA waiver. Historical native evidence remains tied to9ec with scoped
 identity; full hosted CI and independent/human acceptance remain unverified
 and owned by root. The external final action11.3 is recorded in the existing
 PR outcome and root Assets after the last source commit.
+
+
+### Phase 11 verification and external terminal handback
+
+Actual local Node24.22.3 red run at plan52856dd694 reproduced exactly the
+hosted catalog error (one failed catalog assertion, four passed). Actual local
+Node24.22.3 green run after implementatione7f181beef passed all5tests with
+zero failures/skips; the direct catalog validator also passed. The test and
+its sole relative checker import resolve inside this own linked checkout;
+remaining imports are Node builtins. No dependency link, install or build was
+needed. Validator/test source, two-through-six topic rule and budget caps are
+unchanged. `git diff --check` passes.
+
+Only two metadata lines changed outside this plan. Every byte after the
+lesson front matter is identical (SHA256
+`53e7b2a8ba8819689420e1512b1c8755fdadefd91980befc6608af3ae95a81aa`).
+Of the prior33owned files,31retain identical blobs; the other two are precisely
+the lesson header and its one matching index row. All18named native/helper/
+configuration/lock blobs,4strongerharness files, canonical upstream CLI generator
+and its newLRUregression remain exact. All other tree blobs are unchanged.
+The12-source provenance ledger is byte-identical and prior ancestry/Bernard
+identity/date/342dde provenance remain intact. Historical3native/15passes stay
+at9ec; no native execution or full hosted-gate success at this head is claimed.
+
+The final progress commit changes only this plan after testedimplementation.
+Step11.3 runs externally afterward: ordinary existing-head push under fresh
+SHA/lease/reset fences, existing outcome/body/current-head triage/rationale
+update, currentCI/cleanup evidence and exact owned lease CAS release last.
+No source write follows release. Root owns independent acceptance, required
+hostedCI follow-up and unwaived independent approval/humanQA. Existing
+changes-requested and QA labels are preserved; no selfapproval is submitted.
