@@ -1,14 +1,23 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { canReadRecordLockTarget } from '../lib/recordReadAccess'
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScope: jest.fn(),
 }))
+jest.mock('@open-mercato/shared/lib/data/engine', () => ({
+  isOrmBackedSystemEntityId: jest.fn().mockReturnValue(false),
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  getModules: jest.fn().mockReturnValue([]),
 }))
 
 const tenantId = '60000000-0000-4000-8000-000000000001'
@@ -107,4 +116,57 @@ test('rejects unavailable targets and tenant principals through the same decisio
   findMetadata.mockReturnValue(undefined)
   await expect(canReadRecordLockTarget(em, rbac, target)).resolves.toBe(false)
   await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'unknown.record' })).resolves.toBe(false)
+})
+
+test('authorizes staff.leave_request with staff.leave_requests.manage', async () => {
+  const { em, readEm, rbac, findMetadata } = fixture(['record_locks.view', 'staff.leave_requests.manage'])
+  findMetadata.mockReturnValue({ class: 'StaffLeaveRequest', properties: { deletedAt: {} } })
+
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'staff.leave_request' })).resolves.toBe(true)
+  expect(findOneWithDecryption).toHaveBeenLastCalledWith(
+    readEm,
+    'StaffLeaveRequest',
+    { id: resourceId, tenantId, organizationId, deletedAt: null },
+    { fields: ['id'] },
+    { tenantId, organizationId },
+  )
+})
+
+test('enforces per-entity view access for restricted custom entities without importing entities module', async () => {
+  const findMetadata = jest.fn((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  const readEm = { getMetadata: () => ({ getByClassName: findMetadata }), findOne: jest.fn().mockResolvedValue(null) }
+  const em = { fork: () => readEm } as unknown as EntityManager
+  jest.mocked(isOrmBackedSystemEntityId).mockReturnValue(false)
+  jest.mocked(getModules).mockReturnValue([
+    { customEntities: [{ id: 'acme:secret_item', accessRestricted: true }] },
+  ] as never)
+  jest.mocked(resolveOrganizationScope).mockResolvedValue({
+    tenantId,
+    selectedId: organizationId,
+    filterIds: [organizationId],
+    allowedIds: [organizationId],
+  })
+  jest.mocked(findOneWithDecryption).mockResolvedValue({ id: userId, organizationId } as never)
+  jest.mocked(findWithDecryption).mockResolvedValue([{ id: resourceId, entityType: 'acme:secret_item' }] as never)
+
+  const deniedRbac = {
+    loadAclWithEntityManager: jest.fn().mockResolvedValue({
+      features: ['record_locks.view', 'entities.records.view'],
+      organizations: [organizationId],
+      isSuperAdmin: false,
+    }),
+  }
+  await expect(canReadRecordLockTarget(em, deniedRbac, { ...target, resourceKind: 'entities.record' })).resolves.toBe(false)
+
+  const allowedRbac = {
+    loadAclWithEntityManager: jest.fn().mockResolvedValue({
+      features: ['record_locks.view', 'entities.records.view', 'entities.records.acme:secret_item.view'],
+      organizations: [organizationId],
+      isSuperAdmin: false,
+    }),
+  }
+  await expect(canReadRecordLockTarget(em, allowedRbac, { ...target, resourceKind: 'entities.record' })).resolves.toBe(true)
+
+  jest.mocked(isOrmBackedSystemEntityId).mockReturnValueOnce(true)
+  await expect(canReadRecordLockTarget(em, allowedRbac, { ...target, resourceKind: 'entities.record' })).resolves.toBe(false)
 })

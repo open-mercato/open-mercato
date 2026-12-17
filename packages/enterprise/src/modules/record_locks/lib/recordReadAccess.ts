@@ -6,7 +6,9 @@ import { isRoleEffectivelySuperAdmin, listSuperAdminUserIds } from '@open-mercat
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -65,12 +67,77 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'sales.payment': { entity: 'SalesPayment', feature: 'sales.orders.view' },
   'sales.quote': { entity: 'SalesQuote', feature: 'sales.quotes.view' },
   'sales.shipment': { entity: 'SalesShipment', feature: 'sales.orders.view' },
+  'staff.leave_request': { entity: 'StaffLeaveRequest', feature: 'staff.leave_requests.manage' },
   'staff.team': { entity: 'StaffTeam', feature: 'staff.view' },
   'webhooks.endpoint': { entity: 'WebhookEntity', feature: 'webhooks.view' },
   'workflows.definition': { entity: 'WorkflowDefinition', feature: 'workflows.definitions.view' },
 }))
 
 const uuid = z.string().uuid()
+
+function readDeclaredCustomEntities(): Map<string, boolean> {
+  const map = new Map<string, boolean>()
+  try {
+    const mods = getModules() as Array<{ customEntities?: Array<{ id?: string; accessRestricted?: boolean }> }>
+    for (const mod of mods ?? []) {
+      for (const spec of mod?.customEntities ?? []) {
+        if (spec?.id) map.set(spec.id, spec.accessRestricted === true)
+      }
+    }
+  } catch {
+    // Module registry unavailable in isolated unit tests; fall through to DB classification.
+  }
+  return map
+}
+
+async function classifyCustomEntity(
+  readEm: EntityManager,
+  entityType: string,
+  scope: { tenantId: string; organizationId: string | null },
+): Promise<{ kind: 'system' | 'custom' | 'unknown'; restricted: boolean }> {
+  if (isOrmBackedSystemEntityId(readEm, entityType)) return { kind: 'system', restricted: false }
+  const declared = readDeclaredCustomEntities()
+  if (declared.get(entityType) === true) return { kind: 'custom', restricted: true }
+
+  const customEntityMeta = readEm.getMetadata().getByClassName('CustomEntity', false)
+  if (customEntityMeta) {
+    const customEntity = customEntityMeta.class as EntityName<Record<string, unknown>>
+    const registrationScopes = [{ tenantId: scope.tenantId }, { tenantId: null, organizationId: null }]
+    const restricted = await findOneWithDecryption(readEm, customEntity, {
+      entityId: entityType,
+      accessRestricted: true,
+      isActive: true,
+      deletedAt: null,
+      $or: registrationScopes,
+    }, { fields: ['id', 'accessRestricted'] }, { tenantId: scope.tenantId, organizationId: null })
+    if (restricted?.accessRestricted === true) return { kind: 'custom', restricted: true }
+    if (declared.has(entityType)) return { kind: 'custom', restricted: false }
+
+    const candidates: Array<Record<string, unknown>> = [
+      { entityId: entityType, organizationId: scope.organizationId, tenantId: scope.tenantId },
+      { entityId: entityType, organizationId: null, tenantId: scope.tenantId },
+      { entityId: entityType, organizationId: null, tenantId: null },
+    ]
+    const seen = new Set<string>()
+    for (const where of candidates) {
+      const key = JSON.stringify(where)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const row = await readEm.findOne(customEntity, where)
+      if (row) return { kind: 'custom', restricted: row.accessRestricted === true }
+    }
+
+    const historical = await findOneWithDecryption(readEm, customEntity, {
+      entityId: entityType,
+      tenantId: scope.tenantId,
+    }, { fields: ['id'] }, { tenantId: scope.tenantId, organizationId: null })
+    if (historical) return { kind: 'custom', restricted: false }
+  } else if (declared.has(entityType)) {
+    return { kind: 'custom', restricted: false }
+  }
+
+  return { kind: 'unknown', restricted: false }
+}
 
 export async function canReadRecordLockTarget(
   em: EntityManager,
@@ -122,11 +189,9 @@ export async function canReadRecordLockTarget(
         { fields: ['id', 'entityType'], limit: 2 }, targetScope)
       const entityType = records[0]?.entityType
       if (records.length !== 1 || typeof entityType !== 'string') return false
-      const { classifyRecordsEntity } = await import('@open-mercato/core/modules/entities/lib/entityClassification')
-      const { deriveCustomEntityRecordFeature } = await import('@open-mercato/core/modules/entities/lib/recordFeatures')
-      const classification = await classifyRecordsEntity(readEm, entityType, targetScope)
+      const classification = await classifyCustomEntity(readEm, entityType, targetScope)
       return classification.kind === 'custom' && (
-        !classification.restricted || authorizeFeatures([deriveCustomEntityRecordFeature(entityType, 'view')], grants)
+        !classification.restricted || authorizeFeatures([`entities.records.${entityType}.view`], grants)
       )
     }
 
