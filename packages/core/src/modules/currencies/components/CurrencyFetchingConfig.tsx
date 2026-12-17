@@ -217,7 +217,7 @@ export default function CurrencyFetchingConfig() {
     try {
       while (targetTime !== undefined && mountedRef.current) {
         const version = latestUpdatedAtRef.current.get(configId) ?? updatedAt
-        const timeToSave = targetTime
+        const timeToSave: string = targetTime
         const call = await runMutation({
           operation: async () => {
             const response = await withScopedApiRequestHeaders(

@@ -94,7 +94,7 @@ test('supports clear, immediate bounds, paste, arrows and minute steps', async (
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.evaluate(() => navigator.clipboard.writeText('14'))
   await hour.press('Home')
-  await hour.press('Control+v')
+  await hour.press('ControlOrMeta+v')
   await expect(page.getByTestId('time')).toHaveText('14:00')
   const stepped = page.getByRole('spinbutton', { name: 'Step minute', exact: true })
   await stepped.fill('13')
@@ -161,7 +161,7 @@ for (const replacement of ['typing', 'paste']) {
     } else {
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
       await page.evaluate(() => navigator.clipboard.writeText('3'))
-      await minute.press('Control+v')
+      await minute.press('ControlOrMeta+v')
     }
     await expect(minute).toHaveValue('37')
     await expect(page.getByTestId('time')).toHaveText('18:37')
