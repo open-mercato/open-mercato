@@ -91,32 +91,6 @@ async function canReadOtherUsersTrail(
   return true
 }
 
-async function resolveScopedDisplayNameAccess(
-  container: Awaited<ReturnType<typeof createRequestContainer>>,
-  auth: ResolvedAuth,
-  scopedOrganizationIds: string[] | null | undefined,
-  organizationId: string | null,
-) {
-  if (Array.isArray(scopedOrganizationIds) && scopedOrganizationIds.length > 1) {
-    const grants = await Promise.all(
-      scopedOrganizationIds.map((orgId) =>
-        resolveUserDisplayNameAccess(container, auth, {
-          tenantId: auth.tenantId!,
-          organizationId: orgId,
-        }),
-      ),
-    )
-    return {
-      includeUsers: grants.every((grant) => grant.includeUsers),
-      includeApiKeys: grants.every((grant) => grant.includeApiKeys),
-    }
-  }
-  return resolveUserDisplayNameAccess(container, auth, {
-    tenantId: auth.tenantId!,
-    organizationId,
-  })
-}
-
 export const responseSchema = z.object({
   humanUserId: z.string(),
   /** Display name of `humanUserId` (user name, else email, else API-key label); null when unresolvable. */
@@ -207,17 +181,15 @@ export async function GET(req: Request, ctx: RouteContext) {
     { tenantId: auth.tenantId, organizationId, organizationIds: scopedOrganizationIds ?? undefined },
     typedRows.map((row) => parseCorrelationKeys(readKeys(row))),
   )
-  const displayNameAccess = await resolveScopedDisplayNameAccess(
-    container,
-    auth,
-    scopedOrganizationIds,
-    organizationId,
-  )
+  const displayNameScope = organizationId
+    ? { tenantId: auth.tenantId, organizationId }
+    : { tenantId: auth.tenantId, organizationId: null, organizationIds: scopedOrganizationIds ?? null }
+  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, displayNameScope)
   const userNames =
     displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
       ? await loadUserDisplayNames(
           em,
-          { tenantId: auth.tenantId, organizationId },
+          displayNameScope,
           [
             parsedId.data,
             ...typedRows.flatMap((row) => [
