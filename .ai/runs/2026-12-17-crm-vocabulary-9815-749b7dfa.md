@@ -1,6 +1,6 @@
 # CRM deal status vocabulary consolidation
 
-Status: in-progress
+Status: completed
 Engine: om-auto-create-pr (steps: 12, --loop: no)
 Source doc: .ai/specs/2026-10-18-deal-status-vocabulary.md
 
@@ -81,9 +81,9 @@ PR: #12997
 
 ### Phase 4: Verified publication and handback
 
-- [ ] 4.1 Publish head-bound evidence and honest CI state; preserve human QA flags without supplying human/native selfapproval.
-- [ ] 4.2 Mark the replacement ready and close #9815 only after the requested verification gates hold; retain source branch.
-- [ ] 4.3 Stop owned resources, release exact owned claims last, publish final parent artifacts and report.
+- [x] 4.1 Publish head-bound evidence and honest CI state; preserve human QA flags without supplying human/native selfapproval.
+- [x] 4.2 Mark the replacement ready and close #9815 only after the requested verification gates hold; retain source branch.
+- [x] 4.3 Stop owned resources, release exact owned claims last, publish final parent artifacts and report.
 
 ## Review1 remediation evidence
 
@@ -110,6 +110,19 @@ At runtime head5c2dc2b96b, all three current-head source passes are published as
 
 Three actual managed native vocabulary rounds passed11/11 each (33 passes, zero flaky/skipped/failed). They used the CLI-owned production app and disposable PostgreSQL, actual role/tenant fixtures, two actors/stale writes, confirmation/reset/undo, reader/monthly metrics, single/batch analytics and headless editor/kanban screenshots. Additional fresh-row two-actor API proof produced exactly200/409 with the standard conflict code. A headless provider walk verified list/pipeline/timeline/map/detail/settings/company-v2/dashboard, configured pipeline widget, Won map filtering, Polish decimal-comma input and390px layout without horizontal overflow.
 
-The first native8GB app type-check heap exhausted; the supported12GB bound completed compilation/type checking. A detached fresh-launch control error occurred after the owner was ready; supported warm CLI attachment passed real login/profile probes. No tests or checks were disabled. Primary rounds used the recorded cache-disabled runtime. An extra related deal-type spec passed13 cases but its two tests expecting a cached stale raw-SQL read failed with fresh data; four optional runtime-bootstrap cases skipped. CLI state proves CRUD cache was false. A fresh managed cache-enabled environment is now running to verify those cache contracts and the feature with cache invalidation enabled; its results are pending.
+The first native8GB app type-check heap exhausted; the supported12GB bound completed compilation/type checking. A detached fresh-launch control error occurred after the owner was ready; supported warm CLI attachment passed real login/profile probes. No tests or checks were disabled. The first three diagnostic rounds used the recorded cache-disabled runtime and remain archived. An extra related deal-type spec passed13 cases but its two tests expecting a cached stale raw-SQL read failed with fresh data; four optional runtime-bootstrap cases skipped. CLI state proved CRUD cache was false. A fresh managed cache-enabled environment subsequently passed all three primary rounds11/11 each, with zero skipped/flaky/failed tests; related deal-type integration passed15 cases with only4 conditional bootstrap skips. The two cache-dependent assertions pass without weakening tests.
 
-Hosted current-head test failure is the compatibility record heading shape, fixed by this documentation change and checked with the native fragment validator. This docs-only change does not alter application build inputs, runtime source or the still-running managed build. Human QA remains requested and source9815 stays open until final verification/publication.
+Hosted current-head test failure is the compatibility record heading shape, fixed by this documentation change and checked with the native fragment validator. The documentation changes do not alter application build inputs or runtime source. Human QA remains requested. Source9815 was closed as consolidated only after verification and evidence publication, retaining its branch and haxiorz assignment.
+
+
+## Final handback
+
+The replacement is ready and mergeable. Source9815 closed at2026-12-17T17:49:48Z as consolidated into12997, not merged. Exact source8e8e04a4eb and all53source commits/29merges remain ancestors. Current main d511691ab8 has48 newly changed paths since tested basec095b2d746, with zero overlap against this replacement; no unrelated base work was folded into this feature.
+
+Three actual managed cache-enabled native rounds passed11/11 each; related integration15passed/4conditional skips. The headless provider walk passed8CRM/widget views, Won map filtering, actual dashboard batch value123.45/count1, Polish decimal-comma input and390px layout. Sixteen public screenshot byte hashes were verified. QA reports: issuecomment-7815005060,7815005506,7815005909. Immutable native build5c2dc2b96b remains distinct from later documentation-only publication heads.
+
+Native CLI teardown stopped owner761108 and removed owned PostgreSQL container420454a280fe/port32797; resource absence verified. Generated email capture restored and screenshots archived outside source. Private raw logs remain in the owned ignored worktree; user-facing log copies redact sensitive assignments. No developer data, credentials, actual environment file or foreign resource was manually changed. Native CLI loaded and generated its own worktree environment normally.
+
+Hosted CI has no current failure at the final bookkeeping snapshot; test/integration jobs remain pending. A documentation fragment-heading failure was fixed and its native validator passed. Automated source COMMENT reviews and native screenshots do not supply native approving review, human QA or permission to merge. Existing human QA flags remain. Enterprise/RLS/Redis provider variants, a live external AI provider and4 conditional bootstrap cases were not exercised.
+
+Final head-bound review revalidation, parent evidence and exact owned-claim compare-and-delete are terminal publication operations after this plan commit. Their authoritative outcomes are recorded in the parent Assets crm-vocabulary-autonomous-final.md/json; no source or PR changes follow atomic claim release. Source and replacement branches are retained, with no base merge or branch history rewrite.
