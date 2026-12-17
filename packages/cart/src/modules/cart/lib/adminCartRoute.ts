@@ -43,7 +43,7 @@ export async function resolveAdminCartAccess(
   if (!tenantId) {
     throw new CrudHttpError(400, { error: translate('cart.admin.errors.tenantRequired', 'Tenant context is required.') })
   }
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request }).catch(() => null)
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const organizationIds = organizationIdsFromCartScope(scope, scope?.selectedId ?? auth.orgId ?? null)
   if (Array.isArray(organizationIds) && organizationIds.length === 0) throw adminCartNotFound(translate)
   return { auth: { ...auth, tenantId }, scope, organizationIds }

@@ -81,8 +81,10 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 let mockOrgScope: { selectedId: string | null; filterIds: string[] | null; allowedIds: string[] | null; tenantId: string | null } | null = null
 
+const mockResolveOrganizationScope = jest.fn(async () => mockOrgScope)
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => mockOrgScope),
+  resolveOrganizationScopeForRequest: () => mockResolveOrganizationScope(),
 }))
 
 const mockBuildCartResponseEnvelope = jest.fn(async (_params: Row) => ({
@@ -141,6 +143,14 @@ describe('GET /api/cart/carts/:id', () => {
     mockOrgScope = { selectedId: OTHER_ORG_ID, filterIds: [OTHER_ORG_ID], allowedIds: [OTHER_ORG_ID], tenantId: TENANT_ID }
     expect((await callGet()).status).toBe(404)
     expect(mockBuildCartResponseEnvelope).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the organization scope cannot be resolved', async () => {
+    mockAuth = { sub: 'staff-1', tenantId: TENANT_ID, orgId: null }
+    mockResolveOrganizationScope.mockRejectedValueOnce(new Error('[internal] scope lookup failed'))
+    const response = await callGet()
+    expect(response.status).toBe(500)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it("answers 404 for another tenant's cart", async () => {
