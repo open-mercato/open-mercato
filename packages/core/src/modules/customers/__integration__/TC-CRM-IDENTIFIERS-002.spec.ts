@@ -5,20 +5,20 @@ import {
   createOrganizationFixture, createRoleFixture, createUserFixture,
   deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { deleteGeneralEntityIfExists, expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMinimalRoleUser, createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory'] }
 
 const identifiersPath = '/api/customers/company-identifiers'
+const companiesPath = '/api/customers/companies'
 const tenantsPath = '/api/directory/tenants'
 const view = 'customers.companies.view'
 const manage = 'customers.companies.manage'
 const registration = { category: 'registration', type: 'gb_crn', country: 'GB' }
 
-type Scope = { tenantId: string; organizationId: string }
-type Actor = Scope & { token: string }
+type Actor = { token: string; tenantId: string; organizationId: string }
 type Accounts = { wildcard: Actor; viewer: Actor; denied: Actor; manageOnly: Actor; sibling: Actor; foreign: Actor }
 type Identifier = { id: string; updatedAt: string }
 type Company = { companyEntityId: string; displayName: string }
@@ -36,8 +36,12 @@ async function json<T>(pending: Promise<APIResponse>, expected = 200): Promise<T
   return body!
 }
 
+function scopeHeaders(actor: Actor) {
+  return { Cookie: `om_selected_tenant=${actor.tenantId}; om_selected_org=${actor.organizationId}` }
+}
+
 function identifiers(request: APIRequestContext, actor: Actor) {
-  const headers = { Cookie: `om_selected_tenant=${actor.tenantId}; om_selected_org=${actor.organizationId}` }
+  const headers = scopeHeaders(actor)
   const auth = { token: actor.token, headers, retryTransport: false }
   const version = (row: Identifier) => ({ ...headers, [OPTIMISTIC_LOCK_HEADER_NAME]: row.updatedAt })
   return {
@@ -63,69 +67,80 @@ const test = base.extend<{ createCompany: CreateCompany }, { accounts: Accounts 
   accounts: [async ({}, provide) => {
     await withCredentialIsolatedRequest(async (request) => {
       const root = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin'))
-      const { tenantId } = getTokenContext(await withCredentialIsolatedRequest((login) => getAuthToken(login, 'admin')))
-      const users: string[] = []
-      const roles: string[] = []
-      const organizations: string[] = []
-      let foreignTenantId: string | null = null
+      const cleanups: Array<() => Promise<void>> = []
 
-      async function organization(tenant: string) {
-        const organizationId = await createOrganizationFixture(request, root, { tenantId: tenant, name: `Identifiers ${randomUUID()}` })
-        organizations.push(organizationId)
-        return { tenantId: tenant, organizationId }
+      function scoped(actor: ScopedActor): Actor {
+        cleanups.push(actor.cleanup)
+        const { token, userId, tenantId, homeOrgId, otherOrgId } = actor
+        expect(getTokenScope(token)).toEqual({ userId, tenantId, organizationId: homeOrgId })
+        return { token, tenantId, organizationId: otherOrgId ?? homeOrgId }
       }
 
-      async function actor(scope: Scope, features: string[], allowed = [scope.organizationId]) {
-        const name = `identifiers-${randomUUID()}`
-        const roleId = await createRoleFixture(request, root, { name, tenantId: scope.tenantId })
-        roles.push(roleId)
-        await setRoleAclFeatures(request, root, { roleId, features, organizations: allowed })
-        const email = `${name}@example.test`
-        const password = `Fixture1!${randomUUID()}`
-        users.push(await createUserFixture(request, root, { email, password, organizationId: scope.organizationId, roles: [roleId] }))
-        const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
-        expect(getTokenContext(token)).toEqual(scope)
-        return { ...scope, token }
-      }
-
-      try {
-        const home = await organization(tenantId)
-        const sibling = await organization(tenantId)
+      async function foreignActor(): Promise<Actor> {
         const tenant = await json<{ id: string }>(apiRequest(request, 'POST', tenantsPath, {
           token: root, data: { name: `Identifiers ${randomUUID()}` }, retryTransport: false,
         }), 201)
-        foreignTenantId = expectId(tenant.id, 'Foreign tenant ID')
-        const foreign = await organization(foreignTenantId)
+        const tenantId = expectId(tenant.id, 'Foreign tenant ID')
+        cleanups.push(() => deleteGeneralEntityIfExists(request, root, tenantsPath, tenantId))
+        const name = `identifiers-${randomUUID()}`
+        const organizationId = await createOrganizationFixture(request, root, { tenantId, name })
+        cleanups.push(() => deleteOrganizationIfExists(request, root, organizationId))
+        const roleId = await createRoleFixture(request, root, { name, tenantId })
+        cleanups.push(() => deleteRoleIfExists(request, root, roleId))
+        await setRoleAclFeatures(request, root, { roleId, features: [view, manage], organizations: [organizationId] })
+        const email = `${name}@example.test`
+        const password = `Fixture1!${randomUUID()}`
+        const userId = await createUserFixture(request, root, { email, password, organizationId, roles: [roleId] })
+        cleanups.push(() => deleteUserIfExists(request, root, userId))
+        const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
+        expect(getTokenScope(token)).toEqual({ userId, tenantId, organizationId })
+        return { token, tenantId, organizationId }
+      }
+
+      try {
+        const foreign = await foreignActor()
+        const sibling = scoped(await createMultiOrgAdmin(request, { label: 'identifiers-sibling', features: [view, manage] }))
+        const home = getTokenContext(sibling.token)
+        expect(sibling.organizationId).not.toBe(home.organizationId)
+        expect(foreign.tenantId).not.toBe(home.tenantId)
+
+        async function homeActor(label: string, features: string[]) {
+          const actor = scoped(await createMinimalRoleUser(request, { label: `identifiers-${label}`, features }))
+          expect(getTokenContext(actor.token)).toEqual(home)
+          return actor
+        }
+
         await provide({
-          wildcard: await actor(home, ['customers.companies.*']),
-          viewer: await actor(home, [view]),
-          denied: await actor(home, ['customers.people.view']),
-          manageOnly: await actor(home, [manage]),
-          sibling: await actor(sibling, [view, manage], [home.organizationId, sibling.organizationId]),
-          foreign: await actor(foreign, [view, manage]),
+          sibling, foreign,
+          wildcard: await homeActor('wildcard', ['customers.companies.*']),
+          viewer: await homeActor('viewer', [view]),
+          denied: await homeActor('denied', ['customers.people.view']),
+          manageOnly: await homeActor('writer', [manage]),
         })
       } finally {
-        for (const id of users.reverse()) await deleteUserIfExists(request, root, id)
-        for (const id of roles.reverse()) await deleteRoleIfExists(request, root, id)
-        for (const id of organizations.reverse()) await deleteOrganizationIfExists(request, root, id)
-        await deleteGeneralEntityIfExists(request, root, tenantsPath, foreignTenantId)
+        for (const cleanup of cleanups.reverse()) await cleanup()
       }
     })
   }, { scope: 'worker' }],
   createCompany: async ({ request }, provide) => {
-    const created: { token: string; id: string }[] = []
+    const created: { actor: Actor; id: string }[] = []
     try {
       await provide(async (actor, value) => {
         const displayName = `Company ${randomUUID()}`
-        const companyEntityId = await createCompanyFixture(request, actor.token, displayName)
-        created.push({ token: actor.token, id: companyEntityId })
+        const result = await json<{ id: string }>(apiRequest(request, 'POST', companiesPath, {
+          token: actor.token, headers: scopeHeaders(actor), data: { displayName }, retryTransport: false,
+        }), 201)
+        const companyEntityId = expectId(result.id, 'Company ID')
+        created.push({ actor, id: companyEntityId })
         const { id, updatedAt } = await json<Identifier>(identifiers(request, actor).create(companyEntityId, value), 201)
         expect(id).toEqual(expect.any(String))
         expect(updatedAt).toEqual(expect.any(String))
         return { company: { companyEntityId, displayName }, identifier: { id, updatedAt } }
       })
     } finally {
-      for (const { token, id } of created) await deleteEntityIfExists(request, token, '/api/customers/companies', id)
+      for (const { actor, id } of created) {
+        await deleteGeneralEntityIfExists(request, actor.token, companiesPath, id, { headers: scopeHeaders(actor) })
+      }
     }
   },
 })
@@ -156,14 +171,14 @@ test('TC-CRM-IDENTIFIERS-002 duplicate previews show only the selected organizat
 })
 
 test('TC-CRM-IDENTIFIERS-002 uses the parent organization when a superadmin has no selection', async ({ request, accounts, createCompany }) => {
-  const { company } = await createCompany(accounts.wildcard, 'SC001122')
+  const { company } = await createCompany(accounts.sibling, 'SC001122')
   const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin'))
   const home = getTokenContext(token)
-  expect(home.tenantId).toBe(accounts.wildcard.tenantId)
-  expect(home.organizationId).not.toBe(accounts.wildcard.organizationId)
+  expect(home.tenantId).toBe(accounts.sibling.tenantId)
+  expect(home.organizationId).not.toBe(accounts.sibling.organizationId)
   const data = { ...registration, companyEntityId: company.companyEntityId, value: 'SC003344' }
   const created = await json<Identifier>(apiRequest(request, 'POST', identifiersPath, { token, data, retryTransport: false }), 201)
-  const owner = identifiers(request, accounts.wildcard)
+  const owner = identifiers(request, accounts.sibling)
   expect(await json(owner.byId(created.id))).toMatchObject({ items: [{ id: created.id, value: data.value }] })
   const selected = identifiers(request, { token, ...home })
   await status(selected.create(company.companyEntityId, 'SC005566'), 404)
@@ -171,26 +186,27 @@ test('TC-CRM-IDENTIFIERS-002 uses the parent organization when a superadmin has 
 })
 
 test('TC-CRM-IDENTIFIERS-002 mirrors explicit company VAT writes in a second permitted organization', async ({ request, accounts }) => {
-  const { token, organizationId, tenantId } = accounts.sibling
-  const headers = { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` }
-  const target = accounts.wildcard.organizationId
-  const companies = '/api/customers/companies'
-  const created = await json<{ id: string }>(apiRequest(request, 'POST', companies, {
+  const { token, organizationId: target } = accounts.sibling
+  const home = { token, ...getTokenContext(token) }
+  const headers = scopeHeaders(home)
+  const created = await json<{ id: string }>(apiRequest(request, 'POST', companiesPath, {
     token, headers, data: { displayName: `VAT ${randomUUID()}`, organizationId: target, taxId: 'DE 007' }, retryTransport: false,
   }), 201)
   const id = expectId(created.id, 'Company with explicit organization')
   try {
-    const owner = identifiers(request, accounts.wildcard)
+    const owner = identifiers(request, accounts.sibling)
     expect(await json(owner.list(id))).toMatchObject({ items: [{ value: 'DE 007', isPrimary: true }] })
-    await status(identifiers(request, accounts.sibling).list(id), 404)
-    const detail = await json<{ company: { updatedAt: string } }>(apiRequest(request, 'GET', `${companies}/${id}`, { token: accounts.wildcard.token }))
-    await status(apiRequest(request, 'PUT', companies, {
+    await status(identifiers(request, home).list(id), 404)
+    const detail = await json<{ company: { updatedAt: string } }>(apiRequest(request, 'GET', `${companiesPath}/${id}`, {
+      token, headers: scopeHeaders(accounts.sibling),
+    }))
+    await status(apiRequest(request, 'PUT', companiesPath, {
       token, headers: { ...headers, [OPTIMISTIC_LOCK_HEADER_NAME]: detail.company.updatedAt },
       data: { id, organizationId: target, taxId: 'DE 008' }, retryTransport: false,
     }), 200)
     expect(await json(owner.list(id))).toMatchObject({ items: [{ value: 'DE 008', isPrimary: true }] })
   } finally {
-    await deleteEntityIfExists(request, accounts.wildcard.token, companies, id)
+    await deleteGeneralEntityIfExists(request, token, companiesPath, id, { headers: scopeHeaders(accounts.sibling) })
   }
 })
 
