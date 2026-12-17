@@ -120,14 +120,26 @@ export type CalendarScreenProps = {
 export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }: CalendarScreenProps = {}) {
   const t = useT()
   const activeOrganizationId = useCurrentOrganization()?.id ?? null
-  const [view, setView] = React.useState<CalendarView>('week')
+  const [view, setCurrentView] = React.useState<CalendarView>('week')
+  const setView = React.useCallback((next: CalendarView) => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('view', next)
+    window.history.replaceState(null, '', url)
+    setCurrentView(next)
+  }, [])
   const [anchor, setAnchor] = React.useState<Date>(() => new Date())
   const [agendaHorizonDays, setAgendaHorizonDays] = React.useState(DEFAULT_AGENDA_HORIZON_DAYS)
   const [preset, setPreset] = React.useState<CalendarRangePreset | null>('thisWeek')
 
   React.useEffect(() => {
-    if (window.innerWidth >= PHONE_BREAKPOINT_PX) return
-    setView('day')
+    const selected = new URLSearchParams(window.location.search).get('view')
+    if (selected === 'day' || selected === 'week' || selected === 'month' || selected === 'agenda') {
+      setCurrentView(selected)
+    } else if (window.innerWidth < PHONE_BREAKPOINT_PX) {
+      setCurrentView('day')
+    } else {
+      return
+    }
     setPreset(null)
   }, [])
   const [tab, setTab] = React.useState<CalendarTab>('all')
@@ -356,7 +368,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       setView('agenda')
       setAgendaHorizonDays(next === 'next30' ? 30 : DEFAULT_AGENDA_HORIZON_DAYS)
     }
-  }, [])
+  }, [setView])
 
   const handleAnchorChange = React.useCallback((date: Date) => {
     setAnchor(date)
@@ -366,7 +378,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const handleViewChange = React.useCallback((next: CalendarView) => {
     setView(next)
     setPreset(null)
-  }, [])
+  }, [setView])
 
   const handleTimeGridNavigate = React.useCallback((deltaDays: number) => {
     setAnchor((current) => addDays(current, deltaDays))
@@ -377,14 +389,14 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     setView('day')
     setAnchor(date)
     setPreset(null)
-  }, [])
+  }, [setView])
 
   const handleSeeConflict = React.useCallback((item: CalendarItem) => {
     setView('week')
     setAnchor(item.start)
     setPreset(null)
     setHighlightItemId(item.id)
-  }, [])
+  }, [setView])
 
   const handleJoin = React.useCallback((item: CalendarItem) => {
     const url = resolveJoinUrl(item.location)
@@ -508,7 +520,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [editorOpen, focusSearch, openCreateEditor])
+  }, [editorOpen, focusSearch, openCreateEditor, setView])
 
   const showInitialLoading = (isLoading && !hasLoadedOnce) || !preferencesHydrated
 
