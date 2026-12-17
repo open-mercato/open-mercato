@@ -49,10 +49,20 @@ export function assertSafeOllamaBaseUrl(rawUrl: string): void {
   })
 }
 
+export function assertTenantOllamaBaseUrl(rawUrl: string): void {
+  assertSafeOllamaBaseUrl(rawUrl)
+  const operatorUrl = URL.parse(process.env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434')
+  const candidate = new URL(rawUrl)
+  if (candidate.href.replace(/\/$/, '') === operatorUrl?.href.replace(/\/$/, '')) return
+  if (candidate.protocol === 'https:' && allowlistMatches(rawUrl, getOllamaBaseUrlAllowlist())) return
+  throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
+}
+
 export type SafeOllamaFetchDeps = {
   lookupHost?: HostLookup
   fetchImpl?: SafeOutboundFetchOptions['fetchImpl']
   maxRedirects?: number
+  tenantBaseUrl?: string
 }
 
 export async function safeOllamaFetch(
@@ -62,6 +72,12 @@ export async function safeOllamaFetch(
 ): Promise<Response> {
   const request = new Request(input, init)
   const maxRedirects = deps.maxRedirects ?? MAX_OLLAMA_REDIRECTS
+  if (deps.tenantBaseUrl) {
+    assertTenantOllamaBaseUrl(deps.tenantBaseUrl)
+    if (new URL(deps.tenantBaseUrl).origin !== new URL(request.url).origin) {
+      throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
+    }
+  }
   let currentUrl = request.url
   let currentMethod = request.method
   let currentHeaders = new Headers(request.headers)
@@ -101,8 +117,17 @@ export async function safeOllamaFetch(
       )
     }
 
+    await response.body?.cancel()
     const nextUrl = new URL(location, currentUrl)
-    if (nextUrl.origin !== new URL(currentUrl).origin) {
+    assertSafeOllamaBaseUrl(nextUrl.toString())
+    const currentOrigin = new URL(currentUrl)
+    if (currentOrigin.protocol === 'https:' && nextUrl.protocol === 'http:') {
+      throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
+    }
+    if (nextUrl.origin !== currentOrigin.origin) {
+      if (deps.tenantBaseUrl && (nextUrl.protocol !== 'https:' || !allowlistMatches(nextUrl.href, getOllamaBaseUrlAllowlist()))) {
+        throw new UnsafeOllamaBaseUrlError('operator_not_allowed')
+      }
       currentHeaders = new Headers(currentHeaders)
       currentHeaders.delete('authorization')
       currentHeaders.delete('cookie')
@@ -117,7 +142,6 @@ export async function safeOllamaFetch(
       currentHeaders.delete('content-length')
       currentHeaders.delete('content-type')
     }
-    await response.body?.cancel()
     currentUrl = nextUrl.toString()
   }
 

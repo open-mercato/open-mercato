@@ -1643,6 +1643,15 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
         run: yarn workspace @open-mercato/channel-discord test:pg-integration
 
+      - name: Run calendar sync and provider webhook suites against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/calendar-sync,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/enterprise-channel-google-calendar,')) }}
+        env:
+          OM_CALENDAR_SYNC_PG_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
+          OM_ENABLE_ENTERPRISE_MODULES: 'true'
+        run: |
+          yarn workspace @open-mercato/calendar-sync test --runInBand --runTestsByPath src/modules/calendar_sync/lib/__tests__/calendar-sync.pg.test.ts
+          yarn workspace @open-mercato/enterprise-channel-google-calendar test --runInBand --runTestsByPath src/modules/channel_google_calendar/lib/__tests__/webhook.pg.test.ts
+
       - name: Run checkout migration suite against real Postgres
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
         run: yarn workspace @open-mercato/checkout test:pg-integration

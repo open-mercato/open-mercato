@@ -934,7 +934,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     let profile!: CustomerPersonProfile
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
         const graph = buildPersonGraph(em, {
           organizationId: parsed.organizationId,
           tenantId: parsed.tenantId,

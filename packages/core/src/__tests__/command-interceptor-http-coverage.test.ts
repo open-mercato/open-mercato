@@ -74,7 +74,6 @@ const ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS = [
   'packages/core/src/modules/auth/api/roles/acl/route.ts',
   'packages/core/src/modules/auth/api/users/acl/route.ts',
   'packages/core/src/modules/communication_channels/api/delete/admin/channels/[id]/route.ts',
-  'packages/core/src/modules/communication_channels/api/delete/channels/[id]/route.ts',
   'packages/core/src/modules/communication_channels/api/delete/messages/[messageId]/reactions/[reactionId]/route.ts',
   'packages/core/src/modules/communication_channels/api/post/channels/[id]/set-primary/route.ts',
   'packages/core/src/modules/communication_channels/api/post/channels/connect/credentials/route.ts',

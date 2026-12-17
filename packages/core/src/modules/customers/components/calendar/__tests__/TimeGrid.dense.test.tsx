@@ -94,6 +94,22 @@ describe('TimeGrid dense overlaps (#7500)', () => {
     expect(document.activeElement).toBe(overflow)
   })
 
+  it('opens a redacted external meeting as Busy in the overflow list even for editors', async () => {
+    installColumnWidth(170)
+    const items = denseItems()
+    items[2].external = {
+      key: 'external', id: 'external', sourceId: 'fixture', kind: 'busy', redacted: true, busy: true,
+      ownerUserId: null, startsAt: at(10).toISOString(), endsAt: at(11).toISOString(), allDay: false,
+    }
+    const { onItemClick } = renderGrid(items)
+    fireEvent.click(screen.getByRole('button', { name: /^5 more events, / }))
+    const list = screen.getByRole('list')
+    expect(within(list).queryByText('Charlie demo')).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: /^Busy, / }))
+    await waitFor(() => expect(screen.getAllByText('Busy').length).toBeGreaterThan(1))
+    expect(onItemClick).not.toHaveBeenCalled()
+  })
+
   it('lists every hidden meeting with its full title and time range and opens the editor from a row', () => {
     installColumnWidth(170)
     const { onItemClick } = renderGrid(denseItems())

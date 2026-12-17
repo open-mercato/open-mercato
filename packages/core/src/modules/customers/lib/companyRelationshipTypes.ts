@@ -11,10 +11,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AdvancedFilterTree, FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import {
+  type CustomerCompanyProfile,
   CustomerCompanyRelationshipType,
   CustomerDictionaryEntry,
   CustomerDictionaryKindSetting,
-  type CustomerEntity,
+  CustomerEntity,
 } from '../data/entities'
 import {
   COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
@@ -164,6 +165,40 @@ export function stageCompanyRelationshipTypeRestore(
   return { removed: obsolete.length, inserted: missing.length }
 }
 
+export type CompanyListDetails = {
+  id: string
+  profile: CustomerCompanyProfile | null
+  relationshipTypes: string[]
+}
+
+export async function loadCompanyListBatch(
+  em: EntityManager,
+  { companyIds, tenantId, organizationIds }: ListScope & { companyIds: string[] },
+): Promise<CompanyListDetails[]> {
+  if (!companyIds.length || organizationIds?.length === 0) return []
+  const scope = { tenantId, ...(organizationIds === null ? {} : { organizationId: { $in: organizationIds } }) }
+  const companies = await findWithDecryption(em, CustomerEntity, {
+    ...scope, id: { $in: companyIds }, kind: 'company', deletedAt: null,
+  }, {
+    fields: [
+      'id', 'tenantId', 'organizationId', 'companyProfile.*',
+      'companyRelationshipTypes.organizationId', 'companyRelationshipTypes.relationshipType',
+    ],
+    populate: ['companyProfile', 'companyRelationshipTypes'],
+    populateWhere: { companyProfile: scope, companyRelationshipTypes: scope },
+    strategy: 'joined',
+    disableIdentityMap: true,
+  }, { tenantId })
+  return companies.map(({ id, organizationId, companyProfile, companyRelationshipTypes }) => ({
+    id,
+    profile: companyProfile?.organizationId === organizationId ? companyProfile : null,
+    relationshipTypes: companyRelationshipTypes.getItems()
+      .filter((assignment) => assignment.organizationId === organizationId)
+      .map((assignment) => assignment.relationshipType)
+      .sort(compareTokens),
+  }))
+}
+
 export async function loadRelationshipTypesByCompanyIds(
   em: EntityManager,
   { companyIds, tenantId, organizationIds }: ListScope & { companyIds: string[] },
@@ -285,8 +320,15 @@ async function rewriteRule(
     ? sql`group by company_entity_id having count(distinct relationship_type) = ${tokens.length}`
     : sql`group by company_entity_id`
   const { rows } = await sql<{ company_entity_id: string }>`
-    select company_entity_id from customer_company_relationship_types
+    select company_entity_id from customer_company_relationship_types as assignment
     where ${sql.join(conditions, sql` and `)}
+      and exists (
+        select 1 from customer_entities as company
+        where company.id = assignment.company_entity_id
+          and company.tenant_id = assignment.tenant_id
+          and company.organization_id = assignment.organization_id
+          and company.kind = 'company' and company.deleted_at is null
+      )
     ${matchCompanies}
     limit ${budget.remaining + 1}
   `.execute(em.getKysely())
