@@ -77,7 +77,7 @@ export function refuseNoopKmsInProduction(
 ): void {
   if (env.NODE_ENV !== 'production') return
   if (env.NEXT_PHASE === 'phase-production-build') return
-  if (env[DEV_SERVER_CHILD_ENV]?.trim() === String(parentPid)) {
+  if (parentPid > 1 && env[DEV_SERVER_CHILD_ENV]?.trim() === String(parentPid)) {
     logOnce(DEV_CHILD_WARNING_KEY, () => logger.warn(
       'No tenant encryption key source is configured; continuing because this process was started by `mercato server dev`',
     ))

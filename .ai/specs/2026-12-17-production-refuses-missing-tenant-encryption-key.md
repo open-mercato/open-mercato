@@ -34,11 +34,11 @@ Encryption is on by default (`toggles.ts`). The implicit KMS selection falls bac
 
 ## Proposed Solution
 
-1. `refuseNoopKmsInProduction(env, parentPid)` throws `TenantEncryptionKeyMissingError` when `NODE_ENV=production`, except during `next build` (`NEXT_PHASE=phase-production-build`) and in direct children of `mercato server dev` (`OM_DEV_SERVER_CHILD` equal to `process.ppid`, which logs one warning). `buildImplicitKmsService` calls it right before each no-op return.
+1. `refuseNoopKmsInProduction(env, parentPid)` throws `TenantEncryptionKeyMissingError` when `NODE_ENV=production`, except during `next build` (`NEXT_PHASE=phase-production-build`) and in direct children of `mercato server dev` (`OM_DEV_SERVER_CHILD` equal to `process.ppid`, never pid 1, which logs one warning). `buildImplicitKmsService` calls it right before each no-op return.
 2. `assertTenantEncryptionKeyConfigured(env)` applies the same rule from configuration alone: encryption on, no `OM_KMS_DRIVER`, no tenant or fallback key, no `VAULT_ADDR` with a token source. With `TENANT_DATA_ENCRYPTION=no` in production it logs once that encryption is off.
 3. Service starts call the assertion: the web server's `register()` beside `assertJwtSecretPolicy` (exits 1), `mercato server start` on the environment it will give its children (before spawning), and the dispatcher before each long-running service command listed in Scope.
 4. `createRequestContainer` rethrows `isTenantEncryptionKeyMissingError(err)` next to `isKmsDriverError`.
-5. `buildServerProcessEnvironment` strips `OM_DEV_SERVER_CHILD`; `mercato server dev` sets it to its own `process.pid` after building its children's environment. Its workers and scheduler (eager or lazy) are spawned directly with `spawn('node', …)`, so their `process.ppid` matches.
+5. `buildServerProcessEnvironment` strips `OM_DEV_SERVER_CHILD`; `mercato server dev` sets it to its own `process.pid` after building its children's environment. Its workers and scheduler (eager or lazy) are spawned directly with `spawn(process.execPath, …)`, not through a `node` shim on `PATH`, so their `process.ppid` matches.
 
 ## Architecture
 
@@ -81,8 +81,8 @@ The behaviour change ships under the Emergency Security Exception of `BACKWARD_C
 #### The development marker is copied into production
 - **Scenario**: An operator copies `OM_DEV_SERVER_CHILD` into a production environment.
 - **Severity**: Low.
-- **Affected area**: None in practice: the marker is honoured only when it equals the process's parent pid, and `server start` strips it before spawning.
-- **Mitigation**: Parent-pid binding; tests cover a copied marker being refused for a worker and for `server start`.
+- **Affected area**: None in practice: the marker is honoured only when it equals the process's parent pid and that pid is not 1 (so an init process such as tini cannot match), and `server start` strips it before spawning.
+- **Mitigation**: Parent-pid binding; tests cover a copied marker, a pid-1 parent, a worker and `server start`.
 - **Residual risk**: An operator would have to set it to the exact parent pid on purpose, which is no easier than `TENANT_DATA_ENCRYPTION=no`.
 
 #### Standalone apps keep their old instrumentation
@@ -113,3 +113,4 @@ The behaviour change ships under the Emergency Security Exception of `BACKWARD_C
 ## Changelog
 
 - 2026-12-17: Spec written and implemented with the fix for #10176.
+- 2026-12-17: Review follow-up: the dev marker is bound to the parent pid (never pid 1), `server dev` spawns its children with `process.execPath`, every long-running CLI service asserts at start, and standalone instrumentation is documented.
