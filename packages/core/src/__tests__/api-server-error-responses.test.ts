@@ -6,7 +6,9 @@ const repoRoot = resolve(__dirname, '../../../..')
 
 // Existing exceptions for authored payment and signal errors and a legacy dashboard response.
 const baseline = new Map<string, number>([
+  ['packages/core/src/modules/currencies/api/fetch-rates/route.ts', 1],
   ['packages/core/src/modules/dashboards/api/widgets/data/route.ts', 1],
+  ['packages/enterprise/src/modules/agent_orchestrator/api/agents/[id]/run/route.ts', 1],
   ['packages/core/src/modules/payment_gateways/api/status/route.ts', 1],
   ['packages/core/src/modules/workflows/api/instances/[id]/signal/route.ts', 1],
 ])

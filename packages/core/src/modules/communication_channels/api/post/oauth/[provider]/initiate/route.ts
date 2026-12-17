@@ -146,7 +146,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     })
   } catch (err) {
     if (err instanceof OAuthStateError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: 500 })
+      return NextResponse.json({ error: 'OAuth is not available', code: err.code }, { status: 500 })
     }
     return toRouteErrorResponse(err, {
       request: req,
