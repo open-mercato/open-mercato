@@ -140,7 +140,16 @@ No CSV/parser/exporter/API/permission/test-oracle runtime change, duplicate CLI 
 
 Approved order and SHA256-pinned five-file packet live in root863ec75d Assets. Fresh public head b44a4eee already normally merged bff920de; preserve it and merge actual main6b7f8cc normally. No CSV runtime, public contract, guard, oracle, retry, dependency version, provider flag or governance change.
 
-- [ ] 6.1 Preserve current credited ancestry and all14CSV blobs; merge canonical current main, retaining exact upstream CLI implementation and LRU test.
-- [ ] 6.2 Apply approved shared config/attachment partition/SSO cleanup+safe diagnostics/ledger empty-schema prerequisite patch and declare attachments test dependency.
+- [x] 6.1 Preserve current credited ancestry and all14CSV blobs; merge canonical current main, retaining exact upstream CLI implementation and LRU test.
+- [x] 6.2 Apply approved shared config/attachment partition/SSO cleanup+safe diagnostics/ledger empty-schema prerequisite patch and declare attachments test dependency.
 - [ ] 6.3 Qualify exact CLI58 under Node24/1024MiB and scoped types/lint/coupling; run actual managed native ordered Example010/015+SCOPE012, SSO003+followers, GL007 and CSV regional cases with normal build/type gates and owned-source/service fences.
 - [ ] 6.4 Publish exact evidence and honest external blockers to existing PR and root Assets; stop all owned resources, terminate own candidate and release exact-SHA lease LAST. No fullCI/native-approval/humanQA fabrication. Initial SSO activation trigger remains unknown unless proven.
+
+
+### Phase 6 qualification checkpoint
+
+Fresh public b44a4eee already merged canonical CLI/bff; own clean main6b7 merge preserves it. Approved packet debc17fa includes honest catalog+attachments metadata. CLI58/58 under Node24/1024MiB, strict CLI and five-file fixture types, changed-file lint and coupling0new/0stale/0preset-breaking pass. All14CSV,9protected and4accepted harness blobs remain exact, credited ancestry intact.
+
+Actual managed native at debc17fa completed normal package/generate/rebuild/init/app build and105s TypeScript gate (supported12GiB). Before collection the prepared static hook import failed because Playwright transforms ESM containing import.meta to CommonJS. Within the approved config intent, load the SAMEexisting hook synchronously through existing tsx/cjs/api scoped require before specs; no hook copy, failure-flag reset or guard/oracle/budget change. Exact SCOPE012 collection now succeeds; collection is not execution evidence. A new immutable native run follows this checkpoint.
+
+Tooling reconciliation only: actual Cezheavy parent lock checked before nested documented pass-through; private Btrfs dependency clones inside own root satisfy Turbopack.40missing installed packages copied from preexisting cache with exact current-lock SHA512 (no install, network, scripts, manifests or versions changed). All earlier owned ephemeral resources stopped before reconciliation. No scenario PASS/new-head QA claim yet; initial SSO trigger remains unknown.

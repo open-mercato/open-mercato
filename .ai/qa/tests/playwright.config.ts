@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import path from 'node:path';
-import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook';
+import { require as tsxRequire } from 'tsx/cjs/api';
 import {
   discoverIntegrationSpecFiles,
   filterIntegrationSpecsForModules,
@@ -8,6 +8,11 @@ import {
   parseIntegrationModuleList,
   parseIntegrationSpecList,
 } from '../../../packages/cli/src/lib/testing/integration-discovery';
+
+const { installNextSubpathResolveHook } = tsxRequire(
+  '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook',
+  __filename,
+) as typeof import('@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook');
 
 installNextSubpathResolveHook();
 
