@@ -1,0 +1,52 @@
+1a682e41fe374721f482065c623bbb7d2d48478c Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T19:11:22+01:00 Merge main and reconcile WMS cycle count changes
+Preserve replay checks and scope guarantees.
+
+44b59650ffbf607cc49a874885bb519b0e747944 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T19:09:18+01:00 fix(customer-groups): expose credit notification to discovery and sync category translations
+Integrate main including the shared comparator fix (#13002).
+
+f404dbfdc0a15a000cb8fe92ce0b4472496bbfa7 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T16:04:53+01:00 docs(runs): mark bundle-main-commerce-crm-ai-security complete (PR #13000)
+
+dfc182d2643954f82cdf36255e51713ef4b81b0a Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:55:04+01:00 test(agent_orchestrator): match uppercase shortCaseId and grant agents.view in TC-AGENT-12059
+
+63109eca45a07bcefc461d7f2f7a7339759588f8 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:43:03+01:00 fix(customer-groups,customers,wms): resolve Round 1 review findings
+- Merge duplicate optionalRequires key in customer_groups/index.ts into ['scheduler', 'notifications'] (fixes TS1117 and module-coupling gate)
+- Document 422 organization_selection_invalid in OpenAPI errors for customer label write routes
+- Add rationale comments on em.fork() calls in wms interceptors and customer_groups orderCreditLifecycle
+
+5e84e07174bfe3b025970294f196fe098f2c2c26 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:36:07+01:00 docs(runs): mark bundle-main-commerce-crm-ai-security Phase 4 complete
+
+dbdc574ac87060996e098ce16b868b5b21a860a3 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:35:54+01:00 fix(customer-groups): reconcile order credit on delete and restore (#8406)
+Ports #12924 against main:
+- Adds durable subscribers for sales.order.{deleted,cancelled,confirmed,revived} to release unsettled credit on delete/cancel and idempotently reinstate it on restore/confirm
+- Declares optionalRequires: ['notifications'] and resolves notificationService via soft DI for reinstatement refusal notifications
+- Guards sales_orders lookup with deleted_at is null
+- Resolves customer_groups i18n conflicts against main and fixes key ordering across all 5 locales so i18n:check-sync passes
+
+Co-authored-by: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+
+ffca534a636d3818497040e70d360ba04132edbf Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:34:33+01:00 docs(runs): mark bundle-main-commerce-crm-ai-security Phase 3 complete
+
+04ad546eb56f396f89697a8f025eea593c6e2820 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:34:12+01:00 fix(wms): synchronize catalog deletes with stock writes (#12070)
+Ports #12901: acquires FOR KEY SHARE locks on live scoped catalog_product_variants rows during WMS inventory mutations and reservations, and rechecks WMS stock/reservations inside catalog product/variant delete transactions via an optional catalogDeleteStockGuard DI hook. Also seeds scoped catalog_product_variants in wms_sales order hold PostgreSQL integration fixtures.
+
+Co-authored-by: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+
+f05b2388d3d049a4a5d8cc1b6a14f80c8aab678a Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:33:24+01:00 docs(runs): mark bundle-main-commerce-crm-ai-security Phase 2 complete
+
+8cbec91a7c6998e24eb734d7a4fcce27e9255da1 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:33:15+01:00 fix(customers): reject unavailable organization selections on label writes (#12791)
+Ports #12825: adds resolveWriteOrganizationIdOrDeny to @open-mercato/shared/lib/auth/organizationScope and rejects unavailable/rejected organization selections with 422 organization_selection_invalid across customer label create, assign, and unassign writes before repository access or mutation guards.
+
+Co-authored-by: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+
+938e253106d93fec30b414e6c9aa290ed9655a27 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:32:35+01:00 docs(runs): mark bundle-main-commerce-crm-ai-security Phase 1 complete
+
+44579b117ac50c8b39cfca49adf65b0cb8b016a6 Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:32:23+01:00 fix(agent_orchestrator): identify deals in proposal facts (#12059)
+Ports #12715 and resolves review findings from @haxiorz:
+- Expose both full deal title and full UUID in the facts tooltip and keep a stable React key
+- Normalize uppercase UUID deal references before lookup and handle empty resolved declared facts
+- Add real-path integration coverage (TC-AGENT-12059) for same-scope allowed, permission-denied, and wrong-organization viewers
+
+Co-authored-by: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+
+1f1317f5e1784d7df18772c9badd112584bd3cae Piotr Karwatka <piotr@catchthetornado.com> 2026-12-17T15:29:18+01:00 docs(runs): add execution plan for bundle-main-commerce-crm-ai-security
+
