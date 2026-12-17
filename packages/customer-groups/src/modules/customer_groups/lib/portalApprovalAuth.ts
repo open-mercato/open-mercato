@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
@@ -30,6 +30,7 @@ export async function resolvePortalApprovalContext(
   req: Request,
   requiredFeature: PortalApprovalFeature,
   translate: Translate,
+  container: AppContainer,
 ): Promise<PortalApprovalContext | Response> {
   const unauthorized = () =>
     NextResponse.json({ error: translate('customer_groups.errors.unauthorized', 'Unauthorized') }, { status: 401 })
@@ -38,7 +39,6 @@ export async function resolvePortalApprovalContext(
   const auth = await getCustomerAuthFromRequest(req)
   if (!auth) return unauthorized()
 
-  const container = await createRequestContainer()
   const rbac = container.resolve('customerRbacService') as CustomerRbacService
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   if (!(await rbac.userHasAllFeatures(auth.sub, [requiredFeature], scope))) {
@@ -62,7 +62,7 @@ export async function resolvePortalApprovalContext(
   const canDecide =
     requiredFeature === PORTAL_APPROVAL_DECIDE_FEATURE ||
     (await rbac.userHasAllFeatures(auth.sub, [PORTAL_APPROVAL_DECIDE_FEATURE], scope))
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve('em') as EntityManager
   const approvalService = container.resolve('customerPurchaseApprovalService') as CustomerPurchaseApprovalService
 
   return {

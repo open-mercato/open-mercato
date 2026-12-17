@@ -6,6 +6,10 @@ const NOW = new Date('2026-12-17T12:00:00.000Z')
 
 const resolveContextMock = jest.fn()
 
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => ({})),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))

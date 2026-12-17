@@ -2,7 +2,7 @@
 const mockGetCustomerAuthFromRequest = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 const mockApprovalService = { getApproval: jest.fn() }
-const mockFork = jest.fn(() => ({ forked: true }))
+const mockEm = { requestScoped: true }
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: (...args: unknown[]) => mockGetCustomerAuthFromRequest(...args),
@@ -18,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => {
       if (key === 'customerRbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
-      if (key === 'em') return { fork: mockFork }
+      if (key === 'em') return mockEm
       if (key === 'customerPurchaseApprovalService') return mockApprovalService
       throw new Error(`[internal] unexpected key ${key}`)
     },
@@ -26,6 +26,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { PORTAL_APPROVAL_VIEW_FEATURE, resolvePortalApprovalContext } from '../portalApprovalAuth'
@@ -63,7 +64,7 @@ beforeEach(() => {
 describe('resolvePortalApprovalContext', () => {
   it('answers 401 without a customer session', async () => {
     mockGetCustomerAuthFromRequest.mockResolvedValue(null)
-    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     expect(result).toBeInstanceOf(Response)
     expect((result as Response).status).toBe(401)
     expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
@@ -73,7 +74,7 @@ describe('resolvePortalApprovalContext', () => {
     ;(hasEnabledModulesRegistry as jest.Mock).mockReturnValue(true)
     ;(isModuleEnabled as jest.Mock).mockReturnValue(false)
     mockGetCustomerAuthFromRequest.mockResolvedValue(customerAuth())
-    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     expect((result as Response).status).toBe(401)
     expect(isModuleEnabled).toHaveBeenCalledWith('customer_accounts')
     expect(mockGetCustomerAuthFromRequest).not.toHaveBeenCalled()
@@ -82,7 +83,7 @@ describe('resolvePortalApprovalContext', () => {
   it('answers 403 without the required portal feature', async () => {
     mockGetCustomerAuthFromRequest.mockResolvedValue(customerAuth())
     mockUserHasAllFeatures.mockResolvedValue(false)
-    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_DECIDE_FEATURE, translate)
+    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_DECIDE_FEATURE, translate, await createRequestContainer())
     expect((result as Response).status).toBe(403)
     expect(mockUserHasAllFeatures).toHaveBeenCalledWith(USER_ID, [PORTAL_APPROVAL_DECIDE_FEATURE], {
       tenantId: TENANT_ID,
@@ -93,7 +94,7 @@ describe('resolvePortalApprovalContext', () => {
   it('answers 403 noCompanyAssociation for a user without a company', async () => {
     mockGetCustomerAuthFromRequest.mockResolvedValue(customerAuth({ customerEntityId: null }))
     mockUserHasAllFeatures.mockResolvedValue(true)
-    const result = (await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate)) as Response
+    const result = (await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())) as Response
     expect(result.status).toBe(403)
     await expect(result.json()).resolves.toEqual({ error: 'Your account is not linked to a company.' })
   })
@@ -103,7 +104,7 @@ describe('resolvePortalApprovalContext', () => {
     mockUserHasAllFeatures.mockImplementation(async (_userId: string, features: string[]) =>
       !features.includes(PORTAL_APPROVAL_DECIDE_FEATURE),
     )
-    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     expect(result).not.toBeInstanceOf(Response)
     if (result instanceof Response) return
     expect(result.principal).toEqual({
@@ -114,7 +115,7 @@ describe('resolvePortalApprovalContext', () => {
       canDecide: false,
     })
     expect(result.approvalService).toBe(mockApprovalService)
-    expect(mockFork).toHaveBeenCalled()
+    expect(result.em).toBe(mockEm)
   })
 
   it.each([
@@ -127,7 +128,7 @@ describe('resolvePortalApprovalContext', () => {
       rbac.userHasAllFeatures(userId, features, scope),
     )
     mockGetCustomerAuthFromRequest.mockResolvedValue(customerAuth({ resolvedFeatures: [], isPortalAdmin: acl.isPortalAdmin }))
-    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     expect(result).not.toBeInstanceOf(Response)
     if (!(result instanceof Response)) expect(result.principal.canDecide).toBe(true)
   })
@@ -135,7 +136,7 @@ describe('resolvePortalApprovalContext', () => {
   it('refuses a session whose resolvedFeatures list the feature when the RBAC service does not grant it', async () => {
     mockGetCustomerAuthFromRequest.mockResolvedValue(customerAuth({ resolvedFeatures: [PORTAL_APPROVAL_VIEW_FEATURE] }))
     mockUserHasAllFeatures.mockResolvedValue(false)
-    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const result = await resolvePortalApprovalContext(request(), PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     expect((result as Response).status).toBe(403)
   })
 })

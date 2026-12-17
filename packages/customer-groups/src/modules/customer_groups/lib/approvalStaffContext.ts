@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
@@ -35,17 +35,16 @@ export function approvalOrganizationIdsFromScope(
   return organizationIdsFromScope(organizationScope, fallbackOrganizationId)
 }
 
-export async function resolveStaffApprovalContext(req: Request, translate: Translate): Promise<StaffApprovalContext> {
+export async function resolveStaffApprovalContext(req: Request, translate: Translate, container: AppContainer): Promise<StaffApprovalContext> {
   const auth = await getAuthFromRequest(req)
   if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
   const tenantId = auth.tenantId ?? null
   if (!tenantId) {
     throw new CrudHttpError(400, { error: translate('customer_groups.errors.tenant_required', 'Tenant context is required') })
   }
-  const container = await createRequestContainer()
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const organizationIds = approvalOrganizationIdsFromScope(organizationScope, organizationScope?.selectedId ?? auth.orgId ?? null)
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve('em') as EntityManager
   const approvalService = container.resolve('customerPurchaseApprovalService') as CustomerPurchaseApprovalService
   return { auth, tenantId, organizationIds, organizationScope, em, approvalService, container }
 }

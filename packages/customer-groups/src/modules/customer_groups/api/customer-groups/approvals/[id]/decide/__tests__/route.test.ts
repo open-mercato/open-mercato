@@ -20,8 +20,13 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => runRouteMutationGuardsMock(...args),
 }))
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/optimistic-lock-command'),
   enforceCommandOptimisticLockWithGuards: (...args: unknown[]) => enforceLockMock(...args),
 }))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => ({})),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
@@ -104,6 +109,7 @@ describe('POST /api/customer_groups/customer-groups/approvals/:id/decide', () =>
     expect(decideApprovalMock).toHaveBeenCalledWith({
       scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
       approvalId: APPROVAL_ID,
+      expectedUpdatedAt: null,
       decision: 'approved',
       actor: { actorType: 'staff_user', actorId: USER_ID },
       note: 'ok',

@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -30,7 +31,7 @@ export async function GET(req: Request, routeContext: RouteContext) {
     const params = paramsSchema.safeParse(await routeContext.params)
     if (!params.success) throw approvalNotFoundError(translate)
 
-    const context = await resolveStaffApprovalContext(req, translate)
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const approval = await findStaffApproval(context, params.data.id)
     if (!approval) throw approvalNotFoundError(translate)
 

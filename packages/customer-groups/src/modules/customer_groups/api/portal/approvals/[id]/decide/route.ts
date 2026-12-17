@@ -1,9 +1,10 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -41,7 +42,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
     return NextResponse.json(error.body, { status: error.status })
   }
   try {
-    const contextOrResponse = await resolvePortalApprovalContext(req, PORTAL_APPROVAL_DECIDE_FEATURE, translate)
+    const contextOrResponse = await resolvePortalApprovalContext(req, PORTAL_APPROVAL_DECIDE_FEATURE, translate, await createRequestContainer())
     if (contextOrResponse instanceof Response) return contextOrResponse
     const context = contextOrResponse
 
@@ -95,6 +96,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
         customerEntityId: context.principal.customerEntityId,
       },
       note: decision.note,
+      expectedUpdatedAt: readOptimisticLockExpected(req),
     })
 
     await guarded.runAfterSuccess()

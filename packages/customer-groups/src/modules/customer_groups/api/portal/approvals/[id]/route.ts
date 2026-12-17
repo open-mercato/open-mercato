@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -30,7 +31,7 @@ export async function GET(req: Request, routeContext: RouteContext) {
     return NextResponse.json(error.body, { status: error.status })
   }
   try {
-    const contextOrResponse = await resolvePortalApprovalContext(req, PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const contextOrResponse = await resolvePortalApprovalContext(req, PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     if (contextOrResponse instanceof Response) return contextOrResponse
     const context = contextOrResponse
 

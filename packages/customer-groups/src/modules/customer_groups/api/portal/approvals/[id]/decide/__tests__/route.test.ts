@@ -21,8 +21,13 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => runRouteMutationGuardsMock(...args),
 }))
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/optimistic-lock-command'),
   enforceCommandOptimisticLockWithGuards: (...args: unknown[]) => enforceLockMock(...args),
 }))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => ({})),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
@@ -89,7 +94,7 @@ describe('POST /api/customer_groups/portal/approvals/:id/decide', () => {
   it('authenticates in the handler with the portal decide feature', async () => {
     expect(metadata.POST).toEqual({ requireAuth: false })
     await POST(jsonRequest({ decision: 'approved' }), routeCtx())
-    expect(resolveContextMock).toHaveBeenCalledWith(expect.any(Request), 'customer_groups.portal.approvals.decide', expect.any(Function))
+    expect(resolveContextMock).toHaveBeenCalledWith(expect.any(Request), 'customer_groups.portal.approvals.decide', expect.any(Function), expect.any(Object))
   })
 
   it('passes the auth response through (401 / 403)', async () => {
@@ -106,6 +111,7 @@ describe('POST /api/customer_groups/portal/approvals/:id/decide', () => {
     expect(decideApprovalMock).toHaveBeenCalledWith({
       scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
       approvalId: APPROVAL_ID,
+      expectedUpdatedAt: null,
       decision: 'approved',
       actor: { actorType: 'customer_user', actorId: DECIDER_ID, customerEntityId: COMPANY_ID },
       note: 'fine',

@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -23,7 +24,7 @@ export const metadata = {
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const contextOrResponse = await resolvePortalApprovalContext(req, PORTAL_APPROVAL_VIEW_FEATURE, translate)
+    const contextOrResponse = await resolvePortalApprovalContext(req, PORTAL_APPROVAL_VIEW_FEATURE, translate, await createRequestContainer())
     if (contextOrResponse instanceof Response) return contextOrResponse
     const context = contextOrResponse
 

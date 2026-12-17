@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -31,7 +32,7 @@ export async function GET(req: Request) {
     }
     const { page, pageSize, status, customerId, subjectType } = query.data
 
-    const context = await resolveStaffApprovalContext(req, translate)
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const scopeWhere = staffApprovalScopeWhere(context)
     if (!scopeWhere) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0 })
 

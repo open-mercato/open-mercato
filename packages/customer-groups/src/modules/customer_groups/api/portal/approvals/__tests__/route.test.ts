@@ -19,6 +19,10 @@ const runAfterSuccessMock = jest.fn(async () => {})
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => runRouteMutationGuardsMock(...args),
 }))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => ({})),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
@@ -145,7 +149,7 @@ describe('GET /api/customer_groups/portal/approvals', () => {
         { status: 'pending', expiresAt: { $gt: NOW } },
       ],
     })
-    expect(resolveContextMock).toHaveBeenCalledWith(expect.any(Request), 'customer_groups.portal.approvals.view', expect.any(Function))
+    expect(resolveContextMock).toHaveBeenCalledWith(expect.any(Request), 'customer_groups.portal.approvals.view', expect.any(Function), expect.any(Object))
   })
 
   it('shows a decider the whole company', async () => {
@@ -205,7 +209,7 @@ describe('POST /api/customer_groups/portal/approvals/:id/withdraw', () => {
     const [{ auth }] = runRouteMutationGuardsMock.mock.calls[0] as [{ auth: Record<string, unknown> }]
     expect(auth.userFeatures).toEqual([])
     expect((await res.json()).item).toMatchObject({ status: 'withdrawn', withdrawnReason: 'requester' })
-    expect(resolveContextMock).toHaveBeenCalledWith(expect.any(Request), 'customer_groups.portal.approvals.view', expect.any(Function))
+    expect(resolveContextMock).toHaveBeenCalledWith(expect.any(Request), 'customer_groups.portal.approvals.view', expect.any(Function), expect.any(Object))
   })
 
   it('answers 404 for a request the caller cannot see, without calling the service', async () => {

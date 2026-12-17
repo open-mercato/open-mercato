@@ -35,3 +35,5 @@ Existing tenants:
 - Portal roles are not auto-granted. Run `yarn mercato auth sync-role-acls` after upgrading; it also covers the staff roles when the auto-grant is off. `yarn mercato customer_accounts sync-customer-role-acls` does the portal half alone. Create-app Docker init runs `sync-role-acls --if-changed` on start.
 
 `customer_groups` now lists `customer_accounts` as an optional dependency. Without the `customer_accounts` module the portal approval routes answer `401`; the staff routes work unchanged.
+
+Decide requests also enforce the expected `updatedAt` in the atomic database update. A concurrent decision of the other slot now returns `409 optimistic_lock_conflict` rather than accepting a stale snapshot. Calls without a version header and scopes with optimistic locking disabled keep their existing behavior.

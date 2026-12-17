@@ -1,8 +1,9 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -41,7 +42,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
     const params = paramsSchema.safeParse(await routeContext.params)
     if (!params.success) throw approvalNotFoundError(translate)
 
-    const context = await resolveStaffApprovalContext(req, translate)
+    const context = await resolveStaffApprovalContext(req, translate, await createRequestContainer())
     const current = await findStaffApproval(context, params.data.id)
     if (!current) throw approvalNotFoundError(translate)
 
@@ -90,6 +91,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
       decision: decision.decision,
       actor: { actorType: 'staff_user', actorId: deciderId },
       note: decision.note,
+      expectedUpdatedAt: readOptimisticLockExpected(req),
     })
 
     await guarded.runAfterSuccess()
