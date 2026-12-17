@@ -23,6 +23,8 @@ function resolveCompose(file, password, extraEnv = {}) {
     env: {
       PATH: process.env.PATH,
       JWT_SECRET: 'test-only-compose-jwt-secret',
+      POSTGRES_PASSWORD: 'test-only-compose-postgres-password',
+      MEILISEARCH_MASTER_KEY: 'test-only-compose-meilisearch-key',
       ...(password ? { OPENCODE_PASSWORD: password } : {}),
       ...extraEnv,
     },

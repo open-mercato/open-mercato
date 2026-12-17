@@ -1369,6 +1369,7 @@
   "sales.payments.operation_key_currency_unresolved": "Die Zahlungswährung ist für diese Organisation nicht konfiguriert.",
   "sales.payments.operation_key_retired": "Dieser Vorgangsschlüssel gehört zu einer entfernten Zahlung und kann nicht erneut verwendet werden.",
   "sales.payments.order_required": "Bestellung ist für diese Zahlung erforderlich.",
+  "sales.privacy.classes.documents": "Kaufmännische Verkaufsbelege",
   "sales.quotes.accept.adminEmail.body": "Der Kunde hat das Angebot {quoteNumber} angenommen. Eine Bestellung wurde erstellt: {orderNumber}.",
   "sales.quotes.accept.adminEmail.cta": "Bestellung ansehen",
   "sales.quotes.accept.adminEmail.footer": "Open Mercato",

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { PUSH_STUCK_RECLAIM_QUEUE } from './lib/queue'
+import { registerPushNotificationsRetentionSchedule } from './lib/retention'
 
 const logger = createLogger('push_notifications')
 
@@ -85,6 +86,12 @@ export const setup: ModuleSetupConfig = {
       })
     } catch (error) {
       logger.warn('Failed to register reclaim-stuck schedule', { error })
+    }
+
+    try {
+      await registerPushNotificationsRetentionSchedule(container)
+    } catch (error) {
+      logger.warn('Failed to register push notifications retention schedule', { error })
     }
   },
 }

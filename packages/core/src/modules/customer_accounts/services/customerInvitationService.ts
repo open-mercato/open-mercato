@@ -337,7 +337,8 @@ export class CustomerInvitationService {
         )
         if (existingActiveUser) {
           if (existingActiveUser.organizationId !== scope.organizationId
-            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt || existingActiveUser.lastLoginAt) {
+            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt
+            || existingActiveUser.lastLoginAt || existingActiveUser.sessionsRevokedAt) {
             throw new CustomerInvitationEmailConflictError(invitation.email)
           }
           const retired = await transactionEm.nativeUpdate(CustomerUser, {

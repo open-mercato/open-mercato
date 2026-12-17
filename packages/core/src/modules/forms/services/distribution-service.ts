@@ -28,7 +28,7 @@ import {
   FormVersion,
 } from '../data/entities'
 import type { CompiledFormVersion } from './form-version-compiler'
-import type { SubmissionService, SubmissionViewModel } from './submission-service'
+import { SubmissionServiceError, type SubmissionService, type SubmissionViewModel } from './submission-service'
 import type { StructuredLogger } from '../lib/log-redaction'
 import { buildFrameAncestorsCsp, isEmbedEnabled, readEmbedSettings } from '../lib/embed-frame-policy'
 import { formsEventPayloadSchemas } from '../events-payloads'
@@ -452,6 +452,13 @@ export class DistributionService {
       viewerRole: invitation.role ?? null,
       viewerUserId: invitation.id,
     })
+    if (view.submission.erasedAt) {
+      throw new SubmissionServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and cannot be resumed.',
+        409,
+      )
+    }
     void distribution
     void formKey
     const role = view.actors.find((actor) => actor.userId === invitation.id)?.role

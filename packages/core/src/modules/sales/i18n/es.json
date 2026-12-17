@@ -1369,6 +1369,7 @@
   "sales.payments.operation_key_currency_unresolved": "La moneda del pago no está configurada para esta organización.",
   "sales.payments.operation_key_retired": "Esta clave de operación pertenece a un pago eliminado y no se puede volver a usar.",
   "sales.payments.order_required": "Se requiere un pedido para este pago.",
+  "sales.privacy.classes.documents": "Registros comerciales de ventas",
   "sales.quotes.accept.adminEmail.body": "El cliente aceptó la cotización {quoteNumber}. Se ha creado un pedido: {orderNumber}.",
   "sales.quotes.accept.adminEmail.cta": "Ver pedido",
   "sales.quotes.accept.adminEmail.footer": "Open Mercato",

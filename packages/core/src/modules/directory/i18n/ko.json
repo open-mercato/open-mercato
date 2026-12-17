@@ -4,6 +4,7 @@
   "directory.audit.organizations.update": "조직 수정",
   "directory.audit.tenants.create": "테넌트 생성",
   "directory.audit.tenants.delete": "테넌트 삭제",
+  "directory.audit.tenants.restore": "테넌트 복원",
   "directory.audit.tenants.update": "테넌트 수정",
   "directory.branding.actions.reset": "기본 로고 사용",
   "directory.branding.actions.save": "브랜딩 저장",

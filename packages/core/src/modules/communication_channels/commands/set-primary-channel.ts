@@ -23,6 +23,7 @@ export type SetPrimaryChannelResult =
   | { status: 'noop'; reason: string }
   | { status: 'not_owner'; reason: string }
   | { status: 'disconnected'; reason: string }
+  | { status: 'unsupported_channel_type'; reason: string }
 
 export const COMMUNICATION_CHANNELS_SET_PRIMARY_COMMAND_ID =
   'communication_channels.channel.set_primary'
@@ -81,6 +82,12 @@ const setPrimaryChannelCommand: CommandHandler<
     }
     if (channel.status === 'disconnected') {
       return { status: 'disconnected', reason: 'channel is disconnected' }
+    }
+    if (channel.channelType && channel.channelType !== 'email') {
+      return {
+        status: 'unsupported_channel_type',
+        reason: `channel type '${channel.channelType}' cannot be promoted to primary mailbox`,
+      }
     }
     if (channel.isPrimary) {
       return { status: 'noop', reason: 'channel is already primary' }

@@ -90,6 +90,13 @@ export const entities: CustomEntitySpec[] = [
     description: 'Example virtual entity defined from module root',
     // Make it visible in the sidebar by default
     showInSidebar: true,
+    // Explicitly classify seeded example fixtures as non-personal so GDPR
+    // erasure and tenant-return treat them deterministically without guessing.
+    privacy: {
+      classification: 'no_personal_data',
+      reason: 'Seeded example calendar reference fixtures with no personal data',
+      gdprReturnFieldKeys: ['title', 'when', 'location', 'notes'],
+    },
     // Define default fields for this custom entity; these will be installed by
     // `yarn mercato entities install` via the generator (ce.ts → customFieldSets)
     fields: calendarFields,
