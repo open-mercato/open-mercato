@@ -70,7 +70,7 @@ Remediate all five follow-up security findings reported against PR #12644 (`BUG-
 
 ### Phase 2: Gate user display names behind RBAC in agent_orchestrator
 
-- [ ] 2.1 Gate loadUserDisplayNames in audit by-instigator route and reviewAcknowledgement command
+- [x] 2.1 Gate loadUserDisplayNames in audit by-instigator route and reviewAcknowledgement command — 8677a8ebbf
 
 ### Phase 3: Block formLogos reserved partition uploads via POST /api/attachments
 
