@@ -26,12 +26,20 @@ const container = await createRequestContainer()
 const em = container.resolve<EntityManager>('em')
 const rbac = container.resolve<RbacService>('rbacService')
 const target = { tenantId: input.tenantId, organizationId: input.organizationId, resourceKind: input.resourceKind, resourceId: input.resourceId }
+const sqlStatements: string[] = []
+const connection = em.getConnection()
+const execute = connection.execute
+connection.execute = function (...args: Parameters<typeof execute>) {
+  if (typeof args[0] === 'string') sqlStatements.push(args[0])
+  return Reflect.apply(execute, this, args)
+} as typeof execute
 const hook = getRecordAccess(container).queryHook
 const entityId = 'customers:customer_deal'
 if (!hook || !hook.governs(entityId)) throw new Error('[internal] Probe requires the actual governing row provider')
 
 async function measure(ids: string[], withProvider: boolean, resourceId = input.resourceId, resourceKind = input.resourceKind) {
   const decisions: string[] = []
+  const firstStatement = sqlStatements.length
   return runInOwnedRequestScope(async () => {
     const allowed = await filterRecordLockTargetReaders(em, rbac, { ...target, resourceId, resourceKind }, ids, withProvider ? (readEm) => createRecordAccess({
       queryHook: { governs: (entity) => hook.governs(entity), decide: async (entity, subject) => {
@@ -42,7 +50,7 @@ async function measure(ids: string[], withProvider: boolean, resourceId = input.
     }) : undefined)
     const cost = readRequestCost()
     if (!cost) throw new Error('[internal] Actual recipient SQL accounting is unavailable')
-    return { allowed: allowed.length, decisions, statements: cost.statements - (cost.byTable.encryption_maps ?? 0), byTable: cost.byTable }
+    return { allowed: allowed.length, decisions, shareQueries: sqlStatements.slice(firstStatement).filter((query) => /\bfrom\s+"?customer_email_conversation_shares"?\b/i.test(query)).length, statements: cost.statements - (cost.byTable.encryption_maps ?? 0), byTable: cost.byTable }
   })
 }
 try {

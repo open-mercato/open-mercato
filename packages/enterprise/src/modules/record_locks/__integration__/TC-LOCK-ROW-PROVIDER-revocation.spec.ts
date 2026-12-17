@@ -17,8 +17,17 @@ import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordL
 
 export const integrationMeta = { dependsOnModules: ['record_locks', 'customers', 'notifications'] }
 
+let instance: IsolatedAppInstance
+let queueDir: string
+
+test.beforeAll(async ({}, testInfo) => {
+  queueDir = testInfo.outputPath(`isolated-events-${randomUUID()}`)
+  instance = await startIsolatedAppInstance({ env: { OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE: '1', QUEUE_BASE_DIR: queueDir } })
+})
+
+test.afterAll(async () => { await instance?.stop() })
+
 test('canonical row policy gates lock APIs and reauthorizes an already queued delivery after revocation', async ({ request, page }, testInfo) => {
-  test.setTimeout(180_000)
   expect(process.env.DATABASE_URL, 'Use only the managed native environment').toBeTruthy()
   const adminToken = await getAuthToken(request, 'admin')
   const superToken = await getAuthToken(request, 'superadmin')
@@ -34,10 +43,8 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
   let token: string | null = null
   let lockToken: string | null = null
   const fieldMarker = randomUUID()
-  const queueDir = testInfo.outputPath('isolated-events')
   const queue = createQueue('events', 'local', { baseDir: queueDir })
-  let instance: IsolatedAppInstance | null = null
-  const fixtureRequest = (method: string, route: string, data?: unknown) => request.fetch(`${instance!.baseUrl}${route}`, {
+  const fixtureRequest = (method: string, route: string, data?: unknown) => request.fetch(`${instance.baseUrl}${route}`, {
     method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, data,
   })
   const runner = createRequire(path.join(resolveAppRoot(), 'package.json')).resolve('@open-mercato/core/helpers/integration/queue-runner')
@@ -48,7 +55,6 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
       AUTO_SPAWN_WORKERS: 'false', OM_AUTO_SPAWN_WORKERS: 'false' },
   })
   try {
-    instance = await startIsolatedAppInstance({ env: { OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE: '1', QUEUE_BASE_DIR: queueDir } })
     await saveRecordLockSettings(request, superToken, { ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['*'] })
     roleId = await createRoleFixture(request, superToken, { tenantId, name: `RAF-GOVERNED-lock-${marker}` })
     await setRoleAclFeatures(request, superToken, {
@@ -75,6 +81,11 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
     await expect(page.getByText(`Lock RAF visible ${marker}`, { exact: true }).first()).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('row-provider-readable.png'), fullPage: true })
     await withClient((client) => client.query('update roles set name=$2, updated_at=now() where id=$1 and tenant_id=$3', [roleId, `QA-before-field-revocation-${marker}`, tenantId]))
+    const beforeFieldRevocation = await fixtureRequest('GET', `/api/customers/deals/${visibleId}`)
+    expect(beforeFieldRevocation.status()).toBe(200)
+    const beforeFieldBody = await readJsonSafe<{ deal?: { valueAmount?: string } }>(beforeFieldRevocation)
+    const allowedCurrentAmount = beforeFieldBody?.deal?.valueAmount
+    expect(Number(allowedCurrentAmount), 'Actual field read is allowed before revocation').toBe(500)
     const fieldQueuedAt = Date.now()
     await queue.enqueue({
       event: 'record_locks.incoming_changes.available',
@@ -85,9 +96,9 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
       },
       options: { tenantId, organizationId }, scopeProvenance: eventScopeProvenanceVersion,
       targetSubscriberIds: ['record_locks:incoming-changes-notification'],
-    }, { delayMs: 5_000 })
+    }, { delayMs: 2_000 })
     await withClient((client) => client.query('update roles set name=$2, updated_at=now() where id=$1 and tenant_id=$3', [roleId, `RAF-GOVERNED-lock-${marker}`, tenantId]))
-    expect(Date.now() - fieldQueuedAt, 'Revoke field visibility before queued delivery').toBeLessThan(5_000)
+    expect(Date.now() - fieldQueuedAt, 'Revoke field visibility before queued delivery').toBeLessThan(2_000)
     await expect.poll(async () => {
       drain()
       return withClient(async (client) => {
@@ -96,7 +107,7 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
         return result.rows.map((row) => ({ recipient: row.recipient_user_id, changes: JSON.parse(row.body_variables.changedRowsJson) }))
       })
     }, { timeout: 45_000, message: 'Actual isolated worker projects each recipient using current field policy' }).toEqual([
-      { recipient: adminId, changes: [{ field: 'Value Amount', current: '500', incoming: '-' }] },
+      { recipient: adminId, changes: [{ field: 'Value Amount', current: allowedCurrentAmount, incoming: '-' }] },
       { recipient: userId, changes: [{ field: 'Value Amount', current: '••••', incoming: '-' }] },
     ].sort((left, right) => left.recipient.localeCompare(right.recipient)))
     const queuedAt = Date.now()
@@ -108,13 +119,13 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
       },
       options: { tenantId, organizationId }, scopeProvenance: eventScopeProvenanceVersion,
       targetSubscriberIds: ['record_locks:incoming-changes-notification'],
-    }, { delayMs: 5_000 })
+    }, { delayMs: 2_000 })
     await withClient(async (client) => {
       const changed = await client.query('update customer_deals set owner_user_id = $2, updated_at = now() where id = $1 and tenant_id = $3 and organization_id = $4',
         [visibleId, adminId, tenantId, organizationId])
       expect(changed.rowCount).toBe(1)
     })
-    expect(Date.now() - queuedAt, 'Revoke before the queued job becomes eligible').toBeLessThan(5_000)
+    expect(Date.now() - queuedAt, 'Revoke before the queued job becomes eligible').toBeLessThan(2_000)
     const heartbeat = await fixtureRequest('POST', '/api/record_locks/heartbeat', { resourceKind: 'customers.deal', resourceId: visibleId, token: lockToken })
     expect(heartbeat.status()).toBe(200)
     expect(await readJsonSafe(heartbeat)).toMatchObject({ expiresAt: null })
@@ -123,8 +134,8 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
     await expect.poll(async () => {
       drain()
       return withClient(async (client) => {
-      const result = await client.query<{ recipient_user_id: string }>('select recipient_user_id from notifications where tenant_id=$1 and source_entity_id=$2', [tenantId, marker])
-      return result.rows.map((row) => row.recipient_user_id).sort()
+        const result = await client.query<{ recipient_user_id: string }>('select recipient_user_id from notifications where tenant_id=$1 and source_entity_id=$2', [tenantId, marker])
+        return result.rows.map((row) => row.recipient_user_id).sort()
       })
     }, { timeout: 45_000, message: 'Actual queued worker delivers only to a currently readable recipient' }).toEqual([adminId])
     drain()
@@ -135,8 +146,7 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
   } finally {
     await queue.close()
     if (instance && token && visibleId && lockToken) await fixtureRequest('POST', '/api/record_locks/release', { resourceKind: 'customers.deal', resourceId: visibleId, token: lockToken, reason: 'cancelled' })
-    await instance?.stop()
-    await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::text[])', [tenantId, [marker, fieldMarker]]))
+    await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])', [tenantId, [marker, fieldMarker]]))
     await deleteEntityIfExists(request, adminToken, '/api/customers/deals', hiddenId)
     await deleteEntityIfExists(request, adminToken, '/api/customers/deals', visibleId)
     await deleteUserIfExists(request, superToken, userId)

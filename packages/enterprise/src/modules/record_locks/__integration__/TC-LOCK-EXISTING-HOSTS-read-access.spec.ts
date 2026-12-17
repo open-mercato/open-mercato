@@ -13,7 +13,6 @@ import { getTokenContext, expectId, readJsonSafe } from '@open-mercato/core/help
 export const integrationMeta = { dependsOnModules: ['record_locks', 'staff', 'business_rules', 'data_sync', 'resources', 'dictionaries', 'notifications'] }
 
 test('existing lock hosts retain read access and staff self-service remains owner scoped', async ({ request }) => {
-  test.setTimeout(180_000)
   const superadminToken = await getAuthToken(request, 'superadmin')
   const previousSettings = await getRecordLockSettings(request, superadminToken)
   const adminToken = await getAuthToken(request, 'admin')
@@ -157,7 +156,7 @@ test('existing lock hosts retain read access and staff self-service remains owne
     await checkReader('unregistered.target', randomUUID(), manager.token, false)
   } finally {
     await queue.close()
-    await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::text[])', [scope.tenantId, notificationMarkers]))
+    await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])', [scope.tenantId, notificationMarkers]))
     try {
       for (const remove of cleanup) await remove()
     } finally {

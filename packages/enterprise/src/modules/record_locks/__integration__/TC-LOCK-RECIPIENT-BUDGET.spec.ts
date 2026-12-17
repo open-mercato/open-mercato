@@ -12,7 +12,6 @@ import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 export const integrationMeta = { dependsOnModules: ['record_locks', 'customers'] }
 
 test('recipient ACL/scope/target SQL remains bounded for one and eight real recipients', async ({ request: sharedRequest }, testInfo) => {
-  test.setTimeout(180_000)
   const adminToken = await getAuthToken(sharedRequest, 'admin')
   const superToken = await getAuthToken(sharedRequest, 'superadmin')
   const { tenantId, userId: adminId } = getTokenScope(adminToken)
@@ -59,7 +58,7 @@ test('recipient ACL/scope/target SQL remains bounded for one and eight real reci
     await testInfo.attach('recipient-statement-counts', { body: stdout, contentType: 'text/plain' })
     const line = stdout.split('\n').find((entry) => entry.startsWith('LOCK_PROBE='))
     expect(line, 'Actual owned runtime SQL probe must return evidence').toBeTruthy()
-    type Measurement = { statements: number; allowed: number; decisions: string[]; byTable: Record<string, number> }
+    type Measurement = { statements: number; allowed: number; shareQueries: number; decisions: string[]; byTable: Record<string, number> }
     const result = JSON.parse(line!.slice('LOCK_PROBE='.length)) as {
       absent: { single: Measurement; multiple: Measurement }
       registered: { single: Measurement; multiple: Measurement }
@@ -88,7 +87,7 @@ test('recipient ACL/scope/target SQL remains bounded for one and eight real reci
     expect(result.interaction.multiple.statements).toBe(result.interaction.single.statements)
     expect(result.interaction.afterRevocation.allowed).toBe(0)
     expect(result.interaction.multiple.byTable.customer_interactions).toBe(1)
-    expect(result.interaction.multiple.byTable.customer_email_conversation_shares).toBe(1)
+    expect(result.interaction.multiple.shareQueries).toBe(1)
     expect(result.sources.every((source) => source.startsWith(process.cwd() + path.sep))).toBe(true)
     const denial = await apiRequest(request, 'POST', '/api/record_locks/validate', {
       token: adminToken, data: { resourceKind: 'unregistered.target', resourceId: dealId },

@@ -74,7 +74,6 @@ test('record-lock validation requires permission to read the target record', asy
 
 
 test('real targets in two tenants cannot authorize each other through lock APIs', async ({ request }) => {
-  test.setTimeout(150_000)
   const adminToken = await getAuthToken(request, 'admin')
   const superToken = await getAuthToken(request, 'superadmin')
   const suffix = randomUUID()
