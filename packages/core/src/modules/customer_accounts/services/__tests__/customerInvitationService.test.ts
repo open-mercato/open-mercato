@@ -198,6 +198,7 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
       ...scope,
       emailVerifiedAt: null,
       lastLoginAt: null,
+      sessionsRevokedAt: null,
       isActive: true,
       deletedAt: null,
     }, expect.objectContaining({ passwordHash: null, isActive: false, deletedAt: expect.any(Date) }))

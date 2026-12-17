@@ -136,6 +136,22 @@ describe('kms timeout handling', () => {
     )
   })
 
+  it('rejects a published production key before reusing a memoized development KMS', () => {
+    process.env.NODE_ENV = 'development'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'om-dev-tenant-encryption'
+    delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
+
+    expect(createKmsService()).toBeDefined()
+    process.env.NODE_ENV = 'production'
+
+    expect(createKmsService).toThrow(expect.objectContaining({
+      name: 'PublishedEncryptionKeyError',
+      code: 'published_tenant_key',
+      envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+    }))
+  })
+
   it('does not echo the dev default secret verbatim in the banner either', () => {
     const lines = buildDerivedKeyFallbackBannerLines({
       secret: 'om-dev-tenant-encryption',

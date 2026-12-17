@@ -115,6 +115,19 @@ it('treats an explicit empty output selection as no work', async () => {
   expect(capture()).toEqual({})
 })
 
+it('uses named handlers for eager method-directory routes without a default export', async () => {
+  const metadata = "export const metadata = { path: '/orders/action' }\n"
+  put('orders', 'api/post/action/route.ts', metadata + 'export function POST() { return null }\n')
+  put('orders', 'api/post/legacy.ts', metadata + 'export default function legacy() { return null }\n')
+
+  await generateModuleRegistries({ resolver: resolver(), quiet: true, outputGroups: ['main'] })
+  const { content } = capture()['modules.generated.ts']
+
+  expect(content).toMatch(/import \* as RM\d+_orders_POST_action_route from .*\/api\/post\/action\/route/)
+  expect(content).toMatch(/handler: RM\d+_orders_POST_action_route\.POST/)
+  expect(content).toMatch(/import H\d+_orders_POST_legacy, \* as RM\d+_orders_POST_legacy from/)
+})
+
 it('adds API routes without emitting extensions or changing unselected outputs and checksums', async () => {
   await generateModuleRegistries({ resolver: resolver(), quiet: true })
   const before = capture()
