@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -49,7 +50,6 @@ import { COMPANY_HIERARCHY_CONFLICT_CODE } from '../../lib/companyHierarchy'
 import {
   hasCompanyRelationshipTypeFilterRule,
   loadCompanyListBatch,
-  type CompanyListDetails,
   rewriteCompanyRelationshipTypeFilterRules,
 } from '../../lib/companyRelationshipTypes'
 import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD } from '../../lib/companyRelationshipTypeConstants'
@@ -509,23 +509,26 @@ const crud = makeCrudRoute({
       const tenantId = ctx.auth?.tenantId ?? null
       const em = ctx.container.resolve<EntityManager>('em')
       const organizationIds = ctx.organizationIds ?? null
-      const detailsById = new Map<string, CompanyListDetails>()
+      const profileAccess = resolveRouteRecordReadGuard(ctx.container, {
+        request: ctx.request,
+        auth: ctx.auth,
+        requiredFeatures: routeMetadata.GET.requireFeatures,
+        effectiveOrganizationId: ctx.selectedOrganizationId,
+      })
+      const profiles = new Map<string, Record<string, unknown>>()
+      const relationshipTypes = new Map<string, string[]>()
       for (let start = 0; tenantId && start < ids.length; start += COMPANY_HYDRATION_BATCH_SIZE) {
         const companyIds = ids.slice(start, start + COMPANY_HYDRATION_BATCH_SIZE)
         const companies = await loadCompanyListBatch(em, { companyIds, tenantId, organizationIds })
-        for (const company of companies) detailsById.set(company.id, company)
-      }
-
-      payload.items = items.map((item) => {
-        if (!item || typeof item !== 'object') return item
-        const record = item as Record<string, unknown>
-        const id = typeof record.id === 'string' ? record.id : ''
-        const details = detailsById.get(id)
-        const profile = details?.profile
-        return {
-          ...record,
-          created_by_user_id: record.created_by_user_id ?? null,
-          ...(profile ? {
+        for (const company of companies) relationshipTypes.set(company.id, company.relationshipTypes)
+        const readable = await profileAccess.filterRows(
+          E.customers.customer_company_profile,
+          companies.flatMap(({ id, profile }) => profile ? [{ companyId: id, profile }] : []),
+          ({ profile }) => profile.id,
+        )
+        const projected = await profileAccess.projectRows(
+          E.customers.customer_company_profile,
+          readable.map(({ profile }) => ({
             legal_name: profile.legalName ?? null,
             brand_name: profile.brandName ?? null,
             domain: profile.domain ?? null,
@@ -534,9 +537,28 @@ const crud = makeCrudRoute({
             size_bucket: profile.sizeBucket ?? null,
             annual_revenue: profile.annualRevenue ?? null,
             tax_id: profile.taxId ?? null,
-          } : {}),
-          parent_company_id: profile?.parentCompanyId ?? null,
-          relationship_type: details?.relationshipTypes ?? [],
+            parent_company_id: profile.parentCompanyId ?? null,
+          })),
+        )
+        readable.forEach(({ companyId, profile }, index) => {
+          const fields = projected[index]
+          if (!fields) return
+          const parentId = fields.parent_company_id
+          profiles.set(companyId, parentId != null && parentId !== profile.parentCompanyId
+            ? { ...fields, parent_company_id: null }
+            : fields)
+        })
+      }
+
+      payload.items = items.map((item) => {
+        if (!item || typeof item !== 'object') return item
+        const record = item as Record<string, unknown>
+        const id = typeof record.id === 'string' ? record.id : ''
+        return {
+          ...record,
+          created_by_user_id: record.created_by_user_id ?? null,
+          ...(profiles.get(id) ?? { parent_company_id: null }),
+          relationship_type: relationshipTypes.get(id) ?? [],
         }
       })
     },

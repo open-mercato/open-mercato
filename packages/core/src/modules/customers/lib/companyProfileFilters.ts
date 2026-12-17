@@ -26,6 +26,7 @@ export async function scopeCompanyProfileFilters(
   ctx: CrudCtx,
   requiredFeatures: readonly string[],
 ): Promise<Record<string, unknown>> {
+  const profileConditions: Record<string, unknown>[] = []
   let movedPresenceRule = false
   function scope(filters: Record<string, unknown>): Record<string, unknown> {
     const scoped = { ...filters }
@@ -36,6 +37,8 @@ export async function scopeCompanyProfileFilters(
       }
       const hierarchy = field === 'company_hierarchy.parent_company_id'
       if (!hierarchy && !field.startsWith('company_profile.')) continue
+      const column = field.slice(field.indexOf('.') + 1)
+      profileConditions.push({ [column]: condition })
       let alias: ProfileAlias = hierarchy ? 'company_hierarchy' : 'company_profile'
       if (isFilter(condition) && condition.$exists === false) {
         movedPresenceRule = true
@@ -48,13 +51,18 @@ export async function scopeCompanyProfileFilters(
     return scoped
   }
   const filters = scope(original)
-  if (movedPresenceRule) {
+  if (profileConditions.length) {
     const { access, subject } = resolveRouteRecordReadGuard(ctx.container, {
       request: ctx.request, auth: ctx.auth, requiredFeatures, effectiveOrganizationId: ctx.selectedOrganizationId,
     })
-    await validateQueryFieldAccess(access.fieldHook, E.customers.customer_entity, {
-      filters: original, accessSubject: subject ?? undefined,
+    await validateQueryFieldAccess(access.fieldHook, E.customers.customer_company_profile, {
+      filters: { $and: profileConditions }, accessSubject: subject ?? undefined,
     })
+    if (movedPresenceRule) {
+      await validateQueryFieldAccess(access.fieldHook, E.customers.customer_entity, {
+        filters: original, accessSubject: subject ?? undefined,
+      })
+    }
   }
   return filters
 }
