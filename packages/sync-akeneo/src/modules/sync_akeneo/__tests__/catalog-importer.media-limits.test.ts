@@ -1,3 +1,4 @@
+import { getCurrentCacheTenant } from '@open-mercato/cache'
 import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { ScopedAttachmentUploadError } from '@open-mercato/core/modules/attachments/lib/scoped-upload-service'
 import { resolveAttachmentMaxBytes } from '@open-mercato/core/modules/attachments/lib/upload-limits'
@@ -213,9 +214,17 @@ function createMediaWorld(
 
 function createRejectionCache() {
   const entries = new Map<string, unknown>()
+  const cacheTenants: Array<string | null> = []
   return {
-    get: jest.fn(async (key: string) => entries.get(key) ?? null),
-    set: jest.fn(async (key: string, value: unknown) => { entries.set(key, value) }),
+    cacheTenants,
+    get: jest.fn(async (key: string) => {
+      cacheTenants.push(getCurrentCacheTenant())
+      return entries.get(key) ?? null
+    }),
+    set: jest.fn(async (key: string, value: unknown) => {
+      cacheTenants.push(getCurrentCacheTenant())
+      entries.set(key, value)
+    }),
   }
 }
 
@@ -545,6 +554,7 @@ describe('akeneo importer media storage (issue #7233)', () => {
       ['tenant-1', 'org-2'],
       ['tenant-2', 'org-1'],
     ])
+    expect(world.cache.cacheTenants).toEqual(['tenant-1', 'tenant-1', 'tenant-1', 'tenant-1', 'tenant-2', 'tenant-2'])
   })
 
   it('releases no-longer-desired media through the attachment service and keeps media other records still use', async () => {

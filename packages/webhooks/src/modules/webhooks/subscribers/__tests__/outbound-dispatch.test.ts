@@ -75,14 +75,14 @@ describe('staff sign-in webhooks', () => {
     expect(resolve).not.toHaveBeenCalled()
   })
 
-  test.each([
-    { tenantId: 'other-tenant', organizationId },
-    { tenantId, organizationId: 'other-org' },
-  ])('skips a durable sign-in when the event disagrees with trusted scope %j', async (scope) => {
-    const resolve = jest.fn()
-    await handler(payload, { resolve, eventName, ...scope })
-    expect(resolve).not.toHaveBeenCalled()
-  })
+  test.each([{ tenantId: 'other-tenant' }, { organizationId: 'other-org' }])(
+    'rejects a sign-in attempt when its scope differs from the event context (%j)',
+    async (mismatch) => {
+      const resolve = jest.fn()
+      await handler({ ...payload, ...mismatch }, { resolve, eventName, tenantId, organizationId })
+      expect(resolve).not.toHaveBeenCalled()
+    },
+  )
 
   test('reuses the same scoped delivery when a durable event is replayed', async () => {
     const webhook = { id: 'webhook', tenantId, organizationId, subscribedEvents: [eventName] }
@@ -444,6 +444,22 @@ describe('webhooks outbound dispatch subscriber', () => {
       'Skipping outbound webhook dispatch: event carries a payload tenantId but no trusted scope',
       expect.objectContaining({ eventId: 'catalog.product.deleted' }),
     )
+  })
+
+  it('withholds dispatch when the trusted context contains a blank organization', async () => {
+    const { rootEm } = createDispatchEntityManagers()
+    const resolve = jest.fn(<T,>(): T => rootEm as T)
+    const context = {
+      eventName: 'catalog.product.deleted',
+      tenantId: 'tenant-1',
+      organizationId: '   ',
+      resolve,
+    }
+
+    await handler({ id: 'product-1' }, context)
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
   })
 
   it('trusted scope (#2440): skips silently when neither trusted scope nor a payload tenantId is present', async () => {

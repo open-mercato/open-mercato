@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import { buildPromotionsEffectsPhase, toPromotionCartLine } from '../promotionContext'
+import { applyUnitPriceOverrideSnapshot } from '../unitPriceOverride'
 
 const TENANT_ID = 'tenant-1'
 const ORG_ID = 'org-1'
@@ -131,6 +132,18 @@ describe('toPromotionCartLine', () => {
       unitPriceGross: '0',
       priceIsPromotional: false,
     })
+  })
+})
+
+describe('toPromotionCartLine — unitPriceOverride lines (slice CA2b, §4.2)', () => {
+  it.each([
+    ['gross', '49.00', '20', { unitPriceNet: '40.83', unitPriceGross: '49.00' }],
+    ['net', '10.005', '23', { unitPriceNet: '10.005', unitPriceGross: '12.306' }],
+    ['gross', '12.00', null, { unitPriceNet: '12', unitPriceGross: '12.00' }],
+  ] as const)('gives promotions both unit sides of a %s-basis override of %s at tax %s', (basis, amount, taxRate, expected) => {
+    const line = makeLine({ unitPriceNet: null, unitPriceGross: null })
+    applyUnitPriceOverrideSnapshot(line, { amount, basis, currencyDecimalPlaces: 2 }, taxRate, new Date('2026-02-01T00:00:00.000Z'))
+    expect(toPromotionCartLine(line)).toMatchObject(expected)
   })
 })
 

@@ -224,8 +224,10 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
     }
-    const scope = organizationEventScope(instance)
-    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, { persistent: true, ...scope })
+    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, {
+      persistent: true,
+      ...organizationEventScope(instance),
+    })
     if (em.isInTransaction?.()) {
       await deferAfterTransactionCommit(em as PostgreSqlEntityManager, publish)
     } else {

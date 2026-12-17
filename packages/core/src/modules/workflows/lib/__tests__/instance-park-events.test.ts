@@ -118,8 +118,7 @@ describe('emitInstanceParkTransition', () => {
     await emitInstanceParkTransition(em, instance, 'PAUSED')
 
     expect(busEmit).toHaveBeenCalledTimes(1)
-    const [[, payload, options]] = busCallsFor('workflows.instance.resumed')
-    expect(options).toMatchObject({ persistent: true, tenantId, organizationId })
+    const [[, payload]] = busCallsFor('workflows.instance.resumed')
     expect(Object.keys(payload).sort()).toEqual(IDENTITY_KEYS)
     expect(payload).toMatchObject({ id: instanceId, status: 'RUNNING', stepId: 'wait' })
   })

@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import type { QueueDriverRuntime, QueuePreparedRoute, QueueProviderRegistration } from '@open-mercato/queue/driver'
 import {
   enableDeferredShutdown,
@@ -150,7 +149,6 @@ describe('EventBus external events queue routing (Phase 2)', () => {
         tenantId: '11111111-1111-4111-8111-111111111111',
         organizationId: '22222222-2222-4222-8222-222222222222',
       },
-      scopeProvenance: eventScopeProvenanceVersion,
       persistentDeliveredInline: false,
     })
 

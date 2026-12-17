@@ -123,6 +123,7 @@ const eventFamilies = [
   eventCase(CheckoutEvents, 'checkout.link.created'),
   eventCase(CartEvents, 'cart.lock.acquired'),
   eventCase(CommunicationChannelsEvents, 'communication_channels.conversation.created'),
+  eventCase(CommunicationChannelsEvents, 'communication_channels.channel.inbound_sources_changed'),
   eventCase(CustomerAccountsEvents, 'customer_accounts.user.deleted'),
   eventCase(CustomersEvents, 'customers.email.conversation_visibility_changed'),
   eventCase(DataSyncEvents, 'data_sync.run.completed'),
@@ -473,6 +474,7 @@ describe('outbound dispatch through a real producer', () => {
     const response = await remove(new Request('https://merchant.example', { method: 'DELETE' }), { params: { id: user.id } })
     await flushMicrotasks()
     expect(response.status).toBe(200)
+    if (_role === 'portal') expect(services.customerRbacService.loadAcl).toHaveBeenCalledWith(identity.sub, scope)
     expect(services.customerUserService.softDelete).toHaveBeenCalled()
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
       delivery.eventId, delivery.webhook.id, delivery.payload.id,

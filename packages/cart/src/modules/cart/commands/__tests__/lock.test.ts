@@ -442,7 +442,7 @@ describe('cart.lock', () => {
       'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
       [`cart:lines:${CART_ID}`],
     )
-    expect(emitCartEventMock.mock.calls.map(([event]) => event)).not.toContain('cart.lock.acquired')
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.lock.acquired', expect.anything())
   })
 
   it('reads the lines inside the advisory lock and refuses when one was flagged before the lock was held', async () => {
@@ -539,7 +539,7 @@ describe('cart.lock', () => {
     expect((captured as { status: number }).status).toBe(409)
     expect((captured as { body?: Record<string, unknown> }).body).toMatchObject({ code: 'cart_lock_conflict' })
     expect(em.rollback).toHaveBeenCalled()
-    expect(emitCartEventMock.mock.calls.map(([event]) => event)).not.toContain('cart.lock.acquired')
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.lock.acquired', expect.anything())
     expect(seededCarts.find((row) => row.id === CART_ID)!.status).toBe('active')
   })
 
@@ -570,7 +570,7 @@ describe('cart.lock', () => {
     expect((captured as { status: number }).status).toBe(status)
     expect((captured as { body?: Record<string, unknown> }).body).toMatchObject(body)
     expect(em.rollback).toHaveBeenCalled()
-    expect(emitCartEventMock.mock.calls.map(([event]) => event)).not.toContain('cart.lock.acquired')
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.lock.acquired', expect.anything())
   })
 
   it('backs off and retries when the cart lock is busy, never re-checking or transitioning before it is held', async () => {
@@ -761,7 +761,11 @@ describe('cart.unlock session binding (TC-CART-LOCK-03, TC-CART-LOCK-10, D-R5-CA
       expect.objectContaining({ id: CART_ID, status: 'locked', checkoutSessionId: 'checkout-session-1' }),
       expect.objectContaining({ status: 'active', lockPurpose: null }),
     )
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.lock.released', expect.objectContaining({ cartId: CART_ID }), { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.lock.released',
+      expect.objectContaining({ cartId: CART_ID }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
     expect(sessionBindingWarnings('cart.unlock')).toHaveLength(0)
   })
 
@@ -815,7 +819,11 @@ describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CA
       expect.objectContaining({ status: 'locked', checkoutSessionId: 'checkout-session-1', lockExpiresAt: { $gt: expect.any(Date) } }),
       expect.objectContaining({ status: 'converted' }),
     )
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.converted', expect.objectContaining({ cartId: CART_ID }), { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.cart.converted',
+      expect.objectContaining({ cartId: CART_ID }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
   })
 
   it.each([
@@ -997,7 +1005,7 @@ describe('idempotent extend (C1/X15)', () => {
       organizationId: ORG_ID,
       checkoutSessionId: 'checkout-session-1',
     }, { tenantId: TENANT_ID, organizationId: ORG_ID })
-    expect(emitCartEventMock.mock.calls.map(([event]) => event)).not.toContain('cart.lock.acquired')
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.lock.acquired', expect.anything())
   })
 
   it('extends a storefront cart without a route context', async () => {
@@ -1035,7 +1043,11 @@ describe('cart.lock extendOnly (TC-CART-LOCK-09, D-R5-CA11)', () => {
     const attempt = await attemptLock({ extendOnly: true })
     expect(attempt.result!.extended).toBe(true)
     expectNoRepriceOrVisibility(attempt)
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.lock.extended', expect.objectContaining({ checkoutSessionId: 'checkout-session-1' }), { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.lock.extended',
+      expect.objectContaining({ checkoutSessionId: 'checkout-session-1' }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
   })
 
   it.each([
@@ -1156,8 +1168,12 @@ describe('cart.lock on a lapsed lock of the same session (§9.1 lapsed-lock tabl
       expect.objectContaining({ status: 'locked', checkoutSessionId: 'checkout-session-1', lockExpiresAt: { $lte: expect.any(Date) } }),
       expect.objectContaining({ status: 'locked', lockPurpose: 'order' }),
     )
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.lock.acquired', expect.anything(), { tenantId: TENANT_ID, organizationId: ORG_ID })
-    expect(emitCartEventMock.mock.calls.map(([event]) => event)).not.toContain('cart.lock.extended')
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.lock.acquired',
+      expect.anything(),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.lock.extended', expect.anything())
   })
 
   it('leaves the lapsed row unchanged when the fresh lock is refused', async () => {
@@ -1201,7 +1217,7 @@ describe('cart.lock on a lapsed lock of the same session (§9.1 lapsed-lock tabl
     expect(attempt.result!.extended).toBe(false)
     expect(attempt.catalogBuyerPricingService.resolveLinePrice).toHaveBeenCalled()
     expect(row.lockExpiresAt.getTime()).toBeGreaterThan(Date.now())
-    expect(emitCartEventMock.mock.calls.map(([event]) => event)).not.toContain('cart.lock.extended')
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.lock.extended', expect.anything())
   })
 
   it("answers 423 to another session's lapsed lock until it is swept", async () => {

@@ -1,5 +1,5 @@
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'

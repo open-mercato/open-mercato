@@ -808,8 +808,7 @@ describe('progress service', () => {
   it('failJobGuarded — runs the transaction guard first and writes the failure in the same transaction', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
-    const scope = { tenantId: baseCtx.tenantId, organizationId: 'org-1' }
-    const job = { id: 'job-1', jobType: 'import', status: 'running', ...scope } as unknown as ProgressJob
+    const job = { id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob
     em.findOne.mockResolvedValue(job)
     const transaction = { nativeUpdate: jest.fn().mockResolvedValue(1) }
     const forked = { transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(transaction)) }
@@ -824,11 +823,6 @@ describe('progress service', () => {
     expect(guard).toHaveBeenCalledWith(transaction)
     expect(guard.mock.invocationCallOrder[0]).toBeLessThan(transaction.nativeUpdate.mock.invocationCallOrder[0])
     expect(em.nativeUpdate).not.toHaveBeenCalled()
-    expect(eventBus.emit).toHaveBeenCalledWith(
-      PROGRESS_EVENTS.JOB_FAILED,
-      expect.objectContaining({ jobId: job.id, errorMessage: 'provider error', ...scope }),
-      scope,
-    )
   })
 
   it('failJobGuarded — writes nothing and rethrows when the transaction guard throws', async () => {

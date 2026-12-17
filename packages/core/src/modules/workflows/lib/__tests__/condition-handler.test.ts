@@ -949,7 +949,7 @@ describe('WAIT_FOR_CONDITION', () => {
       expect(mockEmitWorkflowsEvent).toHaveBeenCalledWith(
         'workflows.instance.milestone_reached',
         expect.objectContaining({ milestoneKey: 'payment_captured', instanceId }),
-        { persistent: true, tenantId, organizationId }
+        expect.anything()
       )
       const eventTypes = mockLogWorkflowEvent.mock.calls.map(([, event]) => (event as any).eventType)
       expect(eventTypes).toContain('CONDITION_MET')

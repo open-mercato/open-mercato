@@ -16,6 +16,8 @@ import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime, formatNumber, mapAgent, mapOverviewMetrics, type OverviewMetricsView } from '../../components/types'
 import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
 import { loadAuditDealLabels, loadAuditUserLabels, readDealSubject } from '../../components/auditLabels'
@@ -32,6 +34,7 @@ type AuditRow = {
   disposition: Disposition
   operator: string | null
   operatorLabel: string | null
+  operatorRule: string | null
   reason: string | null
   workflowInstanceId: string | null
 }
@@ -69,7 +72,10 @@ type ListResponse = { items?: Array<Record<string, unknown>>; total?: number; to
 export default function AgentAuditPage() {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [rows, setRows] = React.useState<AuditRow[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
@@ -82,6 +88,20 @@ export default function AgentAuditPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setMetrics(null)
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          cancelled = true
+        }
+      }
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -103,6 +123,10 @@ export default function AgentAuditPage() {
       ])
       if (cancelled) return
       if (!proposalsCall.ok) {
+        setRows([])
+        setTotal(0)
+        setTotalIsCapped(false)
+        setMetrics(null)
         setError(t('agent_orchestrator.audit.error', 'Could not load the audit log.'))
         setIsLoading(false)
         return
@@ -139,7 +163,7 @@ export default function AgentAuditPage() {
       }))
       const [dealLabels, operatorLabels] = await Promise.all([
         loadAuditDealLabels([...dealSubjects.values()].map((deal) => deal.id)),
-        loadAuditUserLabels(proposals.map((proposal) => fieldOf(proposal, 'disposition_by', 'dispositionBy'))),
+        loadAuditUserLabels(proposals.map((proposal) => fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId'))),
       ])
       if (cancelled) return
 
@@ -151,7 +175,8 @@ export default function AgentAuditPage() {
         const deal = dealSubjects.get(runId)
         const subjectRef = (deal?.id && (dealLabels.get(deal.id) ?? deal.label ?? shortCaseId(deal.id))) ||
           subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
-        const operator = fieldOf(proposal, 'disposition_by', 'dispositionBy') || null
+        const operator = fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId') || null
+        const operatorRule = fieldOf(proposal, 'disposition_rule', 'dispositionRule') || null
         return {
           id: fieldOf(proposal, 'id'),
           when: fieldOf(proposal, 'created_at', 'createdAt') || null,
@@ -161,6 +186,7 @@ export default function AgentAuditPage() {
           disposition: dispositionOf(fieldOf(proposal, 'disposition') || 'pending'),
           operator,
           operatorLabel: operator ? operatorLabels.get(operator) ?? shortCaseId(operator) : null,
+          operatorRule,
           reason: fieldOf(proposal, 'disposition_reason', 'dispositionReason') || null,
           workflowInstanceId: fieldOf(proposal, 'workflow_instance_id', 'workflowInstanceId') || null,
         }
@@ -172,7 +198,7 @@ export default function AgentAuditPage() {
     return () => {
       cancelled = true
     }
-  }, [t, page, pageSize, disposition])
+  }, [t, page, pageSize, disposition, scopeVersion])
 
   const agentIcons = useAgentIconMap()
 
@@ -180,7 +206,7 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'when',
       header: t('agent_orchestrator.audit.col.when', 'When'),
-      cell: ({ row }) => <span className="whitespace-nowrap text-sm tabular-nums text-muted-foreground">{formatDateTime(row.original.when, locale) ?? '—'}</span>,
+      cell: ({ row }) => <span className="whitespace-nowrap text-sm tabular-nums text-muted-foreground">{formatDateTime(row.original.when, locale, dateLocaleSettings) ?? '—'}</span>,
     },
     {
       accessorKey: 'agentLabel',
@@ -216,10 +242,10 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'operator',
       header: t('agent_orchestrator.audit.col.operator', 'Operator'),
-      cell: ({ row }) => row.original.operator === 'rule:threshold'
+      cell: ({ row }) => row.original.operatorRule === 'threshold'
         ? <span className="text-sm text-foreground">{t('agent_orchestrator.traces.detail.disposedByRule')}</span>
-        : row.original.operator?.startsWith('rule:')
-          ? <span className="text-sm text-foreground" title={row.original.operator}>{t('agent_orchestrator.audit.operator.rule')}</span>
+        : row.original.operatorRule
+          ? <span className="text-sm text-foreground" title={row.original.operatorRule}>{t('agent_orchestrator.audit.operator.rule')}</span>
           : row.original.operator
         ? (
           <button
@@ -245,7 +271,7 @@ export default function AgentAuditPage() {
         ? <span className="block truncate text-sm text-muted-foreground" title={row.original.reason}>{row.original.reason}</span>
         : <span className="text-sm text-muted-foreground">—</span>,
     },
-  ], [t, locale, router, agentIcons])
+  ], [t, locale, dateLocaleSettings, router, agentIcons])
 
   if (isLoading && rows.length === 0) {
     return (

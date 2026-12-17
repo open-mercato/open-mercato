@@ -113,6 +113,8 @@ export const cartCreateInputSchema = z.object({
   customerId: clearableUuidSchema,
   customerUserId: clearableUuidSchema,
   email: clearableStringSchema(320),
+  /** Checked against the trusted context's tenant (cart spec §6a.4 step 1, N1); never a tenant source. */
+  tenantId: z.preprocess(emptyStringToNull, z.string().trim().min(1).nullable().optional()),
 })
 
 export type CartCreateInput = z.infer<typeof cartCreateInputSchema>

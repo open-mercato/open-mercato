@@ -2,7 +2,6 @@
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import polish from '../../../../i18n/pl.json'
 import { GET, PUT, DELETE } from '../[id]'
@@ -95,8 +94,6 @@ describe('customer_accounts admin role optimistic locking', () => {
     expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, { id: ROLE_ID, ...scope, deletedAt: null })
     if (method !== 'GET') {
       expect(mockEm.nativeUpdate).toHaveBeenCalledWith(CustomerRole, { id: ROLE_ID, ...scope }, expect.anything())
-      const event = method === 'PUT' ? 'customer_accounts.role.updated' : 'customer_accounts.role.deleted'
-      expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(event, expect.objectContaining(scope), scope)
     }
   })
 

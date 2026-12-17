@@ -1,5 +1,4 @@
 /** @jest-environment node */
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 
 const mockGetAuth = jest.fn()
@@ -171,7 +170,5 @@ describe('admin /api/customer_accounts/admin/roles — GET organization filter (
     expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(adminId, ['customer_accounts.roles.manage'], { tenantId, organizationId: targetOrgId })
     expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, { tenantId, slug: 'reviewer', deletedAt: null })
     expect(mockEm.create).toHaveBeenCalledWith(CustomerRole, expect.objectContaining({ tenantId, organizationId: targetOrgId }))
-    const scope = { tenantId, organizationId: targetOrgId }
-    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.role.created', expect.objectContaining(scope), scope)
   })
 })

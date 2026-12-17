@@ -36,11 +36,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Allocate reservation',
-      description: 'Converts a reservation from reserved quantity into allocated quantity on the selected stock buckets.',
+      description:
+        "Converts a reservation from reserved quantity into allocated quantity on the selected stock buckets. Reservations with the system-only `checkout` source type belong to availability's checkout holds: this route refuses them with 400 `checkout_reservation_is_system_only`, whatever their status.",
       requestBody: { contentType: 'application/json', schema: inventoryReservationAllocateSchema },
       responses: [{ status: 200, description: 'Reservation allocated', schema: successSchema }],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed, or `checkout_reservation_is_system_only` when the reservation has the `checkout` source type', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Reservation not found', schema: errorSchema },
         { status: 409, description: 'Invalid reservation state', schema: errorSchema },

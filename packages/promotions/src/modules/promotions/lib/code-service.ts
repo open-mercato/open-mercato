@@ -872,7 +872,7 @@ export class PromotionCodeService {
         generatedCodeId: usage.generatedCodeId ?? null,
         reason,
       }
-      await runOrDefer(options.postCommit, () => emitCodeExhaustedEvent(payload, scope))
+      await runOrDefer(options.postCommit, () => emitCodeExhaustedEvent(payload, usage))
     }
     const affectedCodeIds = Array.from(new Set(matchedRows.map((usage) => usage.codeId))).sort(byId)
     for (const codeId of affectedCodeIds) {

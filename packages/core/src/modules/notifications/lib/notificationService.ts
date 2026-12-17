@@ -208,7 +208,7 @@ async function emitNotificationSseEvents(
 ): Promise<void> {
   // Live bell updates only for notifications actually delivered to the in-app channel; the others
   // exist as records but must not bump anyone's badge/inbox.
-  const visible = notifications.filter((notification) => isInAppVisible(notification.channels))
+  const visible = notifications.filter((notification) => isInAppVisible(notification.channels, notification.expiresAt))
   if (visible.length === 0) return
 
   const visibleRecipientUserIds = Array.from(new Set(visible.map((n) => n.recipientUserId)))
@@ -311,6 +311,11 @@ export interface NotificationService {
   deleteBySource(
     sourceEntityType: string,
     sourceEntityId: string,
+    ctx: NotificationServiceContext
+  ): Promise<number>
+  deleteByGroupKey?(
+    type: string,
+    groupKey: string,
     ctx: NotificationServiceContext
   ): Promise<number>
 }
@@ -443,7 +448,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       // Always emit the domain event (drives the deliver subscriber → push/email/…). Only bump the
       // live in-app bell when this notification is actually visible in-app.
       await emitNotificationCreated(eventBus, notification, ctx)
-      if (isInAppVisible(notification.channels)) {
+      if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
@@ -1013,6 +1018,40 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .executeTakeFirst() as { numDeletedRows?: bigint | number } | undefined
 
+      const deletedCount = Number(deleteResult?.numDeletedRows ?? 0)
+      if (deletedCount > 0) {
+        await invalidateNotificationCache(container, ctx, 'deleted')
+      }
+
+      return deletedCount
+    },
+
+    async deleteByGroupKey(type, groupKey, ctx) {
+      if (!type.trim() || !groupKey.trim()) return 0
+      // Fork isolates the bulk delete from any caller-scoped identity map.
+      const em = rootEm.fork()
+      type NotificationGroupDeleteDb = {
+        notifications: {
+          type: string
+          group_key: string | null
+          tenant_id: string
+          organization_id: string | null
+        }
+      }
+      const db = em.getKysely<NotificationGroupDeleteDb>()
+      const orgScope = normalizeOrgScope(ctx.organizationId)
+
+      let query = db
+        .deleteFrom('notifications')
+        .where('type', '=', type)
+        .where('group_key', '=', groupKey)
+        .where('tenant_id', '=', ctx.tenantId)
+
+      query = orgScope
+        ? query.where('organization_id', '=', orgScope)
+        : query.where('organization_id', 'is', null)
+
+      const deleteResult = await query.executeTakeFirst()
       const deletedCount = Number(deleteResult?.numDeletedRows ?? 0)
       if (deletedCount > 0) {
         await invalidateNotificationCache(container, ctx, 'deleted')

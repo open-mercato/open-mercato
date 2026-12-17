@@ -3,10 +3,15 @@ import { recordCorrection } from '../lib/trace/correctionService'
 import { AgentCorrection, AgentEvalCase } from '../data/entities'
 
 /** Minimal in-memory EntityManager fake (create/persist/flush). See trace-ingestion-service.test.ts. */
-function createFakeEm() {
+function createFakeEm(options: { failFlushOf?: unknown } = {}) {
   const stores = new Map<unknown, Array<Record<string, unknown>>>()
   const pending: Array<Record<string, unknown>> = []
   let idSeq = 0
+  let transactions = 0
+  let transactionActive = false
+  const assertTransactionScope = (target: unknown) => {
+    if (transactionActive && target === em) throw new Error('[internal] outer EntityManager used inside a transaction')
+  }
   const storeFor = (entity: unknown) => {
     if (!stores.has(entity)) stores.set(entity, [])
     return stores.get(entity)!
@@ -17,18 +22,38 @@ function createFakeEm() {
       return row
     },
     persist(row: Record<string, unknown>) {
+      assertTransactionScope(this)
       pending.push(row)
       return em
     },
     async flush() {
+      assertTransactionScope(this)
       for (const row of pending.splice(0)) {
+        const entity = (row as { __entity?: unknown }).__entity
+        if (options.failFlushOf && entity === options.failFlushOf) throw new Error('[internal] draft insert failed')
         if (!row.id) row.id = `id-${++idSeq}`
-        const store = storeFor((row as { __entity?: unknown }).__entity)
+        const store = storeFor(entity)
         if (!store.includes(row)) store.push(row)
       }
     },
+    async transactional<T>(work: (trx: typeof em) => Promise<T>): Promise<T> {
+      transactions += 1
+      const snapshot = new Map(Array.from(stores, ([entity, rows]) => [entity, rows.map((row) => ({ ...row }))]))
+      const trx = { ...em }
+      transactionActive = true
+      try {
+        return await work(trx)
+      } catch (error) {
+        stores.clear()
+        for (const [entity, rows] of snapshot) stores.set(entity, rows)
+        pending.splice(0)
+        throw error
+      } finally {
+        transactionActive = false
+      }
+    },
   }
-  return { em: em as unknown as EntityManager, storeFor }
+  return { em: em as unknown as EntityManager, storeFor, transactionCount: () => transactions }
 }
 
 const BASE = {
@@ -92,5 +117,21 @@ describe('recordCorrection', () => {
         reason: '   ',
       }),
     ).rejects.toThrow(/reason is required/)
+  })
+
+  it('is all-or-nothing: a failed eval-case draft leaves no correction behind and surfaces the error', async () => {
+    const { em, storeFor, transactionCount } = createFakeEm({ failFlushOf: AgentEvalCase })
+    await expect(
+      recordCorrection(em, {
+        ...BASE,
+        action: 'edit',
+        proposedValue: { stage: 'won' },
+        correctedValue: { stage: 'lost' },
+        reason: 'wrong stage',
+      }),
+    ).rejects.toThrow('draft insert failed')
+    expect(transactionCount()).toBe(1)
+    expect(storeFor(AgentCorrection)).toHaveLength(0)
+    expect(storeFor(AgentEvalCase)).toHaveLength(0)
   })
 })
