@@ -46,7 +46,7 @@ export const Loading: Story = {
           </div>
         ))}
       </div>
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Spinner size={16} label="Loading" />
         <Spinner size={20} />
         <Spinner size={24} />
