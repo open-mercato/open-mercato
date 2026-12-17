@@ -82,4 +82,4 @@ Remediate all five follow-up security findings reported against PR #12644 (`BUG-
 
 ### Phase 5: Harden promptInjection bare_imperative and fix retention false positive
 
-- [ ] 5.1 Support hyphenated IBANs, block zero-retention bypasses, and fix multi-noun retention FP
+- [x] 5.1 Support hyphenated IBANs, block zero-retention bypasses, and fix multi-noun retention FP — 42e750f222
