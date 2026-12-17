@@ -47,7 +47,7 @@ const find = jest.mocked(findWithDecryption)
 const rewrite = jest.mocked(rewriteCompanyRelationshipTypeFilterRules)
 
 function assignments(...tokens: string[]) {
-  return { getItems: () => tokens.map((relationshipType) => ({ relationshipType })) }
+  return { getItems: () => tokens.map((relationshipType) => ({ organizationId: childOrgId, relationshipType })) }
 }
 
 function getCompanies(params: Record<string, string>) {
@@ -64,7 +64,7 @@ describe('company relationship types on lists and exports', () => {
 
   it.each(['list', 'csv', 'json', 'xml', 'markdown'])('rewrites the scoped filter before querying and hydrating the %s response', async (format) => {
     mockQuery.mockResolvedValueOnce({ items: [row], total: 1 })
-    find.mockResolvedValueOnce([{ id: companyId, companyRelationshipTypes: assignments('supplier', 'partner') }])
+    find.mockResolvedValueOnce([{ id: companyId, organizationId: childOrgId, companyRelationshipTypes: assignments('supplier', 'partner') }])
     const response = await getCompanies(format === 'list' ? filterParams : { ...filterParams, format })
     expect(response.status).toBe(200)
     expect(rewrite).toHaveBeenCalledWith(
@@ -109,8 +109,8 @@ describe('company relationship types on lists and exports', () => {
       mockQuery.mockResolvedValueOnce({ items: items.slice(0, 1000), total: items.length })
         .mockResolvedValueOnce({ items: items.slice(1000), total: items.length })
       const lastId = ids[1000]
-      find.mockResolvedValueOnce([{ id: ids[0], companyProfile: { legalName: 'First company' }, companyRelationshipTypes: assignments() }])
-        .mockResolvedValueOnce([{ id: lastId, companyRelationshipTypes: assignments('reseller') }])
+      find.mockResolvedValueOnce([{ id: ids[0], organizationId: childOrgId, companyProfile: { organizationId: childOrgId, legalName: 'First company' }, companyRelationshipTypes: assignments() }])
+        .mockResolvedValueOnce([{ id: lastId, organizationId: childOrgId, companyRelationshipTypes: assignments('reseller') }])
 
       const response = await getCompanies({ format: 'json', exportScope: 'full' })
       expect(response.status).toBe(200)
@@ -122,8 +122,11 @@ describe('company relationship types on lists and exports', () => {
       const scope = { tenantId, ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}) }
       const batches = [ids.slice(0, 1000), [lastId]]
       expect(find.mock.calls).toEqual(batches.map((batch) => [
-        mockEm, CustomerEntity, { ...scope, id: { $in: batch }, kind: 'company' }, {
-          fields: ['id', 'tenantId', 'organizationId', 'companyProfile.*', 'companyRelationshipTypes.relationshipType'],
+        mockEm, CustomerEntity, { ...scope, id: { $in: batch }, kind: 'company', deletedAt: null }, {
+          fields: [
+            'id', 'tenantId', 'organizationId', 'companyProfile.*',
+            'companyRelationshipTypes.organizationId', 'companyRelationshipTypes.relationshipType',
+          ],
           populate: ['companyProfile', 'companyRelationshipTypes'],
           populateWhere: { companyProfile: scope, companyRelationshipTypes: scope },
           strategy: 'joined',

@@ -11,6 +11,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AdvancedFilterTree, FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import {
+  type CustomerCompanyProfile,
   CustomerCompanyRelationshipType,
   CustomerDictionaryEntry,
   CustomerDictionaryKindSetting,
@@ -164,21 +165,38 @@ export function stageCompanyRelationshipTypeRestore(
   return { removed: obsolete.length, inserted: missing.length }
 }
 
+export type CompanyListDetails = {
+  id: string
+  profile: CustomerCompanyProfile | null
+  relationshipTypes: string[]
+}
+
 export async function loadCompanyListBatch(
   em: EntityManager,
   { companyIds, tenantId, organizationIds }: ListScope & { companyIds: string[] },
-): Promise<CustomerEntity[]> {
+): Promise<CompanyListDetails[]> {
   if (!companyIds.length || organizationIds?.length === 0) return []
   const scope = { tenantId, ...(organizationIds === null ? {} : { organizationId: { $in: organizationIds } }) }
-  return findWithDecryption(em, CustomerEntity, {
-    ...scope, id: { $in: companyIds }, kind: 'company',
+  const companies = await findWithDecryption(em, CustomerEntity, {
+    ...scope, id: { $in: companyIds }, kind: 'company', deletedAt: null,
   }, {
-    fields: ['id', 'tenantId', 'organizationId', 'companyProfile.*', 'companyRelationshipTypes.relationshipType'],
+    fields: [
+      'id', 'tenantId', 'organizationId', 'companyProfile.*',
+      'companyRelationshipTypes.organizationId', 'companyRelationshipTypes.relationshipType',
+    ],
     populate: ['companyProfile', 'companyRelationshipTypes'],
     populateWhere: { companyProfile: scope, companyRelationshipTypes: scope },
     strategy: 'joined',
     disableIdentityMap: true,
   }, { tenantId })
+  return companies.map(({ id, organizationId, companyProfile, companyRelationshipTypes }) => ({
+    id,
+    profile: companyProfile?.organizationId === organizationId ? companyProfile : null,
+    relationshipTypes: companyRelationshipTypes.getItems()
+      .filter((assignment) => assignment.organizationId === organizationId)
+      .map((assignment) => assignment.relationshipType)
+      .sort(compareTokens),
+  }))
 }
 
 export async function loadRelationshipTypesByCompanyIds(

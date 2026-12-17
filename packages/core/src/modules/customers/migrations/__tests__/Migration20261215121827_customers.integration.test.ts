@@ -147,16 +147,21 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
         'select tax_id from customer_companies where entity_id = ?', [profileId],
       )
       expect(decryptWithAesGcm(stored.tax_id, dek)).toBe('DE009')
-      const rows = await loadCompanyListBatch(orm.em.fork(), {
-        tenantId: scope.tenantId, organizationIds: [scope.organizationId], companyIds: [profileId, company.id],
+      const deleted = em.create(customers.CustomerEntity, {
+        ...scope, kind: 'company', displayName: 'Deleted', deletedAt: new Date(),
       })
-      expect(rows).toHaveLength(2)
-      const withProfile = rows.find((row) => row.id === profileId)
-      const withTypes = rows.find((row) => row.id === company.id)
-      expect(withProfile?.companyProfile?.taxId).toBe('DE009')
-      expect(withProfile?.companyRelationshipTypes.getItems()).toHaveLength(0)
-      expect(withTypes?.companyProfile).toBeNull()
-      expect(withTypes?.companyRelationshipTypes.getItems().map((row) => row.relationshipType)).toEqual(['partner'])
+      await em.flush()
+      const companyIds = [profileId, company.id, deleted.id]
+      for (const organizationIds of [[scope.organizationId], [scope.organizationId, otherOrg.organizationId], null]) {
+        const rows = await loadCompanyListBatch(orm.em.fork(), { tenantId: scope.tenantId, organizationIds, companyIds })
+        expect(rows).toHaveLength(2)
+        const withProfile = rows.find((row) => row.id === profileId)
+        const withTypes = rows.find((row) => row.id === company.id)
+        expect(withProfile?.profile?.taxId).toBe('DE009')
+        expect(withProfile?.relationshipTypes).toEqual([])
+        expect(withTypes?.profile).toBeNull()
+        expect(withTypes?.relationshipTypes).toEqual(['partner'])
+      }
     } finally {
       registerEntityIds(previous)
     }

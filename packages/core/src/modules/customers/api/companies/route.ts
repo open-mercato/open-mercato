@@ -4,7 +4,6 @@ import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/facto
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
-  type CustomerCompanyProfile,
   CustomerDealCompanyLink,
   CustomerEntity,
   CustomerPersonCompanyLink,
@@ -49,9 +48,10 @@ import { COMPANY_HIERARCHY_CONFLICT_CODE } from '../../lib/companyHierarchy'
 import {
   hasCompanyRelationshipTypeFilterRule,
   loadCompanyListBatch,
+  type CompanyListDetails,
   rewriteCompanyRelationshipTypeFilterRules,
 } from '../../lib/companyRelationshipTypes'
-import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD, compareCompanyRelationshipTokens } from '../../lib/companyRelationshipTypeConstants'
+import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD } from '../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -493,23 +493,19 @@ const crud = makeCrudRoute({
       const tenantId = ctx.auth?.tenantId ?? null
       const em = ctx.container.resolve<EntityManager>('em')
       const organizationIds = ctx.organizationIds ?? null
-      const profilesByEntityId = new Map<string, CustomerCompanyProfile>()
-      const typesByEntityId = new Map<string, string[]>()
+      const detailsById = new Map<string, CompanyListDetails>()
       for (let start = 0; tenantId && start < ids.length; start += COMPANY_HYDRATION_BATCH_SIZE) {
         const companyIds = ids.slice(start, start + COMPANY_HYDRATION_BATCH_SIZE)
         const companies = await loadCompanyListBatch(em, { companyIds, tenantId, organizationIds })
-        for (const company of companies) {
-          if (company.companyProfile) profilesByEntityId.set(company.id, company.companyProfile)
-          const tokens = company.companyRelationshipTypes.getItems().map((row) => row.relationshipType)
-          typesByEntityId.set(company.id, tokens.sort(compareCompanyRelationshipTokens))
-        }
+        for (const company of companies) detailsById.set(company.id, company)
       }
 
       payload.items = items.map((item) => {
         if (!item || typeof item !== 'object') return item
         const record = item as Record<string, unknown>
         const id = typeof record.id === 'string' ? record.id : ''
-        const profile = profilesByEntityId.get(id)
+        const details = detailsById.get(id)
+        const profile = details?.profile
         return {
           ...record,
           created_by_user_id: record.created_by_user_id ?? null,
@@ -524,7 +520,7 @@ const crud = makeCrudRoute({
             tax_id: profile.taxId ?? null,
           } : {}),
           parent_company_id: profile?.parentCompanyId ?? null,
-          relationship_type: typesByEntityId.get(id) ?? [],
+          relationship_type: details?.relationshipTypes ?? [],
         }
       })
     },
