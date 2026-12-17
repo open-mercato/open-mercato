@@ -686,10 +686,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const res = await POST(req)
 
     expect(res.status).toBe(201)
-    const companyUpdate = mockEmNativeUpdate.mock.calls.find(
-      (call) => (call[2] as any)?.customerEntityId === ownedCompanyId,
-    )
-    expect(companyUpdate).toBeDefined()
+    expect(mockEmPersist).toHaveBeenCalledWith(expect.objectContaining({ customerEntityId: ownedCompanyId }))
   })
 })
 
