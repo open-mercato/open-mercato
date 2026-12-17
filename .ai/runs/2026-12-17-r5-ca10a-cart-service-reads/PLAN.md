@@ -21,6 +21,7 @@
 | 1 | 1.4 | Typecheck guard: the four reads stay optional members | inline | done | 56c46fb6ec |
 | 1 | 1.5 | Real-PostgreSQL suite for the four reads | inline | done | 8e27847598 |
 | 1 | 1.6 | Upgrade note fragment cart-service-reads | inline | done | 87ba646dd5 |
+| 1 | 1.7-review-fix | Review fixes: malformed ids, §8.3 wording, staff-principal note, cross-tenant proposal cases | inline | done | — |
 
 ## Goal
 
@@ -82,6 +83,7 @@ Give `assisted_selling` four plain, tenant- and organization-scoped reads on the
 - **1.4 Typecheck guard: the four reads stay optional members** — `OptionalKeys<CartService>` + typed const array of the four names in `lib/cartService.typecheck.ts`.
 - **1.5 Real-PostgreSQL suite for the four reads** — `lib/__tests__/cartService.reads.integration.test.ts` modelled on `__tests__/privacy.erase.integration.test.ts`.
 - **1.6 Upgrade note fragment cart-service-reads** — `upgrade-notes/unreleased/2026-12-17-cart-service-reads.md`.
+- **1.7-review-fix Review fixes: malformed ids, §8.3 wording, staff-principal note, cross-tenant proposal cases** — from the independent review pass: non-UUID ids answer `null`/`[]` without a query (no 22P02 → 500); §8.3 reworded in place; JSDoc + note that a contradicting staff session yields `null`; cross-tenant and malformed-id cases in the real-PG suite; upgrade note wording for the not-yet-shipped consumer.
 
 ## Gate
 

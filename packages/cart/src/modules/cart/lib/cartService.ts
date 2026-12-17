@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -157,7 +158,8 @@ export type CartService = {
   /**
    * §3.1a / §8.3: the identity of the basket a token names within the given tenant, organization
    * and store; `null` for an unknown token, a proposal cart, another scope or a scope that
-   * contradicts the caller's authenticated principal. The caller applies the §8.4 binding.
+   * contradicts the caller's authenticated principal (a staff session of another tenant or
+   * organization included). The caller applies the §8.4 binding.
    */
   resolveBasketByToken?(input: CartServiceResolveBasketByTokenInput): Promise<CartServiceResolvedBasketIdentity | null>
   /**
@@ -206,9 +208,20 @@ function resolveCartServiceCommandBus(container: CartServiceContainer): CommandB
   return container.resolve<CommandBus>('commandBus')
 }
 
+const uuidSchema = z.string().uuid()
+
+function isUuid(value: unknown): value is string {
+  return uuidSchema.safeParse(value).success
+}
+
 type ProposalCartScope = { tenantId: string; organizationId: string; proposalCartId: string }
 
+function isProposalCartScope(input: ProposalCartScope): boolean {
+  return isUuid(input.tenantId) && isUuid(input.organizationId) && isUuid(input.proposalCartId)
+}
+
 async function findProposalCart(em: EntityManager, input: ProposalCartScope): Promise<Cart | null> {
+  if (!isProposalCartScope(input)) return null
   return findOneWithDecryption(
     em,
     Cart,
@@ -256,7 +269,8 @@ export class CartServiceImpl implements CartService {
   }
 
   async getForOrganizations(input: CartServiceGetForOrganizationsInput): Promise<CartSummary | null> {
-    const organizationIds = input.organizationIds
+    if (!isUuid(input.tenantId) || !isUuid(input.cartId)) return null
+    const organizationIds = Array.isArray(input.organizationIds) ? input.organizationIds.filter(isUuid) : null
     if (Array.isArray(organizationIds) && organizationIds.length === 0) return null
     const em = this.container.resolve<EntityManager>('em').fork()
     const where = {
@@ -270,7 +284,8 @@ export class CartServiceImpl implements CartService {
   }
 
   async resolveBasketByToken(input: CartServiceResolveBasketByTokenInput): Promise<CartServiceResolvedBasketIdentity | null> {
-    if (!input.tenantId || !input.organizationId) return null
+    if (!isUuid(input.tenantId) || !isUuid(input.organizationId)) return null
+    if (input.storeId != null && !isUuid(input.storeId)) return null
     const auth = resolveCartServiceAuth(this.container)
     if (auth?.tenantId && auth.tenantId !== input.tenantId) return null
     if (auth?.orgId && auth.orgId !== input.organizationId) return null

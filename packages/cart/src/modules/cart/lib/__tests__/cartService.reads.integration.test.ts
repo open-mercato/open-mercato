@@ -135,6 +135,7 @@ describeWithPostgres('cartService reads for assisted selling on PostgreSQL', () 
       expect(await read(scope.tenantId, [])).toBeNull()
       expect(await read(randomUUID(), [scope.organizationId])).toBeNull()
       expect(await read(randomUUID(), null)).toBeNull()
+      expect(await reads.getForOrganizations({ tenantId: scope.tenantId, organizationIds: null, cartId: 'not-a-uuid' })).toBeNull()
     })
 
     it('answers null for a proposal cart id', async () => {
@@ -211,7 +212,7 @@ describeWithPostgres('cartService reads for assisted selling on PostgreSQL', () 
       ])
     })
 
-    it('answers [] for a basket id and for another organization', async () => {
+    it('answers [] for a basket id, another organization, another tenant or a malformed id', async () => {
       const scope = newScope()
       const basket = await seedBasket(scope)
       await seedLine(scope, basket.id, 1)
@@ -221,6 +222,8 @@ describeWithPostgres('cartService reads for assisted selling on PostgreSQL', () 
 
       expect(await reads.getProposalCartLines({ ...scope, proposalCartId: basket.id })).toEqual([])
       expect(await reads.getProposalCartLines({ ...scope, organizationId: randomUUID(), proposalCartId: proposal.id })).toEqual([])
+      expect(await reads.getProposalCartLines({ ...scope, tenantId: randomUUID(), proposalCartId: proposal.id })).toEqual([])
+      expect(await reads.getProposalCartLines({ ...scope, proposalCartId: 'not-a-uuid' })).toEqual([])
     })
   })
 
@@ -264,7 +267,7 @@ describeWithPostgres('cartService reads for assisted selling on PostgreSQL', () 
       ])
     })
 
-    it('answers null for a basket id and for another organization', async () => {
+    it('answers null for a basket id, another organization, another tenant or a malformed id', async () => {
       const scope = newScope()
       const basket = await seedBasket(scope)
       const proposal = await seedProposal(scope, basket.id)
@@ -272,6 +275,8 @@ describeWithPostgres('cartService reads for assisted selling on PostgreSQL', () 
 
       expect(await reads.getProposalCartPricedLines({ ...scope, proposalCartId: basket.id })).toBeNull()
       expect(await reads.getProposalCartPricedLines({ ...scope, organizationId: randomUUID(), proposalCartId: proposal.id })).toBeNull()
+      expect(await reads.getProposalCartPricedLines({ ...scope, tenantId: randomUUID(), proposalCartId: proposal.id })).toBeNull()
+      expect(await reads.getProposalCartPricedLines({ ...scope, proposalCartId: 'not-a-uuid' })).toBeNull()
     })
   })
 })
