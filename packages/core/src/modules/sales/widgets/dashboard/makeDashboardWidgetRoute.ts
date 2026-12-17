@@ -79,11 +79,12 @@ async function resolveContext(
     throw new CrudHttpError(400, { error: translate('sales.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds: rawOrganizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
 
+  let organizationIds = rawOrganizationIds
   if (parsed.data.organizationId) {
     const rbac = container.resolve<RbacService>('rbacService')
     const authorized = auth?.sub && await rbac.userHasAllFeatures(auth.sub, requireFeatures, {
@@ -93,6 +94,20 @@ async function resolveContext(
     if (!authorized) {
       throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     }
+  } else if (auth?.sub && Array.isArray(organizationIds) && organizationIds.length > 1) {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const checks = await Promise.all(
+      organizationIds.map(async (orgId) => (
+        await rbac.userHasAllFeatures(auth.sub, requireFeatures, { tenantId, organizationId: orgId })
+          ? orgId
+          : null
+      )),
+    )
+    const authorizedOrganizationIds = checks.filter((orgId): orgId is string => orgId !== null)
+    if (authorizedOrganizationIds.length === 0) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+    organizationIds = authorizedOrganizationIds
   }
 
   return {

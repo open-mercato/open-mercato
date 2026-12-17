@@ -2,6 +2,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const TRUSTED_TENANT = '33333333-3333-4333-8333-333333333333'
 const TRUSTED_ORG = '11111111-1111-4111-8111-111111111111'
+const SECOND_TRUSTED_ORG = '44444444-4444-4444-8444-444444444444'
 const ACTOR_ID = '22222222-2222-4222-8222-222222222222'
 const FORGED_TENANT = '99999999-9999-4999-8999-999999999999'
 const FORGED_ORG = '88888888-8888-4888-8888-888888888888'
@@ -84,6 +85,53 @@ describe('sales dashboard widgets reject forged tenant/organization scope', () =
       ['dashboards.view', `sales.widgets.${name}`, documentFeature],
       { tenantId: TRUSTED_TENANT, organizationId: TRUSTED_ORG },
     )
+    expect(mockFindAndCountWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it.each(ROUTES)('$name narrows multi-organization all-orgs reads to organizations with document access', async ({ name, handler }) => {
+    mockResolveWidgetScope.mockResolvedValueOnce({
+      container: {
+        resolve: (key: string) => {
+          if (key === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+          throw new Error('cache unavailable')
+        },
+      },
+      auth: { sub: ACTOR_ID },
+      em: { marker: 'em' },
+      tenantId: TRUSTED_TENANT,
+      organizationIds: [TRUSTED_ORG, SECOND_TRUSTED_ORG],
+    })
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId: string }) => scope.organizationId === TRUSTED_ORG,
+    )
+
+    const res = await handler(new Request(`http://localhost/api/sales/dashboard/widgets/${name}?limit=5`))
+
+    expect(res.status).toBe(200)
+    expect(mockFindAndCountWithDecryption).toHaveBeenCalledTimes(1)
+    const [, , where] = mockFindAndCountWithDecryption.mock.calls[0]
+    expect(where).toMatchObject({ tenantId: TRUSTED_TENANT, organizationId: TRUSTED_ORG })
+    expect(JSON.stringify(where)).not.toContain(SECOND_TRUSTED_ORG)
+  })
+
+  it.each(ROUTES)('$name returns 403 in multi-organization mode when no organization grants document access', async ({ name, handler }) => {
+    mockResolveWidgetScope.mockResolvedValueOnce({
+      container: {
+        resolve: (key: string) => {
+          if (key === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+          throw new Error('cache unavailable')
+        },
+      },
+      auth: { sub: ACTOR_ID },
+      em: { marker: 'em' },
+      tenantId: TRUSTED_TENANT,
+      organizationIds: [TRUSTED_ORG, SECOND_TRUSTED_ORG],
+    })
+    mockUserHasAllFeatures.mockResolvedValue(false)
+
+    const res = await handler(new Request(`http://localhost/api/sales/dashboard/widgets/${name}?limit=5`))
+
+    expect(res.status).toBe(403)
     expect(mockFindAndCountWithDecryption).not.toHaveBeenCalled()
   })
 

@@ -123,7 +123,16 @@ async function classifyCustomEntity(
       const key = JSON.stringify(where)
       if (seen.has(key)) continue
       seen.add(key)
-      const row = await readEm.findOne(customEntity, where)
+      const row = await findOneWithDecryption(
+        readEm,
+        customEntity,
+        where,
+        { fields: ['id', 'accessRestricted'] },
+        {
+          tenantId: typeof where.tenantId === 'string' ? where.tenantId : null,
+          organizationId: typeof where.organizationId === 'string' ? where.organizationId : null,
+        },
+      )
       if (row) return { kind: 'custom', restricted: row.accessRestricted === true }
     }
 
@@ -151,6 +160,7 @@ export async function canReadRecordLockTarget(
   if (organizationId !== null && !uuid.safeParse(organizationId).success) return false
 
   try {
+    // Isolated read EM avoids mutating or leaking into the caller's unit of work.
     const readEm = em.fork()
     const metadata = readEm.getMetadata().getByClassName(policy.entity, false)
     if (!metadata) return false
