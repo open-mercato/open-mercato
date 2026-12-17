@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -21,16 +23,15 @@ import { instanceApiRequest } from './helpers/standaloneToggle'
  * (skipped only outside ephemeral) with:
  *   GUIDED_TOUR_ENABLED=true
  *   GUIDED_TOUR_EMBEDDED_ENABLED=true
- *   GUIDED_TOUR_ALLOWED_ORIGINS=http://127.0.0.1:4173   (loopback origin, same hostname as instance.baseUrl)
+ *   GUIDED_TOUR_ALLOWED_ORIGINS=<origin of the allowlisted host server>
  *   GUIDED_TOUR_ANCHOR_TIMEOUT_MS=1000
- * The host page is not a real server: Playwright serves fixtures/host.html on the first loopback
- * allowed origin through page.route, so no extra process or port is needed.
+ * fixtures/host.html is served by two real HTTP servers on 127.0.0.1 with free ports: one allowlisted
+ * host and one foreign host. A page fulfilled through page.route has no network address, so Chromium's
+ * Local Network Access checks treat it as public and refuse to let it frame the loopback app.
  */
 
 const HOST_PATH = '/guided-tour-host'
 const HOST_HTML = fs.readFileSync(fileURLToPath(new URL('./fixtures/host.html', import.meta.url)), 'utf8')
-const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]'])
-const ALLOWED_HOST_ORIGIN = 'http://127.0.0.1:4173'
 const HANDSHAKE_TIMEOUT_MS = 20_000
 const REPLY_TIMEOUT_MS = 10_000
 const SILENCE_WINDOW_MS = 2_000
@@ -61,33 +62,6 @@ type EmbeddedConfig = {
   anchorTimeoutMs: number
 }
 
-async function readConfig(page: Page): Promise<EmbeddedConfig | null> {
-  const token = await getAuthToken(page.request, 'admin')
-  const response = await apiRequest(page.request, 'GET', '/api/guided_tours/config', { token })
-  if (!response.ok()) return null
-  return readJsonSafe<EmbeddedConfig>(response)
-}
-
-function pickHostOrigin(config: EmbeddedConfig | null, appUrl: string): string | null {
-  if (!config || config.embedded.enabled !== true) return null
-  const appHost = new URL(appUrl).hostname
-  for (const origin of config.embedded.allowedOrigins) {
-    const { hostname } = new URL(origin)
-    if (LOOPBACK_HOSTNAMES.has(hostname) && hostname === appHost) return origin
-  }
-  return null
-}
-
-function pickForeignOrigin(allowed: string[], appUrl: string): string {
-  const appUrlParsed = new URL(appUrl)
-  const basePort = Number(appUrlParsed.port || (appUrlParsed.protocol === 'https:' ? 443 : 80))
-  for (let offset = 1000; offset < 1100; offset += 1) {
-    const candidate = `${appUrlParsed.protocol}//${appUrlParsed.hostname}:${basePort + offset}`
-    if (!allowed.includes(candidate)) return candidate
-  }
-  throw new Error('[internal] Could not pick a non-allowlisted host origin')
-}
-
 function renderHostHtml(appUrl: string): string {
   const parsed = new URL(appUrl)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -96,17 +70,36 @@ function renderHostHtml(appUrl: string): string {
   return HOST_HTML.replace('"__APP_URL__"', () => JSON.stringify(parsed.toString()))
 }
 
-async function serveHost(page: Page, hostOrigin: string, appUrl: string): Promise<void> {
-  const body = renderHostHtml(appUrl)
-  await page.unroute(`${hostOrigin}${HOST_PATH}**`)
-  await page.route(`${hostOrigin}${HOST_PATH}**`, (route) =>
-    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body }),
-  )
+type HostServer = { origin: string; close: () => Promise<void> }
+
+async function startHostServer(appOrigin: () => string): Promise<HostServer> {
+  const server = http.createServer((req, res) => {
+    const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const target = requestUrl.searchParams.get('app')
+    if (req.method !== 'GET' || requestUrl.pathname !== HOST_PATH || !target || new URL(target).origin !== appOrigin()) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('not found')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(renderHostHtml(target))
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const { port } = server.address() as AddressInfo
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => {
+      server.closeAllConnections()
+      server.close(() => resolve())
+    }),
+  }
 }
 
 async function openHost(page: Page, hostOrigin: string, appUrl: string): Promise<void> {
-  await serveHost(page, hostOrigin, appUrl)
-  await page.goto(`${hostOrigin}${HOST_PATH}`)
+  await page.goto(`${hostOrigin}${HOST_PATH}?app=${encodeURIComponent(appUrl)}`)
 }
 
 function count(page: Page): Promise<number> {
@@ -164,18 +157,26 @@ test.describe('TC-GUIDED-TOURS-EMBED-001: embedded guided tour host protocol', (
   test.skip(unavailableReason !== null, `Dedicated app instance ${unavailableReason}`)
 
   let instance: IsolatedAppInstance | null = null
+  let allowedHost: HostServer | null = null
+  let foreignHost: HostServer | null = null
   let appUrl = ''
   let hostOrigin = ''
+  let foreignOrigin = ''
   let config: EmbeddedConfig | null = null
 
   test.beforeAll(async ({ request }) => {
     test.setTimeout(240_000)
+    const appOrigin = () => new URL(appUrl).origin
+    allowedHost = await startHostServer(appOrigin)
+    foreignHost = await startHostServer(appOrigin)
+    hostOrigin = allowedHost.origin
+    foreignOrigin = foreignHost.origin
     const startedAt = Date.now()
     instance = await startIsolatedAppInstance({
       env: {
         GUIDED_TOUR_ENABLED: 'true',
         GUIDED_TOUR_EMBEDDED_ENABLED: 'true',
-        GUIDED_TOUR_ALLOWED_ORIGINS: ALLOWED_HOST_ORIGIN,
+        GUIDED_TOUR_ALLOWED_ORIGINS: hostOrigin,
         GUIDED_TOUR_ANCHOR_TIMEOUT_MS: '1000',
       },
     })
@@ -189,13 +190,15 @@ test.describe('TC-GUIDED-TOURS-EMBED-001: embedded guided tour host protocol', (
     expect(response.ok(), 'GET /api/guided_tours/config should succeed on isolated instance').toBe(true)
     config = await readJsonSafe<EmbeddedConfig>(response)
     expect(config?.embedded.enabled, 'Isolated instance should have embedded guided tours enabled').toBe(true)
-    const resolvedOrigin = pickHostOrigin(config, appUrl)
-    expect(resolvedOrigin, 'Isolated instance should expose a loopback allowed origin').not.toBeNull()
-    hostOrigin = resolvedOrigin as string
+    expect(config?.embedded.allowedOrigins, 'Isolated instance should allowlist the host server origin').toEqual([hostOrigin])
   })
 
   test.afterAll(async () => {
-    await instance?.stop()
+    try {
+      await instance?.stop()
+    } finally {
+      await Promise.all([allowedHost?.close(), foreignHost?.close()])
+    }
   })
 
   test.beforeEach(({}, testInfo) => {
@@ -227,7 +230,6 @@ test.describe('TC-GUIDED-TOURS-EMBED-001: embedded guided tour host protocol', (
 
   test('messages from a non-allowlisted origin are ignored', async ({ browser }) => {
     await withIsolatedPage(browser, appUrl, async (page) => {
-      const foreignOrigin = pickForeignOrigin(config?.embedded.allowedOrigins ?? [], appUrl)
       await openHost(page, foreignOrigin, `${appUrl}${PEOPLE_PATH}`)
       const frame = page.frameLocator('iframe')
       const framed = await frame
