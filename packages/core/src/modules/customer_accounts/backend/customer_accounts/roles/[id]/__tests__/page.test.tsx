@@ -2,11 +2,12 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import CustomerRoleDetailPage from '../page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import type { CrudFormGroupComponentProps } from '@open-mercato/ui/backend/CrudForm'
 
 const readApiResultOrThrowMock = jest.fn()
 
@@ -39,6 +40,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 type CapturedCrudFormProps = {
   initialValues?: Record<string, unknown>
+  groups?: Array<{ id: string; component?: React.ComponentType<CrudFormGroupComponentProps> }>
   onDelete?: () => Promise<void> | void
   onSubmit?: (values: Record<string, unknown>) => Promise<void>
 }
@@ -138,5 +140,64 @@ describe('customer role detail page Delete control (issue #9009)', () => {
     await expect(props.onSubmit?.({ name: 'Changed name', features: [] })).rejects.toMatchObject({ status: 400 })
     expect(apiCall).toHaveBeenCalledTimes(failure === 'role' ? 1 : 2)
     expect(flash).not.toHaveBeenCalled()
+  })
+})
+
+function permissionsEditorOf(props: CapturedCrudFormProps): React.ComponentType<CrudFormGroupComponentProps> {
+  const component = props.groups?.find((group) => group.id === 'permissions')?.component
+  if (!component) throw new Error('[internal] permissions group has no component')
+  return component
+}
+
+describe('customer role detail page portal permissions', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.mocked(apiCall).mockReset()
+    readApiResultOrThrowMock.mockReset()
+  })
+
+  it('lists the portal features declared by modules next to the built-in ones', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ id: 'role-123', name: 'Buyers', features: [], isDefault: false })
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: {
+        items: [
+          { id: 'portal.orders.view', title: 'View orders (declared)', module: 'sales' },
+          { id: 'portal.time_reports.view', title: 'portal.time_reports.view', module: 'staff' },
+        ],
+      },
+      response: {} as Response,
+      cacheStatus: null,
+    })
+
+    const props = await renderRolePage('role-123')
+    const PermissionsEditor = permissionsEditorOf(props)
+    renderWithProviders(<PermissionsEditor values={{ features: ['portal.time_reports.view'] }} setValue={jest.fn()} errors={{}} />)
+
+    expect(await screen.findByText('Time reports')).toBeTruthy()
+    expect(screen.getByText('portal.time_reports.view')).toBeTruthy()
+    expect(screen.getByText('View orders')).toBeTruthy()
+    expect(screen.queryByText('View orders (declared)')).toBeNull()
+    expect(apiCall).toHaveBeenCalledWith('/api/customer_accounts/admin/portal-features')
+  })
+
+  it('keeps the built-in features when the declared list cannot be loaded', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ id: 'role-123', name: 'Buyers', features: [], isDefault: false })
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: false,
+      status: 403,
+      result: { error: 'Forbidden' },
+      response: {} as Response,
+      cacheStatus: null,
+    })
+
+    const props = await renderRolePage('role-123')
+    const PermissionsEditor = permissionsEditorOf(props)
+    renderWithProviders(<PermissionsEditor values={{ features: [] }} setValue={jest.fn()} errors={{}} />)
+
+    await waitFor(() => expect(apiCall).toHaveBeenCalledWith('/api/customer_accounts/admin/portal-features'))
+    expect(screen.getByText('View orders')).toBeTruthy()
+    expect(screen.queryByText('Time reports')).toBeNull()
   })
 })
