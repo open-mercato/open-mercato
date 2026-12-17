@@ -67,9 +67,9 @@ export interface CheckAuthRateLimitResult {
 
 /**
  * Auth rate limiting fails open by default. Required shared enforcement fails closed.
- * Layer 1: IP check with ipConfig. Opted-in callers with an identifier but no
- * trusted address scope this limit to the identifier.
+ * Layer 1: IP check with ipConfig, or a shared fallback quota for anonymous clients.
  * Layer 2 (optional): compound IP + hashed identifier check with compoundConfig.
+ * Opted-in anonymous clients check the identifier before consuming the fallback quota.
  */
 export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Promise<CheckAuthRateLimitResult> {
   const failClosed = options.requireShared === true
@@ -118,25 +118,45 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const enforcementOptions: [] | [CheckRateLimitOptions] = failClosed ? [{ failClosed, unavailableMessage }] : []
     const ipConfig = failClosed ? { ...options.ipConfig, requireShared: true } : options.ipConfig
 
+    const compoundConfig = failClosed && options.compoundConfig
+      ? { ...options.compoundConfig, requireShared: true }
+      : options.compoundConfig
     const compoundKey = emailHash ? `${clientKey}:${emailHash}` : null
-    const ipKey = !clientIp && options.isolateByIdentifierWithoutTrustedIp && compoundKey
-      ? `identifier:${compoundKey}`
-      : clientKey
-    if (options.ipCheck !== 'untrusted-only' || !clientIp) {
+    const identifierFirst = !clientIp && !verifiedClientId && options.isolateByIdentifierWithoutTrustedIp
+    let fallbackConsumed = false
+    if (identifierFirst && compoundConfig && compoundKey) {
+      const fallbackState = await rateLimiterService.get(clientKey, ipConfig).catch((error: unknown) => {
+        reportTelemetryError(error, { module: 'auth', code: 'auth.fallback_rate_limit_read_failed' })
+        return null
+      })
+      if (fallbackState && !fallbackState.allowed) {
+        const fallbackError = await checkRateLimit(rateLimiterService, ipConfig, clientKey, errorMessage, ...enforcementOptions)
+        if (failClosed && fallbackError?.status === 503) return reportRateLimitOutage(fallbackError)
+        if (fallbackError) return { error: fallbackError, compoundKey: null }
+        fallbackConsumed = true
+      }
+
+      const identifierError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)
+      if (failClosed && identifierError?.status === 503) return reportRateLimitOutage(identifierError)
+      if (identifierError) return { error: identifierError, compoundKey }
+    }
+
+    if (!fallbackConsumed && (options.ipCheck !== 'untrusted-only' || !clientIp)) {
+      const ipKey = verifiedClientId && options.isolateByIdentifierWithoutTrustedIp && compoundKey
+        ? `identifier:${compoundKey}`
+        : clientKey
       const ipError = await checkRateLimit(rateLimiterService, ipConfig, ipKey, errorMessage, ...enforcementOptions)
       if (failClosed && ipError?.status === 503) return reportRateLimitOutage(ipError)
       if (ipError) return { error: ipError, compoundKey: null }
     }
 
-    if (options.compoundConfig && compoundKey) {
-      const compoundConfig = failClosed ? { ...options.compoundConfig, requireShared: true } : options.compoundConfig
+    if (!identifierFirst && compoundConfig && compoundKey) {
       const compoundError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)
       if (failClosed && compoundError?.status === 503) return reportRateLimitOutage(compoundError)
       if (compoundError) return { error: compoundError, compoundKey }
-      return { error: null, compoundKey }
     }
 
-    return { error: null, compoundKey: null }
+    return { error: null, compoundKey }
   } catch (error) {
     if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
     reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })
