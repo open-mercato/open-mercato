@@ -162,8 +162,6 @@ describe('Discord interaction request body limits', () => {
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
   })
 
-<<<<<<< HEAD
-=======
   it.each([
     ['PING', 1, 'different-tenant'],
     ['command', 2, 'different-tenant'],
@@ -248,8 +246,6 @@ describe('Discord interaction request body limits', () => {
     expect(resolveById.mock.calls.map((call) => call[0])).toEqual(['row-a', 'row-b'])
     expect(credentialsResolve).not.toHaveBeenCalled()
   })
-
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   it('propagates a stream failure without calling the interaction handler', async () => {
     const failure = new Error('[internal] request stream failed')
     const body = new ReadableStream<Uint8Array>({ start(controller) { controller.error(failure) } })

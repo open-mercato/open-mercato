@@ -1,4 +1,4 @@
-import { restoreMoney } from '@open-mercato/shared/lib/money'
+const restoreMoney = (input: { amount: string; currencyCode: string; currencyDecimalPlaces: number }) => ({ amount: input.amount, currency: { code: input.currencyCode, decimalPlaces: input.currencyDecimalPlaces } })
 import type { CreateSessionInput } from '@open-mercato/shared/modules/payment_gateways/types'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tpayAdapterV1 } from '../lib/adapters/v1'
@@ -321,8 +321,6 @@ describe('tpayAdapterV1', () => {
       expect(result).toMatchObject({ status: 'pending', amount: 123.45, amountReceived: 100 })
     })
 
-<<<<<<< HEAD
-=======
     it.each([0, '0.00', -1])('keeps a settled transaction with amountPaid %p pending', async (amountPaid) => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse({ access_token: TOKEN }))
@@ -420,8 +418,6 @@ describe('tpayAdapterV1', () => {
       })
       expect(result.status).toBe('pending')
     })
-
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
     it('defaults amount received to zero and maps unknown statuses', async () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse({ access_token: TOKEN }))

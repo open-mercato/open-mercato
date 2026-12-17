@@ -220,18 +220,12 @@ The `official-modules` copy is unaffected and remains inert in this repo: the
 activate `forms`. Retiring it there is separate work in that repository, and until it happens the
 two copies can drift — so that PR should follow closely.
 
-<<<<<<< HEAD
-=======
-The authenticated runner requests `GET /api/forms/form-submissions/by-subject/:subject_type/:subject_id`
-with the optional `resume_form_id` query parameter ([#7067](https://github.com/open-mercato/open-mercato/issues/7067)). This opt-in filter returns active-actor submissions for the subject across the selected form's versions. It includes reopened submissions and drafts with saved progress, ordered by their latest update. A draft with only its initial revision and no recorded field changes is omitted. The authenticated detail response adds `formId` so the runner can check the form, subject and editable status when opening a submission. Requests without the new list filter retain the existing results and ordering. Explicit continuation still supports untouched same-form drafts, and the anonymous transport continues to use its existing token flow.
-
 ### Portal submission detail authorization
 
 `GET /api/forms/form-submissions/:id` requires a current, non-revoked, non-deleted actor assignment for the authenticated portal customer. A missing assignment returns `404 NOT_FOUND` before the route reads the submission details. Active participants keep the existing response schema and answer-field permissions. Staff detail, invitation resume and internal projection keep their existing access paths.
 
 This changes the authorization behavior of a STABLE API route (section 7). A compatibility bridge that still serves detail without an assignment would preserve the authorization flaw. Core-team maintainer @pkarw approved the Emergency Security Exception on 2026-12-16. Clients should open submissions through the authenticated runner or an invitation that grants legitimate access. Operators can use the existing actor-assignment workflow for intended participants and retain staff reads through the staff API. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-12-forms-portal-submission-access.md) and [exception record](../../upgrade-notes/security-exceptions/2026-12-12-forms-portal-submission-access.md).
 
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 ## Integration Coverage
 
 Root `AGENTS.md` requires integration coverage for every affected API path and key UI path, shipping

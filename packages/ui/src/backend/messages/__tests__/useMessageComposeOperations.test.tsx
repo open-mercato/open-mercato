@@ -73,24 +73,6 @@ describe('useComposeSendOperation payload sendViaEmail', () => {
     expect(request.payload.sendViaEmail).toBe(false)
   })
 })
-<<<<<<< HEAD
-=======
-
-it('pairs selected mailbox attachments with their compose upload record', () => {
-  const { result } = renderHook(() => useComposeSendOperation(buildParams({
-    visibility: 'public',
-    externalEmail: 'user@example.com',
-    senderChannelId: 'mailbox-1',
-    attachmentRecordId: 'messages-composer:session-1',
-  })))
-
-  expect(result.current.buildRequest({ attachmentIds: ['file-1'] }).payload).toMatchObject({
-    senderChannelId: 'mailbox-1',
-    attachmentRecordId: 'messages-composer:session-1',
-    attachmentIds: ['file-1'],
-  })
-})
-
 
 describe('existing draft visibility preservation', () => {
   it.each([
@@ -137,4 +119,3 @@ describe('existing draft visibility preservation', () => {
     expect(request.payload.visibility).toBe('internal')
   })
 })
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))

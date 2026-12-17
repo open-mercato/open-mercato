@@ -95,13 +95,8 @@ export async function POST(req: Request) {
       getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.logout_revoke_failed' })
     }
   }
-<<<<<<< HEAD
-  if (claims.userId) {
-=======
   const claims = refreshClaims ?? accessClaims
   if (claims.userId && (!refreshClaims || sessionRevoked)) {
-    const scope = { tenantId: claims.tenantId, organizationId: claims.organizationId }
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
     void emitAuthEvent('auth.logout', {
       id: claims.userId,
       tenantId: claims.tenantId,

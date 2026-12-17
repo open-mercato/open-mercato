@@ -590,8 +590,6 @@ curl -H "Authorization: Bearer <token>" \
 
 ## Changelog
 
-<<<<<<< HEAD
-=======
 ### 2026-11-25
 
 - Document the opt-in legacy role repair, explicit tenant-wide scope and exact-scope tombstone restoration.
@@ -602,7 +600,6 @@ curl -H "Authorization: Bearer <token>" \
 ### 2026-10-28
 - Documented the user widget override scope: rows are keyed by the target user's own tenant and organization, and restricted assigners need organization visibility of the target and the assign feature in the target's organization. PUT mutation guards run in the target's scope.
 
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 ### 2026-01-29
 - Documented `lazyDashboardWidget` usage to avoid importing client components during CLI discovery.
 

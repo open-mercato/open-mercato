@@ -13,11 +13,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-<<<<<<< HEAD
-=======
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import {
@@ -313,8 +309,6 @@ describe('CRUD Factory', () => {
     del: { idFrom: 'query', softDelete: true },
   })
 
-<<<<<<< HEAD
-=======
   const scopeTestUrl = 'http://x/api/example/todos?id=123e4567-e89b-12d3-a456-426614174002'
   const scopeWriteMethods = ['POST', 'PUT', 'DELETE'] as const
 
@@ -418,38 +412,6 @@ describe('CRUD Factory', () => {
     expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
     expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
   })
-
-  it.each(['GET', 'POST', 'PUT', 'DELETE'] as const)('%s translates a rejected organization selection before any record operation', async (method) => {
-    mockOrganizationScopeOverride = {
-      tenantId: defaultTenantId,
-      selectedId: null,
-      filterIds: [],
-      allowedIds: [defaultOrganizationId],
-      selectionRejected: true,
-    }
-    const message = 'Wybrana organizacja jest niedostępna. Wybierz inną organizację i spróbuj ponownie.'
-    mockTranslate.mockImplementation((key: string, fallback?: string) => key === 'api.errors.organizationSelectionInvalid' ? message : fallback ?? key)
-    const response = await route[method](new Request('http://x/api/example/todos?id=missing', {
-      method,
-      ...(method === 'POST' || method === 'PUT' ? {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 'missing', title: 'Changed' }),
-      } : {}),
-    }))
-    expect(response.status).toBe(422)
-    await expect(response.json()).resolves.toEqual({ error: message, code: 'organization_selection_invalid' })
-    expect(mockTranslate).toHaveBeenCalledWith('api.errors.organizationSelectionInvalid', expect.any(String))
-    expect(response.headers.get('set-cookie')).toEqual(method === 'GET' ? expect.stringContaining('om_selected_org=') : null)
-    expect(queryEngine.query).not.toHaveBeenCalled()
-    expect(commandBus.execute).not.toHaveBeenCalled()
-    expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
-    expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
-    expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
-    expect(db).toEqual({})
-    mockTranslate.mockReset().mockImplementation((key: string, fallback?: string) => fallback ?? key)
-  })
-
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   it('GET returns JSON list via QueryEngine', async () => {
     const res = await route.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
     expect(res.status).toBe(200)

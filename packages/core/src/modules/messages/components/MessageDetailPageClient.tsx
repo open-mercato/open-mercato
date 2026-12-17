@@ -1,11 +1,8 @@
 "use client"
 
 import * as React from 'react'
-<<<<<<< HEAD
-=======
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useBackendChrome, useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import { MessageComposer } from '@open-mercato/ui/backend/messages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'

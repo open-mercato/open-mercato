@@ -4,11 +4,7 @@ import type { Notification } from '../data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NOTIFICATION_ACTION_FORBIDDEN_ERROR_CODE } from '@open-mercato/shared/modules/notifications/types'
 import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
-<<<<<<< HEAD
-=======
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
-import type { RawBuilder } from 'kysely'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),

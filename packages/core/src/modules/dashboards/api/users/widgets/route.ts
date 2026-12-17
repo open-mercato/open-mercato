@@ -14,15 +14,8 @@ import {
 } from '@open-mercato/core/modules/dashboards/lib/widgetAssignmentScope'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-<<<<<<< HEAD
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
-=======
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   dashboardsTag,
@@ -162,11 +155,7 @@ export async function PUT(req: Request) {
 
   const widgets = await loadAllWidgets()
   const validWidgetIds = new Set(widgets.map((w) => w.metadata.id))
-<<<<<<< HEAD
-  const widgetIds = parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
-=======
   const submittedWidgetIds = parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
   const tenantId = auth.tenantId ?? null
 
@@ -189,18 +178,6 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: translate('dashboards.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
-<<<<<<< HEAD
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: tenantId ?? '',
-    organizationId,
-    userId: String(auth.sub),
-    resourceKind: RESOURCE_KIND,
-    resourceId: parsed.data.userId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { userId: parsed.data.userId, mode: parsed.data.mode, widgetIds },
-=======
   const guardResult = await runRouteMutationGuards({
     container,
     req,
@@ -215,13 +192,10 @@ export async function PUT(req: Request) {
       operation: 'update',
       mutationPayload: { userId: parsed.data.userId, mode: parsed.data.mode, widgetIds: submittedWidgetIds },
     },
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
-<<<<<<< HEAD
-=======
 
   const effective = userWidgetSettingsSchema.safeParse({
     mode: parsed.data.mode,
@@ -237,7 +211,6 @@ export async function PUT(req: Request) {
     }, { status: 400 })
   }
   const widgetIds = effective.data.widgetIds.filter((id) => validWidgetIds.has(id))
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
   let record = await em.findOne(DashboardUserWidgets, {
     userId: parsed.data.userId,
@@ -250,19 +223,7 @@ export async function PUT(req: Request) {
     if (record) {
       await em.remove(record).flush()
     }
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: tenantId ?? '',
-        organizationId,
-        userId: String(auth.sub),
-        resourceKind: RESOURCE_KIND,
-        resourceId: parsed.data.userId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return NextResponse.json({ ok: true, mode: 'inherit', widgetIds: [] })
   }
 
@@ -281,19 +242,7 @@ export async function PUT(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: tenantId ?? '',
-      organizationId,
-      userId: String(auth.sub),
-      resourceKind: RESOURCE_KIND,
-      resourceId: parsed.data.userId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true, mode: 'override', widgetIds })
 }

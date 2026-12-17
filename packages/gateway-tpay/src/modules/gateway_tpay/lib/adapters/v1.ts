@@ -17,7 +17,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { toTpayAmount } from '../amount'
 import { countDecimalPlaces, parseDecimal } from '@open-mercato/shared/lib/decimal'
-import type { Money } from '@open-mercato/shared/lib/money'
+import type { GatewayExpectedAmount } from '@open-mercato/shared/modules/payment_gateways/types'
 import { resolveTpayNotificationUrl } from '../callback-url'
 import { tpayHttpError, translateTpayText } from '../errors'
 import { mapTpayStatus } from '../status-map'
@@ -102,15 +102,9 @@ function resolveSettledStatus(
   status: UnifiedPaymentStatus,
   amount: number | undefined,
   amountPaid: number | undefined,
-  expectedAmount: Money | null | undefined,
+  expectedAmount: GatewayExpectedAmount | null | undefined,
   currency: string | undefined,
 ): UnifiedPaymentStatus {
-<<<<<<< HEAD
-  if (status !== 'captured' || amount === undefined || amountPaid === undefined) return status
-  const expected = toGrosze(amount)
-  const paid = toGrosze(amountPaid)
-  if (expected === null || paid === null || paid >= expected) return status
-=======
   if (status !== 'captured') return status
   const providerExpected = parseDecimal(amount)
   const paid = parseDecimal(amountPaid)
@@ -130,7 +124,6 @@ function resolveSettledStatus(
     return 'pending'
   }
   if (paid.gte(providerExpected)) return status
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   logger.warn('Tpay reported a settled transaction with a partial payment')
   return 'pending'
 }

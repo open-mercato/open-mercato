@@ -20,12 +20,7 @@ import { checkAllProviders } from '../../lib/provider-probe'
 import type { EmbeddingProviderProbe, ProviderAvailabilityEntry } from '../../lib/provider-probe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EmbeddingProviderConfig, EmbeddingProviderId, VectorDriver } from '../../../../vector'
-<<<<<<< HEAD
-import { EMBEDDING_PROVIDERS, DEFAULT_EMBEDDING_CONFIG, EmbeddingService } from '../../../../vector'
-=======
 import { EMBEDDING_PROVIDERS, DEFAULT_EMBEDDING_CONFIG } from '../../../../vector'
-import type { VectorStoreResolver } from '../../../../vector/provider'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 import {
   assertTenantOllamaBaseUrl,
   UnsafeOllamaBaseUrlError,

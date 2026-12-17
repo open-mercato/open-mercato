@@ -101,8 +101,6 @@
   "dashboards.analytics.widgets.topProducts.empty": "Brak danych o sprzedaży produktów dla tego okresu",
   "dashboards.analytics.widgets.topProducts.error": "Nie udało się załadować danych o produktach",
   "dashboards.analytics.widgets.topProducts.title": "Najlepsze produkty wg przychodu",
-<<<<<<< HEAD
-=======
   "dashboards.cli.analytics.exampleDataUnavailable": "Dane przykładowe analiz są niedostępne. Włącz moduł, który je udostępnia.",
   "dashboards.cli.repairRoleWidgets.applied": "Usunięto przypisania do ról innych najemców ({removed}) i przywrócono brakujące lokalne ustawienia domyślne ({restored}).",
   "dashboards.cli.repairRoleWidgets.invalidOrganization": "Organizacja nie należy do wybranego najemcy lub została usunięta.",
@@ -111,7 +109,6 @@
   "dashboards.cli.repairRoleWidgets.unavailableWidgets": "Widżety pulpitu są niedostępne. Spróbuj ponownie po załadowaniu rejestru widżetów.",
   "dashboards.cli.repairRoleWidgets.usage": "Użycie: {command}",
   "dashboards.errors.forbidden": "Brak dostępu",
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   "dashboards.errors.forbidden_scope": "Żądany zakres jest niedostępny",
   "dashboards.errors.invalidPayload": "Nieprawidłowe dane",
   "dashboards.errors.organization_required": "Wymagany kontekst organizacji",

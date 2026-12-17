@@ -2222,15 +2222,10 @@ Slices 2a through 2f deliver Phases 1–5 of SPEC-045d's original phase plan in 
 
 ## 18. Migration & Backward Compatibility
 
-<<<<<<< HEAD
-=======
 ### Reaction read-access correction (#7671, 2026-11-19)
 
 Reaction mutations now enforce the canonical message read rule (participant or `messages.view` plus live channel-thread access on an explicitly public external-conversation message) before disclosing channel linkage or changing reactions. Clients that previously reacted to unreadable messages receive the established masked 404 instead; adding a broad react grant cannot bypass a private note, a disconnected/unmapped channel, or the `messages.view` channel fallback. Participants and authorized public shared-channel readers retain the existing response schemas and add/remove behavior, and `_reactions` enrichment now surfaces reactions for authorized public shared-channel readers (#10388). Conflict text is translated rather than returning internal diagnostic reasons. No route, signature, event, ACL identifier, schema, startup or configuration changes are required. The STABLE denial narrowing uses the Emergency Security Exception because retaining the unreadable-message branch would keep the vulnerability. Core-team maintainer `@pkarw` approved the steps 1–3 waiver on 2026-12-16. Operators review custom react-only roles and grant `messages.view` only where public channel access is intended; clients handle 404 without inferring message existence. See UPGRADE_NOTES.md.
 
-For #10389, a duplicate reaction POST returns HTTP 200 with the existing success response fields. Client code that special-cased a duplicate 409 can handle both success statuses as 2xx. The command's `added` result can carry the optional `alreadyPresent` flag. No database migration is required.
-
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 This spec is the **first implementation** of the `communication_channels` hub. There is no v1 to be backward-compatible with. The BC impact is therefore characterised per the 13 contract-surface categories in `BACKWARD_COMPATIBILITY.md`:
 
 | # | Surface | Change | Impact |
@@ -2354,13 +2349,8 @@ None.
 
 - 2026-12-02: Enforce canonical channel-thread read access before reaction availability checks (#7671), enrich `_reactions` for authorized public channel readers (#10388), and add `role="group"` / `aria-pressed` to the reaction bar (#10390).
 - 2026-11-27: Require access to every mapped channel for Messages thread-wide access (#10612). The caller must own each personal mailbox mapped to the thread. Direct sender and recipient access follows the Messages participant rules. The reply command checks the delivery budget against the source conversation when available. `TC-CHANNEL-REPLY-003` covers the Messages detail route.
-<<<<<<< HEAD
-=======
-- 2026-11-25 — Identical outbound reaction requests reuse the same reaction ID and enqueue delivery once (#10389).
-
 - 2026-11-24: Keep SMTP-style replies deliverable when the parent retains its `outbound:` reference; wait only for adoption of provider-native references (#9071).
 - 2026-11-19: Require message read access before outbound reaction add/remove, mask unreadable targets and translate accessible conflicts (#7671).
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 - 2026-11-17: Resolve native outbound replies by scoped conversation provenance; refuse ambiguous/conflicting routes and retain explicit mailbox selection (#9739).
 
 - 2026-10-29: Block channel-email remote image loads until per-message consent (#7819); preserve safe embedded raster images and add sanitizer, enricher, widget, and browser network-request regression coverage.

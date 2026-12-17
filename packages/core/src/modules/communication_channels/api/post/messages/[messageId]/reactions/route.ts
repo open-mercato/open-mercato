@@ -137,13 +137,8 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Organization access is denied' },
         { status: 404, description: 'Message not found or not accessible' },
-<<<<<<< HEAD
-        { status: 409, description: 'Message not channel-linked or duplicate reaction' },
-        { status: 422, description: 'Invalid request body' },
-=======
         { status: 409, description: 'Message not channel-linked or conflicting reaction unavailable' },
         { status: 422, description: 'Invalid request body or unavailable selected organization' },
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
       ],
     },
   },

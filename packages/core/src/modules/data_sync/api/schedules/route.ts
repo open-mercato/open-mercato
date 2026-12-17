@@ -10,15 +10,11 @@ import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimi
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInvalidScheduleValueError } from '@open-mercato/shared/lib/schedule/invalidScheduleValue'
 import { buildScheduleValueErrorBody } from '../../lib/schedule-value'
-<<<<<<< HEAD
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
-=======
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { scheduleWriteErrorResponse } from '../../lib/schedule-write-error'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_sync.configure'] },

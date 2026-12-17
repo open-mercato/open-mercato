@@ -47,18 +47,15 @@ jest.mock('../modules/search/lib/embedding-config', () => ({
 }))
 
 jest.mock('../modules/search/lib/reindex-lock', () => ({
-<<<<<<< HEAD
-=======
   ...jest.requireActual('../modules/search/lib/reindex-lock'),
-  getActiveFulltextReindexLock: jest.fn(),
   getActiveVectorReindexGeneration: jest.fn(),
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   updateReindexProgress: jest.fn().mockResolvedValue(undefined),
   clearReindexLock: jest.fn().mockResolvedValue(undefined),
   isReindexLockDrained: jest.requireActual('../modules/search/lib/reindex-lock').isReindexLockDrained,
 }))
 
 jest.mock('../modules/search/lib/reindex-progress', () => ({
+  findActiveReindexProgressJob: jest.fn().mockResolvedValue(null),
   hasActiveReindexProgress: jest.fn().mockResolvedValue(true),
   incrementReindexProgress: jest.fn().mockResolvedValue(true),
   completeReindexProgress: jest.fn().mockResolvedValue(undefined),
@@ -72,18 +69,11 @@ import {
   __resetSkippedWithoutIndexingMemo,
   handleFulltextIndexJob,
 } from '../modules/search/workers/fulltext-index.worker'
-<<<<<<< HEAD
-import { updateReindexProgress, clearReindexLock } from '../modules/search/lib/reindex-lock'
-import {
-  completeReindexProgress,
-=======
-import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { updateReindexProgress, clearReindexLock, getActiveFulltextReindexLock, getActiveVectorReindexGeneration } from '../modules/search/lib/reindex-lock'
+import { updateReindexProgress, clearReindexLock, getActiveVectorReindexGeneration } from '../modules/search/lib/reindex-lock'
 import {
   completeReindexProgress,
   findActiveReindexProgressJob,
   failReindexProgress,
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   hasActiveReindexProgress,
   incrementReindexProgress,
 } from '../modules/search/lib/reindex-progress'

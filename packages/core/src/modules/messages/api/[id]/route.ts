@@ -370,10 +370,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 }
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-<<<<<<< HEAD
   const { ctx, scope } = await resolveMessageContext(req)
-=======
-  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const rawBody = await req.text()
   const parsed = updateDraftSchema.safeParse(await readJsonSafe(rawBody || '{}'))
   if (!parsed.success) {
@@ -384,7 +381,6 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     )
   }
   const input = parsed.data
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
 
@@ -663,17 +659,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Draft updated', schema: okResponseSchema },
       ],
       errors: [
-<<<<<<< HEAD
+        { status: 400, description: 'Invalid message payload', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: errorResponseSchema },
         { status: 404, description: 'Message not found', schema: errorResponseSchema },
         { status: 409, description: 'Only drafts can be edited, or the draft was modified concurrently (optimistic lock conflict)', schema: errorResponseSchema },
-=======
-        { status: 400, description: 'Invalid message payload', schema: errorResponseSchema },
-        { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
-        { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
-        { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },
-        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: draftErrorResponseSchema },
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: errorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
         { status: 503, description: 'External email budget enforcement is temporarily unavailable', schema: errorResponseSchema },
       ],

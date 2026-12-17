@@ -468,11 +468,6 @@ recorded in the hub inbox and answered in Discord — see § Interactions dispat
 
 ### 4. Connect the channel in Open Mercato
 
-<<<<<<< HEAD
-In `/backend/integrations`, find **Discord**, and connect a channel with the credential fields
-(`botToken`, `applicationId`, `publicKey`, `guildId`, `defaultChannelId`). `validateCredentials`
-calls `GET /users/@me` to confirm the token before persisting.
-=======
 In **Profile → My communication channels → Connect channel → Connect Discord**, connect a channel
 with the credential fields (`botToken`, `applicationId`, `publicKey`, `guildId`, `defaultChannelId`).
 The dialog is an embedded `CrudForm` that shows the same per-field hints as the integration
@@ -481,7 +476,6 @@ credentials form and validates required fields and the public-key format client-
 **Integrations → Discord** credentials form stores a separate, organization-wide credential that
 creates no channel; it backs the health probe, `register-slash-commands`, and any channel without
 its own credential (user guide § Integrations → Discord vs. Connect Discord).
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
 Optional env preconfiguration (provider-owned, applied from `setup.ts`, rerunnable via a provider
 CLI command — same pattern as other providers):
@@ -1215,8 +1209,6 @@ rule 3), and no variant should be considered done without it.
 
 ## Changelog
 
-<<<<<<< HEAD
-=======
 ### 2026-12-14 — Deduplicate overlapping AI auto-reply deliveries (#8279)
 
 - Check for a winning outcome inside the compose transaction so overlapping deliveries
@@ -1228,7 +1220,6 @@ rule 3), and no variant should be considered done without it.
 - Enforce exactly one signature-valid channel before acknowledging or dispatching, including legacy duplicate records across tenants or users.
 - Add localized field errors and deterministic transport/HTTP boundary regressions covering rejected and authorized interactions. No schema, startup, configuration format, architecture or dependency change.
 
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 ### 2026-10-29 — Bound public signed interaction bodies (#7241)
 
 - Reuse the shared streamed byte cap after header screening and before candidate lookup;

@@ -845,9 +845,6 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
-<<<<<<< HEAD
-        .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
-=======
         .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
       const scopedClaim = target
         ? claim
@@ -857,7 +854,6 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           .where('source_entity_id', 'is not distinct from', notification.sourceEntityId ?? null)
         : claim
       const claimResult = (await scopedClaim.executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
         throw actionAlreadyExecuted()

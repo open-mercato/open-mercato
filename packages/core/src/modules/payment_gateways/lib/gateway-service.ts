@@ -25,15 +25,9 @@ import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransacti
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
-<<<<<<< HEAD
 import { reconcileSessionAmountWithOrder, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
-=======
-import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
-import { restoreMoney } from '@open-mercato/shared/lib/money'
 import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemainingExact,
@@ -822,7 +816,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         const currencyDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
         const amount = parseDecimal(transaction.amount)
         const expectedAmount = amount && currencyCode && currencyDecimalPlaces !== null
-          ? restoreMoney({ amount: amount.toFixed(), currencyCode, currencyDecimalPlaces })
+          ? { amount: amount.toFixed(), currency: { code: currencyCode, decimalPlaces: currencyDecimalPlaces } }
           : null
         status = await adapter.getStatus({
           sessionId: readProviderSessionId(transaction),

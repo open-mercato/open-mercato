@@ -101,8 +101,6 @@
   "dashboards.analytics.widgets.topProducts.empty": "No product sales data for this period",
   "dashboards.analytics.widgets.topProducts.error": "Failed to load top products data",
   "dashboards.analytics.widgets.topProducts.title": "Top Products by Revenue",
-<<<<<<< HEAD
-=======
   "dashboards.cli.analytics.exampleDataUnavailable": "Analytics example data is unavailable. Enable the module that provides it.",
   "dashboards.cli.repairRoleWidgets.applied": "Removed {removed} foreign role assignments and restored {restored} missing local defaults.",
   "dashboards.cli.repairRoleWidgets.invalidOrganization": "Organization does not belong to the selected tenant or has been deleted.",
@@ -111,7 +109,6 @@
   "dashboards.cli.repairRoleWidgets.unavailableWidgets": "Dashboard widgets are unavailable. Retry once the widget registry is loaded.",
   "dashboards.cli.repairRoleWidgets.usage": "Usage: {command}",
   "dashboards.errors.forbidden": "Forbidden",
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   "dashboards.errors.forbidden_scope": "Requested scope is not accessible",
   "dashboards.errors.invalidPayload": "Invalid payload",
   "dashboards.errors.organization_required": "Organization context is required",

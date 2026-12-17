@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { asValue, createContainer } from 'awilix'
-import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { asFunction, asValue, createContainer } from 'awilix'
 import { Pool } from 'pg'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -59,7 +58,7 @@ describePostgres('embedding POST with real PostgreSQL settings and shared pgvect
     container.register({
       em: asValue(em),
       vectorDrivers: asValue([driver]),
-      moduleConfigService: asScopedService(createModuleConfigService),
+      moduleConfigService: asFunction(createModuleConfigService).scoped(),
     })
     mockGetAuthFromRequest.mockResolvedValueOnce({ sub: randomUUID(), tenantId })
     mockCreateRequestContainer.mockResolvedValueOnce(container)

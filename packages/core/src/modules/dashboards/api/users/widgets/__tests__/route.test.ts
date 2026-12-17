@@ -29,14 +29,11 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
+    if (name === 'crudMutationGuardService') return mutationGuard
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
 
-<<<<<<< HEAD
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
-=======
 const guardValidateMock = jest.fn<Promise<{ ok: boolean; status?: number; body?: Record<string, unknown>; shouldRunAfterSuccess?: boolean; metadata?: Record<string, unknown>; modifiedPayload?: Record<string, unknown> }>, [MutationGuardInput]>()
 const guardAfterSuccessMock = jest.fn<Promise<void>, [MutationGuardAfterInput]>()
 
@@ -49,8 +46,6 @@ const testGuard: MutationGuard = {
 }
 
 registerMutationGuards([{ moduleId: 'test', guards: [testGuard] }])
-
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 const getAuthFromRequestMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
 
@@ -62,14 +57,8 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
 }))
 
-<<<<<<< HEAD
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-=======
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 }))
 
 jest.mock('@open-mercato/core/modules/dashboards/lib/widgets', () => ({
@@ -112,21 +101,6 @@ describe('dashboards user widgets route mutation guard', () => {
     rbac.userHasAllFeatures.mockResolvedValue(true)
     rbac.getGrantedFeatures.mockResolvedValue([assignFeature])
     getAuthFromRequestMock.mockResolvedValue({ sub: adminUserId, tenantId, orgId: organizationId })
-<<<<<<< HEAD
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
-  })
-
-  it('short-circuits the write when the mutation guard blocks the request', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 409, body: { error: 'conflict' } })
-
-    const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
-
-    expect(response.status).toBe(409)
-    expect(await response.json()).toEqual({ error: 'conflict' })
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
-=======
     mutationGuard.validateMutation.mockReset()
     mutationGuard.afterMutationSuccess.mockReset()
     guardValidateMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
@@ -142,17 +116,12 @@ describe('dashboards user widgets route mutation guard', () => {
     expect(response.status).toBe(423)
     expect(await response.json()).toEqual({ error: 'locked' })
     expect(guardValidateMock).toHaveBeenCalledWith(
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
       expect.objectContaining({ resourceKind: 'dashboards.userWidgets', resourceId: targetUserId, operation: 'update' }),
     )
     expect(em.findOne).toHaveBeenCalledTimes(1)
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
-<<<<<<< HEAD
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
-=======
     expect(guardAfterSuccessMock).not.toHaveBeenCalled()
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   })
 
   it.each([true, false])('runs the legacy mutation guard in target scope (allowed: %s)', async (allowed) => {
@@ -194,12 +163,6 @@ describe('dashboards user widgets route mutation guard', () => {
     const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
 
     expect(response.status).toBe(200)
-<<<<<<< HEAD
-    expect(em.flush).toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
-      expect.objectContaining({ resourceKind: 'dashboards.userWidgets', resourceId: targetUserId, operation: 'update' }),
-=======
     expect(rbac.getGrantedFeatures).toHaveBeenCalledWith(adminUserId, { tenantId, organizationId: targetOrgId })
     expect(guardValidateMock).toHaveBeenCalledWith(expect.objectContaining({
       tenantId,
@@ -257,7 +220,6 @@ describe('dashboards user widgets route mutation guard', () => {
     expect(em.create).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ mode: 'override', widgetIdsJson: [] }),
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
     )
   })
 
@@ -356,15 +318,10 @@ describe('dashboards user widgets route tenant ownership', () => {
     em.flush.mockResolvedValue(undefined)
     em.remove.mockReturnValue({ flush: jest.fn().mockResolvedValue(undefined) })
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
-<<<<<<< HEAD
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
-=======
     rbac.userHasAllFeatures.mockResolvedValue(true)
     rbac.getGrantedFeatures.mockResolvedValue([assignFeature])
     guardValidateMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
     guardAfterSuccessMock.mockResolvedValue(undefined)
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
   })
 
   it('rejects a null-tenant non-superadmin write instead of writing across tenants', async () => {
@@ -375,11 +332,7 @@ describe('dashboards user widgets route tenant ownership', () => {
     const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
 
     expect(response.status).toBe(403)
-<<<<<<< HEAD
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
-=======
     expect(guardValidateMock).not.toHaveBeenCalled()
->>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
