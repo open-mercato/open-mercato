@@ -117,10 +117,10 @@ try:
             digest = hashlib.sha256((app / '.env').read_bytes()).hexdigest()
             full_command = command + parameters
             if terminal is None:
-                process = subprocess.Popen(full_command, cwd=app, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                process = subprocess.Popen(full_command, cwd=app, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
                 try:
-                    stdout, stderr = process.communicate('', timeout=40)
-                    status, output = process.returncode, stdout + stderr
+                    stdout, _ = process.communicate('', timeout=40)
+                    status, output = process.returncode, stdout
                 finally:
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
@@ -182,6 +182,7 @@ try:
             def legacy():
                 status, output = approved('legacy', ['init', '--reinstall'])
                 assert 'earliest removal: 0.13.0' in output
+                assert output.index('Database reset target:') < output.index('Deprecated:') < output.index('Dropped 1 tables.')
                 assert redis_cli(3, 'DBSIZE') == '0'
                 assert redis_cli(0, 'GET', 'sibling:keep') == owner
             run_case('legacy-warning-selected-db', legacy)
