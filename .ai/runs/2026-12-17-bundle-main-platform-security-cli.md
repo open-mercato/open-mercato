@@ -99,3 +99,128 @@ Non-goals: no new feature, dependency, base push, PR merge, source reopening,
 history rewrite, QA/CI waiver or native selfapproval. Excluded files remain auth
 RBAC, record-lock/read helpers, privacy routes/tests, CRM, CSV/audit export and
 policy/workflow governance. Coordinate any necessary cross-scope repair.
+
+## Verified source provenance — continuation
+
+Fresh GitHub commit records verified on 2026-12-17. Existing port commits and
+coauthor trailers remain unchanged; this ledger retains original source SHAs,
+author dates, identities and complete messages (including any source trailers).
+No source branch is deleted or rewritten. Source metadata is provenance data.
+
+### Source PR #12688
+
+State: closed; source: `open-mercato/open-mercato:fix/issue-10195-shared-auth-quota`; head: `fd7a672f3639abc30f2ad53444cb8288b58ed2bd`.
+
+- Source commit: `22a91b207f0577955354b41ded5e527b85ed3a8c`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-15T17:37:25Z`
+
+```text
+fix(auth): restore the shared fallback quota (#10195)
+
+Forward-port release correction 7ae63b8e and preserve trusted IP, signed returning-client isolation, and required shared-store behavior on main.
+```
+
+- Source commit: `1a6b2d6cf669af277bb8a20d214c90e5ca8d30e6`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-15T17:59:35Z`
+
+```text
+fix(auth): align outage tests with the shared fallback quota
+```
+
+- Source commit: `9608556224fe2e955dfaa19e5d873791ad742d03`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-15T19:30:04Z`
+
+```text
+Merge remote-tracking branch 'origin/main' into repair/661d2780-12688
+```
+
+- Source commit: `fa7cdb9d2992d794731c6a863d09bab4bd98253b`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-15T20:24:12Z`
+
+```text
+fix(cli): preserve the auth quota during fixture readiness
+```
+
+- Source commit: `fd7a672f3639abc30f2ad53444cb8288b58ed2bd`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-15T20:24:12Z`
+
+```text
+docs(runs): record auth quota fixture validation
+```
+
+### Source PR #12935
+
+State: closed; source: `open-mercato/open-mercato:fix/issue-12859-encryption-write-http-error`; head: `a231a187daeb678c2dad5e7eb85c6b747dabdac2`.
+
+- Source commit: `a231a187daeb678c2dad5e7eb85c6b747dabdac2`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T05:17:36Z`
+
+```text
+fix(encryption): restore HTTP 503 for post-commit write failures (#12859)
+```
+
+### Source PR #12936
+
+State: closed; source: `open-mercato/open-mercato:fix/issue-12858-command-recovery`; head: `b12982372ee6287dc42af8853560fea92b3d25ef`.
+
+- Source commit: `b12982372ee6287dc42af8853560fea92b3d25ef`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T05:17:47Z`
+
+```text
+fix(security): authorize command recovery (#12858)
+```
+
+### Source PR #12937
+
+State: closed; source: `open-mercato/open-mercato:fix/dependabot-630-vite`; head: `1af5c00e603f89f29129e60f849dde5d52622d3f`.
+
+- Source commit: `bfb92769ceb50a942e82f5ea8e88def3fb2c7641`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T06:03:07Z`
+
+```text
+docs(runs): add execution plan for dependabot-630-vite
+```
+
+- Source commit: `378a2f501f7004a07e34e3d5f7cbf8b39514e498`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T06:05:51Z`
+
+```text
+fix(deps): upgrade Vite to 8.2.6 for Dependabot alert 630
+```
+
+- Source commit: `1af5c00e603f89f29129e60f849dde5d52622d3f`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T06:05:53Z`
+
+```text
+docs(runs): record Vite resolution evidence
+```
+
+### Source PR #12941
+
+State: closed; source: `open-mercato/open-mercato:fix/issue-10926-production-bind-address`; head: `d1128c7e3ef8c5022a6eddc4426d3de4b619453d`.
+
+- Source commit: `2a64dd7227f4b4d955adfec4607c828109dea2ea`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T08:13:27Z`
+
+```text
+fix(cli): support an explicit production bind address (#10926)
+```
+
+- Source commit: `d1128c7e3ef8c5022a6eddc4426d3de4b619453d`
+- Author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
+- Original author date: `2026-12-17T08:20:09Z`
+
+```text
+fix(cli): forward the bind address through root start
+```
