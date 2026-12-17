@@ -295,7 +295,7 @@ describe('widget data batch route error mapping', () => {
       const interceptorOrganizationIds = mockBeforeInterceptors.mock.calls
         .map(([input]: [{ context: { organizationId: string } }]) => input.context.organizationId)
         .sort()
-      expect(interceptorOrganizationIds).toEqual(['', organizationId, organizationId])
+      expect(interceptorOrganizationIds).toEqual([organizationId, organizationId, organizationId])
     } finally {
       delete rbacService.resolveFeatureOrganizationAccess
       analyticsRegistry.getRequiredFeatures.mockReset()
