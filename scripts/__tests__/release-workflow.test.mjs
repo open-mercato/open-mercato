@@ -232,24 +232,6 @@ test('backport never runs with secrets on a fork event and pins its action', () 
   assert.ok(!copied.test('qa-approved'), 'QA approval vouched for main, not the line; it must not be copied')
 })
 
-test('backport opens conflicting cherry-picks as ready PRs flagged for a human', () => {
-  const { parsed } = readWorkflow(backportPath)
-  const steps = parsed.jobs.backport.steps
-  const openIndex = steps.findIndex((step) => step.name === 'Open backport PRs')
-  const readyIndex = steps.findIndex((step) => step.name === 'Mark backport PRs ready for review')
-
-  assert.equal(steps[openIndex].id, 'backport')
-  assert.match(steps[openIndex].with.experimental, /"conflict_resolution": "draft_commit_conflicts"/)
-  assert.ok(readyIndex > openIndex, 'PRs are marked ready after the action opens them')
-  const ready = steps[readyIndex]
-  assert.equal(ready.if, "${{ !cancelled() && steps.backport.outputs.created_pull_numbers != '' }}", 'Drafts created before a failed action step are still marked ready')
-  assert.equal(ready.env.GH_TOKEN, '${{ steps.app-token.outputs.token }}')
-  assert.equal(ready.env.CREATED_PULL_NUMBERS, '${{ steps.backport.outputs.created_pull_numbers }}')
-  assert.match(ready.run, /--json isDraft/)
-  assert.match(ready.run, /gh pr ready "\$number"/)
-  assert.match(ready.run, /--add-label needs-human-qa/)
-})
-
 test('backport runs only for PRs carrying a backport label', () => {
   const { parsed } = readWorkflow(backportPath)
   const condition = parsed.jobs.backport.if

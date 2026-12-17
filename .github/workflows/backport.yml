@@ -3,9 +3,7 @@ name: Backport
 # Cherry-picks a merged PR onto another line (CONTRIBUTING.md § Releasing): label it
 # `backport release/vX.Y.x` (a fix on main → a release line) or `backport main` (a hotfix that
 # landed on a release line first), before or after the merge. Each label opens one ready-for-review
-# PR. A conflicting cherry-pick is still opened, with the conflict markers committed and instructions
-# on the original PR: the action opens it as a draft, the next step marks it ready and labels it
-# `needs-human-qa`, so it is never mistaken for a clean backport (CI also fails on the markers).
+# PR; a conflict is committed, the PR is labelled `needs-human-qa` and instructions go on the original PR.
 #
 # `pull_request`, not `pull_request_target`: fork PRs get no secrets, so a merged fork
 # contribution is skipped here and ported by hand.
@@ -64,8 +62,7 @@ jobs:
           add_labels: 'backport,review'
           experimental: '{"conflict_resolution": "draft_commit_conflicts"}'
 
-      # draft_commit_conflicts opens a conflicting backport as a draft; open every backport as a
-      # normal PR, and flag the formerly-draft ones so their committed conflict is resolved by hand.
+      # draft_commit_conflicts opens a conflicting backport as a draft: mark it ready and flag it.
       - name: Mark backport PRs ready for review
         if: ${{ !cancelled() && steps.backport.outputs.created_pull_numbers != '' }}
         env:
