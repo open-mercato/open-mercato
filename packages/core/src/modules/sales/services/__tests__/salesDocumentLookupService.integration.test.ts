@@ -443,4 +443,57 @@ describeWithPostgres('salesDocumentLookupService against PostgreSQL', () => {
       await expect(service.findPaymentByOperationKey({ ...scope, orderId, operationKey: 'gw-1' })).resolves.toBeNull()
     }, 60_000)
   })
+
+  describe('findDocumentByCreationKey', () => {
+    it('follows a keyed order through create, delete, undo and retirement, agreeing with sales.orders.create', async () => {
+      const scope = newScope()
+      const statuses = await seedStatuses(scope, ['draft'])
+      const bus = new CommandBus()
+      const creationKey = `checkout:${randomUUID()}:1`
+      const service = lookup()
+      const read = (key = creationKey) => service.findDocumentByCreationKey({ ...scope, creationKey: key })
+
+      await expect(read()).resolves.toBeNull()
+      const orderId = await createOrder(bus, scope, { creationKey, statusEntryId: statuses.draft })
+      const persisted = await orm.em.fork().findOneOrFail(SalesOrder, { id: orderId })
+      const created = await read(`  ${creationKey} `)
+      expect(created).toMatchObject({
+        documentKind: 'order',
+        state: 'created',
+        document: { id: orderId, number: persisted.orderNumber, statusValue: 'draft', currencyCode: 'USD' },
+      })
+      expect(created!.document!.lines.map((line) => line.cartLineId)).toEqual(['cart-line-a', null, 'cart-line-c'])
+
+      const removal = await bus.execute('sales.orders.delete', { input: { body: { id: orderId } }, ctx: buildCtx(scope) })
+      await expect(read()).resolves.toEqual({ documentKind: 'order', state: 'removed', document: null })
+      await bus.undo(removal.logEntry!.undoToken!, buildCtx(scope))
+      await expect(read()).resolves.toMatchObject({ documentKind: 'order', state: 'created', document: { id: orderId } })
+
+      await bus.execute('sales.orders.delete', { input: { body: { id: orderId } }, ctx: buildCtx(scope) })
+      await bus.execute('sales.documents.retire_creation_key', {
+        input: { ...scope, creationKey, documentKind: 'order' },
+        ctx: buildCtx(scope),
+      })
+      await expect(read()).resolves.toEqual({ documentKind: 'order', state: 'retired', document: null })
+    }, 90_000)
+
+    it('reads a keyed quote, a never-used key and the key from another organization or tenant', async () => {
+      const scope = newScope()
+      const bus = new CommandBus()
+      const creationKey = `checkout:${randomUUID()}:1`
+      const quoteId = await createQuote(bus, scope, { creationKey })
+      const service = lookup()
+
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey })).resolves.toMatchObject({
+        documentKind: 'quote',
+        state: 'created',
+        document: { id: quoteId },
+      })
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey: `${creationKey}:other` })).resolves.toBeNull()
+      await expect(service.findDocumentByCreationKey({ tenantId: scope.tenantId, organizationId: randomUUID(), creationKey }))
+        .resolves.toBeNull()
+      await expect(service.findDocumentByCreationKey({ tenantId: randomUUID(), organizationId: scope.organizationId, creationKey }))
+        .resolves.toBeNull()
+    }, 60_000)
+  })
 })
