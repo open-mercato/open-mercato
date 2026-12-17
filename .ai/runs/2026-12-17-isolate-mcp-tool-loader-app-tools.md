@@ -60,8 +60,8 @@ Isolate per-module compilation and import failures in the standalone bundled gen
 
 ### Phase 2: Update Agent Orchestrator guidelines
 
-- [ ] 2.1 Update `AGENTS.md` rule for app-module `defineAiTool`
-- [ ] 2.2 Update `om-create-opencode-agent` skill `SKILL.md`
+- [x] 2.1 Update `AGENTS.md` rule for app-module `defineAiTool` — 5f2b519b813
+- [x] 2.2 Update `om-create-opencode-agent` skill `SKILL.md` — 5f2b519b813
 
 ### Phase 3: Regression tests and verification
 
