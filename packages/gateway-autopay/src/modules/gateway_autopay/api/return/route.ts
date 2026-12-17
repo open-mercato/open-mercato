@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -24,6 +25,20 @@ function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { 
     && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
 }
 
+const MAX_REPORTED_CREDENTIALS_ERRORS = 1000
+const reportedCredentialsErrors = new Set<string>()
+
+function reportUnreadableCredentialsOnce(error: Error & { reason?: string }, tenantId: string): void {
+  const reportKey = `${tenantId}:${error.reason ?? ''}`
+  if (reportedCredentialsErrors.has(reportKey)) return
+  if (reportedCredentialsErrors.size >= MAX_REPORTED_CREDENTIALS_ERRORS) reportedCredentialsErrors.clear()
+  reportedCredentialsErrors.add(reportKey)
+  reportAutopayError(error, 'gateway_autopay.return_credentials_unavailable', {
+    tenantId,
+    ...(error.reason ? { reason: error.reason } : {}),
+  })
+}
+
 export const metadata = {
   path: '/gateway_autopay/return',
   GET: { requireAuth: false },
@@ -41,6 +56,21 @@ export async function GET(req: Request) {
     },
     status,
   )
+
+  const temporarilyUnavailable = () => {
+    const response = messageResponse(
+      {
+        title: t('gateway_autopay.return.temporarilyUnavailableTitle', 'Payment status temporarily unavailable'),
+        message: t(
+          'gateway_autopay.return.temporarilyUnavailable',
+          'We cannot check this payment right now. Try again shortly, or check the payment status in the shop.',
+        ),
+      },
+      503,
+    )
+    response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
+    return response
+  }
 
   const container = await createRequestContainer()
   const limited = await limitPublicRequest(container, req, 'return')
@@ -65,17 +95,13 @@ export async function GET(req: Request) {
         })
       } catch (error: unknown) {
         if (!isCredentialsEncryptionUnavailable(error)) throw error
-        reportAutopayError(error, 'gateway_autopay.return_failed')
+        reportUnreadableCredentialsOnce(error, candidate.tenantId)
         if (error.reason === 'no-dek') skippedForMissingKey = true
         continue
       }
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
     }
-    if (verified.length === 0 && skippedForMissingKey) {
-      const response = unavailable(503)
-      response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
-      return response
-    }
+    if (verified.length === 0 && skippedForMissingKey) return temporarilyUnavailable()
     if (verified.length !== 1) return unavailable(400)
 
     const [transaction] = verified
@@ -102,6 +128,7 @@ export async function GET(req: Request) {
     )
   } catch (error) {
     reportAutopayError(error, 'gateway_autopay.return_failed')
+    if (isEncryptionUnavailableError(error)) return temporarilyUnavailable()
     return unavailable(500)
   }
 }

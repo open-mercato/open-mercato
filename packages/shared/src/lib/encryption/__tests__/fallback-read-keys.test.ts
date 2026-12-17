@@ -2,12 +2,14 @@ import crypto from 'node:crypto'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import { decryptCustomFieldValue } from '../customFieldValues'
+import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { createLogger } from '../../logger'
 import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { registerEntityIds } from '../entityIds'
-import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
+import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests, type KmsService, type TenantDek } from '../kms'
 import { TenantEncryptionSubscriber } from '../subscriber'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -20,6 +22,10 @@ const fallbackSecret = 'fallback-read-keys-test-secret'
 const vaultKey = Buffer.alloc(32, 61).toString('base64')
 const unrelatedKey = Buffer.alloc(32, 62).toString('base64')
 const entityId = 'test:fallback_read_entity'
+
+beforeEach(() => {
+  resetKmsServiceForTests()
+})
 
 type DuckResponse = { ok: boolean; status: number; json: () => Promise<unknown> }
 
@@ -51,8 +57,7 @@ async function derivedKeyFor(tenantId: string): Promise<string> {
 
 function makePolicyEm(tenantId: string) {
   const rows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }, { field: 'note' }] }]
-  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-    rows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1]))
+  const execute = jest.fn(createEncryptionMapsExecutor(() => rows))
   return { execute }
 }
 
@@ -183,18 +188,18 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect(decrypted.note).toBe('')
   })
 
-  it('does not look for other keys when every field opens with the current key', async () => {
+  it('lists the read keys once for a cold tenant and not again once the current key is held (Phase 3, D57)', async () => {
     configureVaultWithFallback()
     const tenantId = 'fallback-read-not-needed'
     installVault({ [tenantId]: vaultKey })
     const kms = createKmsService()
     const readDeks = jest.spyOn(kms as Required<KmsService>, 'getTenantReadDeks')
-    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms, isolatedKeyCache: true })
+    const stored = { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }
 
-    const decrypted = await service.decryptEntityPayload(entityId, { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }, tenantId)
-
-    expect(decrypted).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
-    expect(readDeks).not.toHaveBeenCalled()
+    expect(await service.decryptEntityPayload(entityId, stored, tenantId)).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(await service.decryptEntityPayload(entityId, stored, tenantId)).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(readDeks).toHaveBeenCalledTimes(1)
   })
 
   it('decrypts with the single key when the KMS offers no read keys', async () => {
@@ -212,7 +217,7 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
   })
 
-  it('warns and reports without key material, keeping the stored value, when listing the other read keys fails', async () => {
+  it('answers EncryptionUnavailableError, warning and reporting without key material, when listing the other read keys fails (D32)', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     const tenantId = 'fallback-read-list-failure'
     const lookupError = new Error('vault unreachable')
@@ -230,7 +235,8 @@ describe('reads of values sealed with the env fallback key while Vault is config
     const foreign = encryptWithAesGcm('other key', unrelatedKey).value
 
     try {
-      expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+      await expect(service.decryptEntityPayload(entityId, { secret: foreign }, tenantId))
+        .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' }, cause: lookupError })
     } finally {
       unregister()
     }
@@ -319,12 +325,14 @@ describe('read keys while Vault hangs, across services that each build their own
 
     for (let request = 0; request < 3; request += 1) {
       const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-      const values = await Promise.all(
+      const values = await Promise.allSettled(
         Array.from({ length: 5 }, () => decryptCustomFieldValue(vaultSealed, tenantId, service, undefined, { kind: 'text' })),
       )
-      expect(values).toEqual(Array(5).fill(vaultSealed))
-      const entity = await service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId)
-      expect(entity).toEqual({ secret: vaultSealed, note: 'sealed during the outage' })
+      expect(values.every((value) => value.status === 'rejected' && value.reason instanceof EncryptionUnavailableError)).toBe(true)
+      await expect(service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId))
+        .rejects.toBeInstanceOf(EncryptionUnavailableError)
+      const entity = await service.decryptEntityPayload(entityId, { note: outageSealed }, tenantId)
+      expect(entity).toEqual({ note: 'sealed during the outage' })
     }
 
     expect(fetchMock.mock.calls.length - probesAfterKeyLookup).toBeLessThanOrEqual(1)
@@ -333,6 +341,7 @@ describe('read keys while Vault hangs, across services that each build their own
   it('lists the read keys again once the current key is invalidated after Vault recovers', async () => {
     configureVaultWithFallback()
     process.env.VAULT_REQUEST_TIMEOUT_MS = '20'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '20'
     const tenantId = 'fallback-read-hanging-vault-recovery'
     let paused = true
     installHangingVault({ [tenantId]: vaultKey }, () => paused)
@@ -341,9 +350,11 @@ describe('read keys while Vault hangs, across services that each build their own
     const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
 
     const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    await expect(duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
 
     paused = false
+    await new Promise((resolve) => setTimeout(resolve, 50))
     duringOutage.invalidateDek(tenantId)
     const afterRecovery = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
 
@@ -363,7 +374,8 @@ describe('read keys while Vault hangs, across services that each build their own
     const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
 
     const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    await expect(duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
     expect((await duringOutage.getDek(tenantId))?.key).toBe(derived)
 
     paused = false
@@ -449,7 +461,7 @@ describe('read keys of pinned providers and reads during a Vault-only outage (Ph
     expect((await rotation.getReadDeks(tenantId)).map((dek) => dek.key)).toEqual([unrelatedKey])
   })
 
-  it('leaves an ORM load as stored on an unhealthy Vault-only instance, also for a tenant with a cached key', async () => {
+  it('decrypts an ORM load for a tenant with a cached key on an unhealthy Vault-only instance (Step 13)', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.VAULT_ADDR = 'http://vault.test'
     process.env.VAULT_TOKEN = 'token'
@@ -479,6 +491,6 @@ describe('read keys of pinned providers and reads during a Vault-only outage (Ph
 
     await subscriber.onLoad({ entity, meta, em } as never)
 
-    expect(entity.secret).toBe(sealed)
+    expect(entity.secret).toBe('stored while healthy')
   })
 })

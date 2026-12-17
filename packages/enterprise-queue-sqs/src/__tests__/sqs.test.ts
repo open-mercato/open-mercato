@@ -29,6 +29,7 @@ jest.mock('@aws-sdk/client-sqs', () => {
     SQSClient: class {
       async send(sent: { name: string; input: CommandInput }) {
         sentCommands.push({ name: sent.name, input: sent.input })
+        if (sent.name === 'SendMessageCommand') return { MessageId: 'message-id' }
         if (sent.name !== 'GetQueueAttributesCommand') throw new Error('[internal] unexpected command')
         const names = sent.input.AttributeNames as string[]
         if (names.includes('FifoQueue')) {
@@ -85,5 +86,22 @@ describe('Amazon SQS provider startup', () => {
       queueName: 'example',
       settings: { ...settings, source: queueUrl('work.fifo') },
     })).toThrow(expect.objectContaining({ code: 'invalid_route' }))
+  })
+
+  it('advertises the granularity used to round the native message delay', async () => {
+    const route = queueDriver.prepareRoute({ queueName: 'example', settings })
+    const signal = AbortSignal.timeout(5_000)
+    const driver = await queueDriver.createDriver({
+      routes: new Map([['example', route]]),
+      signal,
+      timeoutMs: 5_000,
+    })
+    try {
+      expect(route.capabilities.delayGranularityMs).toBe(1000)
+      await driver.publish(route, '{}', { delayMs: 1001, signal })
+      expect(sentCommands.find(({ name }) => name === 'SendMessageCommand')?.input.DelaySeconds).toBe(2)
+    } finally {
+      await driver.close({ signal })
+    }
   })
 })

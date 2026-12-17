@@ -1,10 +1,15 @@
-import { Collection, DateType, OptionalProps, type EventArgs } from '@mikro-orm/core'
-import { BeforeCreate, BeforeUpdate, Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Collection, DateType, OptionalProps, type EntityManager, type EventArgs } from '@mikro-orm/core'
+import { BeforeCreate, BeforeUpdate, Check, Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import type { DictionaryEntrySortMode } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
 import type { InteractionBodyFormat } from './validators'
 import { hashPersonPhoneDigits } from '../lib/personPhoneLookup'
+
+function nextCompanyVersion(record: { updatedAt: Date }, em: EntityManager): Date {
+  const prior = em.getUnitOfWork().getOriginalEntityData(record)?.updatedAt
+  return new Date(Math.max(Date.now(), prior instanceof Date ? prior.getTime() + 1 : 0))
+}
 
 export type CustomerEntityKind = 'person' | 'company'
 export type CustomerAddressFormat = 'line_first' | 'street_first'
@@ -130,17 +135,26 @@ export class CustomerEntity {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  @Property({
+    name: 'updated_at', type: Date,
+    onUpdate: (record: CustomerEntity, em) => record.kind === 'company' ? nextCompanyVersion(record, em) : new Date(),
+  })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
 
   @OneToOne(() => CustomerPersonProfile, (profile) => profile.entity, { nullable: true, mappedBy: 'entity' })
   personProfile?: CustomerPersonProfile | null
 
   @OneToOne(() => CustomerCompanyProfile, (profile) => profile.entity, { nullable: true, mappedBy: 'entity' })
   companyProfile?: CustomerCompanyProfile | null
+
+  @OneToMany(() => CustomerCompanyRelationshipType, (assignment) => assignment.company, { hidden: true, cascade: [] })
+  companyRelationshipTypes = new Collection<CustomerCompanyRelationshipType>(this)
 
   @OneToMany(() => CustomerAddress, (address) => address.entity)
   addresses = new Collection<CustomerAddress>(this)
@@ -357,11 +371,125 @@ export class CustomerCompanyProfile {
   parentCompanyId?: string | null
 }
 
+@Entity({ tableName: 'customer_company_identifiers' })
+@Index({
+  name: 'customer_company_identifiers_company_idx',
+  properties: ['tenantId', 'organizationId', 'companyEntityId', 'deletedAt', 'id'],
+})
+@Index({
+  name: 'customer_company_identifiers_active_unique',
+  expression: 'create unique index "customer_company_identifiers_active_unique" on "customer_company_identifiers" ("tenant_id", "organization_id", "category", "type", "country", "value_hash", "company_entity_id") nulls not distinct where "deleted_at" is null and "value_hash" is not null',
+})
+@Index({
+  name: 'customer_company_identifiers_primary_unique',
+  expression: 'create unique index "customer_company_identifiers_primary_unique" on "customer_company_identifiers" ("tenant_id", "organization_id", "company_entity_id") where "deleted_at" is null and "is_primary"',
+})
+@Check({
+  name: 'customer_company_identifiers_category_chk',
+  expression: `"category" = 'tax' or ("category" = 'registration' and not "is_primary")`,
+})
+@Check({
+  name: 'customer_company_identifiers_country_chk',
+  expression: `"country" is not null or ("category" = 'tax' and "type" = 'generic_tax')`,
+})
+@Check({
+  name: 'customer_company_identifiers_hash_chk',
+  expression: `"value_hash" is null or "value_hash" like 'v2:%'`,
+})
+export class CustomerCompanyIdentifier {
+  [OptionalProps]?: 'isPrimary' | 'valueHash' | 'verifiedAt' | 'verificationSource' | 'createdAt' | 'updatedAt' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @ManyToOne(() => CustomerEntity, {
+    fieldName: 'company_entity_id',
+    mapToPk: true,
+    deleteRule: 'restrict',
+    updateRule: 'cascade',
+  })
+  companyEntityId!: string
+
+  @Property({ type: 'text' })
+  category!: 'tax' | 'registration'
+
+  @Property({ type: 'string', length: 64 })
+  type!: string
+
+  @Property({ type: 'string', length: 2, nullable: true })
+  country!: string | null
+
+  @Property({ type: 'text' })
+  value!: string
+
+  @Property({ name: 'raw_value', type: 'text' })
+  rawValue!: string
+
+  @Property({ name: 'value_hash', type: 'text', nullable: true, hidden: true })
+  valueHash: string | null = null
+
+  @Property({ name: 'normalization_version', type: 'integer' })
+  normalizationVersion!: number
+
+  @Property({ name: 'is_primary', type: 'boolean', default: false })
+  isPrimary: boolean = false
+
+  @Property({ name: 'verified_at', type: Date, nullable: true })
+  verifiedAt: Date | null = null
+
+  @Property({ name: 'verification_source', type: 'text', nullable: true })
+  verificationSource: string | null = null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: nextCompanyVersion })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt: Date | null = null
+}
+
+@Entity({ tableName: 'customer_company_relationship_types' })
+@Index({ name: 'customer_company_relationship_types_scope_value_idx', properties: ['tenantId', 'organizationId', 'relationshipType'] })
+@Unique({ name: 'customer_company_relationship_types_company_value_uq', properties: ['company', 'relationshipType'] })
+export class CustomerCompanyRelationshipType {
+  [OptionalProps]?: 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerEntity, { fieldName: 'company_entity_id', updateRule: 'cascade', deleteRule: 'cascade' })
+  company!: CustomerEntity
+
+  @Property({ name: 'relationship_type', type: 'text' })
+  relationshipType!: string
+
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
 @Entity({ tableName: 'customer_deals' })
 @Index({ name: 'customer_deals_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
 @Index({
   name: 'customer_deals_closure_stats_idx',
   properties: ['organizationId', 'tenantId', 'closureOutcome', 'updatedAt'],
+})
+@Index({
+  name: 'customer_deals_type_idx',
+  expression: 'create index "customer_deals_type_idx" on "customer_deals" ("tenant_id", "organization_id", "deal_type", "id") where "deleted_at" is null',
 })
 export class CustomerDeal {
   [OptionalProps]?: 'status' | 'createdAt' | 'updatedAt' | 'deletedAt'
@@ -413,6 +541,9 @@ export class CustomerDeal {
 
   @Property({ name: 'source', type: 'text', nullable: true })
   source?: string | null
+
+  @Property({ name: 'deal_type', type: 'text', nullable: true })
+  dealType?: string | null
 
   @Property({ name: 'closure_outcome', type: 'text', nullable: true })
   closureOutcome?: string | null
@@ -599,6 +730,20 @@ export class CustomerActivity {
   deal?: CustomerDeal | null
 }
 
+export type CustomerInteractionMeetingEntryPoint = {
+  type: 'video' | 'phone' | 'sip' | 'more'
+  uri: string
+  label?: string
+  pin?: string
+  regionCode?: string
+}
+
+export type CustomerInteractionMeetingDetails = {
+  conferenceId?: string
+  entryPoints?: CustomerInteractionMeetingEntryPoint[]
+  notes?: string
+}
+
 @Entity({ tableName: 'customer_interactions' })
 @Index({
   name: 'customer_interactions_entity_status_scheduled_idx',
@@ -637,8 +782,13 @@ export class CustomerActivity {
   expression:
     `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
 })
+@Index({
+  name: 'customer_interactions_linked_entities_gin_idx',
+  expression:
+    `create index "customer_interactions_linked_entities_gin_idx" on "customer_interactions" using gin ("linked_entities" jsonb_path_ops)`,
+})
 export class CustomerInteraction {
-  [OptionalProps]?: 'status' | 'pinned' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'timezone' | 'durationMinutes' | 'location' | 'allDay' | 'recurrenceRule' | 'recurrenceEnd' | 'participants' | 'reminderMinutes' | 'visibility' | 'linkedEntities' | 'guestPermissions' | 'externalMessageId' | 'channelProviderKey' | 'channelId'
+  [OptionalProps]?: 'status' | 'pinned' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'timezone' | 'durationMinutes' | 'location' | 'meetingUrl' | 'meetingProvider' | 'meetingDetails' | 'allDay' | 'recurrenceRule' | 'recurrenceEnd' | 'participants' | 'reminderMinutes' | 'visibility' | 'linkedEntities' | 'guestPermissions' | 'externalMessageId' | 'channelProviderKey' | 'channelId'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -740,6 +890,15 @@ export class CustomerInteraction {
   @Property({ name: 'location', type: 'text', nullable: true })
   location?: string | null
 
+  @Property({ name: 'meeting_url', type: 'text', nullable: true })
+  meetingUrl?: string | null
+
+  @Property({ name: 'meeting_provider', type: 'text', nullable: true })
+  meetingProvider?: string | null
+
+  @Property({ name: 'meeting_details', type: 'jsonb', nullable: true })
+  meetingDetails?: CustomerInteractionMeetingDetails | null
+
   @Property({ name: 'all_day', type: 'boolean', nullable: true })
   allDay?: boolean | null
 
@@ -750,7 +909,7 @@ export class CustomerInteraction {
   recurrenceEnd?: Date | null
 
   @Property({ name: 'participants', type: 'jsonb', nullable: true })
-  participants?: Array<{ userId?: string; name?: string; email?: string; status?: string }> | null
+  participants?: Array<{ userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }> | null
 
   @Property({ name: 'reminder_minutes', type: 'int', nullable: true })
   reminderMinutes?: number | null
@@ -788,8 +947,8 @@ export class CustomerInteraction {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
 
-  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id' })
-  entity!: CustomerEntity
+  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id', nullable: true, deleteRule: 'no action' })
+  entity!: CustomerEntity | null
 }
 
 @Entity({ tableName: 'customer_comments' })
@@ -907,6 +1066,9 @@ export class CustomerAddress {
 
   @Property({ name: 'is_primary', type: 'boolean', default: false })
   isPrimary: boolean = false
+
+  @Property({ name: 'custom_values', type: 'json', nullable: true, hidden: true })
+  customValues?: Record<string, unknown> | string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

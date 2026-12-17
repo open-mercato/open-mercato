@@ -1,12 +1,16 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { SearchService } from '@open-mercato/search'
 import type { EmbeddingService } from '../../../../../vector'
-import { resolveEmbeddingConfig } from '../../../lib/embedding-config'
+import { resolveEmbeddingRuntimeConfig } from '../../../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import { resolveGlobalSearchStrategies } from '../../../lib/global-search-config'
 import {
   filterSearchResultsByEntityAccess,
@@ -100,17 +104,34 @@ export async function GET(req: Request) {
     const searchIndexer = container.resolve('searchIndexer') as SearchEntityConfigLookup
 
     // Fetch saved global search strategies (per-tenant; falls back to the instance default)
-    const strategies = await resolveGlobalSearchStrategies(container, { scope: { tenantId: auth.tenantId } })
+    let strategies = await resolveGlobalSearchStrategies(container, { scope: { tenantId: auth.tenantId } })
 
     // Load embedding config for vector strategy (only if vector is enabled)
     if (strategies.includes('vector')) {
       try {
-        const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null })
+        const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(container, { defaultValue: null, scope: { tenantId: auth.tenantId } })
         if (embeddingConfig) {
           const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-          embeddingService.updateConfig(embeddingConfig)
+          embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof UnsafeOllamaBaseUrlError) {
+          searchDebug('search.api.search.global', 'refused disallowed persisted tenant Ollama destination', {
+            tenantId: auth.tenantId,
+            reason: err.reason,
+          })
+          strategies = strategies.filter((strategy) => strategy !== 'vector')
+          if (strategies.length === 0) {
+            return NextResponse.json({
+              results: [],
+              strategiesUsed: [],
+              strategiesEnabled: strategies,
+              timing: 0,
+              query,
+              limit,
+            })
+          }
+        }
         // Embedding config not available, vector strategy may not work
       }
     }
@@ -163,7 +184,7 @@ export async function GET(req: Request) {
       viewer: { auth, container },
     }
 
-    const rawResults = await searchService.search(query, searchOptions)
+    const rawResults = await withReadReplica(() => searchService.search(query, searchOptions), { source: 'api', module: 'search' })
 
     // Defense in depth: a strategy that ignores `entityTypes` must still not leak
     // a presenter title, subtitle or deep link past the per-entity gate.
@@ -192,6 +213,7 @@ export async function GET(req: Request) {
       limit,
     })
   } catch (error: unknown) {
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     searchError('search.api.global', 'failed', {
       error: error instanceof Error ? error.message : error,
       stack: error instanceof Error ? error.stack : undefined,

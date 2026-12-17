@@ -4,7 +4,9 @@ import { parseEnv } from 'node:util'
 
 // .env.example ships no tenant encryption key (#7231). A .env materialized from
 // it gets a unique machine-local key once, so fresh installs encrypt tenant data
-// instead of silently storing it as plaintext. Existing .env files are never touched.
+// instead of silently storing it as plaintext. Existing .env files are not touched here; the one
+// exception is ./fresh-install-encryption-key.mjs, which fills an empty key line in place on a truly
+// fresh, non-production install (no Vault, no KMS driver, no tenant in the database).
 const GENERATED_SECRET_KEYS = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY']
 
 export function fillEmptyEnvSecrets(content, randomSource = randomBytes) {

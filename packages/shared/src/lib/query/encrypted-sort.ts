@@ -1,3 +1,4 @@
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { SortDir, type Sort } from './types'
 
@@ -6,6 +7,7 @@ export type QueryEncryptionService = {
     entityId: EntityId,
     tenantId?: string | null,
     organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
   ) => Promise<readonly string[]>
   isEnabled?: () => boolean
 }
@@ -59,9 +61,9 @@ export async function resolveEncryptedFieldNames(
   tenantId?: string | null,
   organizationId?: string | null,
 ): Promise<readonly string[] | null> {
-  if (service?.isEnabled && !service.isEnabled()) return []
+  if (!isTenantDataEncryptionEnabled()) return []
   if (!service?.getEncryptedFieldNames) return null
-  return await service.getEncryptedFieldNames(entity, tenantId ?? null, organizationId ?? null)
+  return await service.getEncryptedFieldNames(entity, tenantId ?? null, organizationId ?? null, { ignoreRuntimeHealth: true })
 }
 
 export function matchEncryptedSortFields(

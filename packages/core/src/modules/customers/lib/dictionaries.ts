@@ -10,6 +10,8 @@ import {
   renderDictionaryColor,
   renderDictionaryIcon,
 } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
+import { COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND } from './companyRelationshipTypeConstants'
+import { DEAL_TYPE_ROUTE_KIND } from './dealTypeConstants'
 
 export const CUSTOMER_DICTIONARY_KINDS = [
   'statuses',
@@ -18,6 +20,7 @@ export const CUSTOMER_DICTIONARY_KINDS = [
   'address-types',
   'activity-types',
   'deal-statuses',
+  DEAL_TYPE_ROUTE_KIND,
   'pipeline-stages',
   'job-titles',
   'industries',
@@ -25,6 +28,7 @@ export const CUSTOMER_DICTIONARY_KINDS = [
   'renewal-quarters',
   'person-company-roles',
   'interaction-statuses',
+  COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
 ] as const
 
 export type CustomerDictionaryKind = typeof CUSTOMER_DICTIONARY_KINDS[number]

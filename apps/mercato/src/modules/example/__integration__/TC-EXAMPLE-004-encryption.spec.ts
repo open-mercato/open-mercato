@@ -62,7 +62,12 @@ async function storedNotes(todoId: string): Promise<string | null> {
 async function scopedNotesTokenCount(todoId: string, tenantId: string, organizationId: string): Promise<number> {
   return withDatabase(async (client) => {
     const result = await client.query(
-      "select count(*)::text as count from search_tokens where entity_type = 'example:todo' and entity_id = $1 and tenant_id = $2 and organization_id = $3 and field = 'notes'",
+      `select count(*)::text as count
+         from search_tokens st
+         join search_token_entity_types et on et.id = st.entity_type
+         join search_token_fields f on f.id = st.field
+        where et.name = 'example:todo' and st.entity_id = $1::uuid
+          and st.tenant_id = $2 and st.organization_id = $3 and f.name = 'notes'`,
       [todoId, tenantId, organizationId],
     )
     return Number(result.rows[0]?.count ?? '0')

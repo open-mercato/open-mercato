@@ -9,7 +9,7 @@ import type { TodoLinkSummary } from '../types'
 import { generateTempId } from '@open-mercato/core/modules/customers/lib/detailHelpers'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CUSTOMER_INTERACTION_TASK_SOURCE } from '../../../lib/interactionCompatibility'
 
 const DEFAULT_TODO_SOURCE = CUSTOMER_INTERACTION_TASK_SOURCE
@@ -54,6 +54,8 @@ export type TaskFormPayload = {
     scheduledAt?: string | null
   }
   custom: Record<string, unknown>
+  /** Injected field values forwarded from CrudForm injection widgets. */
+  extra?: Record<string, unknown>
 }
 
 export type UsePersonTasksOptions = {
@@ -238,7 +240,7 @@ export function usePersonTasks({
         if (typeof error !== 'object' || error === null || !('status' in error) || error.status !== 403) {
           throw error
         }
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'customers',
           code: 'customers.person_tasks_legacy_fallback',
         })
@@ -323,12 +325,13 @@ export function usePersonTasks({
   }, [entityId, initialTasks, fetchPage, mapResponse])
 
   const createTask = React.useCallback(
-    async ({ base, custom }: TaskFormPayload) => {
+    async ({ base, custom, extra }: TaskFormPayload) => {
       if (!entityId) throw new Error('Task creation requires an entity id')
       setIsMutating(true)
       try {
         const customValues = buildLegacyTaskCustomValues({ base, custom })
         const payload: Record<string, unknown> = {
+          injectedFields: extra,
           entityId,
           title: base.title,
         }
@@ -383,7 +386,7 @@ export function usePersonTasks({
   )
 
   const updateTask = React.useCallback(
-    async (task: TodoLinkSummary, { base, custom }: TaskFormPayload) => {
+    async (task: TodoLinkSummary, { base, custom, extra }: TaskFormPayload) => {
       if (!task.todoId) throw new Error('Task is missing todo id')
       const hasRichStatus = task.todoSource === DEFAULT_TODO_SOURCE
         && Boolean(task.status && task.status !== 'planned' && task.status !== 'done')
@@ -395,6 +398,7 @@ export function usePersonTasks({
       try {
         const customValues = buildLegacyTaskCustomValues({ base, custom }, { includeEmptyFields: true })
         const body: Record<string, unknown> = {
+          ...(hasRichStatus || apiPath === '/api/customers/todos' ? { injectedFields: extra } : extra),
           id: task.todoId,
           linkId: task.id,
         }

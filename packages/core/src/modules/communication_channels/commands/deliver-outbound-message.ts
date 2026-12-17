@@ -4,9 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
-import { classifyOutboundError, isReauthError } from '../lib/error-classification'
+import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
   buildBodyFooter,
   buildReferencesId,
@@ -42,6 +44,8 @@ import {
 } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -209,9 +213,11 @@ const deliverOutboundMessageCommand: CommandHandler<
       throw new Error(`[internal] Channel ${mapping.channelId} is inactive; refusing to deliver outbound`)
     }
 
-    const adapterRegistry = ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-    const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) {
+    const deliveryDisabled = isChannelEmailDeliveryDisabled(channel)
+    const adapter = deliveryDisabled
+      ? undefined
+      : (ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry).get(channel.providerKey)
+    if (!adapter && !deliveryDisabled) {
       throw new Error(
         `[internal] No ChannelAdapter registered for providerKey '${channel.providerKey}'. ` +
           'Check that the provider package is enabled in modules.ts.',
@@ -264,6 +270,40 @@ const deliverOutboundMessageCommand: CommandHandler<
       }
     }
 
+    if (!adapter) {
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const error = 'email_delivery_disabled'
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = {
+        ...previousMetadata,
+        lastError: error,
+        lastErrorAt: new Date().toISOString(),
+        transient: false,
+        requiresReauth: false,
+      }
+      await em.flush()
+      const failure = {
+        messageId: message.id,
+        channelLinkId: link.id,
+        providerKey: channel.providerKey,
+        error,
+        transient: false,
+      }
+      await emitCommunicationChannelsEvent(
+        'communication_channels.message.delivery_failed',
+        {
+          ...failure,
+          conversationId: mapping.externalConversationId,
+          channelId: channel.id,
+          channelType: channel.channelType,
+          status: null,
+          ...dscope,
+        },
+        { persistent: true },
+      )
+      return { status: 'failed', ...failure, requiresReauth: false }
+    }
+
     // (2 cont.) Decrypted credentials via the integrations module (if available).
     let credentialsService: CredentialsServiceLike | null = null
     try {
@@ -293,8 +333,11 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-      } catch {
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) || isCredentialsKeyUnavailableError(error)) {
+          throw error
+        }
         credentials = {}
       }
     }
@@ -310,6 +353,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       {
         adapter,
         channelId: channel.id,
+        credentialsRef: channel.credentialsRef,
         credentials,
         scope: credentialsScope,
         force: Boolean(input.forceCredentialRefresh),
@@ -563,7 +607,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       // silently-failing sends. A later successful send self-heals back to
       // `connected` (see the success path above).
       if (requiresReauth) {
-        channel.status = 'requires_reauth'
+        bumpChannelLifecycleGeneration(channel, { status: 'requires_reauth' })
       }
       await em.flush()
 
@@ -688,7 +732,7 @@ async function persistAcceptedDelivery(
     // `requires_reauth` / `error` state so a recovered channel doesn't keep
     // showing a stale reconnect banner (e.g. after a forced-refresh retry).
     if (channel.status === 'requires_reauth' || channel.status === 'error') {
-      channel.status = 'connected'
+      bumpChannelLifecycleGeneration(channel, { status: 'connected' })
     }
 
     link.deliveryStatus = receipt.status

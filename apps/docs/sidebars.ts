@@ -69,6 +69,8 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
+        "deployment/shared-redis",
+        "deployment/read-replicas",
         "deployment/readiness-scanner",
         "deployment/enterprise-backup-recovery",
         "deployment/railway",
@@ -83,11 +85,13 @@ const sidebars: SidebarsConfig = {
         "user-guide/overview",
         "user-guide/login",
         "user-guide/self-service-onboarding",
+        "user-guide/legal-documents-and-consent",
         "user-guide/users-and-roles",
         "user-guide/api-keys",
         "user-guide/feature-toggles",
         "user-guide/custom-fieldsets",
         "user-guide/encryption",
+        "user-guide/encryption-openbao",
         "user-guide/user-custom-fields",
         "user-guide/dictionaries",
         "user-guide/ai-assistant",
@@ -143,6 +147,7 @@ const sidebars: SidebarsConfig = {
                 "user-guide/communication-channels-imap",
                 "user-guide/communication-channels-discord",
                 "user-guide/customers-email",
+                "user-guide/calendar-sync-google",
               ],
             },
             "user-guide/akeneo-pim",
@@ -209,6 +214,8 @@ const sidebars: SidebarsConfig = {
         "architecture/cache-cli",
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
+        "architecture/document-ocr-providers",
+        "architecture/storage-providers",
         "architecture/data-encryption",
       ],
     },
@@ -217,9 +224,13 @@ const sidebars: SidebarsConfig = {
       label: "Enterprise Edition",
       items: [
         "enterprise/overview",
+        "enterprise/per-tenant-branding",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
+        "enterprise/data-exit",
+        "enterprise/gdpr-subject-export",
+        "enterprise/privacy-request-inbox",
         {
           type: "category",
           label: "Security",
@@ -232,6 +243,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 "enterprise/security/mfa-user",
                 "enterprise/security/mfa-admin",
+                "enterprise/security/mfa-portal",
                 "enterprise/security/extending-mfa-providers"
               ],
             },
@@ -373,6 +385,7 @@ const sidebars: SidebarsConfig = {
         "customization/list-inventory",
         "customization/inventory-crud-forms",
         "customization/custom-fields-overview",
+        "customization/brand-your-app",
       ],
     },
     {
@@ -430,6 +443,7 @@ const sidebars: SidebarsConfig = {
             "framework/modules/building-gateway-provider",
             "framework/modules/communication-channels",
             "framework/modules/building-communication-channel-provider",
+            "framework/modules/building-calendar-sync-provider",
           ],
         },
         {
@@ -526,7 +540,10 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Data Integrity",
-          items: ["framework/data-integrity/concurrency-locking"],
+          items: [
+            "framework/data-integrity/concurrency-locking",
+            "framework/data-integrity/money-value-objects",
+          ],
         },
         "framework/pricing-tax-overrides",
         "framework/rbac/overview",
@@ -574,6 +591,15 @@ const sidebars: SidebarsConfig = {
             "framework/workflows/services",
             "framework/workflows/extending",
             "framework/workflows/testing",
+          ],
+        },
+        {
+          type: "category",
+          label: "Guided Tours",
+          items: [
+            "framework/guided-tours/index",
+            "framework/guided-tours/embedded",
+            "framework/guided-tours/standalone",
           ],
         },
         {

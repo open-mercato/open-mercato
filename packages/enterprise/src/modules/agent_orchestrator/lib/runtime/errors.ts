@@ -3,8 +3,7 @@ import type { GuardrailKindInput, GuardrailPhaseInput } from '../../data/validat
 /**
  * Typed agent-run error classes, extracted from `agentRuntime.ts` so both the
  * dispatch service and the `NativeAgentRunner` can import them without a
- * circular module edge. `agentRuntime.ts` re-exports every class, so existing
- * `from './agentRuntime'` / package-index imports are unchanged (BC).
+ * circular module edge.
  */
 
 export class AgentNotFoundError extends Error {
@@ -128,6 +127,44 @@ export class AgentRunTimeoutError extends Error {
     super(`[internal] agent "${agentId}" run exceeded the ${timeoutMs}ms wall-clock deadline`)
     this.name = 'AgentRunTimeoutError'
   }
+}
+
+export const AGENT_RUN_CANCELLED_CODE = 'agent_run_cancelled' as const
+
+/**
+ * The caller's `AbortSignal` cancelled the agent run before it settled. When
+ * thrown after `createRun`, the run row is already marked `'cancelled'` via
+ * `cancelRun` with any tokens consumed so far. Deterministic — NOT retryable.
+ */
+export class AgentRunCancelledError extends Error {
+  readonly code = AGENT_RUN_CANCELLED_CODE
+  readonly agentId: string
+  readonly reason?: unknown
+  constructor(agentId: string, reason?: unknown) {
+    const detail =
+      reason instanceof Error && reason.message
+        ? reason.message
+        : typeof reason === 'string' && reason.trim().length > 0
+          ? reason.trim()
+          : null
+    super(
+      detail
+        ? `[internal] agent "${agentId}" run cancelled: ${detail}`
+        : `[internal] agent "${agentId}" run cancelled`,
+    )
+    this.name = 'AgentRunCancelledError'
+    this.agentId = agentId
+    if (reason !== undefined) this.reason = reason
+  }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentRunCancelledError(
+  err: unknown,
+): err is { code: typeof AGENT_RUN_CANCELLED_CODE; agentId?: string; reason?: unknown } {
+  if (err instanceof AgentRunCancelledError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_RUN_CANCELLED_CODE
 }
 
 export class AgentOutputInvalidError extends Error {

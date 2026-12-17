@@ -17,6 +17,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
+jest.mock('../shared', () => ({
+  ...jest.requireActual<typeof import('../shared')>('../shared'),
+  ensureOrganizationBelongsToTenant: jest.fn(async () => {}),
+}))
+
 import '../dictionaries'
 
 const tenantId = '22222222-2222-4222-8222-222222222222'

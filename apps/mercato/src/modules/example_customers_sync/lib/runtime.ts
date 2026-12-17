@@ -1,6 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  buildTrustedCommandContext,
+  type CommandLogMetadata,
+  type CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 
 export type ExampleCustomersSyncScope = {
   tenantId: string
@@ -35,22 +39,28 @@ export function createScopedSyncContainer(container: AnyContainer): AnyContainer
   }
 }
 
-export function buildExampleCustomersSyncCommandContext(
+export type ExampleCustomersSyncCommandOptions = {
+  ctx: CommandRuntimeContext
+  metadata: CommandLogMetadata
+}
+
+export function buildExampleCustomersSyncCommandOptions(
   container: { resolve: <T = unknown>(name: string) => T },
   scope: ExampleCustomersSyncScope,
   syncOrigin: string,
-): CommandRuntimeContext {
+): ExampleCustomersSyncCommandOptions {
+  const { ctx, auditMetadata } = buildTrustedCommandContext({
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    actorType: 'system',
+    reason: syncOrigin,
+  })
   return {
-    container: container as CommandRuntimeContext['container'],
-    auth: {
-      sub: `system:${syncOrigin}`,
-      tenantId: scope.tenantId,
-      orgId: scope.organizationId,
-      userId: `system:${syncOrigin}`,
+    ctx: {
+      ...ctx,
+      container: container as CommandRuntimeContext['container'],
+      syncOrigin,
     },
-    organizationScope: null,
-    selectedOrganizationId: scope.organizationId,
-    organizationIds: [scope.organizationId],
-    syncOrigin,
+    metadata: auditMetadata,
   }
 }

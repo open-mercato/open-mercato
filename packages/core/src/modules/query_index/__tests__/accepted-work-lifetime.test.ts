@@ -113,7 +113,9 @@ it('joins actual token decryption and delayed coverage before invocation revocat
     })
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(mockErrors).toEqual([])
-    expect(mockTrace).toEqual(['decrypt-policy', 'tokens', 'query_index.vectorize_one', 'search.index_record', 'coverage'])
+    // One policy lookup during decryptIndexDocForTokens + one during resolveEncryptedFieldsForTokenPolicy
+    // (no candidateDoc short-circuit under #11995 2-domain HKDF).
+    expect(mockTrace).toEqual(['decrypt-policy', 'decrypt-policy', 'tokens', 'query_index.vectorize_one', 'search.index_record', 'coverage'])
   } finally {
     lifecycle.dispose()
     lifecycle.dispose()

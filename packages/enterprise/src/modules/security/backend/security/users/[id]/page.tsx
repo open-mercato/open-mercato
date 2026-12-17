@@ -175,6 +175,7 @@ function SecurityUserDetailPageInner({ params }: SecurityUserDetailPageProps) {
                 enrolled: status.enrolled,
                 recoveryCodesRemaining: status.recoveryCodesRemaining,
                 compliant: status.compliant,
+                deadline: status.deadline,
                 methods: status.methods,
                 resetReason: '',
               }}

@@ -1,0 +1,80 @@
+{
+  "name": "@open-mercato/enterprise-rate-limit-azure-managed-redis",
+  "version": "0.11.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE.md",
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "description": "Open Mercato Enterprise rate-limit provider for Azure Managed Redis (Non-clustered policy, Microsoft Entra ID authentication, strict TLS). Commercial package; requires Enterprise activation.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "sideEffects": false,
+  "openMercato": {
+    "rateLimitProvider": {
+      "contractVersion": 1,
+      "id": "open-mercato/azure-managed-redis",
+      "edition": "enterprise"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__",
+    "README.md",
+    "RUNBOOK.md",
+    "LICENSE.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./registration": {
+      "types": "./src/registration.ts",
+      "default": "./dist/registration.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "rate-limit",
+    "azure",
+    "azure-managed-redis",
+    "open-mercato",
+    "rate-limit-provider",
+    "enterprise"
+  ],
+  "peerDependencies": {
+    "@open-mercato/shared": ">=0.11.0"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@open-mercato/enterprise-rate-limit-kit": "workspace:*",
+    "@types/node": "^26.4.0",
+    "ioredis": "^6.0.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@open-mercato/shared": "workspace:*",
+    "@types/jest": "^30.0.0",
+    "esbuild": "^0.28.2",
+    "jest": "^30.4.2",
+    "ts-jest": "^29.4.12",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-rate-limit-azure-managed-redis"
+  }
+}

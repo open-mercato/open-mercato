@@ -1,10 +1,16 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { isEncryptedReadEnabled } from './readGate'
+import { isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { decryptCustomFieldValue } from './customFieldValues'
 import { resolveCustomFieldKind, type CustomFieldKindMap } from '../custom-fields/kinds'
+import type { KyselyPolicyExecutor } from './policyMemo'
 import type { DecryptStatus, TenantDataEncryptionService } from './tenantDataEncryptionService'
 
 export type IndexDocScope = {
   tenantId: string | null
   organizationId?: string | null
+  em?: EntityManager
+  trx?: KyselyPolicyExecutor
 }
 
 async function decryptValue(
@@ -44,7 +50,8 @@ export async function decryptIndexDocCustomFields(
         // retypes string-typed values whose plaintext looks like JSON — `"123"` becomes 123
         // and `"true"` becomes true (issue #5968). An unresolved kind keeps the legacy path.
         working[key] = await decryptValue(working[key], scope, service, cache, resolveCustomFieldKind(kinds, key), status)
-      } catch {
+      } catch (err) {
+        if (isEncryptionUnavailableError(err)) throw err
         if (status) status.readKeyAvailable = false
       }
     }),
@@ -64,15 +71,22 @@ export async function decryptIndexDocForSearch(
   if (!service || typeof service.decryptEntityPayload !== 'function') {
     return decryptIndexDocCustomFields(doc, scope, service, cache, kinds, status)
   }
-  if (service.isEnabled?.() === false) {
+  if (!isEncryptedReadEnabled(service)) {
     return decryptIndexDocCustomFields(doc, scope, service, cache, kinds, status)
   }
 
   let working: Record<string, unknown> = doc
+  const decryptOptions = status || scope.em || scope.trx
+    ? {
+        ...(status ? { status } : {}),
+        ...(scope.em ? { em: scope.em } : {}),
+        ...(scope.trx ? { trx: scope.trx } : {}),
+      }
+    : undefined
   const decryptEntity = async (targetEntityId: string) => {
     const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
-    const decrypted = status
-      ? await service.decryptEntityPayload(...args, { status })
+    const decrypted = decryptOptions
+      ? await service.decryptEntityPayload(...args, decryptOptions)
       : await service.decryptEntityPayload(...args)
     working = { ...working, ...decrypted }
   }
@@ -92,16 +106,19 @@ export async function encryptIndexDocForStorage(
   service: TenantDataEncryptionService | null,
 ): Promise<Record<string, unknown>> {
   if (!service || typeof service.encryptEntityPayload !== 'function') return doc
-  if (service.isEnabled?.() === false) return doc
 
   let working: Record<string, unknown> = doc
+  const encryptOptions = scope.em || scope.trx
+    ? {
+        ...(scope.em ? { em: scope.em } : {}),
+        ...(scope.trx ? { trx: scope.trx } : {}),
+      }
+    : undefined
   const encryptEntity = async (targetEntityId: string) => {
-    const encrypted = await service.encryptEntityPayload(
-      targetEntityId,
-      working,
-      scope.tenantId ?? null,
-      scope.organizationId ?? null,
-    )
+    const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
+    const encrypted = encryptOptions
+      ? await service.encryptEntityPayload(...args, encryptOptions)
+      : await service.encryptEntityPayload(...args)
     working = { ...working, ...encrypted }
   }
 

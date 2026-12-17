@@ -1,3 +1,4 @@
+import { createActorPrivacyHandler } from './lib/actorPrivacy.js'
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { asClass } from 'awilix'
@@ -112,6 +113,9 @@ function registerLegacy(container: AppContainer) {
 
   // Register common API service
   container.register({
+    schedulerActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     schedulerService: asClass(SchedulerService)
       .singleton()
       .inject(() => ({
@@ -152,6 +156,9 @@ export const register = defineProcessDiRegistrar((container: AppContainer) => {
     })
   }
   container.register({
+    schedulerActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     schedulerService: asScopedService((scope) => new SchedulerService(
       () => scope.resolve<EntityManager>('em'),
       queueStrategy === 'async' ? scope.resolve<BullMQSchedulerService>('bullmqSchedulerService') : undefined,

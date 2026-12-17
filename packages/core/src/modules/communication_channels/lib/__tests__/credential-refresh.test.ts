@@ -452,4 +452,15 @@ describe('refreshCredentialsIfNeeded', () => {
       expect(refresh).toHaveBeenCalledTimes(1)
     })
   })
+
+  it('writes refreshed tokens of a user-owned channel to its own row only', async () => {
+    const adapter = makeAdapter(jest.fn(async () => ({ credentials: { accessToken: 'b' } })))
+    const credentialsService = { resolve: jest.fn(async () => null), save: jest.fn(), saveById: jest.fn(async () => true) }
+    await refreshCredentialsIfNeeded(
+      { adapter, channelId: 'ch-own-row', credentialsRef: 'row-a', credentials: {}, scope: userScope, force: true },
+      { credentialsService },
+    )
+    expect(credentialsService.saveById).toHaveBeenCalledWith('row-a', 'channel_test', { accessToken: 'b' }, userScope)
+    expect(credentialsService.save).not.toHaveBeenCalled()
+  })
 })

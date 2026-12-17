@@ -35,6 +35,16 @@ function strictClient(): VaultKmsClient {
 }
 
 describe('package metadata', () => {
+  it('accepts a file-only configuration and gives a configured file precedence', () => {
+    const vaultTokenFile = '/run/secrets/vault-token'
+    for (const vaultToken of [undefined, VAULT_TOKEN]) {
+      expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken, vaultTokenFile }))
+        .toMatchObject({ success: true, data: { vaultToken: '', vaultTokenFile } })
+    }
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, vaultTokenFile: 42 }))
+      .toMatchObject({ success: false, error: { issues: [{ path: ['vaultTokenFile'], code: 'invalid_type' }] } })
+  })
+
   it('declares the static driver identity that registrations read before loading code', () => {
     expect(packageMetadata.name).toBe('@open-mercato/kms-driver-vault')
     expect(packageMetadata.openMercato.kmsDriver).toEqual({ contractVersion: 1, id: VAULT_KMS_DRIVER_ID, edition: 'oss' })
@@ -55,6 +65,16 @@ describe('vaultKmsDriverSettingsSchema', () => {
       success: true,
       data: { vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, mountPath: 'secret/data', requestTimeoutMs: 2500, recoveryCooldownMs: 30_000 },
     })
+  })
+
+  it.each([999, 900_001, 1_000.5, '1000ms', null])('rejects invalid DEK cache lifetime %p', (dekCacheTtlMs) => {
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, dekCacheTtlMs }))
+      .toEqual({ success: false, error: { issues: [{ path: ['dekCacheTtlMs'], code: 'invalid_duration' }] } })
+  })
+
+  it.each([['1000', 1_000], [900_000, 900_000]])('accepts DEK cache lifetime %p', (dekCacheTtlMs, expected) => {
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, dekCacheTtlMs }))
+      .toMatchObject({ success: true, data: { dekCacheTtlMs: expected } })
   })
 
   it('reports missing credentials, bad durations and unknown keys without echoing values', () => {
@@ -131,7 +151,7 @@ describe('strict client (explicit selection)', () => {
   })
 
   it('returns null only for a proven absent slot', async () => {
-    installFetch(() => json(404))
+    installFetch(() => json(404, { errors: [] }))
     await expect(strictClient().getTenantDek('tenant-1')).resolves.toBeNull()
   })
 
@@ -156,7 +176,7 @@ describe('strict client (explicit selection)', () => {
     const calls = installFetch((call) => {
       if (call.init?.method === 'POST') return json(400)
       reads += 1
-      return reads === 1 ? json(404) : json(200, keyBody)
+      return reads === 1 ? json(404, { errors: [] }) : json(200, keyBody)
     })
     const dek = await strictClient().createTenantDek('tenant-1')
     expect(dek).toMatchObject({ tenantId: 'tenant-1', key: KEY })
@@ -166,7 +186,7 @@ describe('strict client (explicit selection)', () => {
   })
 
   it('reconciles an uncertain write by re-reading and throws when the slot stays empty', async () => {
-    installFetch((call) => (call.init?.method === 'POST' ? json(500) : json(404)))
+    installFetch((call) => (call.init?.method === 'POST' ? json(500) : json(404, { errors: [] })))
     await expect(strictClient().createTenantDek('tenant-1')).rejects.toMatchObject({ code: 'not_provisioned' })
   })
 

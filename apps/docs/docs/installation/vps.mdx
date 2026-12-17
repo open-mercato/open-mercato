@@ -42,6 +42,8 @@ cp apps/mercato/.env.example .env
 
 # The stack refuses to start without a signing secret. Generate one now:
 echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
+# It also refuses to start without a tenant encryption key (or Vault); keep this key safe:
+echo "TENANT_DATA_ENCRYPTION_FALLBACK_KEY=$(openssl rand -hex 32)" >> .env
 
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
 ```

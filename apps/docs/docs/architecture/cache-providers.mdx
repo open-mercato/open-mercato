@@ -23,17 +23,19 @@ The stock implementations ship as separate npm packages. They are installed with
 | `redis` | `@open-mercato/cache-provider-redis-legacy` |
 | `jsonfile` | `@open-mercato/cache-provider-jsonfile` |
 
+The `jsonfile` strategy serializes mutations to a shared file on a local filesystem and replaces each snapshot atomically. Give the app and workers write access to the cache directory. If a writer exits, the next writer can recover immediately when the original process is verifiably gone, or after the lock expires at 30 seconds. When upgrading from a version without locking, stop all processes that use the file before starting the updated app and workers.
+
 Use the steps below to add an optional npm provider alongside the stock choices.
 
 ## Enterprise managed cloud cache providers
 
-Open Mercato implements three managed cloud cache adapters as separate, private Enterprise packages. Each profile below has passed container preflight. All three are still unverified against the live cloud service, and production support remains pending for each profile. Commercial package installation requires an Enterprise distribution that includes the adapter and its managed-provider dependencies.
+Open Mercato implements three managed cloud cache adapters as separate, private Enterprise packages. Each profile below has passed container preflight. The Amazon ElastiCache profile passed its live gate against a non-production ElastiCache deployment on 2026-12-04, and the Google Cloud Memorystore profile passed its live gate against a non-production Memorystore deployment on 2026-12-10. The Azure profile is still unverified against the live cloud service. Commercial package installation requires an Enterprise distribution that includes the adapter and its managed-provider dependencies.
 
 | Package | `CACHE_PROVIDER` | Implemented profile |
 |---|---|---|
-| `@open-mercato/cache-provider-azure-managed-redis` | `open-mercato/azure-managed-redis` | Azure Managed Redis, non-clustered, Microsoft Entra, TLS |
-| `@open-mercato/cache-provider-aws-elasticache` | `open-mercato/aws-elasticache` | Amazon ElastiCache, node-based Valkey with cluster mode disabled, IAM, TLS |
-| `@open-mercato/cache-provider-google-memorystore` | `open-mercato/google-memorystore` | Memorystore for Valkey with cluster mode enabled, IAM, TLS with instance server CA |
+| `@open-mercato/enterprise-cache-provider-azure-managed-redis` | `open-mercato/azure-managed-redis` | Azure Managed Redis, non-clustered, Microsoft Entra, TLS |
+| `@open-mercato/enterprise-cache-provider-aws-elasticache` | `open-mercato/aws-elasticache` | Amazon ElastiCache, node-based Valkey with cluster mode disabled, IAM, TLS |
+| `@open-mercato/enterprise-cache-provider-google-memorystore` | `open-mercato/google-memorystore` | Memorystore for Valkey with cluster mode enabled, IAM, TLS with instance server CA |
 
 ### Activate and select an adapter
 
@@ -57,7 +59,7 @@ With either flag disabled, the registered adapter skips its settings thunk, SDK 
 Use the non-clustered cache data endpoint and grant the chosen Entra principal data access to the cache. Port `10000` is the default. The adapter can use managed identity, workload identity or the default Azure credential chain. It reads the Redis username from the token's principal object ID by default. Set `auth.objectId` when you need to supply it explicitly; `auth.clientId` selects a user-assigned managed identity.
 
 ```ts title="src/providers/cache.ts"
-import { azureManagedRedisCacheProviderRegistration } from '@open-mercato/cache-provider-azure-managed-redis/registration'
+import { azureManagedRedisCacheProviderRegistration } from '@open-mercato/enterprise-cache-provider-azure-managed-redis/registration'
 
 export const cacheProviders = [
   azureManagedRedisCacheProviderRegistration({
@@ -79,7 +81,7 @@ export const cacheProviders = [
 Use the writable primary endpoint and an IAM-enabled ElastiCache user whose ID and name match. The adapter gets credentials from the AWS SDK default chain, so give the workload role `elasticache:Connect` access to the replication group and user. Port `6379` is the default.
 
 ```ts title="src/providers/cache.ts"
-import { awsElastiCacheCacheProviderRegistration } from '@open-mercato/cache-provider-aws-elasticache/registration'
+import { awsElastiCacheCacheProviderRegistration } from '@open-mercato/enterprise-cache-provider-aws-elasticache/registration'
 
 export const cacheProviders = [
   awsElastiCacheCacheProviderRegistration({
@@ -105,7 +107,7 @@ Use the Valkey discovery endpoint and a workload identity available through Appl
 
 ```ts title="src/providers/cache.ts"
 import { readFileSync } from 'node:fs'
-import { googleMemorystoreCacheProviderRegistration } from '@open-mercato/cache-provider-google-memorystore/registration'
+import { googleMemorystoreCacheProviderRegistration } from '@open-mercato/enterprise-cache-provider-google-memorystore/registration'
 
 export const cacheProviders = [
   googleMemorystoreCacheProviderRegistration({

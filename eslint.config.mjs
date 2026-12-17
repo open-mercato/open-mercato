@@ -1,9 +1,10 @@
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
+import omDs from '@open-mercato/eslint-plugin-ds'
 
 // `eslint-config-next` (and its @typescript-eslint parser) are dependencies of
-// the app workspace, which is the only package that runs eslint. During the
+// the app workspace, which supplies the shared ESLint configuration. During the
 // TypeScript 7 migration the app is pinned to JS TypeScript 6 for `next build`
 // while the rest of the repo uses native TS 7, so yarn keeps these packages
 // nested under apps/mercato instead of hoisting them to the repo root. Resolve
@@ -50,5 +51,7 @@ const ruleOverrides = {
 export default [
   ...nextCoreWebVitals,
   { ignores },
+  // Resolve directives for the separate design-system lint run.
+  { plugins: { 'om-ds': omDs } },
   { name: 'project/rule-overrides', rules: ruleOverrides },
 ]

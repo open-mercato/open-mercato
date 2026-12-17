@@ -45,7 +45,7 @@ export type TrustedCommandContextInput = {
 /** Spread into a caller's own `CommandRuntimeContext` alongside its `container`. */
 export type TrustedCommandContext = Pick<
   CommandRuntimeContext,
-  'auth' | 'organizationScope' | 'selectedOrganizationId' | 'organizationIds' | 'systemActor' | 'request'
+  'auth' | 'organizationScope' | 'selectedOrganizationId' | 'organizationIds' | 'systemActor' | 'request' | 'tenantId'
 >
 
 /** Spread into (or passed as) a command's `CommandLogMetadata`. */
@@ -111,6 +111,7 @@ export function buildTrustedCommandContext(input: TrustedCommandContextInput): T
     actorType === 'user'
       ? {
           auth: { sub: actorId as string, tenantId, orgId: organizationId } as CommandRuntimeContext['auth'],
+          tenantId,
           organizationScope: null,
           selectedOrganizationId: organizationId,
           organizationIds: [organizationId],
@@ -118,6 +119,7 @@ export function buildTrustedCommandContext(input: TrustedCommandContextInput): T
         }
       : {
           auth: null,
+          tenantId,
           organizationScope: {
             selectedId: organizationId,
             filterIds: [organizationId],

@@ -4,6 +4,8 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   generateSessionToken,
   createSessionApiKey,
@@ -49,6 +51,8 @@ export async function POST(req: NextRequest) {
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
       ttlMinutes: SESSION_TTL_MINUTES,
+    }, {
+      encryptionService: tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService'),
     })
 
     return NextResponse.json({

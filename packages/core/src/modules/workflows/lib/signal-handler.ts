@@ -10,11 +10,13 @@ import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WorkflowInstance, WorkflowBranchInstance, WorkflowDefinition, StepInstance } from '../data/entities'
 import { INVOKE_AGENT_SIGNAL_NAME, SUB_WORKFLOW_SIGNAL_NAME } from './activity-executor'
+import { hasInvokeAgentActivity } from './agent-review'
 import type * as eventLoggerModule from './event-logger'
 import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
 import { resolveCodeDefinitionForInstance } from './find-definition'
+import { emitInstanceParkTransition } from './instance-lifecycle-events'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
   buildAgentOutcomeContextEntry,
@@ -295,10 +297,7 @@ export async function sendSignal(
   // even when the definition omits an explicit `signalConfig.signalName` (e.g.
   // seeded blueprints not re-saved through the visual editor) so the activity
   // worker can resume them after the agent completes.
-  const isInvokeAgentStep =
-    !!currentStep &&
-    Array.isArray(currentStep.activities) &&
-    currentStep.activities.some((a: any) => a?.activityType === 'INVOKE_AGENT')
+  const isInvokeAgentStep = hasInvokeAgentActivity(currentStep)
   // SUB_WORKFLOW steps park while their child instance runs its own async/agent
   // steps and resume on SUB_WORKFLOW_SIGNAL_NAME once the child terminates;
   // recognize them even without an explicit signalConfig.signalName.
@@ -435,6 +434,10 @@ export async function sendSignal(
     await releaseSignalClaim(em, instance, claimedStepId, preClaimContext, preClaimUpdatedAt)
     throw error
   }
+
+  // The claim is the one PAUSED → RUNNING transition of this delivery; every
+  // `status = 'RUNNING'` below re-asserts a status the claim already wrote.
+  await emitInstanceParkTransition(em, instance, 'PAUSED')
 
   // Find active step instance and exit it
   const stepInstance = await findOneWithDecryption(

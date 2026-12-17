@@ -28,11 +28,39 @@ const ROOT_UNIT_TEST_INFRA_FILES = new Set([
 ])
 const ROOT_TSCONFIG_PATTERN = /^tsconfig(?:\.[^/]+)?\.json$/
 
+/**
+ * A workspace `package.json` is deliberately absent: dependency changes also change the root
+ * `yarn.lock`, which already selects the full suite. A lone `package.json` edit (a script, an
+ * `exports` entry) runs the workspace's manifest probe tests (see `findManifestProbeTests`)
+ * plus the tests related to the other changed files.
+ */
 const FULL_TEST_TRIGGER_PATTERNS: readonly RegExp[] = [
-  /^package\.json$/,
   /^jest\.config\.[^/]+$/,
   /^jest\..*setup[^/]*$/,
   /^tsconfig[^/]*\.json$/,
+]
+
+/**
+ * Packed/tarball smoke tests whose imports live inside child-process scripts rather than
+ * static module graphs, and whose dependency direction points opposite to the workspace
+ * that hosts the test (for example, `shared` depends on `search-token-provider-postgres`
+ * and `kms-driver-vault`, so changing `shared` or `kms-driver-vault` alone would otherwise
+ * skip a smoke test hosted in `search-token-provider-postgres`).
+ */
+const CROSS_WORKSPACE_PACKED_TESTS: readonly {
+  workspaceDir: string
+  testPath: string
+  triggerWorkspaces: readonly string[]
+}[] = [
+  {
+    workspaceDir: 'packages/search-token-provider-postgres',
+    testPath: 'src/__tests__/packed.smoke.test.ts',
+    triggerWorkspaces: [
+      'packages/search-token-provider-postgres',
+      'packages/kms-driver-vault',
+      'packages/shared',
+    ],
+  },
 ]
 
 export type JestWorkspaceRun = {
@@ -350,7 +378,7 @@ function loadRepoWideGuardPaths(repoRoot: string): Set<string> {
   return guardPaths
 }
 
-function collectTestFilesUnderDir(dir: string, collected: string[]): void {
+function collectFilesUnderDir(dir: string, collected: string[], filePattern: RegExp): void {
   let entries: fs.Dirent[]
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -362,11 +390,15 @@ function collectTestFilesUnderDir(dir: string, collected: string[]): void {
     if (IGNORED_SCAN_DIRS.has(entry.name)) continue
     const fullPath = path.join(dir, entry.name)
     if (entry.isDirectory()) {
-      collectTestFilesUnderDir(fullPath, collected)
-    } else if (TEST_FILE_PATTERN.test(entry.name)) {
+      collectFilesUnderDir(fullPath, collected, filePattern)
+    } else if (filePattern.test(entry.name)) {
       collected.push(fullPath)
     }
   }
+}
+
+function collectTestFilesUnderDir(dir: string, collected: string[]): void {
+  collectFilesUnderDir(dir, collected, TEST_FILE_PATTERN)
 }
 
 function collectTestFilesInNestedTestDirs(dir: string, collected: string[]): void {
@@ -466,6 +498,207 @@ export function findDiskScanningGuardTests(
   return [...guardTests].sort(compareStrings)
 }
 
+const MANIFEST_PROBE_PATTERN =
+  /['"`](?:node:)?child_process['"`]|\brequire\.resolve\s*\(|\bimport\.meta\.resolve\s*\(|['"`/]package\.json['"`]/
+
+/**
+ * Tests that resolve the workspace's own manifest at runtime (child-process export probes,
+ * `require.resolve`, reading `package.json`) are invisible to Jest's import graph, so a
+ * manifest-only edit selects them explicitly.
+ */
+export function findManifestProbeTests(repoRoot: string, workspaceDir: string): string[] {
+  const workspaceRoot = path.join(repoRoot, normalizePath(workspaceDir).replace(/\/+$/, ''))
+  const candidateFiles: string[] = []
+  collectTestFilesUnderDir(path.join(workspaceRoot, 'src'), candidateFiles)
+  const probes: string[] = []
+  for (const fullPath of candidateFiles) {
+    let source: string
+    try {
+      source = fs.readFileSync(fullPath, 'utf8')
+    } catch {
+      continue
+    }
+    if (MANIFEST_PROBE_PATTERN.test(source)) {
+      probes.push(path.relative(workspaceRoot, fullPath).split(path.sep).join('/'))
+    }
+  }
+  return probes.sort(compareStrings)
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const SPECIFIER_QUOTE = `['"\`]`
+const SPECIFIER_BODY = `[^'"\`\\n]*`
+const SOURCE_EXTENSION = '\\.[cm]?[jt]sx?'
+
+function readWorkspacePackageName(repoRoot: string, workspaceDir: string): string | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, workspaceDir, 'package.json'), 'utf8')) as { name?: unknown }
+    return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : null
+  } catch {
+    return null
+  }
+}
+
+export function deletedFileSpecifierPattern(deletedFile: string, repoRoot?: string): RegExp | null {
+  const normalized = normalizePath(deletedFile)
+  const segments = normalized.split('/')
+  const fileName = segments[segments.length - 1] ?? ''
+  const extension = path.extname(fileName)
+  const stem = extension ? fileName.slice(0, -extension.length) : fileName
+  if (!stem) return null
+  const extensionSuffix = `(?:${SOURCE_EXTENSION}|${escapeRegExp(extension)})?`
+  const quoted = (body: string): string => `${SPECIFIER_QUOTE}${body}${SPECIFIER_QUOTE}`
+
+  if (stem !== 'index' || segments.length < 2) {
+    return new RegExp(quoted(`${SPECIFIER_BODY}\\/${escapeRegExp(stem)}${extensionSuffix}`))
+  }
+
+  const indexSuffix = `(?:\\/index${extensionSuffix})?`
+  const alternatives = [`(?:\\.\\.?\\/)+index${extensionSuffix}`]
+  const workspaceDir = workspaceDirForFile(normalized)
+  const isWorkspaceEntry = workspaceDir !== null && normalized.slice(workspaceDir.length + 1, -fileName.length) === 'src/'
+  if (isWorkspaceEntry) {
+    const packageName =
+      (repoRoot ? readWorkspacePackageName(repoRoot, workspaceDir) : null) ??
+      `@open-mercato/${workspaceDir.split('/').pop()}`
+    alternatives.push(
+      escapeRegExp(packageName),
+      `(?:\\.\\.?\\/)+src`,
+      `${SPECIFIER_BODY}\\/src\\/index${extensionSuffix}`,
+    )
+  } else {
+    alternatives.push(`${SPECIFIER_BODY}\\/${escapeRegExp(segments[segments.length - 2])}${indexSuffix}`)
+  }
+  return new RegExp(quoted(`(?:${alternatives.join('|')})`))
+}
+
+const SCANNED_SOURCE_FILE_PATTERN = /\.(?:[cm]?[jt]sx?)$/
+const MODULE_SPECIFIER_PATTERN = /['"`]([^'"`\n]+)['"`]/g
+
+function deletedFileNamePattern(deletedFile: string): RegExp | null {
+  const fileName = normalizePath(deletedFile).split('/').pop() ?? ''
+  if (!fileName) return null
+  return new RegExp(`['"\`/]${escapeRegExp(fileName)}['"\`]`)
+}
+
+type DeletedFileTargets = {
+  absolutePaths: Set<string>
+  packageSpecifiers: Set<string>
+  fileNamePatterns: RegExp[]
+}
+
+function stripSourceExtension(value: string): string {
+  return value.replace(/\.[cm]?[jt]sx?$/, '')
+}
+
+function buildDeletedFileTargets(repoRoot: string, workspaceDir: string, deletedFiles: readonly string[]): DeletedFileTargets {
+  const targets: DeletedFileTargets = { absolutePaths: new Set(), packageSpecifiers: new Set(), fileNamePatterns: [] }
+  for (const file of deletedFiles) {
+    const normalized = normalizePath(file)
+    const absolute = path.join(repoRoot, normalized)
+    const withoutExtension = stripSourceExtension(absolute)
+    targets.absolutePaths.add(absolute)
+    targets.absolutePaths.add(withoutExtension)
+    const isIndex = path.basename(withoutExtension) === 'index'
+    if (isIndex) targets.absolutePaths.add(path.dirname(absolute))
+
+    const ownerDir = workspaceDirForFile(normalized)
+    if (ownerDir === workspaceDir) {
+      const namePattern = deletedFileNamePattern(normalized)
+      if (namePattern) targets.fileNamePatterns.push(namePattern)
+    }
+    if (!ownerDir) continue
+    const srcPrefix = `${ownerDir}/src/`
+    if (!normalized.startsWith(srcPrefix)) continue
+    const packageName = readWorkspacePackageName(repoRoot, ownerDir) ?? `@open-mercato/${ownerDir.split('/').pop()}`
+    const underSrc = normalized.slice(srcPrefix.length)
+    targets.packageSpecifiers.add(`${packageName}/${underSrc}`)
+    targets.packageSpecifiers.add(`${packageName}/${stripSourceExtension(underSrc)}`)
+    if (isIndex) {
+      const directory = path.posix.dirname(underSrc)
+      targets.packageSpecifiers.add(directory === '.' ? packageName : `${packageName}/${directory}`)
+    }
+  }
+  return targets
+}
+
+function sourceReferencesDeletedFile(fullPath: string, source: string, targets: DeletedFileTargets): boolean {
+  if (targets.fileNamePatterns.some((pattern) => pattern.test(source))) return true
+  for (const match of source.matchAll(MODULE_SPECIFIER_PATTERN)) {
+    const specifier = match[1]
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      const resolved = path.resolve(path.dirname(fullPath), specifier)
+      if (targets.absolutePaths.has(resolved) || targets.absolutePaths.has(stripSourceExtension(resolved))) return true
+    } else if (targets.packageSpecifiers.has(specifier)) {
+      return true
+    }
+  }
+  return false
+}
+
+export type DeletedFileReferences = {
+  testPaths: string[]
+  sourcePaths: string[]
+}
+
+/**
+ * Jest's `--findRelatedTests` cannot follow an import of a file that no longer exists, so a
+ * deleted file is matched to the files that still name it. Tests are matched by module
+ * specifier and, inside the deleted file's own workspace, by its file name as a path segment
+ * (fixtures built with `path.join(__dirname, 'fixtures', 'x.mjs')`); they run directly.
+ * Non-test files (shared test helpers, other sources) are matched by resolving their relative
+ * and package specifiers exactly, and become related-test inputs so the tests that reach the
+ * deletion through them run too.
+ */
+export function findFilesReferencingDeletedFiles(
+  repoRoot: string,
+  workspaceDir: string,
+  deletedFiles: readonly string[],
+): DeletedFileReferences {
+  const normalizedWorkspaceDir = normalizePath(workspaceDir).replace(/\/+$/, '')
+  const candidates = deletedFiles.filter((file) => !TEST_FILE_PATTERN.test(file))
+  if (candidates.length === 0) return { testPaths: [], sourcePaths: [] }
+  const testPatterns = candidates
+    .map((file) => deletedFileSpecifierPattern(file, repoRoot))
+    .filter((pattern): pattern is RegExp => pattern !== null)
+  const targets = buildDeletedFileTargets(repoRoot, normalizedWorkspaceDir, candidates)
+  testPatterns.push(...targets.fileNamePatterns)
+
+  const workspaceRoot = path.join(repoRoot, normalizedWorkspaceDir)
+  const scannedFiles: string[] = []
+  collectFilesUnderDir(path.join(workspaceRoot, 'src'), scannedFiles, SCANNED_SOURCE_FILE_PATTERN)
+
+  const testPaths: string[] = []
+  const sourcePaths: string[] = []
+  for (const fullPath of scannedFiles) {
+    let source: string
+    try {
+      source = fs.readFileSync(fullPath, 'utf8')
+    } catch {
+      continue
+    }
+    if (TEST_FILE_PATTERN.test(path.basename(fullPath))) {
+      if (testPatterns.some((pattern) => pattern.test(source))) {
+        testPaths.push(path.relative(workspaceRoot, fullPath).split(path.sep).join('/'))
+      }
+    } else if (sourceReferencesDeletedFile(fullPath, source, targets)) {
+      sourcePaths.push(fullPath)
+    }
+  }
+  return { testPaths: testPaths.sort(compareStrings), sourcePaths: sourcePaths.sort(compareStrings) }
+}
+
+export function findTestsReferencingDeletedFiles(
+  repoRoot: string,
+  workspaceDir: string,
+  deletedFiles: readonly string[],
+): string[] {
+  return findFilesReferencingDeletedFiles(repoRoot, workspaceDir, deletedFiles).testPaths
+}
+
 function normalizeAreaModules(areaModules: readonly string[] | undefined): string[] {
   if (!areaModules) return []
   const unique = new Set<string>()
@@ -541,6 +774,7 @@ function planAllRelatedUnitTests({
 
   const groupedByWorkspace = new Map<string, string[]>()
   const changedWorkspaces = new Set<string>()
+  const deletedFiles: string[] = []
   const workspacesWithDeletedFiles = new Set<string>()
   const allExistingChangedFilesSet = new Set<string>()
 
@@ -566,7 +800,10 @@ function planAllRelatedUnitTests({
     }
 
     changedWorkspaces.add(workspaceDir)
-    if (!exists) workspacesWithDeletedFiles.add(workspaceDir)
+    if (!exists) {
+      workspacesWithDeletedFiles.add(workspaceDir)
+      deletedFiles.push(file)
+    }
   }
 
   const allExistingChangedFiles = [...allExistingChangedFilesSet].sort(compareStrings)
@@ -574,7 +811,7 @@ function planAllRelatedUnitTests({
     changedWorkspaces,
     consumersByWorkspace,
   )
-  const workspacesRequiringFullTests = collectTransitiveConsumers(
+  const workspacesReachedByDeletions = collectTransitiveConsumers(
     workspacesWithDeletedFiles,
     consumersByWorkspace,
   )
@@ -597,26 +834,54 @@ function planAllRelatedUnitTests({
     const needsWidenedRoots = affectedDependencies.length > 0
     const canWidenRoots = isTestMatchAnchoredToRootDir(workspace.jestConfigContent)
     const mode: 'full' | 'related' =
-      triggersFull || workspacesRequiringFullTests.has(workspaceDir) || (needsWidenedRoots && !canWidenRoots)
+      triggersFull || (needsWidenedRoots && !canWidenRoots)
         ? 'full'
         : 'related'
+
+    const deletionReferences =
+      mode !== 'full' && workspacesReachedByDeletions.has(workspaceDir)
+        ? findFilesReferencingDeletedFiles(repoRoot, workspaceDir, deletedFiles)
+        : { testPaths: [], sourcePaths: [] }
 
     const files =
       mode === 'full'
         ? []
-        : affectedWorkspaces.has(workspaceDir)
-          ? [...allExistingChangedFiles]
-          : []
+        : [
+            ...new Set([
+              ...(affectedWorkspaces.has(workspaceDir) ? allExistingChangedFiles : []),
+              ...deletionReferences.sourcePaths,
+            ]),
+          ].sort(compareStrings)
 
     const extraRoots =
       mode === 'full' || files.length === 0
         ? []
         : affectedDependencies.map((dependencyDir) => sourceRootFor(repoRoot, dependencyDir))
 
-    const guardTestPaths =
+    const guardTestSet = new Set(
       mode === 'full'
         ? []
-        : findDiskScanningGuardTests(repoRoot, workspaceDir, wsChangedFiles, repoWideGuardPaths)
+        : findDiskScanningGuardTests(repoRoot, workspaceDir, wsChangedFiles, repoWideGuardPaths),
+    )
+    for (const testPath of deletionReferences.testPaths) guardTestSet.add(testPath)
+    if (mode !== 'full' && wsChangedFiles.includes('package.json')) {
+      for (const testPath of findManifestProbeTests(repoRoot, workspaceDir)) guardTestSet.add(testPath)
+    }
+    if (mode !== 'full') {
+      for (const trigger of CROSS_WORKSPACE_PACKED_TESTS) {
+        if (trigger.workspaceDir !== workspaceDir) continue
+        if (!trigger.triggerWorkspaces.some((ws) => changedWorkspaces.has(ws))) continue
+        const fullTestPath = path.join(repoRoot, workspaceDir, trigger.testPath)
+        if (files.includes(fullTestPath)) {
+          guardTestSet.delete(trigger.testPath)
+          continue
+        }
+        if (fs.existsSync(fullTestPath)) {
+          guardTestSet.add(trigger.testPath)
+        }
+      }
+    }
+    const guardTestPaths = [...guardTestSet].sort(compareStrings)
 
     const areaModulePaths: string[] = []
     for (const moduleId of normalizedAreaModules) {
