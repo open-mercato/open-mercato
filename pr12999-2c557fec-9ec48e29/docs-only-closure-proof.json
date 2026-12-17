@@ -1,0 +1,12 @@
+{
+  "actualQaCodeHead": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "resolvedMergeHead": "e025d1897daf1131b6f07c231452e4f17260c9a9",
+  "finalPublishedHead": "5243d46e958c18d615672e43c85e195d5319f6ac",
+  "docsOnlyChangedPaths": [
+    ".ai/runs/2026-12-17-bundle-main-platform-security-cli.md"
+  ],
+  "sourceRuntimeNativeHelperLockConfigUnchanged": true,
+  "rawReportsUnmodified": true,
+  "scopeIdentityProof": "merged-scope-identity-proof.json",
+  "newLiveExecutionClaimed": false
+}
