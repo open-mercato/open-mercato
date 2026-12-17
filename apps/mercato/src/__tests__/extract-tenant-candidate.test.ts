@@ -436,22 +436,24 @@ describe('checkAuthorization organization feature narrowing', () => {
   })
 
   it('still rejects a principal that does not hold the required feature', async () => {
+    const organizationId = '00000000-0000-0000-0000-0000000000ee'
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      organizationId,
+      scope: { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId },
+      allowedOrganizationIds: [organizationId],
+    })
     userHasAllFeaturesMock.mockResolvedValue(false)
-    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     const request = new NextRequest('http://localhost:3001/api/example/test', { method: 'GET' })
 
-    try {
-      const response = await checkAuthorization(
-        { requireFeatures: ['api_keys.view'] },
-        buildAuth(tenantId),
-        request,
-      )
+    const response = await checkAuthorization(
+      { requireFeatures: ['api_keys.view'] },
+      buildAuth(tenantId),
+      request,
+    )
 
-      expect(response?.status).toBe(403)
-      expect(loadAclMock).toHaveBeenCalled()
-    } finally {
-      warning.mockRestore()
-    }
+    expect(response?.status).toBe(403)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith('user-1', ['api_keys.view'], { tenantId, organizationId })
+    expect(loadAclMock).not.toHaveBeenCalled()
   })
 
   it('rejects a feature-protected write before ever cloning/inspecting its body (security: issue #7811)', async () => {
