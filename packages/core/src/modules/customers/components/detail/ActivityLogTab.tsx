@@ -126,6 +126,7 @@ export function ActivityLogTab({
         onEditActivity={canManage ? onEditActivity : undefined}
         readOnly={!canManage}
         serverHistoryControls
+        includeLinked={entityType === 'person'}
       />
     </div>
   )

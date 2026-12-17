@@ -1,6 +1,9 @@
 /**
  * @jest-environment jsdom
  */
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
+import type { CalendarExternalItem, CalendarItemSource } from '../../../lib/calendar/externalItems'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { fetchCalendarCandidates, MAX_WINDOW_ITEMS, mergeInteractionPayloads, useCalendarItems } from '../useCalendarItems'
@@ -276,4 +279,59 @@ describe('useCalendarItems recurring masters (#4735)', () => {
     expect(result.payloads[0]).toBe(windowPayloads[0])
     expect(result.payloads).toContain(recurringOnly)
   })
+})
+
+test('preserves date-only external event days across DST in the viewer zone', async () => {
+  mockCalendarPages([])
+  const allDay: CalendarExternalItem = {
+    key: 'all-day',
+    id: 'all-day',
+    sourceId: 'external',
+    startsAt: '2026-03-08T00:00:00.000Z',
+    endsAt: '2026-03-09T00:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Tokyo',
+    ownerUserId: null,
+    kind: 'event',
+    busy: true,
+    redacted: false,
+  }
+  const timed: CalendarExternalItem = {
+    ...allDay,
+    key: 'timed',
+    id: 'timed',
+    startsAt: '2026-03-08T16:00:00.000Z',
+    endsAt: '2026-03-08T17:00:00.000Z',
+    allDay: false,
+  }
+  const externalSources: CalendarItemSource[] = [{
+    id: 'external',
+    labelKey: 'external',
+    fetchItems: async () => ({ items: [allDay, timed], truncated: false }),
+  }]
+  const viewerSettings = resolveDateLocaleSettings({ tenant: { timeZone: 'America/Los_Angeles' } })
+  const displayRange = {
+    from: new Date('2026-03-08T08:00:00.000Z'),
+    to: new Date('2026-03-09T06:59:59.999Z'),
+  }
+
+  const { result, rerender } = renderHook(() => useCalendarItems(displayRange, { externalSources: [...externalSources] }), {
+    wrapper: ({ children }) => (
+      <DateLocaleSettingsProvider value={viewerSettings}>{children}</DateLocaleSettingsProvider>
+    ),
+  })
+
+  await waitFor(() => expect(result.current.items).toHaveLength(2))
+  const calls = apiCallMock.mock.calls.length
+  rerender()
+  expect(apiCallMock.mock.calls).toHaveLength(calls)
+  const [allDayItem, timedItem] = result.current.items
+  expect(allDayItem?.start.toISOString()).toBe('2026-03-08T08:00:00.000Z')
+  expect(allDayItem?.end.toISOString()).toBe('2026-03-09T07:00:00.000Z')
+  expect(allDayItem?.external?.startsAt).toBe(allDay.startsAt)
+  expect(timedItem?.start.toISOString()).toBe(timed.startsAt)
+  expect(timedItem?.end.toISOString()).toBe(timed.endsAt)
+  act(() => emitOrganizationScopeChanged({ tenantId: 'tenant', organizationId: 'third' }))
+  expect(result.current.items).toEqual([])
+  await waitFor(() => expect(result.current.items).toHaveLength(2))
 })

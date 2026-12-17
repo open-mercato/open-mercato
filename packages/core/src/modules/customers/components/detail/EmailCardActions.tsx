@@ -87,7 +87,8 @@ export function EmailCardActions({ data }: EmailCardActionsProps) {
           (item) =>
             item !== null &&
             typeof item === 'object' &&
-            (item as Record<string, unknown>).status === 'connected',
+            (item as Record<string, unknown>).status === 'connected' &&
+            (item as Record<string, unknown>).channelType === 'email',
         ) as ComposeEmailChannel[]
         setChannels(connected)
       })
