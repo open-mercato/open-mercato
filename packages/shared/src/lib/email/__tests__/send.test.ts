@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isEmailDeliveryConfigured } from '../config'
-import { sendEmail } from '../send'
+import { sendEmail, sendEmailWithResult } from '../send'
 import {
   clearRegisteredEmailTransportForTests,
   registerEmailTransport,
@@ -209,13 +209,48 @@ describe('sendEmail', () => {
     process.env.OM_DISABLE_EMAIL_DELIVERY = 'yes'
     registerEmailTransport({ id: 'test', send: sendMock })
 
-    await sendEmail({
+    const result = await sendEmailWithResult({
       to: 'user@example.com',
       subject: 'Hello',
       react: React.createElement('div', null, 'Hi'),
     })
 
     expect(sendMock).not.toHaveBeenCalled()
+    expect(result).toEqual({ status: 'skipped' })
+  })
+
+  it('reports a plain sent result for a transport that returns nothing', async () => {
+    registerEmailTransport({ id: 'test', send: sendMock })
+
+    const result = await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+
+    expect(result).toEqual({ status: 'sent' })
+  })
+
+  it('returns the provider message id a transport reports', async () => {
+    sendMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_123' })
+    registerEmailTransport({ id: 'test', send: sendMock })
+
+    const result = await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+
+    expect(result).toEqual({ status: 'sent', providerKey: 'resend', externalMessageId: 'em_123' })
+  })
+
+  it('keeps sendEmail resolving to nothing whatever the transport reports', async () => {
+    sendMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_123' })
+    registerEmailTransport({ id: 'test', send: sendMock })
+
+    await expect(sendEmail({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })).resolves.toBeUndefined()
+    expect(sendMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the queued delivery id a transport reports', async () => {
+    sendMock.mockResolvedValue({ status: 'queued', deliveryId: 'delivery-1' })
+    registerEmailTransport({ id: 'test', send: sendMock })
+
+    const result = await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+
+    expect(result).toEqual({ status: 'queued', deliveryId: 'delivery-1' })
   })
 
   it('keeps the established boolean tokens for test-mode delivery suppression', async () => {

@@ -3,5 +3,8 @@
   "channel_resend.credentials.apiKey.label": "API key",
   "channel_resend.credentials.fromAddress.helpText": "Verified sender address or domain identity in Resend.",
   "channel_resend.credentials.fromAddress.label": "From address",
-  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_resend.credentials.webhookSecret.helpText": "Optional. Signing secret of a Resend webhook pointed at /api/communication_channels/webhook/resend, so delivered, bounced and complained emails are reported back.",
+  "channel_resend.credentials.webhookSecret.label": "Webhook signing secret",
+  "channel_resend.credentials.webhookSecret.placeholder": "whsec_..."
 }

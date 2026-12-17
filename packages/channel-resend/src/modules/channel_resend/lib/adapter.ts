@@ -20,6 +20,7 @@ import {
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { resendCapabilities } from '../capabilities'
 import { resendCredentialsSchema } from './credentials'
+import { buildResendScopeTags, verifyResendWebhook } from './webhook'
 
 type ResendAttachment = {
   filename: string
@@ -114,11 +115,13 @@ class ResendChannelAdapter implements ChannelAdapter {
     const resendAttachments = attachmentsFromMeta(meta.attachments)
     const resendHeaders = headersFromMeta(meta.headers)
     const replyTo = headerOrUndefined(meta.replyTo)
+    const scopeTags = buildResendScopeTags(input.scope)
     const basePayload = {
       from,
       to,
       subject,
       ...(replyTo ? { replyTo } : {}),
+      ...(scopeTags.length ? { tags: scopeTags } : {}),
       ...(resendAttachments?.length ? { attachments: resendAttachments } : {}),
       ...(resendHeaders ? { headers: resendHeaders } : {}),
     }
@@ -138,8 +141,13 @@ class ResendChannelAdapter implements ChannelAdapter {
     }
   }
 
-  async verifyWebhook(_input: VerifyWebhookInput): Promise<InboundMessage> {
-    return { raw: {}, eventType: 'other', metadata: { reason: 'resend-system-email-outbound-only' } }
+  /**
+   * Verifies a Resend delivery webhook (delivered, bounced, complained, delayed, failed, suppressed)
+   * with the channel's `webhookSecret`. Throws when the channel has no secret or the signature does not
+   * verify; see `./webhook`.
+   */
+  async verifyWebhook(input: VerifyWebhookInput): Promise<InboundMessage> {
+    return verifyResendWebhook(input)
   }
 
   async getStatus(_input: GetMessageStatusInput): Promise<MessageStatus> {

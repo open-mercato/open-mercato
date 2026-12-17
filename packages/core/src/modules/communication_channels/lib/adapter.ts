@@ -138,6 +138,31 @@ export interface InboundMessage {
   raw: Record<string, unknown>
   eventType?: 'message' | 'reaction' | 'status_update' | 'other'
   metadata?: Record<string, unknown>
+  /**
+   * Set by an adapter whose verified webhook reports what became of a message it sent
+   * (`eventType: 'status_update'`). The generic webhook route emits it as
+   * `communication_channels.message.delivery_status` in the verifying channel's scope.
+   */
+  deliveryStatus?: ChannelDeliveryStatusUpdate
+}
+
+/** Provider-reported outcome of an outbound message, after it left the provider. */
+export type ChannelDeliveryStatus = 'delivered' | 'bounced' | 'complained' | 'delayed' | 'failed'
+
+export interface ChannelDeliveryStatusUpdate {
+  /** The provider's message id: the same value `sendMessage` returned as `externalMessageId`. */
+  externalMessageId: string
+  status: ChannelDeliveryStatus
+  /** Provider event name as received (e.g. `email.bounced`), for diagnostics. */
+  providerEventType: string
+  /**
+   * Human-readable reason from the provider (bounce message, failure reason), when it gives one.
+   * Recipient addresses are deliberately not part of this shape: the event payload can be persisted by
+   * the queue, and the sender already knows whom it wrote to from its own record of the message id.
+   */
+  reason?: string | null
+  /** When the provider says the outcome happened, ISO 8601; null when it does not say. */
+  occurredAt?: string | null
 }
 
 export interface GetMessageStatusInput {

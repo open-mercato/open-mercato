@@ -5,6 +5,7 @@ const mockCreateRequestContainer = jest.fn()
 const mockRegistryGet = jest.fn()
 const mockEnqueue = jest.fn()
 const mockCredentialsResolve = jest.fn()
+const mockEmitEvent = jest.fn()
 
 const mockEm = {
   fork: jest.fn(),
@@ -40,7 +41,42 @@ jest.mock('../../../../../lib/queue', () => ({
   getCommunicationChannelsQueue: () => ({ enqueue: mockEnqueue }),
 }))
 
+jest.mock('../../../../../events', () => ({
+  emitCommunicationChannelsEvent: (...args: unknown[]) => mockEmitEvent(...args),
+}))
+
 import { POST } from '../route'
+
+function systemEmailChannel(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'channel-1',
+    providerKey: 'resend',
+    channelType: 'email',
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    userId: null,
+    credentialsRef: null,
+    ...overrides,
+  }
+}
+
+function postWebhook(provider = 'resend') {
+  return POST(
+    new Request(`http://localhost/api/communication_channels/webhook/${provider}`, {
+      method: 'POST',
+      body: '{"type":"email.bounced"}',
+    }),
+    { params: Promise.resolve({ provider }) },
+  )
+}
+
+const bounceUpdate = {
+  externalMessageId: 'em_1',
+  status: 'bounced',
+  providerEventType: 'email.bounced',
+  reason: 'Permanent: Mailbox does not exist',
+  occurredAt: '2026-12-17T10:00:00.000Z',
+}
 
 describe('POST /api/communication_channels/webhook/[provider]', () => {
   beforeEach(() => {
@@ -49,6 +85,7 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
     mockCredentialsResolve.mockResolvedValue({})
     mockEnqueue.mockResolvedValue(undefined)
+    mockEmitEvent.mockResolvedValue(undefined)
   })
 
   it('rejects an oversized declared body before adapter verification', async () => {
@@ -117,5 +154,114 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
         scope: { tenantId: 'tenant-060', organizationId: null },
       }),
     )
+  })
+
+  describe('delivery status updates', () => {
+    it('emits the delivery status in the scope of the channel that verified the signature', async () => {
+      mockFindWithDecryption.mockResolvedValue([
+        systemEmailChannel({ id: 'channel-other', tenantId: 'tenant-2', organizationId: 'org-2' }),
+        systemEmailChannel(),
+      ])
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async ({ scope }: { scope: { tenantId: string } }) => {
+          if (scope.tenantId !== 'tenant-1') throw new Error('signature mismatch')
+          return { eventType: 'status_update', raw: {}, deliveryStatus: bounceUpdate }
+        }),
+      })
+
+      const response = await postWebhook()
+
+      expect(response.status).toBe(202)
+      await expect(response.json()).resolves.toEqual({ received: true, queued: true, kind: 'delivery_status' })
+      expect(mockEmitEvent).toHaveBeenCalledWith(
+        'communication_channels.message.delivery_status',
+        {
+          channelId: 'channel-1',
+          providerKey: 'resend',
+          channelType: 'email',
+          externalMessageId: 'em_1',
+          status: 'bounced',
+          providerEventType: 'email.bounced',
+          reason: 'Permanent: Mailbox does not exist',
+          occurredAt: '2026-12-17T10:00:00.000Z',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+        { persistent: true },
+      )
+      expect(mockEnqueue).not.toHaveBeenCalled()
+    })
+
+    it('passes the tenant-wide channel credentials to verification even without a credentialsRef', async () => {
+      mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
+      mockCredentialsResolve.mockResolvedValue({ apiKey: 'key', webhookSecret: 'whsec_x' })
+      const verifyWebhook = jest.fn(async () => ({ eventType: 'status_update', raw: {}, deliveryStatus: bounceUpdate }))
+      mockRegistryGet.mockReturnValue({ verifyWebhook })
+
+      await postWebhook()
+
+      expect(mockCredentialsResolve).toHaveBeenCalledWith('channel_resend', {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        userId: null,
+      })
+      expect(verifyWebhook).toHaveBeenCalledWith(
+        expect.objectContaining({ credentials: { apiKey: 'key', webhookSecret: 'whsec_x' } }),
+      )
+    })
+
+    it('truncates a long provider reason', async () => {
+      mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async () => ({
+          eventType: 'status_update',
+          raw: {},
+          deliveryStatus: { ...bounceUpdate, reason: 'x'.repeat(2000) },
+        })),
+      })
+
+      await postWebhook()
+
+      expect(mockEmitEvent.mock.calls[0][1].reason).toHaveLength(500)
+    })
+
+    it('answers 500 so the provider retries when the event cannot be recorded', async () => {
+      mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async () => ({ eventType: 'status_update', raw: {}, deliveryStatus: bounceUpdate })),
+      })
+      mockEmitEvent.mockRejectedValue(new Error('bus down'))
+
+      const response = await postWebhook()
+
+      expect(response.status).toBe(500)
+    })
+
+    it('still acknowledges a status update without a delivery status as not handled', async () => {
+      mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async () => ({ eventType: 'status_update', raw: {} })),
+      })
+
+      const response = await postWebhook()
+
+      expect(response.status).toBe(202)
+      await expect(response.json()).resolves.toEqual(expect.objectContaining({ queued: false }))
+      expect(mockEmitEvent).not.toHaveBeenCalled()
+    })
+
+    it('rejects with 401 when no channel verifies the signature', async () => {
+      mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
+      mockRegistryGet.mockReturnValue({
+        verifyWebhook: jest.fn(async () => {
+          throw new Error('signature mismatch')
+        }),
+      })
+
+      const response = await postWebhook()
+
+      expect(response.status).toBe(401)
+      expect(mockEmitEvent).not.toHaveBeenCalled()
+    })
   })
 })

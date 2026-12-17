@@ -47,6 +47,15 @@ export const integration: IntegrationDefinition = {
         placeholder: 'no-reply@example.com',
         helpText: 'Verified sender address or domain identity in Resend.',
       },
+      {
+        key: 'webhookSecret',
+        label: 'Webhook signing secret',
+        type: 'secret',
+        required: false,
+        placeholder: 'whsec_...',
+        helpText:
+          'Optional. Signing secret of a Resend webhook pointed at /api/communication_channels/webhook/resend, so delivered, bounced and complained emails are reported back.',
+      },
     ],
   },
 }

@@ -14,6 +14,9 @@ import type { ReactionInboundJob } from '../../../../lib/reaction-processor-type
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
+import { emitCommunicationChannelsEvent } from '../../../../events'
+
+const DELIVERY_STATUS_REASON_MAX_LENGTH = 500
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-webhook' })
 
@@ -124,7 +127,10 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
         userId: candidate.userId ?? null,
       }
       let credentials: Record<string, unknown> = {}
-      if (candidate.credentialsRef && credentialsService) {
+      // A tenant-wide channel (`userId = null`, e.g. the system email channel) has no
+      // `credentialsRef`: its credentials are the tenant's single row for the provider,
+      // which `resolveChannelCredentials` reads by integration id.
+      if (credentialsService && (candidate.credentialsRef || !candidate.userId)) {
         try {
           credentials =
             (await resolveChannelCredentials(credentialsService, candidate, credentialsLookupScope)) ?? {}
@@ -156,7 +162,42 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     // Dispatch by event type:
     //   - 'message' (default) → inbound-processor (slice 2b)
     //   - 'reaction'           → reaction-processor (slice 2d)
-    //   - 'status_update' / 'other' → 202 not handled (future slice)
+    //   - 'status_update' with `deliveryStatus` → `communication_channels.message.delivery_status`
+    //   - other 'status_update' / 'other' → 202 not handled
+    if (event.eventType === 'status_update' && event.deliveryStatus) {
+      const update = event.deliveryStatus
+      const reason = typeof update.reason === 'string' && update.reason.trim()
+        ? update.reason.trim().slice(0, DELIVERY_STATUS_REASON_MAX_LENGTH)
+        : null
+      try {
+        await emitCommunicationChannelsEvent(
+          'communication_channels.message.delivery_status',
+          {
+            channelId: matchedChannel.id,
+            providerKey,
+            channelType: matchedChannel.channelType,
+            externalMessageId: update.externalMessageId,
+            status: update.status,
+            providerEventType: update.providerEventType,
+            reason,
+            occurredAt: update.occurredAt ?? null,
+            // Scope comes from the channel whose credentials verified the signature, never the payload.
+            tenantId: matchedScope.tenantId,
+            organizationId: matchedChannel.organizationId ?? null,
+          },
+          { persistent: true },
+        )
+      } catch (error: unknown) {
+        // Verified, but not recorded: answer 5xx so the provider retries the delivery.
+        logger.error('could not emit delivery status event', { err: error, providerKey })
+        return NextResponse.json({ error: 'delivery_status_not_recorded' }, { status: 500 })
+      }
+      return NextResponse.json(
+        { received: true, queued: true, kind: 'delivery_status' },
+        { status: 202 },
+      )
+    }
+
     if (event.eventType === 'reaction') {
       if (typeof adapter.normalizeInboundReaction !== 'function') {
         return NextResponse.json(
@@ -231,6 +272,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 202, description: 'Webhook accepted for async processing' },
+        { status: 500, description: 'Delivery status verified but could not be recorded; the provider should retry' },
         { status: 401, description: 'Signature verification failed against every candidate channel' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },

@@ -137,6 +137,17 @@ describe('channel_resend env preset', () => {
     expect(save).toHaveBeenCalledTimes(1)
   })
 
+  it('carries RESEND_WEBHOOK_SECRET into the seeded credentials when set', () => {
+    expect(readResendEnvPreset()).toEqual({ apiKey: 're_test', fromAddress: 'from@example.com' })
+
+    process.env.RESEND_WEBHOOK_SECRET = 'whsec_dGVzdA=='
+    expect(readResendEnvPreset()).toEqual({
+      apiKey: 're_test',
+      fromAddress: 'from@example.com',
+      webhookSecret: 'whsec_dGVzdA==',
+    })
+  })
+
   it('requires both an API key and sender address', () => {
     delete process.env.RESEND_API_KEY
     expect(readResendEnvPreset()).toBeNull()
