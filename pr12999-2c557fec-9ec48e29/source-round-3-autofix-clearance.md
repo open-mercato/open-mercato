@@ -1,0 +1,11 @@
+# Platform review round 3 — source autofix clearance
+
+Exact corrected source `9ec48e290b4c6f097e11b695090fc106b230b07c`: no remaining actionable source finding in the current fixture delta. This is clearance to execute the owned native qualification, not final full-CI approval.
+
+Reviewed full corrected route, eighteen guard cases, native finally/foreign-cleanup checks, canonical optional-DI helper semantics, actual ActionLogService DTO behavior/schema, all template mirrors and the single lesson/index update. Runtime hard entity import is gone; the type-only peer is resolved with canonical tryResolve, which only treats the direct unregistered service as absent and propagates installed-peer failures. Absent service returns404 before scope/entity/command access and writes. Replay uses actual service.log; cleanup validates at most two internally known audit identities and only deletes the exact scoped Todo, explicitly preserving real audit traces until owned-database destruction. No production deletion API, raw SQL, private ORM/constructor trick or baseline exemption was added. Native finally attempts all operations and always cleans actors; other actor/wrong-org cleanup must be404.
+
+Both inline180s overrides are removed; global20s/retry policy is unchanged. Historical test bodies max9.47s already fit the default; no budget relaxation is needed. Allthree route/guard/native template pairs are byte-identical. Allten original platform production/manifest/lockfile blobs are byte-identical to reviewed9698.
+
+R1/R2 final applicability: changes since the earlier source passes are legitimate fixture corrections above, accepted common Sales test/latest base and previously accepted harness repair. Original quota, command-recovery, encryption, bind/readiness and dependency-patch logic stay unchanged. Earlier R1/R2 omissions are disclosed by R3 initial findings; both are now fixed in source.
+
+Supplied guard18/coupling0new/scopedlint evidence acknowledged; independent root target execution awaits the exact preparer command/config. Old9698 three live rounds remain historical. Require actual three rounds at corrected runtime, truthful retained-audit count/private-cache cleanup proof and exact final-head hosted evidence. Same root reviewer for distinct engine passes; no native approving review, human waiver or merge-ready claim.
