@@ -38,11 +38,21 @@ test.describe('TC-FT-013: Global feature toggle update clears nullable fields se
       expect(renamed?.description).toBe('Stale description')
       expect(renamed?.category).toBe('stale-category')
 
-      const clearResponse = await apiRequest(request, 'PUT', '/api/feature_toggles/global', {
+      const clearDescriptionResponse = await apiRequest(request, 'PUT', '/api/feature_toggles/global', {
         token,
-        data: { id: toggleId, description: null, category: null },
+        data: { id: toggleId, description: null },
       })
-      expect(clearResponse.status()).toBe(200)
+      expect(clearDescriptionResponse.status()).toBe(200)
+      const descriptionCleared = await readToggle(request, token, toggleId)
+      expect(descriptionCleared?.description).toBeNull()
+      expect(descriptionCleared?.category).toBe('stale-category')
+      expect(descriptionCleared?.defaultValue).toBe(true)
+
+      const clearCategoryResponse = await apiRequest(request, 'PUT', '/api/feature_toggles/global', {
+        token,
+        data: { id: toggleId, category: null },
+      })
+      expect(clearCategoryResponse.status()).toBe(200)
       const cleared = await readToggle(request, token, toggleId)
       expect(cleared?.description).toBeNull()
       expect(cleared?.category).toBeNull()

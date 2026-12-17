@@ -541,6 +541,16 @@ describe('feature_toggles.global commands', () => {
             expect(toggle.defaultValue).toBe(true)
         })
 
+        it('clears only the field set to null when the other nullable field is omitted', async () => {
+            const descriptionCleared = await runUpdate({ description: null })
+            expect(descriptionCleared.description).toBeNull()
+            expect(descriptionCleared.category).toBe('stale-category')
+
+            const categoryCleared = await runUpdate({ category: null })
+            expect(categoryCleared.description).toBe('Stale description')
+            expect(categoryCleared.category).toBeNull()
+        })
+
         it('keeps description and category when the caller omits them', async () => {
             const toggle = await runUpdate({ name: 'Renamed' })
 

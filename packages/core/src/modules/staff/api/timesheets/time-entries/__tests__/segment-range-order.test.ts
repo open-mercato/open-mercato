@@ -134,7 +134,11 @@ describe('time entry segments never end before they start', () => {
 
     segmentRow = makeSegment('2026-01-01T08:00:00.000Z', null)
     expect((await patch({ startedAt: '2026-01-01T09:00:00.000Z' })).status).toBe(200)
-    expect(mockEm.flush).toHaveBeenCalledTimes(3)
+
+    segmentRow = makeSegment('2026-01-01T08:00:00.000Z', '2026-01-01T10:00:00.000Z')
+    expect((await patch({ endedAt: null })).status).toBe(200)
+    expect(segmentRow.endedAt).toBeNull()
+    expect(mockEm.flush).toHaveBeenCalledTimes(4)
   })
 
   test('PATCH still lets a segmentType-only edit through on a segment stored with reversed ends', async () => {
@@ -154,9 +158,10 @@ describe('time entry segments never end before they start', () => {
     expect(mockEmitStaffEvent).not.toHaveBeenCalled()
   })
 
-  test('POST accepts an ordered or open segment', async () => {
+  test('POST accepts an ordered, zero-length, or open segment', async () => {
     expect((await post({ startedAt: '2026-01-01T08:00:00.000Z', endedAt: '2026-01-01T10:00:00.000Z' })).status).toBe(201)
+    expect((await post({ startedAt: '2026-01-01T08:00:00.000Z', endedAt: '2026-01-01T08:00:00.000Z' })).status).toBe(201)
     expect((await post({ startedAt: '2026-01-01T08:00:00.000Z' })).status).toBe(201)
-    expect(mockEm.create).toHaveBeenCalledTimes(2)
+    expect(mockEm.create).toHaveBeenCalledTimes(3)
   })
 })
