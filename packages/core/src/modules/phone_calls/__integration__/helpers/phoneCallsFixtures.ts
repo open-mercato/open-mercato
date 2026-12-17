@@ -231,7 +231,7 @@ export async function deleteIngestedPhoneCallFixture(scope: PhoneCallFixtureScop
   const container = await createPhoneCallFixtureContainer()
   await container.resolve<EventBus>('eventBus').emitEvent('query_index.delete_one', {
     entityType: phoneCallEntityType, recordId: id, tenantId, organizationId, suppressCoverage: true,
-  }, { rethrowHandlerErrors: true })
+  }, { tenantId, organizationId, rethrowHandlerErrors: true })
 }
 
 export async function deletePhoneCallsIfExist(ids: Array<string | null>): Promise<void> {

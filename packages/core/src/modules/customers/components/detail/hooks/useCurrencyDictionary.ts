@@ -1,6 +1,8 @@
 "use client"
 
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { QueryClient } from '@tanstack/react-query'
 import * as React from 'react'
 
@@ -17,11 +19,22 @@ export type CurrencyDictionaryPayload = {
   entries: CurrencyDictionaryEntry[]
 }
 
-const QUERY_KEY = ['customers', 'dictionaries', 'currency'] as const
+function currencyQueryKey(scopeVersion: number) {
+  return ['customers', 'dictionaries', 'currency', scopeVersion] as const
+}
+
 const STALE_TIME = 5 * 60 * 1000
 
-const cache = new Map<string, { promise: Promise<CurrencyDictionaryPayload>; client: QueryClient }>()
-const CACHE_KEY = JSON.stringify(QUERY_KEY)
+type CurrencyDictionaryCacheEntry = { promise: Promise<CurrencyDictionaryPayload>; client: QueryClient }
+
+const cache = new Map<number, CurrencyDictionaryCacheEntry>()
+
+function storeCacheEntry(cacheKey: number, entry: CurrencyDictionaryCacheEntry) {
+  for (const key of Array.from(cache.keys())) {
+    if (key !== cacheKey) cache.delete(key)
+  }
+  cache.set(cacheKey, entry)
+}
 
 async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
   const payload = await readApiResultOrThrow<Record<string, unknown>>(
@@ -53,46 +66,49 @@ async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
 
 export function useCurrencyDictionary(enabled = true) {
   const [, forceRender] = React.useReducer((c) => c + 1, 0)
-  const entry = enabled ? cache.get(CACHE_KEY) : undefined
-  const result = entry?.client.getQueryState<CurrencyDictionaryPayload>(QUERY_KEY)
+  const scopeVersion = useOrganizationScopeVersion()
+  const queryKey = React.useMemo(() => currencyQueryKey(scopeVersion), [scopeVersion])
+  const entry = enabled ? cache.get(scopeVersion) : undefined
+  const result = entry?.client.getQueryState<CurrencyDictionaryPayload>(queryKey)
 
   React.useEffect(() => {
     if (!enabled) return
-    if (entry?.client.getQueryData(QUERY_KEY)) {
+    if (entry?.client.getQueryData(queryKey)) {
       forceRender()
       return
     }
     const client = entry?.client ?? new QueryClient()
-    const promise = entry?.promise ?? client.fetchQuery({ queryKey: QUERY_KEY, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
-    if (!entry) cache.set(CACHE_KEY, { promise, client })
+    const promise = entry?.promise ?? client.fetchQuery({ queryKey, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
+    if (!entry) storeCacheEntry(scopeVersion, { promise, client })
     let active = true
     const refresh = () => {
       if (active) forceRender()
     }
     void promise.then(refresh, refresh)
     return () => { active = false }
-  }, [enabled])
+  }, [enabled, scopeVersion, queryKey])
 
-  const data = entry?.client.getQueryData<CurrencyDictionaryPayload>(QUERY_KEY) ?? null
+  const data = entry?.client.getQueryData<CurrencyDictionaryPayload>(queryKey) ?? null
   const isLoading = enabled && !data && !(result && result.status === 'error')
   const error = (result && result.status === 'error') ? result.error ?? null : null
   const refetch = React.useCallback(async () => {
-    const current = cache.get(CACHE_KEY)
+    const current = cache.get(scopeVersion)
     const client = current?.client ?? new QueryClient()
-    const promise = client.fetchQuery({ queryKey: QUERY_KEY, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
-    cache.set(CACHE_KEY, { promise, client })
+    const promise = client.fetchQuery({ queryKey, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
+    storeCacheEntry(scopeVersion, { promise, client })
     const payload = await promise
     forceRender()
     return payload
-  }, [])
+  }, [scopeVersion, queryKey])
   return { data, error, isLoading, isError: Boolean(error), refetch }
 }
 
 export async function ensureCurrencyDictionary(queryClient: QueryClient) {
-  const key = JSON.stringify(QUERY_KEY)
-  const existing = cache.get(key)
+  const scopeVersion = getCurrentOrganizationScopeVersion()
+  const queryKey = currencyQueryKey(scopeVersion)
+  const existing = cache.get(scopeVersion)
   if (existing) return existing.promise
-  const promise = queryClient.fetchQuery({ queryKey: QUERY_KEY, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
-  cache.set(key, { promise, client: queryClient })
+  const promise = queryClient.fetchQuery({ queryKey, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
+  storeCacheEntry(scopeVersion, { promise, client: queryClient })
   return promise
 }

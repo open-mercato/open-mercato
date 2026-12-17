@@ -7,7 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 
 const apiCallMock = jest.fn()
 const portalContextState: { tenant: any } = { tenant: { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null } }
-const searchParamsState: { token: string | null } = { token: 'reset-token-123' }
+const searchParamsState: { token: string | null; mode: string | null } = { token: 'reset-token-123', mode: null }
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -26,7 +26,13 @@ jest.mock('@open-mercato/ui/backend/injection/spotIds', () => ({
 }))
 
 jest.mock('next/navigation', () => ({
-  useSearchParams: () => ({ get: (key: string) => (key === 'token' ? searchParamsState.token : null) }),
+  useSearchParams: () => ({
+    get: (key: string) => {
+      if (key === 'token') return searchParamsState.token
+      if (key === 'mode') return searchParamsState.mode
+      return null
+    },
+  }),
 }))
 
 import PortalResetPasswordPage from '../frontend/[orgSlug]/portal/reset-password/page'
@@ -37,6 +43,7 @@ describe('PortalResetPasswordPage', () => {
     jest.clearAllMocks()
     portalContextState.tenant = { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null }
     searchParamsState.token = 'reset-token-123'
+    searchParamsState.mode = null
   })
 
   const fillForm = (
@@ -91,6 +98,26 @@ describe('PortalResetPasswordPage', () => {
     expect(apiCallMock).toHaveBeenCalledWith(
       '/api/customer_accounts/email/verify',
       expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123', password: 'pw12345678' }) }),
+    )
+  })
+
+  it('verifies an admin email-change token without rendering or requiring password fields when mode=email-change', async () => {
+    searchParamsState.mode = 'email-change'
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    const { queryByLabelText, getByRole, findByRole, findByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    expect(apiCallMock).not.toHaveBeenCalled()
+    expect(queryByLabelText('New Password')).toBeNull()
+    expect(queryByLabelText('Confirm New Password')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Verify email address' }))
+    })
+
+    await findByRole('heading', { name: 'Email verified' })
+    await findByText(/existing password has not changed/i)
+    expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/customer_accounts/email/verify',
+      expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123' }) }),
     )
   })
 

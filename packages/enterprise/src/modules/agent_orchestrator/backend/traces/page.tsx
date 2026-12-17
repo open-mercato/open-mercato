@@ -23,6 +23,8 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { mapRun, mapOverviewMetrics, mapAgent, formatCost, formatDateTime, formatNumber, formatDurationMs, formatRelativeAge, type RunView, type TracesKpiView } from '../../components/types'
 import { runStatusLabelKey } from '../../components/cockpitStatus'
@@ -114,6 +116,8 @@ export default function AgentTracesPage() {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const urlFilters = readTracesUrlFilters(searchParams)
   const [runs, setRuns] = React.useState<RunView[]>([])
   const [total, setTotal] = React.useState(0)
@@ -171,6 +175,23 @@ export default function AgentTracesPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRuns([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setCounts({ all: 0, errors: 0, needsReview: 0, notApplicable: 0 })
+      setKpis(null)
+      setKpisForbidden(false)
+      setAgentOptions([])
+      setAgentLabels(new Map())
+      setAgentFilters([])
+      if (page !== 1 || agentFilter !== null) {
+        setPage(1)
+        return () => { cancelled = true }
+      }
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -258,7 +279,7 @@ export default function AgentTracesPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t, window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, page, pageSize, reloadToken])
+  }, [t, window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
 
   // Live refresh: run completions, trace ingests, and review acknowledgements
   // refetch the current page (DOM Event Bridge, org-scoped server-side),
@@ -282,7 +303,7 @@ export default function AgentTracesPage() {
   )
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort])
+  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, scopeVersion])
 
   // Toolbar Select ↔ header sort sync: derive the Select value from the
   // canonical sort; header-only sorts (e.g. status) show the custom placeholder.
@@ -578,8 +599,9 @@ export default function AgentTracesPage() {
 // "7d" alone reads as a mystery number — the clock icon + the exact timestamp in
 // the tooltip make it unmistakably "when this run happened".
 function WhenLabel({ createdAt, locale }: { createdAt: string | null; locale: string }) {
+  const dateLocaleSettings = useDateLocaleSettings()
   return (
-    <span className="inline-flex items-center gap-1 tabular-nums text-sm text-muted-foreground" title={formatDateTime(createdAt, locale) ?? '—'}>
+    <span className="inline-flex items-center gap-1 tabular-nums text-sm text-muted-foreground" title={formatDateTime(createdAt, locale, dateLocaleSettings) ?? '—'}>
       <Clock className="size-3 shrink-0 opacity-70" />
       {formatRelativeAge(createdAt) ?? '—'}
     </span>

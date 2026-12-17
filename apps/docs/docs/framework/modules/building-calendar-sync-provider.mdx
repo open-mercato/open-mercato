@@ -1,0 +1,146 @@
+---
+title: Building a Calendar Sync Provider
+description: Developer guide — implement a provider adapter against the MIT open-source @open-mercato/calendar-sync hub using the calendar-provider.v1 contract and conformance suite.
+sidebar_label: Building a Calendar Sync Provider
+---
+
+# Building a Calendar Sync Provider
+
+Open Mercato splits calendar synchronization cleanly into an **open-source provider-neutral hub** and **pluggable provider packages**:
+
+- **`@open-mercato/calendar-sync` (MIT OSS)** — owns connections, sync cursors, inbound placement, privacy redaction, CRM promotion, auto-create rules, outbound write-back, webhooks, and the `calendar-provider.v1` contract.
+- **`@open-mercato/google-auth` (MIT OSS)** — shared Google OAuth client/token/userinfo helpers reused by Gmail (`@open-mercato/channel-gmail`) and Google Calendar.
+- **`@open-mercato/enterprise-channel-google-calendar` (Enterprise)** — first-party commercial Google Calendar provider (`OM_ENABLE_ENTERPRISE_MODULES=true`).
+
+Anyone can build a first-party or third-party calendar provider (CalDAV, Microsoft 365 / Graph, Fastmail, Nextcloud, custom groupware) as a standalone workspace package without modifying `@open-mercato/calendar-sync` or `@open-mercato/core`.
+
+---
+
+## Architecture overview
+
+A calendar provider supplies two adapters backed by the shared Communications Hub channel record (`channelType: 'calendar'`):
+
+1. **`ChannelAdapter` (`@open-mercato/core/modules/communication_channels/lib/adapter`)** — handles authentication (`oauth` or `credentials`), credential refresh, optional push-watch registration/renewal/unregistration (`registerPush` / `unregisterPush`), and health checks.
+2. **`CalendarProviderAdapter` (`@open-mercato/calendar-sync/provider`)** — handles calendar discovery, incremental change polling (`listChanges`), recurring instance expansion (`listInstances`), single-event lookup (`getEvent`), outbound mutations (`insertEvent`, `patchEvent`, `cancelEvent`, `deleteEvent`), and optional webhook parsing (`parseNotification`).
+
+---
+
+## Step 1 — Implement `CalendarProviderAdapter`
+
+Every adapter declares `contractVersion: 'calendar-provider.v1'` and a `capabilities` object so the hub automatically adapts to what the remote protocol supports:
+
+```ts
+import { z } from 'zod'
+import {
+  CALENDAR_PROVIDER_CONTRACT_VERSION,
+  type CalendarProviderAdapter,
+} from '@open-mercato/calendar-sync/provider'
+
+const myProviderStateSchema = z.object({
+  syncToken: z.string().nullable().default(null),
+})
+
+export const myCalendarAdapter: CalendarProviderAdapter = {
+  contractVersion: CALENDAR_PROVIDER_CONTRACT_VERSION,
+  providerKey: 'my_calendar',
+  labelKey: 'my_calendar.label',
+  providerStateSchema: myProviderStateSchema,
+  capabilities: {
+    changeNotifications: false, // true when webhook push is supported
+    conference: null,
+    clientSuppliedIcalUid: false,
+    clientSuppliedIds: true,    // true when provider accepts client-generated event IDs
+    versionScope: 'event',      // 'event' | 'series'
+    eventKinds: [],             // e.g. ['focus_time', 'out_of_office']
+  },
+  async resolvePrimaryCalendar(ctx) {
+    return { externalCalendarId: ctx.accountIdentifier ?? 'primary', timezone: 'UTC' }
+  },
+  async listChanges(ctx, input) {
+    return { events: [], deletedExternalIds: [], nextState: { syncToken: null }, nextPageState: null, hasMore: false }
+  },
+  async listInstances(ctx, input) {
+    // Return at most one provider request per call; coveredUntil reaches input.to
+    return { instances: [], nextPageState: null, coveredUntil: input.to }
+  },
+  async getEvent(ctx, externalId) {
+    return null
+  },
+  async insertEvent(ctx, input) {
+    // Honor input.idempotencyKey so retries do not duplicate events
+    throw new Error('Not implemented')
+  },
+  async patchEvent(ctx, input) {
+    // Throw CalendarVersionConflictError when input.expectedVersion is stale
+    throw new Error('Not implemented')
+  },
+  async cancelEvent(ctx, input) {
+    return null
+  },
+  async deleteEvent(ctx, input) {
+    // Treat 404/410 as clean no-op
+  },
+}
+```
+
+### Error mapping rules
+
+Throw the typed hub errors from `@open-mercato/calendar-sync/provider`:
+
+| Remote condition | Hub error class | Hub behavior |
+|---|---|---|
+| `401` / revoked grant / insufficient scope | `CalendarAuthError` | Marks backing channel `requires_reauth` and pauses sync |
+| `409` / `412` stale ETag or version | `CalendarVersionConflictError` | Triggers version re-check without blind overwrite |
+| `429` / rate-limit `403` | `CalendarRateLimitError(message, { retryAfter })` | Backs off until `retryAfter` without tripping outage breaker |
+| `5xx` / timeout / abort / network error | `CalendarProviderUnavailableError` | Increments consecutive outage counter and retries with backoff |
+
+Always clamp outbound HTTP requests to `ctx.deadline` and forward `ctx.signal`.
+
+### Meeting entry point URL safety
+
+Sanitize every remote conference entry point through `isAllowedMeetingEntryPointUri(type, uri)` from `@open-mercato/shared/lib/url/meetingEntryPoint` so `javascript:`, `data:`, and unexpected schemes are dropped during normalization.
+
+---
+
+## Step 2 — Register in `setup.ts` and `di.ts`
+
+Register both adapters idempotently at module boot (and inside `setup.ts` / `di.ts` for worker processes):
+
+```ts
+import { registerChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/adapter-registry-singleton'
+import { registerCalendarProviderAdapter } from '@open-mercato/calendar-sync/provider'
+
+registerChannelAdapter(myChannelAdapter)
+registerCalendarProviderAdapter(myCalendarAdapter)
+```
+
+---
+
+## Step 3 — Verify with the shared conformance suite
+
+`@open-mercato/calendar-sync` ships a reusable Jest conformance suite that validates discovery, idempotent inserts, optimistic version conflicts, deleted/cancelled lookups, stale cursors, bounded `listInstances` paging, webhook parsing, transport outages, and deadline clamping:
+
+```ts
+import { runCalendarProviderConformanceSuite } from '@open-mercato/calendar-sync/provider'
+
+import { createMyCalendarAdapter } from './adapter'
+import { fixtures } from './fixtures'
+
+runCalendarProviderConformanceSuite('MyCalendarProviderAdapter', createMyCalendarAdapter, fixtures)
+```
+
+---
+
+## Step 4 — Webhooks and push watches
+
+When `capabilities.changeNotifications` is `true`:
+
+1. Point the remote provider's webhook target at:
+   ```text
+   POST /api/calendar_sync/webhook/<providerKey>
+   ```
+   (The Communications Hub messaging webhook `/api/communication_channels/webhook/<providerKey>` rejects `channelType: 'calendar'` with HTTP `404`.)
+2. Implement `parseNotification({ headers, body, query })` to return either:
+   - `{ kind: 'validation', response: { status, contentType, body } }` — served verbatim as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff` (for Microsoft Graph-style subscription challenges); or
+   - `{ kind: 'changes', items: [{ channelId, token }] }` — verified by the hub with constant-time SHA-256 token comparison and answered with a uniform HTTP `202`.
+3. Implement `registerPush` and `unregisterPush` on the `ChannelAdapter`. Return `watchExpirationMs` as a Unix timestamp in milliseconds in `channelStatePatch`. The scheduled `push-renew-watch` worker calls `registerPush` again to renew expiring watches.

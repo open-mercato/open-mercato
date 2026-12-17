@@ -65,7 +65,10 @@ function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarI
   const locale = useLocale()
   const dateSettings = useDateLocaleSettings()
   const canceled = item.status === 'canceled'
-  const title = eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
+  const ext = item.external ?? null
+  const title = ext && (ext.redacted || ext.kind === 'busy')
+    ? t('customers.calendar.external.busy', 'Busy')
+    : eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
   const timeLabel = item.allDay ? '' : `, ${formatTimeRangeLabel(locale, item.start, item.end, dateSettings)}`
   const tintStyle = item.color
     ? { backgroundColor: `${item.color}${SOFT_TINT_ALPHA}`, color: readableTypeColor(item.color) }
@@ -79,11 +82,12 @@ function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarI
       title={conflictDescription}
       onClick={(event) => {
         event.stopPropagation()
-        onItemClick(item)
+        if (!ext) onItemClick(item)
       }}
       className={cn(
         'h-4 w-full min-w-0 justify-center gap-0 rounded-full p-0 pr-2',
         !item.color && 'bg-muted text-muted-foreground',
+        ext && !ext.busy && 'border border-dashed border-border bg-transparent',
         canceled && 'opacity-60',
         conflictDescription && 'ring-1 ring-status-warning-icon',
       )}

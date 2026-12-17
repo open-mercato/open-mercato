@@ -52,7 +52,7 @@ const renderOptions = {
 }
 
 function expectNoSecurityControls() {
-  for (const name of ['Reset Password', 'Send Reset Link', 'Revoke']) {
+  for (const name of ['Change sign-in email', 'Reset Password', 'Send Reset Link', 'Revoke']) {
     expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
   }
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -88,6 +88,7 @@ it.each(['customer_accounts.manage', 'customer_accounts.*', '*'])('retains secur
   mockChrome = { isReady: true, payload: { grantedFeatures: [grant] } }
   const { rerender } = render(<PortalUserDetailPageClient params={{ id: user.id }} portalOrigin="https://portal.example.com" />, renderOptions)
   const reset = await screen.findByRole('button', { name: 'Reset Password' })
+  expect(screen.getByRole('button', { name: 'Change sign-in email' })).toBeEnabled()
   expect(screen.getByRole('button', { name: 'Send Reset Link' })).toBeEnabled()
   expect(screen.getByRole('button', { name: 'Revoke' })).toBeEnabled()
   fireEvent.click(reset)
@@ -97,4 +98,23 @@ it.each(['customer_accounts.manage', 'customer_accounts.*', '*'])('retains secur
   rerender(<PortalUserDetailPageClient params={{ id: user.id }} portalOrigin="https://portal.example.com" />)
   expectNoSecurityControls()
   expect(screen.getByRole('heading', { name: user.displayName })).toBeInTheDocument()
+})
+
+it('returns keyboard focus to the Change sign-in email trigger when ChangeEmailDialog is dismissed via Cancel or Escape', async () => {
+  mockChrome = { isReady: true, payload: { grantedFeatures: ['customer_accounts.manage'] } }
+  render(<PortalUserDetailPageClient params={{ id: user.id }} portalOrigin="https://portal.example.com" />, renderOptions)
+  const trigger = await screen.findByRole('button', { name: 'Change sign-in email' })
+
+  trigger.focus()
+  fireEvent.click(trigger)
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(document.activeElement).toBe(trigger)
+
+  fireEvent.click(trigger)
+  const input = screen.getByLabelText('New email address')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(document.activeElement).toBe(trigger)
 })

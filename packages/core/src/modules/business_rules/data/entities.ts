@@ -98,6 +98,7 @@ export class BusinessRule {
 @Index({ name: 'rule_execution_logs_rule_idx', properties: ['rule'] })
 @Index({ name: 'rule_execution_logs_entity_idx', properties: ['entityType', 'entityId'] })
 @Index({ name: 'rule_execution_logs_result_idx', properties: ['executionResult', 'executedAt'] })
+@Index({ name: 'rule_execution_logs_executed_at_idx', properties: ['executedAt'] })
 @Index({ name: 'rule_execution_logs_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 export class RuleExecutionLog {
   [OptionalProps]?: 'executedAt'

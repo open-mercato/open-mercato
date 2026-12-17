@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import * as telemetry from '@open-mercato/shared/lib/telemetry/runtime'
+import type { ModuleDataExitDeclaration } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitRun } from '../data/entities'
 import { resolveDataExitConfig } from '../lib/config'
 import type { DataExitManifest } from '../lib/manifest'
@@ -12,8 +13,9 @@ import { buildDataExitPlan } from '../lib/planner'
 import type { ExecutorCheckpoint } from '../lib/runExecutor'
 import { processDataExitRun, retentionExpiry, type FinalStatus, type RunWorkerPorts } from '../lib/runWorker'
 import { isAbandonedRun, isResumable } from '../lib/runStore'
-import { DataExitError } from '../lib/tableJsonExporter'
-import { TENANT, makeDatabase, makeExec, tables } from './helpers/fake-db'
+import type { TableDescriptor } from '../lib/scope'
+import { DataExitError, type SqlExecutor } from '../lib/tableJsonExporter'
+import { OTHER, TENANT, makeDatabase, makeExec, tables, uuid, type Row } from './helpers/fake-db'
 import { readZip } from './helpers/zip-reader'
 
 type StoredPart = { seq: number; storageKey: string; sha256: string; sizeBytes: number }
@@ -301,6 +303,261 @@ describe('processDataExitRun', () => {
     }
     await expect(processDataExitRun(harness.run.id, deps(harness))).rejects.toThrow()
     expect(harness.retrying).toEqual(['encryption_key_unavailable'])
+  })
+
+  describe('gdpr_return excludedTenantShared', () => {
+    const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const deviceTable: TableDescriptor = {
+      entityId: 'devices:user_device',
+      moduleId: 'devices',
+      tableName: 'user_devices',
+      columns: ['id', 'tenant_id', 'organization_id', 'device_id', 'push_token'],
+      primaryKey: ['id'],
+      relations: [],
+    }
+    const noteTable: TableDescriptor = {
+      entityId: 'notes:note',
+      moduleId: 'notes',
+      tableName: 'notes',
+      columns: ['id', 'tenant_id', 'organization_id', 'body'],
+      primaryKey: ['id'],
+      relations: [],
+    }
+    const declarations: ModuleDataExitDeclaration[] = [
+      {
+        moduleId: 'devices',
+        denyFields: { 'devices:user_device': ['push_token'] },
+        gdprReturn: {
+          entities: {
+            'devices:user_device': { allowFields: ['id', 'organization_id', 'device_id'] },
+          },
+        },
+      },
+      {
+        moduleId: 'notes',
+        gdprReturn: {
+          entities: {
+            'notes:note': { allowFields: ['id', 'organization_id', 'body'] },
+          },
+        },
+      },
+    ]
+
+    function makeOrgScopedExec(rowsByTable: Record<string, Row[]>): {
+      queries: Array<{ sql: string; params: unknown[] }>
+      exec: SqlExecutor
+    } {
+      const queries: Array<{ sql: string; params: unknown[] }> = []
+      const exec: SqlExecutor = async (sql, params) => {
+        queries.push({ sql, params: [...params] })
+        const table = /from "(\w+)"/.exec(sql)?.[1]
+        if (!table) return []
+        const tableRows = rowsByTable[table] ?? []
+        if (sql.startsWith('select count(*)::bigint as "count"')) {
+          const tenantId = params[0]
+          const count = tableRows.filter((row) => row.tenant_id === tenantId && row.organization_id === null).length
+          return [{ count: String(count) }]
+        }
+        const tenantId = params[0]
+        const orgId = params[1]
+        const limit = params[params.length - 1] as number
+        const after = params.length === 4 ? (params[2] as string) : null
+        return tableRows
+          .filter(
+            (row) =>
+              row.tenant_id === tenantId &&
+              row.organization_id === orgId &&
+              (after === null || String(row.id) > after),
+          )
+          .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+          .slice(0, limit)
+      }
+      return { queries, exec }
+    }
+
+    it('records runtime-accurate excludedTenantShared counts in gdpr_return worker manifest even when pre-run estimate is stale', async () => {
+      const rowsByTable: Record<string, Row[]> = {
+        user_devices: [
+          { id: uuid(1), tenant_id: TENANT, organization_id: ORG_A, device_id: 'org-device', push_token: 'SECRET_1' },
+          { id: uuid(2), tenant_id: TENANT, organization_id: null, device_id: 'shared-1', push_token: 'SECRET_2' },
+          { id: uuid(3), tenant_id: OTHER, organization_id: null, device_id: 'other-tenant-shared', push_token: 'SECRET_3' },
+        ],
+        notes: [
+          { id: uuid(10), tenant_id: TENANT, organization_id: ORG_A, body: 'note-1' },
+        ],
+      }
+      const { exec } = makeOrgScopedExec(rowsByTable)
+      const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+      const plan = buildDataExitPlan({
+        tables: [deviceTable, noteTable],
+        declarations,
+        scope: orgScope,
+        profile: 'gdpr_return',
+        includeFiles: false,
+      })
+
+      // Simulate stale pre-run estimate showing 1 excluded row before a second null-org row arrives at runtime
+      const harness = makeHarness({
+        organizationId: ORG_A,
+        mode: 'plain',
+        includeFiles: false,
+        checkpoint: { failedFiles: [], profile: 'gdpr_return' },
+        estimate: {
+          modules: [{ moduleId: 'devices', strategyId: 'table-json:devices:user_device', format: 'json', records: 1, files: 0, bytes: 512, exact: true }],
+          totals: { records: 1, files: 0, bytes: 512 },
+          estimatedParts: 1,
+          computedAt: '2026-12-02T10:00:00.000Z',
+        },
+      })
+      rowsByTable.user_devices.push({
+        id: uuid(4),
+        tenant_id: TENANT,
+        organization_id: null,
+        device_id: 'shared-2-added-at-runtime',
+        push_token: 'SECRET_4',
+      })
+      harness.ports.loadRuntime = async () => ({
+        plan,
+        exec,
+        decrypt: async (_entityId, row) => row,
+        strategyContext: () => {
+          throw new Error('no strategies')
+        },
+      })
+
+      const outcome = await processDataExitRun(harness.run.id, deps(harness))
+      expect(outcome.outcome).toBe('completed')
+      expect(outcome.outcome === 'completed' && outcome.result?.manifest?.excludedTenantShared).toEqual({
+        'devices:user_device': 2,
+      })
+      expect(readManifest(harness).excludedTenantShared).toEqual({
+        'devices:user_device': 2,
+      })
+    })
+
+    it('recomputes excludedTenantShared across all planned tables after a mid-run crash and resume', async () => {
+      const rowsByTable: Record<string, Row[]> = {
+        user_devices: [
+          { id: uuid(1), tenant_id: TENANT, organization_id: ORG_A, device_id: 'org-device', push_token: 'SECRET_1' },
+          { id: uuid(2), tenant_id: TENANT, organization_id: null, device_id: 'shared-1', push_token: 'SECRET_2' },
+        ],
+        notes: Array.from({ length: 120 }, (_, idx) => ({
+          id: uuid(100 + idx),
+          tenant_id: TENANT,
+          organization_id: ORG_A,
+          body: `${idx}-${randomBytes(450).toString('hex')}`,
+        })),
+      }
+      const { exec } = makeOrgScopedExec(rowsByTable)
+      const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+      const plan = buildDataExitPlan({
+        tables: [deviceTable, noteTable],
+        declarations,
+        scope: orgScope,
+        profile: 'gdpr_return',
+        includeFiles: false,
+      })
+      const harness = makeHarness({
+        organizationId: ORG_A,
+        mode: 'plain',
+        includeFiles: false,
+        partSizeBytes: String(64 * 1024),
+        checkpoint: { failedFiles: [], profile: 'gdpr_return' },
+      })
+      harness.ports.loadRuntime = async () => ({
+        plan,
+        exec,
+        decrypt: async (_entityId, row) => row,
+        strategyContext: () => {
+          throw new Error('no strategies')
+        },
+      })
+      harness.failSeal = (seq) => seq === 2
+
+      await expect(processDataExitRun(harness.run.id, deps(harness))).rejects.toThrow('worker killed')
+      expect(harness.parts).toHaveLength(1)
+
+      harness.failSeal = () => false
+      const resumed = await processDataExitRun(harness.run.id, deps(harness))
+      expect(resumed.outcome).toBe('completed')
+      expect(readManifest(harness).excludedTenantShared).toEqual({
+        'devices:user_device': 1,
+      })
+    })
+
+    it('fails closed in gdpr_return worker when the excludedTenantShared count query fails', async () => {
+      const rowsByTable: Record<string, Row[]> = {
+        user_devices: [
+          { id: uuid(1), tenant_id: TENANT, organization_id: ORG_A, device_id: 'org-device', push_token: 'SECRET_1' },
+          { id: uuid(2), tenant_id: TENANT, organization_id: null, device_id: 'shared-1', push_token: 'SECRET_2' },
+        ],
+      }
+      const { exec } = makeOrgScopedExec(rowsByTable)
+      const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+      const plan = buildDataExitPlan({
+        tables: [deviceTable],
+        declarations,
+        scope: orgScope,
+        profile: 'gdpr_return',
+        includeFiles: false,
+      })
+      const harness = makeHarness({
+        organizationId: ORG_A,
+        mode: 'plain',
+        includeFiles: false,
+        checkpoint: { failedFiles: [], profile: 'gdpr_return' },
+      })
+      harness.ports.loadRuntime = async () => ({
+        plan,
+        exec: async (sql, params) => {
+          if (sql.startsWith('select count')) throw new Error('tenant-shared count failed')
+          return exec(sql, params)
+        },
+        decrypt: async (_entityId, row) => row,
+        strategyContext: () => {
+          throw new Error('no strategies')
+        },
+      })
+
+      await expect(processDataExitRun(harness.run.id, deps(harness))).rejects.toThrow('tenant-shared count failed')
+      expect(harness.retrying).toEqual(['internal_error'])
+      expect(harness.finals).toEqual([])
+    })
+
+    it('preserves standard profile org-scoped worker behavior without extra tenant-shared count queries', async () => {
+      const rowsByTable: Record<string, Row[]> = {
+        user_devices: [
+          { id: uuid(1), tenant_id: TENANT, organization_id: ORG_A, device_id: 'org-device', push_token: 'SECRET_1' },
+          { id: uuid(2), tenant_id: TENANT, organization_id: null, device_id: 'shared-1', push_token: 'SECRET_2' },
+        ],
+      }
+      const { queries, exec } = makeOrgScopedExec(rowsByTable)
+      const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+      const plan = buildDataExitPlan({
+        tables: [deviceTable],
+        declarations,
+        scope: orgScope,
+        profile: 'standard',
+        includeFiles: false,
+      })
+      const harness = makeHarness({
+        organizationId: ORG_A,
+        mode: 'encrypted',
+        includeFiles: false,
+      })
+      harness.ports.loadRuntime = async () => ({
+        plan,
+        exec,
+        strategyContext: () => {
+          throw new Error('no strategies')
+        },
+      })
+
+      const outcome = await processDataExitRun(harness.run.id, deps(harness))
+      expect(outcome.outcome).toBe('completed')
+      expect(readManifest(harness).excludedTenantShared).toEqual({})
+      expect(queries.some((entry) => entry.sql.startsWith('select count'))).toBe(false)
+    })
   })
 })
 

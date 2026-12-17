@@ -23,6 +23,12 @@ type MockTaxRate = {
 }
 
 const mockTaxRateStore: MockTaxRate[] = []
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
@@ -104,6 +110,70 @@ beforeEach(() => {
 })
 
 describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
+  it.each(['explicit', 'fallback'])('refuses an overflowing price with an %s tax rate', async (taxSource) => {
+    mockReportError.mockClear()
+    if (taxSource === 'fallback') addTaxRate({ rate: '23' })
+    const rows = [baseRow({
+      unitPriceNet: '9'.repeat(300),
+      unitPriceGross: null,
+      taxRate: taxSource === 'explicit' ? '23' : null,
+    })]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result).toMatchObject({
+      priceRow: null,
+      amountNet: null,
+      amountGross: null,
+      amountNetExact: null,
+      amountGrossExact: null,
+      taxRatePercent: null,
+      priceIsPromotional: false,
+      currentTier: null,
+      nextTier: null,
+      tiers: [],
+    })
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'catalog',
+      code: 'catalog.buyer_price_out_of_range',
+    })
+  })
+
+  it('keeps the winning price when a different quantity tier overflows', async () => {
+    mockReportError.mockClear()
+    const rows = [
+      baseRow({ id: 'tier-1', minQuantity: 1, unitPriceNet: '10', unitPriceGross: null, taxRate: '23' }),
+      baseRow({ id: 'tier-5', minQuantity: 5, unitPriceNet: '9'.repeat(300), unitPriceGross: null, taxRate: '23' }),
+    ]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result.priceRow?.id).toBe('tier-1')
+    expect(result.amountGrossExact).toBe('12.3')
+    expect(result.tiers).toEqual([])
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a large price whose derived side remains within the decimal range', async () => {
+    const net = `1${'0'.repeat(299)}`
+    const rows = [baseRow({ unitPriceNet: net, unitPriceGross: null, taxRate: '23' })]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result.priceRow?.id).toBe('price-id')
+    expect(result.amountNetExact).toBe(net)
+    expect(result.amountGrossExact).toBe(`123${'0'.repeat(297)}`)
+  })
+
+  it('propagates unrelated price resolution errors', async () => {
+    const failure = new Error('[internal] pricing backend unavailable')
+    const pricingService = new DefaultCatalogPricingService(null)
+    jest.spyOn(pricingService, 'resolvePrice').mockRejectedValueOnce(failure)
+    const service = new DefaultCatalogBuyerPricingService(pricingService, salesCatalogCommerceLookup)
+
+    await expect(service.resolveLinePrice(em, [baseRow()], baseContext(), scope)).rejects.toBe(failure)
+  })
+
   it('selects the winning price row and derives the missing side from the resolved tax rate', async () => {
     addTaxRate({ rate: '20.0000' })
     const rows = [baseRow({ id: 'regular', unitPriceNet: '10.00', unitPriceGross: null })]
@@ -193,6 +263,59 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
     expect(result.amountGross).toBe(11.5)
     expect(result.taxRatePercent).toBe(15)
     expect(findMock).not.toHaveBeenCalled()
+  })
+
+  describe.each(['-1', '-100', '-150'])('negative tax rate %s', (taxRate) => {
+    it.each([
+      { unitPriceNet: '10', unitPriceGross: null },
+      { unitPriceNet: null, unitPriceGross: '12' },
+      { unitPriceNet: '10', unitPriceGross: '12' },
+    ])('refuses a row carrying the rate with prices %j', async (amounts) => {
+      const rows = [baseRow({ ...amounts, taxRate })]
+
+      const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+      expect(result.priceRow).toBeNull()
+      expect(result.amountNetExact).toBeNull()
+      expect(result.amountGrossExact).toBeNull()
+      expect(result.taxRatePercent).toBeNull()
+      expect(result.priceIsPromotional).toBe(false)
+      expect(result.tiers).toEqual([])
+      expect(findMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { unitPriceNet: '10', unitPriceGross: null },
+      { unitPriceNet: null, unitPriceGross: '12' },
+    ])('refuses a negative fallback rate with prices %j', async (amounts) => {
+      addTaxRate({ rate: taxRate })
+      const rows = [baseRow(amounts)]
+
+      const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+      expect(result.priceRow).toBeNull()
+      expect(result.amountNetExact).toBeNull()
+      expect(result.amountGrossExact).toBeNull()
+      expect(result.taxRatePercent).toBeNull()
+      expect(result.tiers).toEqual([])
+    })
+  })
+
+  it('does not advertise quantity tiers when a tier has an invalid tax rate', async () => {
+    const rows = [
+      baseRow({ id: 'tier-1', minQuantity: 1, unitPriceNet: '10', taxRate: '0' }),
+      baseRow({ id: 'tier-5', minQuantity: 5, unitPriceNet: '9', taxRate: '-100' }),
+      baseRow({ id: 'tier-10', minQuantity: 10, unitPriceNet: '8', taxRate: '20' }),
+    ]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result.priceRow?.id).toBe('tier-1')
+    expect(result.amountNetExact).toBe('10')
+    expect(result.amountGrossExact).toBe('10')
+    expect(result.tiers).toEqual([])
+    expect(result.currentTier).toBeNull()
+    expect(result.nextTier).toBeNull()
   })
 
   it('prefers the active customer-group tax rate over the ungrouped default', async () => {

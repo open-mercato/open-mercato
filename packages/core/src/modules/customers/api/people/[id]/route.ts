@@ -53,6 +53,7 @@ import { resolveCustomerDetailTenantScope } from '../../../lib/detailTenantScope
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { isCrudCacheEnabled, resolveCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { buildPersonDetailCacheTags } from '../../../lib/personDetailCacheTags'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
@@ -446,7 +447,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   let todoDetails = new Map<string, TodoDetail>()
   let deals: CustomerDeal[] = []
   let tagAssignments: CustomerTagAssignment[] = []
-  let userMap = new Map<string, { name: string | null; email: string | null }>()
+  let userMap = new Map<string, { name: string | null; email: string | null; deletedAt: Date | string | null }>()
   let customFields: Record<string, unknown> = {}
   let viewerUserId: string | null = null
   let profile: CustomerPersonProfile | null = null
@@ -806,6 +807,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       }
     }
     if (viewerUserId) authorIds.add(viewerUserId)
+    if (person.createdByUserId) authorIds.add(person.createdByUserId)
 
     if (authorIds.size) {
       const users = await findWithDecryption(em, User, {
@@ -818,6 +820,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           {
             name: user.name ?? null,
             email: user.email ?? null,
+            deletedAt: user.deletedAt ?? null,
           },
         ])
       )
@@ -955,6 +958,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         description: person.description,
         ownerUserId: person.ownerUserId,
         createdByUserId: person.createdByUserId ?? null,
+        createdByName: person.createdByUserId
+          ? normalizeCreatorDisplayName(userMap.get(person.createdByUserId))
+          : null,
         primaryEmail: person.primaryEmail,
         primaryPhone: person.primaryPhone,
         status: person.status,
@@ -985,6 +991,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             timezone: profile.timezone,
             linkedInUrl: profile.linkedInUrl,
             twitterUrl: profile.twitterUrl,
+            doNotContact: profile.doNotContact === true,
+            doNotEmail: profile.doNotEmail === true,
             companyEntityId: canViewCompanies && profile.company
               ? (typeof profile.company === 'string' ? profile.company : profile.company.id)
               : null,
@@ -1219,6 +1227,11 @@ const personDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
@@ -1247,6 +1260,8 @@ const personDetailResponseSchema = z.object({
       timezone: z.string().nullable().optional(),
       linkedInUrl: z.string().nullable().optional(),
       twitterUrl: z.string().nullable().optional(),
+      doNotContact: z.boolean().optional(),
+      doNotEmail: z.boolean().optional(),
       companyEntityId: z.string().uuid().nullable().optional(),
       updatedAt: z.string(),
     })

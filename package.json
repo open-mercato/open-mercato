@@ -1,6 +1,6 @@
 {
   "name": "open-mercato",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "packageManager": "yarn@4.17.1+sha512.ccbfabf7d7b6b32075088be9386fb9a2e00bb6887ef07fa56effabc890a56d53da1ccc4128d62db245fcbd3961b236d75335bdf7d5320ed6eafb7588b7ad4697",
   "engines": {
@@ -183,7 +183,7 @@
     "react-email": "^6.9.3",
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "tailwind-merge": "^3.6.0",
     "ts-pattern": "^5.9.0",
     "zod": "^4.6.6"
@@ -234,6 +234,10 @@
     "yaml": "2.9.0"
   },
   "resolutions": {
+    "semver@npm:7.8.5": "7.8.6",
+    "semver@npm:~7.7.0": "7.8.6",
+    "semver@npm:^6.3.1": "6.3.2",
+    "css-what": "8.1.0",
     "@xmldom/xmldom": "0.8.15",
     "tmp": "0.2.7",
     "@hono/node-server": "2.1.6",

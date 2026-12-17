@@ -126,3 +126,27 @@ describe('auto-approval settings page', () => {
     )
   })
 })
+
+describe('auto-approval settings page without tenant-wide authority', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { ...SETTINGS, canWrite: false }, response: {}, cacheStatus: null })
+    grant(['agent_orchestrator.*'])
+  })
+
+  it('renders read-only and says why when the server answers canWrite false', async () => {
+    renderWithProviders(<AutoApprovalSettingsPage />)
+    expect(await screen.findByTestId('tenant-wide-read-only-notice')).toBeTruthy()
+    expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByText('You can see this policy but not change it.')).toBeNull()
+  })
+
+  it('stays editable when the server answers canWrite true', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { ...SETTINGS, canWrite: true }, response: {}, cacheStatus: null })
+    renderWithProviders(<AutoApprovalSettingsPage />)
+    expect((await screen.findByRole('switch')).hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByTestId('tenant-wide-read-only-notice')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
+  })
+})

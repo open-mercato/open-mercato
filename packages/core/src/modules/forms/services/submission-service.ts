@@ -77,6 +77,7 @@ export type SubmissionServiceErrorCode =
   | 'FORM_INACTIVE'
   | 'FORM_VERSION_NOT_PUBLISHED'
   | 'SUBJECT_FORBIDDEN'
+  | 'SUBMISSION_ERASED'
 
 /**
  * `Symbol.for` so the brand survives module duplication across bundle
@@ -549,6 +550,13 @@ export class SubmissionService {
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
       }
+      if (submission.erasedAt) {
+        throw new SubmissionServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be modified.',
+          409,
+        )
+      }
       if (submission.status === 'archived') {
         throw new SubmissionServiceError('INVALID_STATUS', 'Submission is archived.', 422)
       }
@@ -767,6 +775,13 @@ export class SubmissionService {
       if (args.submittedByPortalCustomer && !isPortalSubmitAllowed(args.submittedBy, submission)) {
         throw new SubmissionServiceError('SUBJECT_FORBIDDEN', 'Submission subject is not the caller\'s own customer subject.', 403)
       }
+      if (submission.erasedAt) {
+        throw new SubmissionServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be submitted.',
+          409,
+        )
+      }
       if (submission.status === 'submitted') {
         throw new SubmissionServiceError('INVALID_STATUS', 'Submission already submitted.', 422)
       }
@@ -831,6 +846,13 @@ export class SubmissionService {
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
       }
+      if (submission.erasedAt) {
+        throw new SubmissionServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be reopened.',
+          409,
+        )
+      }
       if (submission.status !== 'submitted') {
         throw new SubmissionServiceError('INVALID_STATUS', 'Only submitted submissions can be reopened.', 422)
       }
@@ -858,6 +880,13 @@ export class SubmissionService {
     })
     if (!submission) {
       throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
+    }
+    if (submission.erasedAt) {
+      throw new SubmissionServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and cannot accept new actors.',
+        409,
+      )
     }
     const formVersion = await em.findOne(FormVersion, {
       id: submission.formVersionId,
@@ -1080,6 +1109,7 @@ export class SubmissionService {
       ...where,
       formVersionId: { $in: versions.map((version) => version.id) },
       status: { $in: ['draft', 'reopened'] },
+      erasedAt: null,
     }, { orderBy: { updatedAt: 'desc' } }, scope)
     const draftRevisionIds = candidates.flatMap((submission) =>
       submission.status === 'draft' && submission.currentRevisionId ? [submission.currentRevisionId] : [],

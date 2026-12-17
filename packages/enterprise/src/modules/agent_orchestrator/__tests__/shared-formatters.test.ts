@@ -46,6 +46,17 @@ describe('shared locale-aware formatters (UX consistency pass, Phase 2)', () => 
       expect(formatDateTime(undefined, 'en')).toBeNull()
       expect(formatDateTime('not-a-date', 'en')).toBeNull()
     })
+
+    it('honors tenant display settings pattern and timezone', () => {
+      const formatted = formatDateTime('2026-07-12T22:30:00.000Z', 'en', {
+        locale: 'en-GB',
+        dateFormat: 'dd.MM.yyyy',
+        dateTimeFormat: "yyyy-MM-dd HH:mm 'KRT'",
+        timeFormat: 'HH:mm',
+        timeZone: 'Pacific/Kiritimati',
+      })
+      expect(formatted).toBe('2026-07-13 12:30 KRT')
+    })
   })
 
   describe('formatTimeShort', () => {
@@ -53,6 +64,13 @@ describe('shared locale-aware formatters (UX consistency pass, Phase 2)', () => 
       const value = formatTimeShort('2026-07-12T09:07:00')
       expect(value).toMatch(/^\d{2}:\d{2}$/)
       expect(value).toBe('09:07')
+    })
+
+    it('shifts instants into the configured display timezone without shifting floating strings', () => {
+      expect(formatTimeShort('2026-07-12T22:30:00.000Z', 'Pacific/Kiritimati')).toBe('12:30')
+      expect(formatTimeShort('2026-07-12T22:30:00.000Z', 'America/New_York')).toBe('18:30')
+      expect(formatTimeShort('2026-07-12T09:07:00', 'Pacific/Kiritimati')).toBe('09:07')
+      expect(formatTimeShort('2026-07-12', 'Pacific/Kiritimati')).toBe('00:00')
     })
 
     it('returns null for null/invalid input', () => {

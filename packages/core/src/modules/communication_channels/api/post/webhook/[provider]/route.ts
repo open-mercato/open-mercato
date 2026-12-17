@@ -55,7 +55,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
 
   const registry = getChannelAdapterRegistry()
   const adapter = registry?.get(providerKey)
-  if (!adapter) {
+  if (!adapter || adapter.channelType === 'calendar') {
     return NextResponse.json(
       { error: `No ChannelAdapter for provider: ${providerKey}` },
       { status: 404 },
