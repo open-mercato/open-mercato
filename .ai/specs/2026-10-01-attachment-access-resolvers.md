@@ -197,6 +197,10 @@ The generic attachment surfaces apply a parent authorization gate in addition to
 
 The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload flow in `TC-ATT-017`. The latter covers file, image, metadata, lists and deletion, including grant, revocation, exact bytes and rejection when the upload record belongs to a different organization. Sync Excel batches owner lookups per tenant and organization without caching the final decision. #11942 shipped the Sync Excel owner policy for #8763. This coverage incorporates the corresponding cases from #9879.
 
+### Historical Sync Excel upload protection (#8763)
+
+The data migration persists `sync_excel.upload-attachments` on partitions that serve a historical `sync_excel:upload` primary owner or assignment. It preserves current and malformed requirements, accepts both legacy object and array assignments, and skips unrelated scopes. A missing resolver denies the protected rows through the existing requirement check, including when Sync Excel is disabled at upgrade time. A bridge that keeps serving those rows without owner authorization would preserve the gap. A core-team maintainer still needs to acknowledge the historical-access change. [Client and operator migration](../../upgrade-notes/unreleased/2026-12-17-sync-excel-attachment-protection.md) · [Source feedback](https://github.com/open-mercato/open-mercato/pull/9879#pullrequestreview-6310949789).
+
 ### Customers adoption
 
 The attachment resolver loads the contact or deal in the attachment’s tenant and organization. It applies the existing detail permission for the stored record kind. Missing, deleted, out-of-scope, and unauthorized owners use the same not-found decision. The access registry requires the owner resolver for primary links and assignments.
@@ -264,6 +268,7 @@ Create temporary users, roles, documents, shares, partitions and files; clean th
 | Metadata pagination/facets | Hidden rows interleaved across pages never enter items/totals/tags/OCR/custom fields/assignment enrichments; visible pages have no gaps/duplicates. |
 | Transfer/assignment escalation | Reject source-only/destination-only permission, protected-link stripping and mixed denied bulk transfer; prove rows/bytes unchanged. A concurrent reassignment cannot invalidate the locked authorization snapshot. Editor transfer succeeds. |
 | Generic upload create | `TC-ATT-039` covers viewer and unshared primary owners, a denied secondary assignment and an editor upload. The Documents PostgreSQL suites check both transaction orderings, storage/quota compensation and stable locking across reversed targets. |
+| Historical Sync Excel requirements | The PostgreSQL backfill cases exercise scoped primary and legacy assigned owners, preservation of existing requirements and repeat safety. Runner tests cover denial when a required resolver is unavailable. |
 | Mutations | Viewer with attachments.manage cannot PATCH/delete; permitted editor can. Denial causes no provider/thumbnail deletion, field write or event. |
 | Missing provider | Primary/assignment historical Documents rows deny with empty registry; unrelated wildcard resolver cannot satisfy the requirement. Unrelated owner in the shared partition preserves access. |
 | Failure/cache | Throw 403, timeout 504, no bytes/cache reads, late completion cannot grant; protected public responses are private/no-store. |
@@ -295,4 +300,4 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 - 2026-10-29: Record @haxiorz’s explicit Emergency Security Exception waiver and migration acknowledgment; preserve independent review, QA and CI gates.
 
 - 2026-12-08: Documented private parent authorization, scoped polymorphic owner lookup and migration for #11942.
-- 2026-12-17: Documented #8891’s dedicated upload action and transaction check, with the compatibility acknowledgment and personal QA outstanding.
+- 2026-12-17: Documented #8891’s dedicated upload action and transaction check and #8763’s historical Sync Excel backfill. The named compatibility decisions and personal QA remain outstanding.

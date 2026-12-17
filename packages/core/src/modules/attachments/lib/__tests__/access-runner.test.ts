@@ -49,7 +49,7 @@ it('requires authentication for an adopted global public owner before invoking c
   expect(allow).not.toHaveBeenCalled()
 })
 
-it.each(['read', 'render', 'metadata', 'delete', 'reassign', 'export'] as const)('denies absent required provider for %s', async (action) => {
+it.each(['read', 'render', 'metadata', 'delete', 'reassign', 'export', 'create'] as const)('denies absent required provider for %s', async (action) => {
   registerAttachmentAccessResolvers([{ moduleId: 'other', resolvers: [resolver({ id: 'other.wildcard', targetEntity: '*' })] }])
   expect(await evaluate({ action, partition: { ...partition, accessResolverRequirements: [requirement] } })).toMatchObject({ ok: false, reason: 'required_resolver_missing' })
   expect(allow).not.toHaveBeenCalled()
