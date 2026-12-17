@@ -334,6 +334,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" \
             npx "create-mercato-app@${{ needs.snapshot.outputs.snapshot_version }}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
 
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Configure standalone app environment
         working-directory: /tmp/standalone-app
         run: |
@@ -350,7 +355,6 @@ jobs:
           AUTH_SECRET=ci-standalone-test-auth-secret
           JWT_SECRET=ci-standalone-test-jwt-secret-32-chars-min
           OM_SECURITY_MFA_SETUP_SECRET=ci-standalone-test-mfa-setup-secret
-          TENANT_DATA_ENCRYPTION_FALLBACK_KEY=ci-standalone-test-fallback-key
           NODE_ENV=test
           OM_TEST_MODE=1
           OM_TEST_AUTH_RATE_LIMIT_MODE=opt-in
@@ -402,6 +406,7 @@ jobs:
           CACHE_SQLITE_PATH=/tmp/standalone-app/.mercato/cache/cache.db
           OM_OPTIMISTIC_LOCK=all
           EOF
+          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$TENANT_DATA_ENCRYPTION_FALLBACK_KEY" >> .env
           # The app writes captured test emails here and the Playwright specs read
           # them back; the two processes have different working directories, so the
           # path must be absolute and identical on both sides (see the matching
@@ -481,7 +486,6 @@ jobs:
           OM_TEST_EMAIL_CAPTURE_PATH: ${{ github.workspace }}/.ai/qa/email-capture.jsonl
           AUTH_SECRET: ci-standalone-test-auth-secret
           JWT_SECRET: ci-standalone-test-jwt-secret-32-chars-min
-          TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ci-standalone-test-fallback-key
           OM_SECURITY_MFA_SETUP_SECRET: ci-standalone-test-mfa-setup-secret
           MOCK_GATEWAY_WEBHOOK_SECRET: open-mercato-mock-dev-webhook-secret
           MOCK_CARRIER_WEBHOOK_SECRET: open-mercato-mock-dev-carrier-webhook-secret

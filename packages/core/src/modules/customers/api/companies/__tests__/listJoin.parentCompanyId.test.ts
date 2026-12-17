@@ -18,6 +18,7 @@ const parentId = 'a1111111-1111-4111-8111-111111111111'
 const childId = 'b2222222-2222-4222-8222-222222222222'
 const hierarchyJoin = {
   alias: 'company_hierarchy',
+  entityId: 'customers:customer_company_profile',
   table: 'customer_companies',
   from: { field: 'id' },
   to: { field: 'entity_id' },
@@ -57,11 +58,19 @@ describe('company list hierarchy', () => {
     expect(queryEngine.query).not.toHaveBeenCalled()
   })
 
+  it.each([['accessible organizations', ['org', 'other']], ['all organizations', null]] as const)(
+    'matches a stored parent without rechecking parent eligibility across %s', async (_label, ids) => {
+      const organizationIds = ids ? [...ids] : null
+      const filters = await list.buildFilters!(list.schema.parse({ parentCompanyId: parentId }), { ...ctx, organizationIds })
+      expect(filters).toEqual({ ...childFilters, 'company_hierarchy.organization_id': { $eq: expect.anything() } })
+    },
+  )
+
   it('decorates rows with the parent entity ID, null for roots', async () => {
     const missingId = 'e5555555-5555-4555-8555-555555555555'
     jest.mocked(findWithDecryption).mockResolvedValueOnce([
-      { id: 'child-profile', entity: { id: childId }, parentCompanyId: parentId },
-      { id: 'root-profile', entity: { id: parentId } },
+      { id: childId, organizationId: 'org', companyProfile: { organizationId: 'org', parentCompanyId: parentId }, companyRelationshipTypes: { getItems: () => [] } },
+      { id: parentId, organizationId: 'org', companyProfile: { organizationId: 'org', parentCompanyId: null }, companyRelationshipTypes: { getItems: () => [] } },
     ]).mockResolvedValue([])
     const payload = { items: [{ id: childId }, { id: parentId }, { id: missingId }] }
     await options.hooks!.afterList!(payload, { ...ctx, query: {} })
