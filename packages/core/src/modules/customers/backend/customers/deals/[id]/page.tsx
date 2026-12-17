@@ -680,6 +680,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               deal={data.deal}
               owner={data.owner}
               createdByUserId={data.deal.createdByUserId}
+              createdByName={data.deal.createdByName}
               people={data.people}
               companies={data.companies}
               pipelineName={currentPipelineName}

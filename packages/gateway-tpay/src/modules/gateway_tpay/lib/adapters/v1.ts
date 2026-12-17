@@ -15,7 +15,9 @@ import type {
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { toGrosze, toTpayAmount } from '../amount'
+import { toTpayAmount } from '../amount'
+import { countDecimalPlaces, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import type { Money } from '@open-mercato/shared/lib/money'
 import { resolveTpayNotificationUrl } from '../callback-url'
 import { tpayHttpError, translateTpayText } from '../errors'
 import { mapTpayStatus } from '../status-map'
@@ -100,11 +102,28 @@ function resolveSettledStatus(
   status: UnifiedPaymentStatus,
   amount: number | undefined,
   amountPaid: number | undefined,
+  expectedAmount: Money | null | undefined,
+  currency: string | undefined,
 ): UnifiedPaymentStatus {
-  if (status !== 'captured' || amount === undefined || amountPaid === undefined) return status
-  const expected = toGrosze(amount)
-  const paid = amountPaid <= 0 ? 0 : toGrosze(amountPaid)
-  if (expected === null || paid === null || paid >= expected) return status
+  if (status !== 'captured') return status
+  const providerExpected = parseDecimal(amount)
+  const paid = parseDecimal(amountPaid)
+  if (!providerExpected || !paid || providerExpected.lte(0) || paid.lte(0) ||
+    countDecimalPlaces(providerExpected) > 2 || countDecimalPlaces(paid) > 2 ||
+    !Number.isSafeInteger(providerExpected.times(100).toNumber()) || !Number.isSafeInteger(paid.times(100).toNumber())) {
+    logger.warn('Tpay reported a settled transaction without usable payment amounts')
+    return 'pending'
+  }
+  const providerCurrency = (currency ?? 'PLN').trim().toUpperCase()
+  if (providerCurrency !== 'PLN' || (expectedAmount && expectedAmount.currency.code !== providerCurrency)) {
+    logger.warn('Tpay reported a settled transaction with a mismatched currency')
+    return 'pending'
+  }
+  if (!expectedAmount || !providerExpected.eq(expectedAmount.amount)) {
+    logger.warn('Tpay reported a settled transaction whose amount does not match the expected transaction amount')
+    return 'pending'
+  }
+  if (paid.gte(providerExpected)) return status
   logger.warn('Tpay reported a settled transaction with a partial payment')
   return 'pending'
 }
@@ -186,6 +205,8 @@ export const tpayAdapterV1: GatewayAdapter = {
         mapTpayStatus(transaction.status),
         transaction.amount,
         transaction.payments?.amountPaid,
+        input.expectedAmount,
+        transaction.currency,
       )
       if (status === 'unknown') {
         logger.warn('Unknown Tpay transaction status', { providerStatus: providerStatus ?? null })

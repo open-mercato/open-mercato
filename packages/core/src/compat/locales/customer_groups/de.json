@@ -246,6 +246,7 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Bis {until}",
   "customer_groups.nav.group": "Kundengruppen",
+  "customer_groups.optionalRequires.scheduler": "Stündlicher Ablauf offener Kaufgenehmigungen",
   "customer_groups.widgets.groupPicker.label": "Kundengruppe",
   "customer_groups.widgets.groupPicker.placeholder": "Kundengruppen durchsuchen …",
   "customer_groups.widgets.groupPicker.priority": "Priorität {priority}",

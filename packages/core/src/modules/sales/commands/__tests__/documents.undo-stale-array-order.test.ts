@@ -112,6 +112,7 @@ function buildStoredState(): StoredState {
     },
     payment: {
       id: PAYMENT_ID,
+      createdAt: new Date('2026-01-02T03:04:05.123Z'),
       order: { id: ORDER_ID },
       organizationId: ORG_ID,
       tenantId: TENANT_ID,
@@ -304,7 +305,7 @@ describe('order undo staleness check keeps array order inside JSON values', () =
     state.current = null
   })
 
-  it('undoes when the shipment and payment still match the logged snapshot', async () => {
+  it('undoes a matching legacy order snapshot without a payment creation timestamp', async () => {
     const { status, em } = await undoOrderUpdate(buildStoredState())
     expect(status).toBeNull()
     expect(em.flush).toHaveBeenCalled()
