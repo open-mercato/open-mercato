@@ -120,8 +120,8 @@ describe('DictionaryEntriesEditor delete feedback', () => {
 
     await waitFor(() => {
       expect(mockFlash).toHaveBeenCalledWith(expect.stringContaining('dictionaries.manage'), 'warning')
-      expect(mockFlash).toHaveBeenCalledWith('Failed to delete dictionary entry.', 'error')
     })
+    expect(mockFlash).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the generic fallback for an HTTP 500 even when the response body has a different status', async () => {

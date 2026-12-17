@@ -48,19 +48,10 @@ function readForbiddenPermissionHints(error: unknown) {
   return features.length || roles.length ? { requiredFeatures: features, requiredRoles: roles } : null
 }
 
-async function writeDictionaryEntry(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: string) {
-  const requestScope = getCurrentOrganizationScopeVersion()
+function writeDictionaryEntry(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: string) {
   const headers: Record<string, string> = { 'x-om-forbidden-redirect': '0' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  try {
-    return await apiCallOrThrow(path, { method, headers, body })
-  } catch (error) {
-    const permissionHints = readForbiddenPermissionHints(error)
-    if (permissionHints && requestScope === getCurrentOrganizationScopeVersion()) {
-      notifyForbiddenAccess(permissionHints)
-    }
-    throw error
-  }
+  return apiCallOrThrow(path, { method, headers, body })
 }
 
 /**
@@ -76,10 +67,19 @@ function readServerRejectionMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null
   const { status, error, details } = err as { status?: unknown; error?: unknown; details?: unknown }
   if (typeof status !== 'number' || !SERVER_MESSAGE_STATUSES.has(status)) return null
-  if (details !== undefined || readForbiddenPermissionHints(err)) return null
+  if (details !== undefined) return null
   if (typeof error !== 'string') return null
   const message = error.trim()
   return message.length > 0 ? message : null
+}
+
+function flashDictionaryWriteError(error: unknown, fallback: string, requestScope: number) {
+  const permissionHints = readForbiddenPermissionHints(error)
+  if (permissionHints) {
+    if (requestScope === getCurrentOrganizationScopeVersion()) notifyForbiddenAccess(permissionHints)
+    return
+  }
+  flash(readServerRejectionMessage(error) ?? fallback, 'error')
 }
 
 type DictionaryEntriesEditorProps = {
@@ -189,6 +189,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
       return
     }
     setErrors({})
+    const requestScope = getCurrentOrganizationScopeVersion()
     setIsSaving(true)
     try {
       const payload = {
@@ -239,9 +240,10 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
       }
       logger.error('Failed to save dictionary entry', { err })
       reportTelemetryError(err, { module: 'dictionaries', code: 'dictionaries.entry_save_failed' })
-      flash(
-        readServerRejectionMessage(err) ?? t('dictionaries.config.entries.error.save', 'Failed to save dictionary entry.'),
-        'error',
+      flashDictionaryWriteError(
+        err,
+        t('dictionaries.config.entries.error.save', 'Failed to save dictionary entry.'),
+        requestScope,
       )
     } finally {
       setIsSaving(false)
@@ -260,6 +262,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         variant: 'destructive',
       })
       if (!confirmDelete) return
+      const requestScope = getCurrentOrganizationScopeVersion()
       setIsDeleting(true)
       try {
         await runMutation({
@@ -286,9 +289,10 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         }
         logger.error('Failed to delete dictionary entry', { err })
         reportTelemetryError(err, { module: 'dictionaries', code: 'dictionaries.entry_delete_failed' })
-        flash(
-          readServerRejectionMessage(err) ?? t('dictionaries.config.entries.error.delete', 'Failed to delete dictionary entry.'),
-          'error',
+        flashDictionaryWriteError(
+          err,
+          t('dictionaries.config.entries.error.delete', 'Failed to delete dictionary entry.'),
+          requestScope,
         )
       } finally {
         setIsDeleting(false)
