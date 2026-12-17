@@ -1,4 +1,6 @@
-import type { RecordReadGuard, RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { raw } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { compileRowAccessPredicatePositional, type RecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
 import { CUSTOMER_INTERACTION_TASK_SOURCE } from './interactionCompatibility'
 
@@ -41,6 +43,27 @@ export function applyRecordReadOrmScope(where: Record<string, unknown>, scope: R
     where.$and = [...existing, scope.filter]
   }
   return true
+}
+
+export async function customerRowAccessFilter(
+  em: EntityManager,
+  access: RecordReadGuard,
+  entityId: string,
+  target: 'row' | 'interactionParent' = 'row',
+): Promise<Record<string, unknown>> {
+  const predicate = await access.rowPredicate(entityId, 'acl_target')
+  if (!predicate) return { id: { $in: [] } }
+  const fragment = compileRowAccessPredicatePositional(predicate, em.getKysely())
+  const condition = raw((alias) => target === 'interactionParent'
+    ? `(${alias}.entity_id is null or exists (
+        select 1 from customer_entities acl_target
+        where acl_target.id = ${alias}.entity_id
+          and acl_target.tenant_id = ${alias}.tenant_id
+          and acl_target.organization_id = ${alias}.organization_id
+          and (${fragment.sql})
+      ))`
+    : fragment.sql.replaceAll('"acl_target".', `${alias}.`), fragment.parameters)
+  return { [condition]: [] }
 }
 
 export async function filterRowsForRecordReadOrmScope<T>(

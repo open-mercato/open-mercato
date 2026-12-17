@@ -51,7 +51,7 @@ import {
 } from './subjectErasurePlanner'
 import { estimateSubjects, type SubjectEstimateResult } from './subjectEstimator'
 import { maskEmail, maskGeneric } from './subjectMasking'
-import { buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
 import { resolveSubjects, type ResolveSubjectsResult } from './subjectResolver'
 import { DataExitError } from './tableJsonExporter'
 
@@ -364,6 +364,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
     ): Promise<BatchSubmitErasureResult> {
       const now = nowFn()
       const registry = getRegistry()
+      assertKnownSubjectKinds(registry, input.subjects)
       const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
 
       const verified = verifyPlanHashToken(
@@ -699,6 +700,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       }
 
       const subjects = Array.from(subjectMap.values())
+      assertKnownSubjectKinds(registry, subjects)
       const estimate = await estimateSubjects(
         { container: deps.container, registry },
         { scope, subjects, identifiers: input.identifiers },
