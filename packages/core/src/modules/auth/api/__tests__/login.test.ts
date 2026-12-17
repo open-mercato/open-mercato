@@ -1505,4 +1505,41 @@ describe('POST /api/auth/login device identity cookie', () => {
     expect(failed.status).toBe(401)
     expect(failed.headers.get('set-cookie')).toBeNull()
   })
+
+  test('defers om_device_id cookie and omits deviceId from auth.login.success while MFA is pending', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'security',
+        interceptors: [
+          {
+            id: 'security.auth.login.mfa-challenge',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            async after() {
+              return {
+                replace: {
+                  ok: true,
+                  mfa_required: true,
+                  challenge_id: 'challenge-1',
+                  token: 'mfa-pending-token',
+                },
+              }
+            },
+          },
+        ],
+      },
+    ])
+
+    const pending = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Firefox/132 on Linux' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(pending.status).toBe(200)
+    const setCookie = pending.headers.get('set-cookie') ?? ''
+    expect(setCookie).not.toContain(`${AUTH_DEVICE_COOKIE}=`)
+    const successCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(successCall).toBeDefined()
+    expect(successCall![1]).not.toHaveProperty('deviceId')
+  })
 })

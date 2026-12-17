@@ -313,11 +313,14 @@ describe('login route with the registered MFA interceptor and verification servi
     expect(body.refreshToken).toBeUndefined()
     expect(response.headers.get('set-cookie')).toContain(`auth_token=${body.token}`)
     expect(response.headers.get('set-cookie')).toMatch(/session_token=;[^,]*Max-Age=0/i)
+    expect(response.headers.get('set-cookie')).not.toContain('om_device_id=')
     expect(mockEm.find).toHaveBeenCalledWith(expect.anything(), {
       userId, principalType: 'user', isActive: true, deletedAt: null,
     }, expect.anything())
     expect(mockAuthService.deleteSessionById).not.toHaveBeenCalled()
     expectScopedLoginSuccess()
+    const successCall = mockEmitAuthEvent.mock.calls.find(([eventId]) => eventId === 'auth.login.success')
+    expect(successCall?.[1]).not.toHaveProperty('deviceId')
   })
 
   test('rejects invalid credentials before invoking MFA or creating a session', async () => {

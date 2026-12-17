@@ -379,18 +379,6 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
     )
   }
-  const loginDevice = resolveOrCreateLoginDevice(req)
-  const successPayload = { id: String(user.id), email: sessionEmail }
-  if (signInEventsEnabled) {
-    void emitLoginEvent(
-      'auth.login.success',
-      { ...successPayload, ...(loginDevice ? { deviceId: loginDevice.deviceId } : {}) },
-      String(loginSession.id),
-    )
-  } else {
-    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
-  }
-
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
     ? interceptedBody.token
@@ -403,7 +391,19 @@ async function handleLoginRequest(req: Request) {
   // `mfa_pending` token) has not completed authentication. Any `session_token` still in the
   // browser from an earlier login would let `GET /api/auth/session/refresh` mint a full staff
   // token and skip the outstanding second factor, so it is cleared alongside the swap.
+  // Device identity issuance and adoption are likewise deferred until authentication completes.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
+  const loginDevice = authTokenReplacedByInterceptor ? null : resolveOrCreateLoginDevice(req)
+  const successPayload = { id: String(user.id), email: sessionEmail }
+  if (signInEventsEnabled) {
+    void emitLoginEvent(
+      'auth.login.success',
+      { ...successPayload, ...(loginDevice ? { deviceId: loginDevice.deviceId } : {}) },
+      String(loginSession.id),
+    )
+  } else {
+    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
+  }
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode, headers: interceptedResponse.headers })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })

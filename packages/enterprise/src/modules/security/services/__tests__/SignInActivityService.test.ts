@@ -231,4 +231,48 @@ describe('SignInActivityService device recognition', () => {
     })
     expect(harness.persistedIntents).toHaveLength(1)
   })
+
+  it('does not adopt or insert a known device row while the MFA receipt is pending', async () => {
+    const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+    const { SignInMfaReceipt } = await import('../../data/entities')
+    const harness = createHarness()
+    harness.knownDevices.set(`${tenantId}:${userId}:chrome|windows|desktop`, {
+      id: 'legacy-device',
+      tenantId,
+      userId,
+      deviceKey: 'chrome|windows|desktop',
+      lastSeenAt: new Date('2026-01-01T00:00:00Z'),
+    })
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === SignInMfaReceipt) {
+        return { status: 'pending' }
+      }
+      if (entity === KnownDevice) {
+        return harness.knownDevices.get(`${where.tenantId}:${where.userId}:${where.deviceKey}`) ?? null
+      }
+      return null
+    })
+
+    await harness.service.recordSignInAttempt({
+      tenantId,
+      organizationId: orgId,
+      userId,
+      attemptId: '44444444-4444-4444-8444-444444444460',
+      email: 'alice@example.test',
+      result: 'success',
+      reason: null,
+      ip: '198.51.100.77',
+      userAgent: chromeUa,
+      deviceId: deviceA,
+      occurredAt: new Date(),
+    })
+
+    expect(harness.persistedAttempts[0]).toMatchObject({
+      mfaStatus: 'pending',
+      isNewDevice: false,
+    })
+    expect(harness.persistedIntents).toHaveLength(0)
+    expect(harness.knownDevices.has(`${tenantId}:${userId}:chrome|windows|desktop`)).toBe(true)
+    expect(harness.knownDevices.has(`${tenantId}:${userId}:tok:${deviceA}|chrome|windows|desktop`)).toBe(false)
+  })
 })

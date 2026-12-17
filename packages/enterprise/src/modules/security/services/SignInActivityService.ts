@@ -68,13 +68,15 @@ export class SignInActivityService {
         throw new Error('[internal] Sign-in activity requires tenant encryption and a keyed lookup hash')
       }
 
+      const receipt = result === 'success'
+        ? await findOneWithDecryption(em, SignInMfaReceipt, { ...key, userId }, undefined, scope)
+        : null
       const uaFingerprint = [parsedAgent.browserName ?? 'unknown', parsedAgent.osName ?? 'unknown', parsedAgent.deviceType]
         .join('|').toLowerCase()
       const deviceId = typeof event.deviceId === 'string' && /^[a-f0-9]{32}$/.test(event.deviceId) ? event.deviceId : null
       const deviceKey = deviceId ? `tok:${deviceId}|${uaFingerprint}` : uaFingerprint
-      const device = result === 'success' ? await this.recordDevice(em, event, deviceKey, deviceId ? uaFingerprint : null) : null
-      const receipt = result === 'success'
-        ? await findOneWithDecryption(em, SignInMfaReceipt, { ...key, userId }, undefined, scope)
+      const device = result === 'success' && receipt?.status !== 'pending'
+        ? await this.recordDevice(em, event, deviceKey, deviceId ? uaFingerprint : null)
         : null
       const isNewDevice = device?.isNew ?? false
       em.persist(em.create(SignInAttempt, {
