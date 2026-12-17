@@ -255,11 +255,13 @@ const MAX_CACHED_SOURCE_FILES = 256
 
 function sourceFile(filePath: string): ts.SourceFile | null {
   const cache = activeExtractionCache?.sourceFiles
-  const cached = cache?.get(filePath)
-  if (cached !== undefined) {
-    cache?.delete(filePath)
-    cache?.set(filePath, cached)
-    return cached
+  if (cache) {
+    const cached = cache.get(filePath)
+    if (cached !== undefined) {
+      cache.delete(filePath)
+      cache.set(filePath, cached)
+      return cached
+    }
   }
   if (!fs.existsSync(filePath)) return null
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
