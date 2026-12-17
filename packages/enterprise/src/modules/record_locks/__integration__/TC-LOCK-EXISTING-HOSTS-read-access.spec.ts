@@ -1,3 +1,4 @@
+import { createOrganizationFixture, createRoleFixture, createUserFixture, setRoleAclFeatures, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createQueue } from '@open-mercato/queue'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -39,26 +40,26 @@ test('existing lock hosts retain read access and staff self-service remains owne
     })
     return id
   }
-  const checkReader = async (resourceKind: string, resourceId: string, token: string, permitted: boolean) => {
+  const checkReader = async (resourceKind: string, resourceId: string, token: string, permitted: boolean, headers?: Record<string, string>) => {
     const target = { resourceKind, resourceId }
-    const acquired = await apiRequest(request, 'POST', '/api/record_locks/acquire', { token, data: target })
+    const acquired = await apiRequest(request, 'POST', '/api/record_locks/acquire', { token, headers, data: target })
     const acquiredBody = await readJsonSafe<{ lock?: { token?: string | null }; code?: string }>(acquired)
     expect(acquired.status(), `${resourceKind} acquire ${JSON.stringify(acquiredBody)}`).toBe(permitted ? 200 : 404)
     if (permitted) {
       expect(acquiredBody?.lock?.token, `${resourceKind} must participate in locking`).toEqual(expect.any(String))
       cleanup.unshift(async () => {
         await apiRequest(request, 'POST', '/api/record_locks/release', {
-          token, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
+          token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
         })
       })
     } else {
       expect(acquiredBody?.code).toBe('record_not_found')
     }
-    const validated = await apiRequest(request, 'POST', '/api/record_locks/validate', { token, data: target })
+    const validated = await apiRequest(request, 'POST', '/api/record_locks/validate', { token, headers, data: target })
     expect(validated.status(), `${resourceKind} validate`).toBe(permitted ? 200 : 404)
     if (permitted) {
       const released = await apiRequest(request, 'POST', '/api/record_locks/release', {
-        token, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
+        token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
       })
       expect(released.ok()).toBe(true)
     }
@@ -119,6 +120,39 @@ test('existing lock hosts retain read access and staff self-service remains owne
       await checkReader(resourceKind, ownLeaveId, owner.token, true)
       await checkReader(resourceKind, otherLeaveId, owner.token, false)
       await checkReader(resourceKind, otherLeaveId, manager.token, true)
+    }
+    const childOrganizationId = await createOrganizationFixture(request, superadminToken, {
+      name: `QA lock inherited dictionary ${randomUUID()}`, tenantId: scope.tenantId, parentId: scope.organizationId,
+    })
+    const childRoleId = await createRoleFixture(request, superadminToken, { tenantId: scope.tenantId, name: `QA child dictionary ${randomUUID()}` })
+    const password = `QAchild!${randomUUID()}`
+    const email = `qa-lock-child-${randomUUID()}@example.test`
+    let childUserId: string | null = null
+    try {
+      await setRoleAclFeatures(request, superadminToken, { roleId: childRoleId, features: ['record_locks.view', 'dictionaries.view'], organizations: [childOrganizationId] })
+      childUserId = await createUserFixture(request, superadminToken, { email, password, organizationId: childOrganizationId, roles: [childRoleId] })
+      const childToken = await getAuthToken(request, email, password)
+      const headers = { Cookie: `om_selected_org=${childOrganizationId}` }
+      const detail = await apiRequest(request, 'GET', `/api/dictionaries/${dictionaryId}`, { token: childToken, headers })
+      expect(detail.status(), 'Canonical inherited dictionary read').toBe(200)
+      await checkReader('dictionaries.dictionary', dictionaryId, childToken, true, headers)
+      const marker = randomUUID()
+      notificationMarkers.push(marker)
+      await queue.enqueue({
+        event: 'record_locks.incoming_changes.available',
+        payload: { tenantId: scope.tenantId, organizationId: childOrganizationId, resourceKind: 'dictionaries.dictionary', resourceId: dictionaryId,
+          recipientUserIds: [childUserId, lockOnly.userId], incomingActionLogId: marker },
+        options: { tenantId: scope.tenantId, organizationId: childOrganizationId }, scopeProvenance: eventScopeProvenanceVersion,
+        targetSubscriberIds: ['record_locks:incoming-changes-notification'],
+      })
+      await drainIntegrationQueue('events')
+      const recipients = await withClient(async (client) => (await client.query<{ recipient_user_id: string }>(
+        'select recipient_user_id from notifications where tenant_id=$1 and source_entity_id=$2', [scope.tenantId, marker])).rows)
+      expect(recipients.map((row) => row.recipient_user_id)).toEqual([childUserId])
+    } finally {
+      await deleteUserIfExists(request, superadminToken, childUserId)
+      await deleteRoleIfExists(request, superadminToken, childRoleId)
+      await deleteOrganizationIfExists(request, superadminToken, childOrganizationId)
     }
     await checkReader('unregistered.target', randomUUID(), manager.token, false)
   } finally {

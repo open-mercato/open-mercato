@@ -14,7 +14,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 
 const schema = z.object({
   appRoot: z.string().min(1), tenantId: z.string().uuid(), organizationId: z.string().uuid(),
-  resourceKind: z.string().min(1), resourceId: z.string().uuid(), hiddenResourceId: z.string().uuid(), userIds: z.array(z.string().uuid()).min(2),
+  resourceKind: z.string().min(1), resourceId: z.string().uuid(), hiddenResourceId: z.string().uuid(), interactionId: z.string().uuid(), userIds: z.array(z.string().uuid()).min(2),
 })
 const input = schema.parse(JSON.parse(process.env.OM_LOCK_RECIPIENT_PROBE ?? '{}'))
 if (process.env.OM_INTEGRATION_TEST !== 'true' || !process.env.DATABASE_URL) {
@@ -30,10 +30,10 @@ const hook = getRecordAccess(container).queryHook
 const entityId = 'customers:customer_deal'
 if (!hook || !hook.governs(entityId)) throw new Error('[internal] Probe requires the actual governing row provider')
 
-async function measure(ids: string[], withProvider: boolean, resourceId = input.resourceId) {
+async function measure(ids: string[], withProvider: boolean, resourceId = input.resourceId, resourceKind = input.resourceKind) {
   const decisions: string[] = []
   return runInOwnedRequestScope(async () => {
-    const allowed = await filterRecordLockTargetReaders(em, rbac, { ...target, resourceId }, ids, withProvider ? (readEm) => createRecordAccess({
+    const allowed = await filterRecordLockTargetReaders(em, rbac, { ...target, resourceId, resourceKind }, ids, withProvider ? (readEm) => createRecordAccess({
       queryHook: { governs: (entity) => hook.governs(entity), decide: async (entity, subject) => {
         const decision = await hook.decide(entity, subject)
         decisions.push(decision.kind)
@@ -54,7 +54,13 @@ try {
   const sources = ['@open-mercato/enterprise/modules/record_locks/lib/recordReadAccess', '@open-mercato/core/modules/auth/services/rbacService']
     .map((entry) => requireFromApp.resolve(entry))
   const denied = await measure(input.userIds, true, input.hiddenResourceId)
-  process.stdout.write('LOCK_PROBE=' + JSON.stringify({ absent, registered, denied, sources }) + '\n')
+  const interactionSingle = await measure(input.userIds.slice(0, 1), false, input.interactionId, 'customers.interaction')
+  const interactionMultiple = await measure(input.userIds, false, input.interactionId, 'customers.interaction')
+  await em.getConnection().execute('update customer_email_conversation_shares set deleted_at=now() where tenant_id=? and organization_id=? and person_entity_id=(select entity_id from customer_interactions where id=? and tenant_id=? and organization_id=?)',
+    [input.tenantId, input.organizationId, input.interactionId, input.tenantId, input.organizationId])
+  const interaction = { single: interactionSingle, multiple: interactionMultiple,
+    afterRevocation: await measure(input.userIds, false, input.interactionId, 'customers.interaction') }
+  process.stdout.write('LOCK_PROBE=' + JSON.stringify({ absent, registered, denied, interaction, sources }) + '\n')
 } finally {
   await container.dispose()
   await (await getOrm()).close(true)
