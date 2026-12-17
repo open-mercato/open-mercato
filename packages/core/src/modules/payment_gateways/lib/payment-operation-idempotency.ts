@@ -5,6 +5,7 @@ import { decimalToNumber, decimalsEqual, resolveExactDecimal } from '@open-merca
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { GatewayPaymentOperation } from '../data/entities'
 import type { ManualGatewayAction } from './status-machine'
+import { RECONCILIATION_KEY } from './reconciliation'
 
 type Scope = { organizationId: string; tenantId: string }
 type OperationStatus = 'in_progress' | 'succeeded' | 'failed'
@@ -21,13 +22,14 @@ export type ClaimedPaymentOperation = {
 }
 
 export type PreparedPaymentOperation =
-  | { kind: 'completed'; result: Record<string, unknown>; settledStatus: string | null }
+  | { kind: 'completed'; result: Record<string, unknown>; settledStatus: string | null; recordId?: string }
   | { kind: 'claimed'; claim: ClaimedPaymentOperation }
 
 export type PaymentOperationSettlement = {
   statusChanged: boolean
   settledStatus: string
   reconciliationRequired?: boolean
+  storedResult?: Record<string, unknown>
 }
 
 export type PaymentOperationReconciliationSummary = {
@@ -148,7 +150,12 @@ function claimFields(now: Date) {
 }
 
 function readStoredResult(stored: Record<string, unknown>) {
-  const { [SETTLED_STATUS_KEY]: settledStatus, [RECONCILIATION_REQUIRED_KEY]: _reconciliationRequired, ...result } = stored
+  const {
+    [SETTLED_STATUS_KEY]: settledStatus,
+    [RECONCILIATION_KEY]: _reconciliation,
+    [RECONCILIATION_REQUIRED_KEY]: _reconciliationRequired,
+    ...result
+  } = stored
   return { result, settledStatus: typeof settledStatus === 'string' ? settledStatus : null }
 }
 
@@ -172,7 +179,7 @@ async function resolveExistingOperation(
     )
   }
   if (existing.status === 'succeeded' && existing.result) {
-    return { kind: 'completed', ...readStoredResult(existing.result) }
+    return { kind: 'completed', ...readStoredResult(existing.result), recordId: existing.id }
   }
 
   const now = new Date()
@@ -285,10 +292,12 @@ export async function completePaymentOperation<T extends Record<string, unknown>
       )
     }
     const settlement = await applyResult(tx)
-    if (settlement.settledStatus !== result.status || settlement.reconciliationRequired) {
+    stored = settlement.storedResult ?? result
+    const settledStatusDiffers = settlement.settledStatus !== result.status
+    if (settledStatusDiffers || settlement.storedResult || settlement.reconciliationRequired) {
       stored = {
-        ...result,
-        [SETTLED_STATUS_KEY]: settlement.settledStatus,
+        ...stored,
+        ...(settledStatusDiffers || settlement.reconciliationRequired ? { [SETTLED_STATUS_KEY]: settlement.settledStatus } : {}),
         ...(settlement.reconciliationRequired ? { [RECONCILIATION_REQUIRED_KEY]: true } : {}),
       }
       await tx.nativeUpdate(

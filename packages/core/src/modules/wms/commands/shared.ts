@@ -99,6 +99,7 @@ export async function findExactBalanceForUpdate(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -122,7 +123,7 @@ export async function requireWarehouse(
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, ...resolvedScope, deletedAt: null },
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )
