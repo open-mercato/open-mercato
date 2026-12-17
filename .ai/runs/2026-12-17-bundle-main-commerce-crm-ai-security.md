@@ -83,7 +83,7 @@ PR: #13000
 ### Phase 5: Bundle validation, PR lifecycle, review & QA rounds
 
 - [x] 5.1 Run validation gate, finalize PR metadata/labels, and close superseded PRs — 63109eca45
-- [ ] 5.2 Complete 2-3 rounds of om-auto-review-pr --autofix and om-auto-qa-pr on port 3106 — dfc182d264
+- [x] 5.2 Complete 2-3 rounds of om-auto-review-pr --autofix and om-auto-qa-pr on port 3106 — ecf1b6f0b6 (managed allocated ports; exact evidence below)
 
 
 ## Continuation 2026-12-17 — PR13000 current-head qualification
@@ -180,3 +180,21 @@ fix(customer-groups): declare optional notification service boundary
 - Independent current-base source review caught one further automatically combined PostgreSQL fixture defect: two consecutive catalog_product_variants CREATE statements in the Sales hold lifecycle suite. Remove only the older duplicate declaration, retain the upstream product_id-bearing schema and all scoped catalog seed rows/scenarios. Exact fixture lint passes. This test-only correction does not change the managed production build at0dbcc; native and real-PG execution must still qualify the corrected test head, with explicit production parity rather than rewriting the build head.
 
 - Independent review also found two inherited low-stock negative SQL assertions supplied two arguments while the real profile helper passes four. Restored the original no-query assertions against the separate profile-query mock; the catalog admission lock has its own EntityManager.execute mock. Focused low-stock7/7 pass. Added one indexed fixture/negative-control lesson. These unit/docs-only changes preserve production and all native scenarios/helpers; actual raw native heads and build0dbcc identity remain explicit.
+
+
+### Final source and managed QA qualification
+
+- Three substantive independent whole-basket source lenses approve25bb9092af against ec3f86a7. Root verified all69 file hashes, then independently cleared the sole follow-up policy change: ecf1b6f0b6 removes only inherited proposal test.slow(). No remaining actionable Critical/High/Medium source finding is reported. This is source evidence, without an approving GitHub review or human QA sign-off.
+- All three actual full managed runs at25bb passed7 native cases,21 WMS/Sales PostgreSQL tests and23 credit PostgreSQL tests each, with0failed/skipped/flaky. Their proposal60s budget remains historical. After owned teardown, three new actual native proposal executions at ecf1 each passed with the central20000ms budget, one attempt,0retry/skip/flaky (case durations11267/9555/9552ms).
+- Root explicitly authorized retaining the other six native cases and21/23 PG results from25bb after proving the whole25bb→ecf1 delta is only that proposal budget line. Each final round pairs those unchanged cases with one fresh20s proposal execution. No new-head execution is claimed for the carried cases. The untouched main-baseline WMS UI spec retains its existing60s budget; other five carried cases use20s.
+- Node24.22.3, actual managed native CLI/headless Chromium, private existing dependencies,12GiB native builds and normal native gates were used. Actual source, built CLI, application and generated roots were fenced into this checkout before boot/stop. Managed ports34601 and41735 replace the historical3106 wording. Both owned environments/PIDs/DBs/volumes were stopped; runtime state is absent. No developer data/environment or base branch was changed.
+- Current main bff920de is integrated by normal merge7643272943. Canonical upstream CLI AST-cache eviction and unrelated WMS putaway layout/test are inherited unchanged; Sales expected-ID addition was already present via credited0ce5fefc49. All69 reviewed file blobs remain identical except the root-reviewed proposal budget line, before this final plan-only update. No live QA is claimed at the unrelated-upstream merge or plan-only commit.
+- Current-head hosted CI remains a separate gate; no local substitute for pending checks or QA waiver is supplied. Human monetary QA remains requested. Original PRs12715/12825/12901/12924 were freshly confirmed closed/unmerged with all four branches still at their original heads; full original authors/dates/messages and existing coauthor/human-review credit above are retained.
+- Earlier6/7 mobile failure, cancelled discovery, diagnostic7/7 plus collector error, and failed reuse startup are excluded from final qualification. Proposal mobile/desktop screenshots now show both actions within the viewport. The WMS automatic screenshot captures the refusal toast after fixture cleanup; row retention is proven by the passing pre-cleanup assertion/API check.
+
+Final managed evidence (each report links full raw native/PG JSON, logs, budget assertions, scope parity and PNGs):
+- [Round1](https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-1/report.md) — six native cases+21/23 PG at25bb; proposal20s at ecf1.
+- [Round2](https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-2/report.md) — six native cases+21/23 PG at25bb; proposal20s at ecf1.
+- [Round3](https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-3/report.md) — six native cases+21/23 PG at25bb; proposal20s at ecf1.
+
+Source reports and the exact one-line policy clearance are published under the same dedicated evidence branch; final PR verification links them. Native/human approval and merge authority remain independent.
