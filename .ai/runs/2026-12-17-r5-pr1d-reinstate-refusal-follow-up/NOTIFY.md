@@ -16,3 +16,9 @@
 
 ## 2026-12-17T11:54:17Z — final gate
 - All card gate commands pass; `validation.commands` pass except pre-existing / environmental failures listed in `final-gate-checks.md` (bc-guard CPU cap, Polish-locale decimal tests, bwrap harness tests, promotions P95 timing under load). `build:app` passed on the 16 GB retry. Playwright TC-PROM-092/093 left to CI (no ephemeral env).
+
+## 2026-12-17T11:56:30Z — review pass
+- `om-auto-review-pr 12951 --autofix` (inherited lock): no blocker, no major; one nit fixed as `4.1-review-fix`. Posted as a COMMENT review (self-authored PR cannot be approved); PR stays in `review`. Manual-QA instructions posted.
+
+## 2026-12-17T11:56:30Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/12951 flipped to ready; labels review, bug, needs-qa, priority-high, risk-high. Lock released after this commit.
