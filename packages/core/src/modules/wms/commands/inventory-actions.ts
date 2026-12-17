@@ -78,7 +78,10 @@ import {
   WmsReservationService,
   type AllocationBucket,
 } from '../lib/wmsReservationService'
-import { buildMovementIdempotencyKey } from '../lib/inventoryIdempotency'
+import {
+  buildCycleCountIdempotencyKey,
+  buildMovementIdempotencyKey,
+} from '../lib/inventoryIdempotency'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
   ensureOrganizationScope,
@@ -210,6 +213,48 @@ async function findExistingMovementByIdempotencyKey(
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       idempotencyKey,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+}
+
+/**
+ * A cycle count accepted before the request-keyed idempotency rollout stored a
+ * `movement|…` key built from the computed delta, which the current `cycle_count|…`
+ * lookup never matches. Falling through to a fresh delta computation in that case can
+ * double-apply the adjustment once other movements have shifted on-hand. This matches
+ * on the actual reference/bucket columns instead of the key string, scoped to legacy
+ * keys only, so it cannot shadow the request+quantity identity of post-rollout counts.
+ */
+async function findLegacyCycleCountMovementByReference(
+  em: EntityManager,
+  scope: Scope,
+  input: {
+    referenceId: string
+    warehouseId: string
+    locationId: string
+    catalogVariantId: string
+    lotId?: string | null
+    serialNumber?: string | null
+  },
+): Promise<InventoryMovement | null> {
+  return findOneWithDecryption(
+    em,
+    InventoryMovement,
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      referenceType: 'manual',
+      referenceId: input.referenceId,
+      type: 'cycle_count',
+      warehouse: input.warehouseId,
+      locationTo: input.locationId,
+      catalogVariantId: input.catalogVariantId,
+      lot: input.lotId ?? null,
+      serialNumber: input.serialNumber?.trim() || null,
+      idempotencyKey: { $like: 'movement|%' },
       deletedAt: null,
     },
     undefined,
@@ -645,6 +690,7 @@ type MovementMutationInput = {
   reason?: string | null
   reasonCode?: string | null
   metadata?: Record<string, unknown> | null
+  idempotencyKey?: string
 }
 
 async function persistMovementWithIdempotency(
@@ -652,7 +698,7 @@ async function persistMovementWithIdempotency(
   scope: Scope,
   input: MovementMutationInput,
 ): Promise<{ movement: InventoryMovement; idempotentReplay: boolean }> {
-  const idempotencyKey = buildMovementIdempotencyKey({
+  const idempotencyKey = input.idempotencyKey ?? buildMovementIdempotencyKey({
     referenceType: input.referenceType,
     referenceId: input.referenceId,
     type: input.type,
@@ -933,7 +979,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         locationToId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId ?? null,
-        serialNumber: input.serialNumber ?? null,
+        serialNumber: input.serialNumber?.trim() || null,
         quantity: delta,
         type: 'adjust',
         referenceType: input.referenceType,
@@ -1514,55 +1560,43 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       }
       const existingBalance = await lockBalanceBucket(trx, scope, input)
       const currentOnHand = decimalToString(existingBalance?.quantityOnHand ?? '0')
-      const movementKey = (quantity: number) => buildMovementIdempotencyKey({
-        referenceType: 'manual',
+      const idempotencyKey = buildCycleCountIdempotencyKey({
         referenceId: input.referenceId,
-        type: 'cycle_count',
         warehouseId: input.warehouseId,
-        locationToId: input.locationId,
+        locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
-        quantity,
+        countedQuantity: input.countedQuantity,
       })
-      const replay = (movement: InventoryMovement, quantity: number) => ({
-        adjustmentDelta: toNumericString(quantity),
-        movementId: movement.id,
+      const replay = (movement: InventoryMovement) => ({
+        adjustmentDelta: toNumericString(toNumber(movement.quantity)),
+        movementId: movement.id as string | null,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-        movementEntity: movement,
+        movementEntity: movement as InventoryMovement | null,
         balanceEntity: existingBalance,
         balanceAction: 'updated' as const,
         idempotentReplay: true as const,
       })
+      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
+      if (existingMovement) return replay(existingMovement)
+      const legacyMovement = await findLegacyCycleCountMovementByReference(trx, scope, {
+        referenceId: input.referenceId,
+        warehouseId: input.warehouseId,
+        locationId: input.locationId,
+        catalogVariantId: input.catalogVariantId,
+        lotId: input.lotId,
+        serialNumber: input.serialNumber,
+      })
+      if (legacyMovement) return replay(legacyMovement)
       if (input.expectedOnHand !== undefined && input.expectedOnHand !== currentOnHand) {
-        const reviewedDelta = input.countedQuantity - toNumber(input.expectedOnHand)
-        if (input.autoAdjust && reviewedDelta !== 0) {
-          const priorMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(reviewedDelta))
-          if (priorMovement) return replay(priorMovement, reviewedDelta)
-        }
         throw new CrudHttpError(409, { error: 'stale_balance', currentOnHand })
       }
       const balance = existingBalance ?? await createBalanceBucket(trx, scope, input)
       const delta = input.countedQuantity - toNumber(currentOnHand)
-      if (delta === 0) {
-        return {
-          adjustmentDelta: '0',
-          movementId: null as string | null,
-          warehouseId: input.warehouseId,
-          catalogVariantId: input.catalogVariantId,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          movementEntity: null as InventoryMovement | null,
-          balanceEntity: balance,
-          balanceAction: ('updated' as const),
-        }
-      }
-      if (!input.autoAdjust) {
-        throw new CrudHttpError(422, { error: 'auto_adjust_required' })
-      }
       const performedAt = input.performedAt ?? new Date()
       const receivedAt = await resolveReceivedAtForBalance(trx, balance, scope, performedAt)
       const movementInput: MovementMutationInput = {
@@ -1570,7 +1604,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         locationToId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId ?? null,
-        serialNumber: input.serialNumber ?? null,
+        serialNumber: input.serialNumber?.trim() || null,
         quantity: delta,
         type: 'cycle_count',
         referenceType: 'manual',
@@ -1580,9 +1614,33 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         receivedAt,
         reason: input.reason,
         metadata: input.metadata ?? null,
+        idempotencyKey,
       }
-      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(delta))
-      if (existingMovement) return replay(existingMovement, delta)
+      if (delta === 0) {
+        // Persist a receipt even though there is nothing to adjust, so a retry whose
+        // response was lost replays this exact request instead of recomputing a fresh
+        // delta against on-hand that other movements may have shifted since.
+        const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
+        if (!idempotentReplay) {
+          // The id is DB-generated (gen_random_uuid()); flush before reading it.
+          await trx.flush()
+        }
+        return {
+          adjustmentDelta: idempotentReplay ? toNumericString(toNumber(movement.quantity)) : '0',
+          movementId: movement.id as string | null,
+          warehouseId: input.warehouseId,
+          catalogVariantId: input.catalogVariantId,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          movementEntity: movement as InventoryMovement | null,
+          balanceEntity: balance,
+          balanceAction: existingBalance ? ('updated' as const) : ('created' as const),
+          idempotentReplay,
+        }
+      }
+      if (!input.autoAdjust) {
+        throw new CrudHttpError(422, { error: 'auto_adjust_required' })
+      }
       if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
@@ -1596,7 +1654,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       // Persist movement before setting on-hand so a unique-constraint replay cannot
       // skew the balance and still report idempotentReplay: false.
       const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
-      if (idempotentReplay) return replay(movement, delta)
+      if (idempotentReplay) return replay(movement)
       setNumeric(
         balance as unknown as Record<string, unknown>,
         'quantityOnHand',

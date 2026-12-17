@@ -5,7 +5,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitWmsEvent } from '../../events'
-import { buildMovementIdempotencyKey } from '../../lib/inventoryIdempotency'
+import { buildCycleCountIdempotencyKey } from '../../lib/inventoryIdempotency'
 import {
   InventoryBalance,
   InventoryMovement,
@@ -296,16 +296,14 @@ describe('wms inventory cycle count command', () => {
       })
 
       const first = await runCycleCount(em, 12, 15)
-      const idempotencyKey = buildMovementIdempotencyKey({
-        referenceType: 'manual',
+      const idempotencyKey = buildCycleCountIdempotencyKey({
         referenceId: REFERENCE_ID,
-        type: 'cycle_count',
         warehouseId: WAREHOUSE_ID,
-        locationToId: LOCATION_ID,
+        locationId: LOCATION_ID,
         catalogVariantId: VARIANT_ID,
-        quantity: -3,
+        countedQuantity: 12,
       })
-      movement = { id: first.movementId, idempotencyKey }
+      movement = { id: first.movementId, idempotencyKey, quantity: '-3.0000' }
       balance.quantityOnHand = '18'
       em.flush.mockClear()
       jest.mocked(emitWmsEvent).mockClear()
@@ -473,16 +471,24 @@ describe('wms inventory cycle count command', () => {
       expect(balance.quantityOnHand).toBe('7')
     })
 
-    it('treats a count matching on-hand as a no-op without writing a movement', async () => {
+    it('persists a zero-delta receipt for a count matching on-hand instead of touching the balance', async () => {
       const em = createEm()
       const balance = buildBalance('102', '10')
       mockLookups(balance)
 
       const result = await runCycleCount(em, 102)
 
-      expect(result).toEqual({ adjustmentDelta: '0', movementId: null })
-      expect(persistedMovements(em)).toHaveLength(0)
-      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(result.adjustmentDelta).toBe('0')
+      expect(result.movementId).toBeTruthy()
+      expect(balance.quantityOnHand).toBe('102')
+      const movements = persistedMovements(em)
+      expect(movements).toHaveLength(1)
+      expect(movements[0][1]).toMatchObject({ type: 'cycle_count', quantity: '0' })
+      expect(emitWmsEvent).toHaveBeenCalledWith(
+        'wms.inventory.reconciled',
+        expect.objectContaining({ adjustmentDelta: '0' }),
+        { tenantId: TENANT, organizationId: ORG },
+      )
     })
 
     it('applies the same availability bound as an ordinary negative adjustment', async () => {
@@ -515,6 +521,183 @@ describe('wms inventory cycle count command', () => {
       const exact = await adjust(-92)
       expect(exact.outcome).toBe('ok')
       expect(exact.balance.quantityOnHand).toBe('10')
+    })
+  })
+
+  describe('replays by request instead of by computed delta', () => {
+    const STORED_MOVEMENT_ID = 'movement-stored'
+    const keyFor = (countedQuantity: number) =>
+      buildCycleCountIdempotencyKey({
+        referenceId: REFERENCE_ID,
+        warehouseId: WAREHOUSE_ID,
+        locationId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        countedQuantity,
+      })
+
+    function setup(onHand: string, storedCountedQuantity: number) {
+      const em = createEm()
+      const balance = {
+        id: 'balance-1',
+        tenantId: TENANT,
+        organizationId: ORG,
+        warehouse: { id: WAREHOUSE_ID },
+        location: { id: LOCATION_ID },
+        catalogVariantId: VARIANT_ID,
+        lot: null,
+        serialNumber: null,
+        quantityOnHand: onHand,
+        quantityReserved: '0',
+        quantityAllocated: '0',
+      }
+      findOneWithDecryption.mockImplementation((_em, entity, where: Record<string, unknown>) => {
+        if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+        if (entity === WarehouseLocation) {
+          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
+        }
+        if (entity === InventoryBalance) return balance
+        if (entity === InventoryMovement && where?.idempotencyKey === keyFor(storedCountedQuantity)) {
+          return { id: STORED_MOVEMENT_ID, type: 'cycle_count', quantity: '-2.0000' }
+        }
+        return null
+      })
+      const run = (countedQuantity: number, autoAdjust = true, expectedOnHand?: string) =>
+        commandRegistry.get('wms.inventory.cycleCount')!.execute!(
+          {
+            organizationId: ORG,
+            tenantId: TENANT,
+            warehouseId: WAREHOUSE_ID,
+            locationId: LOCATION_ID,
+            catalogVariantId: VARIANT_ID,
+            countedQuantity,
+            expectedOnHand,
+            autoAdjust,
+            reason: 'count',
+            referenceId: REFERENCE_ID,
+            performedBy: USER_ID,
+          },
+          createCtx(em),
+        ) as Promise<{ adjustmentDelta: string; movementId: string | null }>
+      const movements = () => em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)
+      return { balance, run, movements }
+    }
+
+    it.each([
+      { label: 'after another movement changed on-hand', onHand: '7', autoAdjust: true },
+      { label: 'right after it posted, when the delta is now zero', onHand: '10', autoAdjust: true },
+      { label: 'with autoAdjust off', onHand: '13', autoAdjust: false },
+    ])('replays the stored movement for a count retried $label', async ({ onHand, autoAdjust }) => {
+      const { balance, run, movements } = setup(onHand, 10)
+
+      await expect(run(10, autoAdjust)).resolves.toEqual({ adjustmentDelta: '-2', movementId: STORED_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe(onHand)
+      expect(movements()).toHaveLength(0)
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
+    it('posts a different count under the same reference even when its delta matches an earlier one', async () => {
+      const { balance, run, movements } = setup('13', 8)
+
+      const result = await run(11)
+
+      expect(result.adjustmentDelta).toBe('-2')
+      expect(result.movementId).not.toBe(STORED_MOVEMENT_ID)
+      expect(balance.quantityOnHand).toBe('11')
+      expect(movements()).toHaveLength(1)
+      expect(movements()[0][1]).toMatchObject({ type: 'cycle_count', quantity: '-2', idempotencyKey: keyFor(11) })
+    })
+
+    it('replays a stored count with expectedOnHand after stock moved instead of throwing stale_balance', async () => {
+      const { balance, run, movements } = setup('15', 10)
+
+      await expect(run(10, true, '12')).resolves.toEqual({ adjustmentDelta: '-2', movementId: STORED_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe('15')
+      expect(movements()).toHaveLength(0)
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('fences a pre-rollout movement|… receipt across the idempotency-key change', () => {
+    const LEGACY_MOVEMENT_ID = 'movement-legacy'
+
+    function setupLegacy(onHand: string) {
+      const em = createEm()
+      const balance = {
+        id: 'balance-1',
+        tenantId: TENANT,
+        organizationId: ORG,
+        warehouse: { id: WAREHOUSE_ID },
+        location: { id: LOCATION_ID },
+        catalogVariantId: VARIANT_ID,
+        lot: null,
+        serialNumber: null,
+        quantityOnHand: onHand,
+        quantityReserved: '0',
+        quantityAllocated: '0',
+      }
+      findOneWithDecryption.mockImplementation((_em, entity, where: Record<string, unknown> | undefined) => {
+        if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+        if (entity === WarehouseLocation) {
+          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
+        }
+        if (entity === InventoryBalance) return balance
+        const key = where?.idempotencyKey as { $like?: string } | string | undefined
+        if (
+          entity === InventoryMovement &&
+          where?.organizationId === ORG &&
+          where?.tenantId === TENANT &&
+          where?.referenceId === REFERENCE_ID &&
+          where?.warehouse === WAREHOUSE_ID &&
+          where?.locationTo === LOCATION_ID &&
+          where?.catalogVariantId === VARIANT_ID &&
+          where?.type === 'cycle_count' &&
+          where?.serialNumber === null &&
+          typeof key === 'object' &&
+          key?.$like === 'movement|%'
+        ) {
+          return { id: LEGACY_MOVEMENT_ID, type: 'cycle_count', quantity: '-2.0000' }
+        }
+        return null
+      })
+      const run = (countedQuantity: number, expectedOnHand?: string) =>
+        commandRegistry.get('wms.inventory.cycleCount')!.execute!(
+          {
+            organizationId: ORG,
+            tenantId: TENANT,
+            warehouseId: WAREHOUSE_ID,
+            locationId: LOCATION_ID,
+            catalogVariantId: VARIANT_ID,
+            countedQuantity,
+            expectedOnHand,
+            autoAdjust: true,
+            reason: 'count',
+            referenceId: REFERENCE_ID,
+            performedBy: USER_ID,
+          },
+          createCtx(em),
+        ) as Promise<{ adjustmentDelta: string; movementId: string | null }>
+      const movements = () => em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)
+      return { balance, run, movements }
+    }
+
+    it('replays a count accepted before the rollout instead of applying a second adjustment after stock moved', async () => {
+      const { balance, run, movements } = setupLegacy('7')
+
+      await expect(run(10)).resolves.toEqual({ adjustmentDelta: '-2', movementId: LEGACY_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe('7')
+      expect(movements()).toHaveLength(0)
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
+    it('replays a pre-rollout count even when expectedOnHand is stale after stock moved', async () => {
+      const { balance, run, movements } = setupLegacy('7')
+
+      await expect(run(10, '12')).resolves.toEqual({ adjustmentDelta: '-2', movementId: LEGACY_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe('7')
+      expect(movements()).toHaveLength(0)
     })
   })
 })
