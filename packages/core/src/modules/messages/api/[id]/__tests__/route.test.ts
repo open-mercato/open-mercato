@@ -1107,7 +1107,7 @@ describe('messages /api/messages/[id] DELETE on a channel-inbox message (#6106)'
     ensureChannelInboxRecipientMock.mockResolvedValue(null)
   })
 
-  it('creates the caller recipient row on first delete, so the action no longer answers 403', async () => {
+  it('saves channel state on first delete, so the action no longer answers 403', async () => {
     const { em, commandBus, container } = setup()
     ensureChannelInboxRecipientMock.mockResolvedValueOnce({ id: 'recipient-1', messageId, recipientUserId: actorUserId })
 
@@ -1404,7 +1404,7 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
     )
   }
 
-  describe('first open materialises the caller recipient row (#6106)', () => {
+  describe('first open saves channel state (#6106)', () => {
     const openMessage = () => GET(
       new Request(`http://localhost/api/messages/${anchorId}`),
       { params: { id: anchorId } },
@@ -1429,6 +1429,7 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
         expect.anything(),
         { tenantId, organizationId, userId: operatorUserId },
         anchorId,
+        'create',
       )
       expect(commandBus.execute).toHaveBeenCalledWith(
         'messages.recipients.mark_read',
@@ -1440,7 +1441,9 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
       setupHarness(grantedThread)
 
       expect((await getDetail()).status).toBe(200)
-      expect(ensureChannelInboxRecipientMock).not.toHaveBeenCalled()
+      expect(ensureChannelInboxRecipientMock).toHaveBeenCalledWith(
+        expect.anything(), expect.anything(), expect.anything(), anchorId, 'read',
+      )
     })
   })
 

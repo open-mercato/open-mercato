@@ -6,7 +6,14 @@ import { Kysely, PostgresDialect, type CompiledQuery } from 'kysely'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
 import { enrichers } from '../../../communication_channels/data/enrichers'
-import { Message } from '../../data/entities'
+import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { Message, MessageChannelInboxState, MessageObject, MessageRecipient } from '../../data/entities'
+import { GET as openMessage, DELETE as deleteMessage } from '../[id]/route'
+import { PUT as markRead, DELETE as markUnread } from '../[id]/read/route'
+import { PUT as archive, DELETE as unarchive } from '../[id]/archive/route'
+import '../../commands/messages'
+import '../../commands/recipients'
 import { listMessagesSchema } from '../../data/validators'
 import { MessageReaction } from '../../../communication_channels/data/entities'
 import type { MessagesParticipantScopeDatabase } from '../../lib/participantScope'
@@ -26,8 +33,12 @@ jest.mock('@open-mercato/core/modules/messages/lib/routeHelpers', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ...jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/find')>('@open-mercato/shared/lib/encryption/find'),
+  findOneWithDecryption: (manager: { findOne: (entity: unknown, where: unknown) => Promise<unknown> }, entity: { name: string }, where: unknown) =>
+    entity.name === 'User' ? null : manager.findOne(entity, where),
   findWithDecryption: (...args: Parameters<typeof findWithDecryptionMock>) => findWithDecryptionMock(...args),
 }))
+
+jest.mock('../../events', () => ({ emitMessagesEvent: jest.fn() }))
 
 const describePg = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 const tenantId = randomUUID()
@@ -56,6 +67,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
   const originalCacheFlag = process.env.ENABLE_CRUD_API_CACHE
   let postgres: StartedTestContainer | undefined
   let client: Client
+  let orm: Awaited<ReturnType<typeof MikroORM.init>>
   let db: Kysely<MessagesParticipantScopeDatabase>
   let created = false
   let featuresGranted = true
@@ -95,11 +107,19 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     await client.query(`create schema "${schema}"`)
     created = true
     await client.query(`set search_path to "${schema}"`)
+    orm = await MikroORM.init({
+      driver: PostgreSqlDriver, clientUrl: connectionString, schema,
+      entities: [Message, MessageChannelInboxState, MessageObject, MessageRecipient],
+      driverOptions: { options: `-c search_path=${schema}` },
+    })
+    await orm.schema.create()
     await client.query(`
-      create table messages (id uuid primary key, thread_id uuid, sender_user_id uuid, tenant_id uuid, organization_id uuid, deleted_at timestamptz, is_draft boolean default false, visibility text default 'public', source_entity_type text default 'communication_channels.external_conversation', source_entity_id uuid, external_email_hash text, type text default 'default', action_data jsonb, sent_at timestamptz default now());
-      create table message_recipients (message_id uuid, recipient_user_id uuid, status text default 'unread', deleted_at timestamptz, archived_at timestamptz, read_at timestamptz, unique(message_id,recipient_user_id));
+      alter table messages alter column subject set default 'Subject', alter column body set default 'Body',
+        alter column is_draft set default false, alter column visibility set default 'public',
+        alter column source_entity_type set default 'communication_channels.external_conversation',
+        alter column sent_at set default now(), alter column created_at set default now(), alter column updated_at set default now();
+      alter table message_recipients alter column created_at set default now();
       create table attachments (record_id text, entity_id text);
-      create table message_objects (message_id uuid);
       create table communication_channels (id uuid, tenant_id uuid, organization_id uuid, user_id uuid, deleted_at timestamptz);
       create table external_conversations (id uuid, channel_id uuid, tenant_id uuid, organization_id uuid);
       create table channel_thread_mappings (external_conversation_id uuid, message_thread_id uuid, channel_id uuid, tenant_id uuid, organization_id uuid, assigned_user_id uuid);
@@ -136,7 +156,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     cacheSet.mockClear()
     rbac.userHasAllFeatures.mockClear()
     resolveMessageContextMock.mockResolvedValue({ ctx: { container }, scope: { userId, tenantId, organizationId } })
-    await client.query('truncate messages, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
+    await client.query('truncate messages, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
     await client.query('insert into communication_channels values ($1,$2,$3,null,null)', [channelId, tenantId, organizationId])
     await client.query('insert into external_conversations values ($1,$2,$3,$4)', [conversationId, channelId, tenantId, organizationId])
     await client.query('insert into channel_thread_mappings values ($1,$2,$3,$4,$5,null)', [conversationId, threadId, channelId, tenantId, organizationId])
@@ -149,6 +169,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
 
   afterAll(async () => {
     try {
+      if (orm) await orm.close(true)
       if (db) await db.destroy()
       if (created) await client.query(`drop schema "${schema}" cascade`)
     } finally {
@@ -160,6 +181,94 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
         await postgres?.stop()
       }
     }
+  })
+
+  it('rechecks both operators after each channel action without granting recipient access', async () => {
+    const second = randomUUID()
+    const params = { id: widenedId }
+    const actions = [
+      [openMessage, 'GET', 'read'], [markUnread, 'DELETE', 'unread'], [markRead, 'PUT', 'read'],
+      [archive, 'PUT', 'archived'], [unarchive, 'DELETE', 'read'], [deleteMessage, 'DELETE', 'deleted'],
+    ] as const
+    let undoLast: () => Promise<void> = async () => { throw new Error('[internal] No command to undo') }
+    const commandBus = {
+      async execute(id: string, { input, ctx }: { input: unknown; ctx: CommandRuntimeContext }) {
+        const handler = commandRegistry.get(id)
+        if (!handler) throw new Error('[internal] Missing message command')
+        const before = await handler.prepare?.(input, ctx)
+        const result = await handler.execute(input, ctx)
+        const after = await handler.captureAfter?.(input, result, ctx)
+        const log = await handler.buildLog?.({ input, ctx, result, snapshots: { before: before?.before, after } })
+        expect(log?.snapshotBefore).toMatchObject({ messageId: widenedId })
+        expect(log?.snapshotAfter).toMatchObject({ messageId: widenedId })
+        undoLast = async () => {
+          if (!handler.undo || !log) throw new Error('[internal] Missing undo')
+          await handler.undo({ input, ctx, logEntry: { snapshotBefore: log.snapshotBefore, snapshotAfter: log.snapshotAfter } })
+        }
+        return { result, logEntry: null }
+      },
+    }
+    const useOperator = (actor: string, canAccess = true) => {
+      const session = orm.em.fork()
+      const scoped = { resolve(name: string) {
+        if (name === 'em') return session
+        if (name === 'commandBus') return commandBus
+        if (name === 'communicationChannelsResolveChannelThreadAccess') return async () => ({ canAccess })
+        return container.resolve(name)
+      } }
+      resolveMessageContextMock.mockResolvedValue({
+        ctx: { container: scoped }, scope: { userId: actor, tenantId, organizationId },
+      })
+    }
+    const items = async (folder: string) => ((await (await list(request(folder))).json()) as ListPayload).items
+    const saved = async () => (await items('all')).find(item => item.id === widenedId)?.status
+    const call = (handler: typeof openMessage, method: string) =>
+      handler(new Request(`http://localhost/api/messages/${widenedId}`, { method }), { params })
+
+    useOperator(second)
+    expect((await call(archive, 'PUT')).status).toBe(200)
+    expect(await saved()).toBe('archived')
+    await undoLast()
+    expect(await saved()).toBe('unread')
+    expect((await call(archive, 'PUT')).status).toBe(200)
+
+    for (const [action, method, status] of actions) {
+      useOperator(userId)
+      expect((await call(action, method)).status).toBe(200)
+      expect((await client.query('select * from message_recipients where message_id=$1', [widenedId])).rowCount).toBe(0)
+      for (const revoke of ['assignment', 'mailbox', 'feature']) {
+        if (revoke === 'assignment') await client.query('update channel_thread_mappings set assigned_user_id=$1', [second])
+        if (revoke === 'mailbox') await client.query('update communication_channels set user_id=$1', [second])
+        if (revoke === 'feature') featuresGranted = false
+        useOperator(userId, false)
+        for (const folder of ['all', 'inbox', 'archived']) {
+          expect((await items(folder)).map(item => item.id)).toEqual(folder === 'archived' ? [] : [recipientId])
+        }
+        await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 1 })
+        for (const [denied, verb] of actions) expect((await call(denied, verb)).status).toBe(403)
+        expect((await openMessage(request('inbox&skipMarkRead=1'), { params: { id: recipientId } })).status).toBe(200)
+        if (revoke === 'assignment') {
+          useOperator(userId)
+          const direct = await call(openMessage, 'GET')
+          expect(direct.status).toBe(200)
+          expect(await direct.json()).toMatchObject({ canArchive: false, isArchived: false, recipients: [] })
+        }
+        await expect(undoLast()).rejects.toThrow('Channel state unavailable')
+        featuresGranted = true
+        await client.query('update channel_thread_mappings set assigned_user_id=null; update communication_channels set user_id=null')
+        useOperator(second)
+        expect(await saved()).toBe('archived')
+        useOperator(userId)
+        expect(await saved()).toBe(status === 'deleted' ? undefined : status)
+        expect((await items('archived')).map(item => item.id)).toEqual(status === 'archived' ? [widenedId] : [])
+        await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: status === 'unread' ? 2 : 1 })
+        expect((await items('inbox')).some(item => item.id === widenedId)).toBe(!['archived', 'deleted'].includes(status))
+      }
+    }
+    await undoLast()
+    expect(await saved()).toBe('read')
+    useOperator(second)
+    expect(await saved()).toBe('archived')
   })
 
   it.each(['sharing', 'assignment', 'effective feature'])('denies widened previews and counts after %s revocation despite warmed caches', async (revocation) => {

@@ -201,7 +201,15 @@ describe('messages GET — channel-inbox widening (#6106)', () => {
     expect(text).toMatch(/not exists \(select 1 as "one" from "message_recipients" as "rx"/)
   })
 
-  it.each(['sent', 'drafts', 'archived'])('%s: never widened', async (folder) => {
+  it('only widens archived for eligible operators with archived state', async () => {
+    arrange()
+    await GET(new Request('http://localhost/api/messages?folder=archived'))
+    expect(scopeSql()).toContain('channel_thread_mappings')
+    expect(scopeSql()).toContain('"state"."archived_at"')
+    expect(scopeSql()).toContain('message_channel_inbox_states')
+  })
+
+  it.each(['sent', 'drafts'])('%s: never widened', async (folder) => {
     arrange()
 
     await GET(new Request(`http://localhost/api/messages?folder=${folder}`))
@@ -247,16 +255,16 @@ describe('messages GET — channel-inbox widening (#6106)', () => {
     await GET(new Request('http://localhost/api/messages?folder=inbox&status=unread'))
 
     const text = scopeSql()
-    expect(text).toMatch(/"r"\."status" = \$\d+ or \("m"\."visibility" = \$\d+ and/)
+    expect(text).toContain('coalesce(')
+    expect(text).toContain('"state"."status"')
+    expect(text).toMatch(/'unread'\) else r.status end = \$\d+/)
   })
 
-  it('status=read stays a plain recipient filter', async () => {
+  it('status=read checks saved channel state only for non-recipients', async () => {
     arrange()
-
     await GET(new Request('http://localhost/api/messages?folder=inbox&status=read'))
-
-    expect(scopeSql()).toMatch(/and "r"\."status" = \$\d+/)
-    expect(scopeSql()).not.toMatch(/"r"\."status" = \$\d+ or \(/)
+    expect(scopeSql()).toContain('case when r.message_id is null')
+    expect(scopeSql()).toMatch(/else r.status end = \$\d+/)
   })
 
   it('reports a row without a recipient row as unread, so a new customer message is flagged as new', async () => {

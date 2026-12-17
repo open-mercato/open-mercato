@@ -59,33 +59,22 @@ type MessagesJoinedFrom = MessagesFrom & { r: Nullable<MessageRecipientsTable> }
  */
 export type ChannelInboxPredicate = (eb: ExpressionBuilder<MessagesFrom, 'm'>) => Expression<SqlBool>
 
-/**
- * The channel-inbox widening clause (#6106): a message the caller has no recipient
- * row for, that is listed anyway because it is an inbound message on an unassigned
- * conversation of a channel they may work.
- *
- * Every condition is part of the one clause so the list can never be wider than the
- * single-record read rule (`resolveMessageReadAccess`):
- *
- *   - `visibility = 'public'` — internal notes never widen (same "not explicitly
- *     public" rule the detail route applies);
- *   - `source_entity_type = communication_channels.external_conversation` — the only
- *     source type the detail route's channel fallback accepts;
- *   - the caller has **no recipient row at all**, deleted or not — a row the caller
- *     deleted or archived must not resurface through this branch. The `NOT EXISTS`
- *     deliberately has no `deleted_at` filter, unlike the participant join;
- *   - the hub predicate: inbound, unassigned, accessible channel.
- *
- * An operator's own replies, `send-as-user` messages and colleagues' assigned
- * conversations fail the hub predicate and never appear.
- *
- * Exported so the list route (inbox, `status=unread`), the unread counter and the
- * recipient-materialising helper all use the one clause.
- */
+export function channelInboxStateColumn<Column extends 'status' | 'read_at' | 'archived_at' | 'deleted_at'>(
+  userId: string,
+  column: Column,
+) {
+  return sql<MessageRecipientsTable[Column] | null>`(
+    select ${sql.ref('state.' + column)} from message_channel_inbox_states as state
+    where state.message_id = m.id and state.recipient_user_id = ${userId}
+      and state.tenant_id = m.tenant_id and state.organization_id is not distinct from m.organization_id
+  )`
+}
+
 export function channelInboxWideningClause(
   eb: ExpressionBuilder<MessagesFrom, 'm'>,
   userId: string,
   predicate: ChannelInboxPredicate,
+  folder: 'eligible' | 'all' | 'inbox' | 'archived' | 'unread' = 'all',
 ): Expression<SqlBool> {
   return eb.and([
     eb('m.visibility', '=', 'public'),
@@ -100,6 +89,13 @@ export function channelInboxWideningClause(
       ),
     ),
     predicate(eb),
+    ...(folder === 'eligible' ? [] : [eb(channelInboxStateColumn(userId, 'deleted_at'), 'is', null)]),
+    ...(folder === 'all' || folder === 'eligible' ? [] : [
+      eb(channelInboxStateColumn(userId, 'archived_at'), folder === 'archived' ? 'is not' : 'is', null),
+    ]),
+    ...(folder === 'unread' ? [
+      eb(sql<string>`coalesce(${channelInboxStateColumn(userId, 'status')}, 'unread')`, '=', 'unread'),
+    ] : []),
   ])
 }
 

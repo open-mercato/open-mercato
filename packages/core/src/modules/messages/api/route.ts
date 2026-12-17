@@ -43,7 +43,7 @@ import {
   canUseMessageEmailFeature,
   resolveMessageContext,
 } from '../lib/routeHelpers'
-import { applyMessageParticipantScope, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
+import { applyMessageParticipantScope, channelInboxStateColumn, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
@@ -179,7 +179,7 @@ export async function GET(req: Request) {
   // channels the caller may work are listed without a recipient row. The predicate is
   // SQL, resolved from the channels hub; null when the caller lacks `messages.view`
   // or the hub is absent.
-  const isChannelInboxFolder = input.folder === 'inbox' || input.folder === 'all'
+  const isChannelInboxFolder = input.folder === 'inbox' || input.folder === 'all' || input.folder === 'archived'
   const channelInboxPredicate =
     isChannelInboxFolder && scope.userId && scope.tenantId
       ? await resolveChannelInboxPredicate(ctx.container, {
@@ -218,6 +218,15 @@ export async function GET(req: Request) {
       })
     : undefined
 
+  const recipientStatus = channelInboxPredicate
+    ? sql<string | null>`case when r.message_id is null and m.sender_user_id is distinct from ${scope.userId}
+        then coalesce(${channelInboxStateColumn(scope.userId, 'status')}, 'unread') else r.status end`
+    : sql<string | null>`r.status`
+  const readAt = channelInboxPredicate
+    ? sql<Date | null>`case when r.message_id is null and m.sender_user_id is distinct from ${scope.userId}
+        then ${channelInboxStateColumn(scope.userId, 'read_at')} else r.read_at end`
+    : sql<Date | null>`r.read_at`
+
   const buildBaseQuery = () => {
     let baseQuery = db
       .selectFrom('messages as m')
@@ -250,16 +259,22 @@ export async function GET(req: Request) {
               eb('r.archived_at', 'is', null),
             ]),
             ...(channelInboxPredicate
-              ? [channelInboxWideningClause(eb, scope.userId, channelInboxPredicate)]
+              ? [channelInboxWideningClause(eb, scope.userId, channelInboxPredicate, 'inbox')]
               : []),
           ]))
           .where('m.is_draft', '=', false)
         break
       case 'archived':
-        q = q
-          .where('r.message_id', 'is not', null)
-          .where('r.deleted_at', 'is', null)
-          .where('r.archived_at', 'is not', null)
+        q = q.where((eb) => eb.or([
+          eb.and([
+            eb('r.message_id', 'is not', null),
+            eb('r.deleted_at', 'is', null),
+            eb('r.archived_at', 'is not', null),
+          ]),
+          ...(channelInboxPredicate
+            ? [eb.and([eb('m.is_draft', '=', false), channelInboxWideningClause(eb, scope.userId, channelInboxPredicate, 'archived')])]
+            : []),
+        ]))
         break
       case 'sent':
         q = q
@@ -279,16 +294,7 @@ export async function GET(req: Request) {
       }
     }
 
-    if (input.status) {
-      // A channel-inbox row has no recipient row yet and reads as `unread` (see the
-      // item mapping below), so `status=unread` must keep it.
-      q = input.status === 'unread' && channelInboxPredicate
-        ? q.where((eb) => eb.or([
-            eb('r.status', '=', 'unread'),
-            channelInboxWideningClause(eb, scope.userId, channelInboxPredicate),
-          ]))
-        : q.where('r.status', '=', input.status)
-    }
+    if (input.status) q = q.where(recipientStatus, '=', input.status)
     if (input.type) q = q.where('m.type', '=', input.type)
     if (input.visibility) q = q.where('m.visibility', '=', input.visibility)
     if (input.sourceEntityType) q = q.where('m.source_entity_type', '=', input.sourceEntityType)
@@ -355,8 +361,8 @@ export async function GET(req: Request) {
       'm.id',
       'm.sender_user_id',
       'm.is_draft',
-      'r.status as recipient_status',
-      'r.read_at',
+      recipientStatus.as('recipient_status'),
+      readAt.as('read_at'),
     ])
     .orderBy(sql`${sql.ref('m.sent_at')} desc nulls last`)
     .orderBy('m.id', 'desc')

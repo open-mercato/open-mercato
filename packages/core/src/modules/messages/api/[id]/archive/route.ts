@@ -25,7 +25,7 @@ async function resolveRecipientContext(
   req: Request,
   id: string,
 ): Promise<
-  | { ctx: ResolvedCtx; scope: MessageScope; em: EntityManager; recipient: MessageRecipient }
+  | { ctx: ResolvedCtx; scope: MessageScope; em: EntityManager }
   | { response: Response }
 > {
   const { ctx, scope } = await resolveMessageContext(req, id)
@@ -45,8 +45,6 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
-  // A channel-inbox message (inbound, unassigned conversation) is listed without a
-  // recipient row; the caller's own row is created on their first action (#6106).
   const recipient =
     (await em.findOne(MessageRecipient, {
       messageId: id,
@@ -61,7 +59,7 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
-  return { ctx, scope, em, recipient }
+  return { ctx, scope, em }
 }
 
 export async function PUT(req: Request, { params }: { params: { id: string } }) {

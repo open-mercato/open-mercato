@@ -50,7 +50,7 @@ export async function GET(req: Request) {
     ? recipients.select('m.id').unionAll(
         scopedMessages
           .where('m.is_draft', '=', false)
-          .where((eb) => channelInboxWideningClause(eb, scope.userId, channelInboxPredicate))
+          .where((eb) => channelInboxWideningClause(eb, scope.userId, channelInboxPredicate, 'unread'))
           .select('m.id'),
       ).as('unread_messages')
     : null

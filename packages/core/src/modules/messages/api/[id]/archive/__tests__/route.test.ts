@@ -175,7 +175,7 @@ describe('messages /api/messages/[id]/archive on a channel-inbox message (#6106)
     })
   })
 
-  it('creates the caller recipient row on first action instead of answering 403', async () => {
+  it('saves channel state on first action instead of answering 403', async () => {
     ensureChannelInboxRecipientMock.mockResolvedValueOnce({ id: 'recipient-1', status: 'unread' })
 
     const response = await PUT(new Request('http://localhost', { method: 'PUT' }), {

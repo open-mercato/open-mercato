@@ -71,50 +71,14 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   }
 
   const readAccess = await resolveMessageReadAccess(ctx, scope, message)
-  const { isSender, hasChannelThreadAccess } = readAccess
-  // A channel-inbox message (inbound, unassigned conversation) is listed without a
-  // recipient row. Opening it for real (not a `skipMarkRead` peek) gives the caller
-  // their own row, so it is flagged as new until now and read/archive/delete work
-  // afterwards (#6106).
-  const recipient =
-    readAccess.recipient
-    ?? (skipMarkRead ? null : await ensureChannelInboxRecipient(ctx.container, em, scope, params.id))
-  const isRecipient = Boolean(recipient)
-
-  // #5535: a message that arrived over a communication channel has the channel
-  // system user as its sender and, on an unassigned conversation, no recipient
-  // rows — so the participant test below denies every operator and the reply
-  // button is unreachable. For a thread the channels hub owns, that hub's access
-  // rule applies instead; an internal thread resolves to `null` and keeps the
-  // participant rule unchanged.
-  //
-  // `hasChannelThreadReadAccess` feature-gates the fallback before consulting the
-  // hub, because `assertCanAccessChannel` — the rule behind it — deliberately
-  // ignores features and returns for EVERY shared channel; its documented
-  // precondition is a caller the route already feature-gated, and this route is
-  // `requireAuth` only so that a participant can always read their own message.
-  // The gate goes through RBAC, not through `ctx.auth.features` — the session JWT
-  // carries no `features` claim at all, so reading it would deny everyone.
-
-  if (!isSender && !isRecipient && !hasChannelThreadAccess) {
+  if (!readAccess.canRead) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  // Channel access says "you may work this conversation", not "you may read what
-  // other operators kept off it". An internal note stays participant-only however
-  // the caller reached the thread.
-  //
-  // The test is "not explicitly public" rather than "explicitly internal":
-  // `data/validators.ts` refines a compose under `value.visibility ?? 'internal'`
-  // and `composeMessageCommand` persists `input.visibility ?? null`, so a caller
-  // that omits the field files a message the module itself validated as internal
-  // yet stored as `null`. `ingest-inbound-message.ts` stamps the inbound message
-  // `'public'` and the reply/forward commands copy it forward, so the journey
-  // this route exists for is unaffected.
-  if (!isSender && !isRecipient && message.visibility !== 'public') {
-    return Response.json({ error: 'Access denied' }, { status: 403 })
-  }
-
+  const { hasChannelThreadAccess } = readAccess
+  const recipient = readAccess.recipient ?? (hasChannelThreadAccess && !readAccess.isSender
+    ? await ensureChannelInboxRecipient(ctx.container, em, scope, params.id, skipMarkRead ? 'read' : 'create')
+    : null)
   const autoMarkRead = !skipMarkRead && recipient?.status === 'unread'
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
@@ -489,8 +453,6 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   const isSender = message.senderUserId === scope.userId
   // Only look the recipient row up when the actor is not the sender: deleting one's own
   // message is the common path, and the lookup is a decryption-aware query.
-  // A channel-inbox message has no recipient row until the caller's first action:
-  // materialise theirs so deleting it works like deleting any inbox message (#6106).
   const isRecipient = isSender
     ? false
     : Boolean(

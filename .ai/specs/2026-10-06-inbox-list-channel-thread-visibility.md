@@ -1,15 +1,13 @@
 # Inbox List — Channel-Thread Visibility for Unassigned Conversations
 
-> **Status:** Changes requested. The Messages and Communication Channels owners must decide how saved channel-inbox state is distinguished from explicit recipients and what access survives reassignment or revocation.
+> **Status:** Implemented for owner review. Messages and Communication Channels sign-off remains pending.
 > **Issue:** [open-mercato#6106](https://github.com/open-mercato/open-mercato/issues/6106) (follow-up to #5645 / #5535)
 > **PR:** [open-mercato#9634](https://github.com/open-mercato/open-mercato/pull/9634), carried forward from [open-mercato#6964](https://github.com/open-mercato/open-mercato/pull/6964)
 > **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`) and `communication_channels` (`lib/channel-inbox-predicate.ts`, `data/enrichers.ts`, `di.ts`)
 
-## Pending decision for Messages and Communication Channels
+## Access policy proposed for owner review
 
-The implementation in § E currently writes an ordinary `to` recipient on first open or action. Every participant check can then grant access after the operator loses eligibility. The following proposal needs owner approval before implementation.
-
-Store channel-only read, archive and deletion state separately from recipients, scoped by tenant, organization, message and operator. Consult it only after evaluating access. Keep explicit recipients on the participant path. This also keeps operator state out of recipient lists, reply-all audiences, search and attachment grants.
+Channel-only inbox actions save state in `message_channel_inbox_states`. A saved row confers no participant rights, never appears in recipient lists or reply-all audiences and cannot grant search or attachment access. Direct thread reads retain the existing independent authorization rule. A channel-only operator can see their saved status only while eligible for that inbox.
 
 | Change | Proposed behavior for channel-only state | Independent access |
 | --- | --- | --- |
@@ -17,24 +15,22 @@ Store channel-only read, archive and deletion state separately from recipients, 
 | Mailbox access or effective feature revoked | Deny channel-derived detail, enumeration and actions, including when a cached result exists. | Preserve explicit recipient and sender grants under their existing rules. |
 | Eligibility restored | Reapply the same operator's saved status. Keep archived items out of Inbox and deleted items hidden. | Explicit recipient status remains independent. |
 
-For any deployment that ran the provisional writer, an ordinary `to` row alone cannot establish provenance. Owners must specify acceptable evidence for classifying those rows and how to handle inconclusive cases before rollout. No automatic reclassification or backfill is proposed here.
-
-After approval, exercise first open, mark unread, archive, unarchive and delete through the routes, then repeat the transitions above and check both the original operator and a second operator. The PostgreSQL tests currently cover unopened channel messages and explicit recipients with saved read state. They do not prove revocation after a channel-only action.
+Existing recipient rows remain unchanged. An ordinary `to` row cannot establish historical provenance. A deployment that ran the provisional writer must review ambiguous rows separately before rollout. This change performs no automatic classification or backfill.
 
 ## TLDR
 
 **Key Points:**
 - An inbound channel message on an **unassigned** conversation has the channel system user as sender and **no** `message_recipients` row. The inbox list (`folder=inbox`, the default) is recipient-only, so such a message can be opened and answered via its direct link (#5645) but never appears in the listing.
 - The list gets a second, narrow path expressed **in SQL**: an *inbound* message on an *unassigned* conversation of a channel the caller may work, for a caller who holds `messages.view` and has **no recipient row at all** for it.
-- Read state is per operator. The caller's own recipient row is created lazily on their first open or action; until then the list reports the row as `unread`, so a new customer message is flagged as new.
+- Read state is per operator. The caller's channel state is created lazily on their first open or action; until then the list reports the row as `unread`, so a new customer message is flagged as new.
 - The same predicate is shared with the `communication_channels.message-channel` enricher, so channel metadata is shown for exactly the messages the list returns.
 
 **Scope:**
 - Hub SQL predicate `buildChannelInboxPredicate` (DI: `communicationChannelsBuildChannelInboxPredicate`) — inbound link + unassigned mapping + channel-owner rule, as correlated `EXISTS` subqueries. No id collection, no cap.
 - `resolveChannelInboxPredicate` (messages) — `messages.view` RBAC gate, then the hub predicate bound to the caller's scope; absent hub or denied gate → `null`, nothing widens.
 - `channelInboxWideningClause` and `applyMessageParticipantScope` — the single clause every call site uses.
-- `ensureChannelInboxRecipient` — creates the caller's recipient row on first open / action (read, unread, archive, unarchive, delete).
-- Inbox folder, `all` folder, `status=unread` filter and `unread-count` use the clause.
+- `ensureChannelInboxRecipient` — creates the caller's channel state on first open / action (read, unread, archive, unarchive, delete).
+- Inbox, Archived and All folders, `status=unread` filter and `unread-count` use the clause.
 
 **Concerns:**
 - This widens what a whole class of operators can **enumerate**, not just open one record — the issue's stated blast-radius concern. The clause is built so it is never wider than the single-record read rule (§ C).
@@ -89,27 +85,26 @@ AND <hub predicate>
 
 `messages/api/route.ts` `GET`:
 
-- For `folder` `inbox` or `all`, resolve the predicate first.
+- For `folder` `inbox`, `archived` or `all`, resolve the predicate first.
 - `inbox`: `(r.message_id IS NOT NULL AND r.deleted_at IS NULL AND r.archived_at IS NULL) OR <widening clause>`, plus `is_draft = false`.
 - `all`: `applyMessageParticipantScope(q, userId, predicate)`.
-- `status=unread`: `r.status = 'unread' OR <widening clause>`.
-- A row without a recipient row of someone other than the sender reports `status: 'unread'` (their own rows keep `sent` / `draft`).
+- Eligible channel items use the operator's saved status and read time. Inbox excludes archived and deleted state. Archived requires an archive timestamp. All excludes deleted items. Status filters use the same effective status as the response. Unopened items default to unread.
 - The list and unread count bypass the response cache when the channel predicate resolves, so each request checks current sharing and assignment. Requests that only evaluate participant access keep their existing TTL and invalidation tags. The versioned keys keep entries from the previous cache behavior out of those requests, including after a caller loses `messages.view`.
 
-### E. Per-operator read state: recipient row on first open / action
+### E. Per-operator channel state
 
-`messages/lib/channelInboxRecipient.ts` — `ensureChannelInboxRecipient(container, em, scope, messageId)` re-checks the message against the very same clause (single-row query) and, when it matches, inserts the caller's `message_recipients` row (`status = 'unread'`, type `to`). A concurrent first open hits the `(message_id, recipient_user_id)` unique constraint and simply reads the row back.
+`ensureChannelInboxRecipient` checks the same predicate before returning or creating channel state. A concurrent first open uses a unique message/operator constraint and reads back the winning insert. Recipient commands and deletion use the normal guard, audit and event paths. Each command rechecks eligibility. Audit snapshots distinguish channel state so undo revalidates access and targets only the original row. A peek reads existing state without creating it.
 
 It is called:
 
 | Route | When |
 |-------|------|
-| `GET /api/messages/{id}` | a real open (not `skipMarkRead=1`), before the recipient lookup — the row is created and the existing auto-mark-read marks it read |
+| `GET /api/messages/{id}` | a real open (not `skipMarkRead=1`), after checking for an explicit recipient — the row is created and the existing auto-mark-read marks it read |
 | `PUT` / `DELETE /api/messages/{id}/read` | mark read / mark unread, when the caller has no live row |
 | `PUT` / `DELETE /api/messages/{id}/archive` | archive / unarchive, same |
 | `DELETE /api/messages/{id}` | delete for a non-sender with no live row |
 
-Read/unread rule: every operator who may work the channel sees the message as `unread` until **they** open or act on it. One operator's read, archive or delete never changes another operator's view. After the first action the message takes the normal recipient branch; once archived or deleted by the operator it stays out of their Inbox (the widening clause requires no row at all). `unread-count` uses the same clause and counts the two disjoint branches in one statement, so an unread message moving to the recipient branch during the request is counted in one snapshot.
+Each operator has independent state. Unread count combines disjoint explicit-recipient and eligible-channel branches in one statement. The channel branch counts only unread or unopened rows with no archive or deletion timestamp.
 
 ### F. Enricher
 
@@ -134,13 +129,13 @@ enricher (message-channel)
 
 ## Data Models
 
-No schema change. Reads `messages.thread_id`, `messages.visibility`, `message_recipients`, `channel_thread_mappings`, `communication_channels`.
+The new table stores tenant, optional organization, message, operator, status, read/archive/delete timestamps and creation/update timestamps. The Messages privacy handler includes the operator's state in discovery, export and erasure. Reads `messages.thread_id`, `messages.visibility`, `message_recipients`, `channel_thread_mappings`, `communication_channels`.
 
 ## API Contracts
 
 `GET /api/messages` — same request and response shapes. Result **membership** changes: for a caller holding `messages.view`, inbound public messages on unassigned conversations of channels they may work, for which they have no recipient row, now appear in `folder=inbox` and `folder=all` with `status: 'unread'`. `status=unread` and `GET /api/messages/unread-count` include them. No field is added, removed or retyped.
 
-`GET /api/messages/{id}` (without `skipMarkRead`), read, archive and delete now create the caller's own recipient row for such a message instead of answering 403 / leaving it unread forever.
+`GET /api/messages/{id}` (without `skipMarkRead`), read, archive and delete now save the caller's own channel state for such a message instead of answering 403 / leaving it unread forever.
 
 ## Risks & Impact Review
 
@@ -151,7 +146,7 @@ No schema change. Reads `messages.thread_id`, `messages.visibility`, `message_re
 | Assigned conversations listed | Messages already routed to a colleague show for every operator | High | `channel_thread_mappings.assigned_user_id IS NULL` in the predicate | Low |
 | List wider than the read rule | Subject / preview / address shown for a message the detail route 403s | High | Clause requires `visibility = 'public'` **and** `source_entity_type = communication_channels.external_conversation`, the detail route's conditions | Low |
 | Deleted / archived row resurfaces | Owner of a personal mailbox deletes a mail, it reappears under All; deleting it returns 403 | Medium | `NOT EXISTS` on `message_recipients` with no `deleted_at` filter — widen only when the caller has no row at all | Low |
-| Rows cannot be acted on | Mark read / archive / delete answer 403, the row never leaves the Inbox | High | Caller's own recipient row created on first open / action (`ensureChannelInboxRecipient`), guarded by the same clause | Low |
+| Rows cannot be acted on | Mark read / archive / delete answer 403, the row never leaves the Inbox | High | Caller's channel state created on first open / action (`ensureChannelInboxRecipient`), guarded by the same clause | Low |
 | Row reads as already read | New customer message never flagged as new, absent from `unread-count` and `status=unread` | Medium | No-row rows report `unread`; `status=unread` and `unread-count` use the clause | Low |
 | Stale list or unread-count cache | A cached result ignores a sharing, assignment or feature change | High | Channel-expanded results bypass the response cache. Participant-only requests use new cache keys. | Low for messages listed only through the channel predicate |
 | Tenant scale | Thousands of channel threads | Medium | No id collection and no cap: `EXISTS` semi-joins on indexed columns inside the list query | Low |
@@ -166,12 +161,16 @@ No schema change. Reads `messages.thread_id`, `messages.visibility`, `message_re
 - `communication_channels/lib/__tests__/channel-inbox-predicate.test.ts` — compiles the hub predicate: inbound link, unassigned mapping, channel-owner rule, tenant/organization scope with and without an organization.
 - `messages/lib/__tests__/channelThreadWidening.test.ts` — predicate only with `messages.view`; absent RBAC, absent hub, non-callable hub each resolve to `null`; the hub is bound lazily.
 - `messages/lib/__tests__/participantScope.test.ts` — `applyMessageParticipantScope` with and without the predicate: third OR branch, `public` + source type, `NOT EXISTS` without a `deleted_at` filter.
-- `messages/api/__tests__/list-channel-inbox.test.ts` — compiled list SQL for `inbox`, `all`, `status=unread`; `sent` / `drafts` / `archived` never widen; no widening without `messages.view` or without the hub; cache bypass; `unread` status for rows without a recipient row.
-- `messages/lib/__tests__/channelInboxRecipient.test.ts`, `messages/api/[id]/**/__tests__`, `messages/api/unread-count/__tests__` — recipient row created only for eligible messages, concurrent creation, 403 stays for everything else, unread count includes widened rows.
+- `messages/api/__tests__/list-channel-inbox.test.ts` — compiled list SQL for `inbox`, `all`, `status=unread`; `sent` and `drafts` never widen, `archived` requires eligible archived state; no widening without `messages.view` or without the hub; cache bypass; `unread` status for rows without a recipient row.
+- `messages/lib/__tests__/channelInboxRecipient.test.ts`, `messages/api/[id]/**/__tests__`, `messages/api/unread-count/__tests__` — channel state created only for eligible messages, concurrent creation, 403 stays for everything else, unread count includes widened rows.
 - `communication_channels/data/__tests__/enrichers.test.ts` — the enricher gates on the same predicate.
 - Integration: `communication_channels/__integration__/TC-CHANNEL-INBOX-001.spec.ts` — real `ingest_inbound_message` on a shared channel (`seedConnectedChannel({ shared: true })`): operator with `messages.view` sees the message in `inbox` and `all` flagged unread; operator without `messages.view`, another user's personal mailbox, an internal note, the operator's own reply and a conversation assigned to a colleague are not listed; read / unread / archive / delete work and a deleted message does not return in `all`.
 
+- `messages/api/__tests__/inbox-authorization.pg.test.ts` exercises real detail, read, unread, archive, unarchive and delete handlers, command snapshots and undo with two operators. It checks reassignment, mailbox and feature loss, restoration, and independent explicit recipients after every action.
+
 ## Migration & Backward Compatibility
+
+Deploy `Migration20261217054500_messages` before using the updated routes. It creates only the channel state table. Rollback drops saved channel preferences. Existing recipients remain untouched.
 
 Not a contract-shape change: no route, field, event, DB column or DI name is removed or renamed. The change is an **additive visibility rule** for callers holding `messages.view`:
 
@@ -189,6 +188,8 @@ Not a contract-shape change: no route, field, event, DB column or DI name is rem
 - Integration test for the affected API path — ✓ (`TC-CHANNEL-INBOX-001`)
 
 ## Changelog
+
+- 2026-12-17 — Separated channel-only state from recipient grants for owner review. Added scoped privacy handling, reversible commands and post-action revocation coverage.
 
 - 2026-12-12 — Recorded the proposed separation of operator state and participant grants. Added PostgreSQL coverage for explicit read state through reassignment, revocation and restoration.
 

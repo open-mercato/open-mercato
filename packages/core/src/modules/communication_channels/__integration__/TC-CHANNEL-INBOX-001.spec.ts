@@ -34,7 +34,7 @@ export const integrationMeta = { dependsOnModules: ['messages'] }
  * Positive:
  *   - an operator with `messages.view` sees the message in `inbox` and in `all`,
  *     flagged `unread`, and counted by `unread-count`;
- *   - read / unread / archive / delete work on it (the caller's own recipient row is
+ *   - read / unread / archive / delete work on it (the caller's channel state is
  *     created on first action), and a message the operator deleted does not come
  *     back in `all`.
  *
@@ -282,8 +282,6 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
         'a conversation assigned to a colleague must leave the operator Inbox',
       ).toBe(false)
 
-      // (7) The operator can act on the widened row. Each action creates their own
-      // recipient row on first use; before the fix every one of them answered 403.
       const markRead = await apiRequest(request, 'PUT', `/api/messages/${unassignedId}/read`, { token: operatorToken })
       expect(markRead.status(), 'mark read must work on an unassigned channel message').toBe(200)
       expect((await listFolder(request, operatorToken, 'inbox')).get(unassignedId)).toBe('read')
@@ -299,6 +297,21 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
         'an archived message must leave the Inbox and not come back through the widening',
       ).toBe(false)
       expect((await listFolder(request, operatorToken, 'archived')).has(unassignedId)).toBe(true)
+
+      const assignmentUrl = `/api/communication_channels/threads/${unassignedId}/assign`
+      const reassigned = await apiRequest(request, 'PUT', assignmentUrl, {
+        token: adminToken, data: { assignedUserId: adminUserId },
+      })
+      expect(reassigned.ok()).toBe(true)
+      expect((await listFolder(request, operatorToken, 'archived')).has(unassignedId)).toBe(false)
+      expect((await listFolder(request, operatorToken, 'all')).has(unassignedId)).toBe(false)
+      const denied = await apiRequest(request, 'DELETE', `/api/messages/${unassignedId}/archive`, { token: operatorToken })
+      expect(denied.status()).toBe(403)
+      const restored = await apiRequest(request, 'PUT', assignmentUrl, {
+        token: adminToken, data: { assignedUserId: null },
+      })
+      expect(restored.ok()).toBe(true)
+      expect((await listFolder(request, operatorToken, 'archived')).get(unassignedId)).toBe('archived')
 
       const deleted = await apiRequest(request, 'DELETE', `/api/messages/${unassignedId}`, { token: operatorToken })
       expect(deleted.status(), 'delete must work on an unassigned channel message').toBe(200)
@@ -318,6 +331,10 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
       if (ingested.length) {
         const fixtureIds = [...ingested.map((message) => message.messageId), ...composedIds]
         await expect.soft(withClient(async (client) => {
+          await client.query(
+            'delete from message_channel_inbox_states where message_id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
+            [fixtureIds, tenantId, organizationId],
+          )
           await client.query(
             `delete from message_recipients using messages
               where message_recipients.message_id = messages.id and messages.id = any($1::uuid[])

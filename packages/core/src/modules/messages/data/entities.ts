@@ -201,6 +201,45 @@ export class MessageExternalEmailWindow {
 export type RecipientType = 'to' | 'cc' | 'bcc'
 export type RecipientStatus = 'unread' | 'read' | 'archived' | 'deleted'
 
+@Entity({ tableName: 'message_channel_inbox_states' })
+@Unique({ name: 'message_channel_inbox_states_message_user_unique', properties: ['messageId', 'recipientUserId'] })
+export class MessageChannelInboxState {
+  [OptionalProps]?: 'updatedAt' | 'status' | 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId!: string | null
+
+  @Property({ name: 'message_id', type: 'uuid' })
+  messageId!: string
+
+  @Property({ name: 'recipient_user_id', type: 'uuid' })
+  recipientUserId!: string
+
+  @Property({ name: 'status', type: 'text' })
+  status: RecipientStatus = 'unread'
+
+  @Property({ name: 'read_at', type: Date, nullable: true })
+  readAt?: Date | null
+
+  @Property({ name: 'archived_at', type: Date, nullable: true })
+  archivedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
 @Entity({ tableName: 'message_recipients' })
 @Index({ name: 'message_recipients_user_idx', properties: ['recipientUserId', 'status'] })
 @Index({ name: 'message_recipients_message_idx', properties: ['messageId'] })

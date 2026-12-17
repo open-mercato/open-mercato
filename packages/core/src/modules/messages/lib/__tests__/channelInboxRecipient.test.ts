@@ -8,7 +8,7 @@ import {
   PostgresQueryCompiler,
   type CompiledQuery,
 } from 'kysely'
-import { MessageRecipient } from '../../data/entities'
+import { MessageChannelInboxState } from '../../data/entities'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
 import { ensureChannelInboxRecipient } from '../channelInboxRecipient'
 import type { MessagesParticipantScopeDatabase } from '../participantScope'
@@ -63,7 +63,7 @@ function makeHarness(options: { eligible: boolean; flushError?: Error; existingA
     getKysely: () => db,
     fork: jest.fn(() => writeEm),
   }
-  findOneWithDecryptionMock.mockResolvedValue(options.existingAfter ?? null)
+  findOneWithDecryptionMock.mockReset().mockResolvedValueOnce(null).mockResolvedValue(options.existingAfter ?? null)
   return { em, writeEm, recorded, created }
 }
 
@@ -88,19 +88,19 @@ describe('ensureChannelInboxRecipient (#6106)', () => {
     canUseChannelThreadFallbackMock.mockResolvedValue(true)
   })
 
-  it('creates the caller unread recipient row for an eligible channel-inbox message', async () => {
+  it('creates the caller unread channel state for an eligible channel-inbox message', async () => {
     const harness = makeHarness({ eligible: true, existingAfter: { id: 'recipient-1' } })
 
     const recipient = await run(harness)
 
     expect(harness.created).toEqual([
-      { messageId: MESSAGE_ID, recipientUserId: SCOPE.userId, recipientType: 'to', status: 'unread' },
+      { tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId, messageId: MESSAGE_ID, recipientUserId: SCOPE.userId, status: 'unread' },
     ])
     expect(harness.writeEm.flush).toHaveBeenCalledTimes(1)
     expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
       harness.em,
-      MessageRecipient,
-      { messageId: MESSAGE_ID, recipientUserId: SCOPE.userId, deletedAt: null },
+      MessageChannelInboxState,
+      { tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId, messageId: MESSAGE_ID, recipientUserId: SCOPE.userId, deletedAt: null },
       undefined,
       SCOPE,
     )

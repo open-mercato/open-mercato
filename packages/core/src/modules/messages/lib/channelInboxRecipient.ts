@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
-import { MessageRecipient } from '../data/entities'
+import { MessageChannelInboxState } from '../data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { resolveChannelInboxPredicate } from './channelThreadWidening'
@@ -9,35 +9,13 @@ import type { MessageScope } from './routeHelpers'
 
 type ContainerLike = { resolve: <T = unknown>(name: string) => T }
 
-/**
- * Give the caller their own recipient row on a channel-inbox message (#6106).
- *
- * The inbox lists an inbound message on an unassigned conversation for every
- * operator who may work the channel, but such a message has no recipient row, and
- * every per-user action (mark read / unread, archive, delete) is keyed on one.
- * Read state is per operator, so the row is created lazily, the first time the
- * caller opens or acts on the message:
- *
- *   - until then the list reports the message as `unread` (a new customer message
- *     is flagged as new) and `unread-count` counts it;
- *   - from then on the message takes the normal recipient branch, so read,
- *     archive and delete behave exactly as for any other inbox message — and it
- *     stays out of the inbox for this operator once archived or deleted, because
- *     the widening clause only matches callers with no row at all;
- *   - other operators are untouched: each gets their own row on their own first
- *     open.
- *
- * The row is only created when the message matches the very clause the list uses
- * ({@link channelInboxWideningClause}), so nothing outside the inbox listing can
- * ever be materialised. Returns the caller's live recipient row, or `null` when the
- * message is not a channel-inbox message for them (or they deleted their row).
- */
 export async function ensureChannelInboxRecipient(
   container: ContainerLike,
   em: EntityManager,
   scope: MessageScope,
   messageId: string,
-): Promise<MessageRecipient | null> {
+  mode: 'create' | 'read' | 'undoDelete' = 'create',
+): Promise<MessageChannelInboxState | null> {
   if (!scope.userId || !scope.tenantId) return null
 
   const predicate = await resolveChannelInboxPredicate(container, scope)
@@ -56,33 +34,31 @@ export async function ensureChannelInboxRecipient(
     ? query.where('m.organization_id', '=', scope.organizationId)
     : query.where('m.organization_id', 'is', null)
   const eligible = await query
-    .where((eb) => channelInboxWideningClause(eb, scope.userId, predicate))
+    .where((eb) => channelInboxWideningClause(eb, scope.userId, predicate, 'eligible'))
     .executeTakeFirst()
   if (!eligible) return null
 
+  const where = {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    messageId,
+    recipientUserId: scope.userId,
+  }
+  const existing = await findOneWithDecryption(postgresEm, MessageChannelInboxState, where, undefined, scope)
+  if (existing || mode !== 'create') return existing?.deletedAt && mode !== 'undoDelete' ? null : existing
+
   try {
-    // Isolate the insert so a concurrent first open cannot leave a failed write in the caller's EntityManager.
     const writeEm = em.fork()
-    writeEm.persist(
-      writeEm.create(MessageRecipient, {
-        messageId,
-        recipientUserId: scope.userId,
-        recipientType: 'to',
-        status: 'unread',
-      }),
-    )
+    writeEm.persist(writeEm.create(MessageChannelInboxState, { ...where, status: 'unread' }))
     await writeEm.flush()
-  } catch (err) {
-    // A concurrent first open created the row (unique on message + user): fall
-    // through and read it back. Any other failure is a real write error and must
-    // not be reported to the caller as a missing recipient row.
-    if (!isUniqueViolation(err)) throw err
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error
   }
 
   return findOneWithDecryption(
     postgresEm,
-    MessageRecipient,
-    { messageId, recipientUserId: scope.userId, deletedAt: null },
+    MessageChannelInboxState,
+    { ...where, deletedAt: null },
     undefined,
     scope,
   )
