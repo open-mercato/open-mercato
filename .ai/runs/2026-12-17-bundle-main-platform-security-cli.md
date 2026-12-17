@@ -571,8 +571,8 @@ public head `85282e1a35b61df611bfcc9f3c8c954a42aa9bdc`, fresh normal claim.
 
 ### Phase 12: Preserve canonical reconciliation and all existing race oracles
 
-- [ ] 12.1 Verify accepted single-test patch/source/provenance identity, then carry only credited test commit0c1b42ea25; retain strict canonical metadata/schema, legacy fields, first/replay nonleakage and every other race oracle.
-- [ ] 12.2 Run actual own-source Node24 whole-file real PostgreSQL31 cases with unchanged default6x50 stress/parallel10/pool10/timeouts; run exact Node24 docs4 and prove every other tracked blob/credit unchanged.
+- [x] 12.1 Verify accepted single-test patch/source/provenance identity, then carry only credited test commit0c1b42ea25; retain strict canonical metadata/schema, legacy fields, first/replay nonleakage and every other race oracle. — 89cd98b714 (credited0c1b42ea25); source/patch identity exact.
+- [x] 12.2 Run actual own-source Node24 whole-file real PostgreSQL31 cases with unchanged default6x50 stress/parallel10/pool10/timeouts; run exact Node24 docs4 and prove every other tracked blob/credit unchanged. — 89cd98b714; red30/1 then green31/0/0skip,6x50zero violations; unchanged inventory docs4/4; all other blobs/12credits exact.
 - [ ] 12.3 Publish ordinary existing-branch update under fresh ownership/head/reset fences, update existing outcome/body/current-head triage/rationale, record exact CI and cleanup, then release only this exact owned lease by atomic expected-SHA compare-and-delete LAST.
 
 Source identity at85282 matches accepted privacy64ca/pre0c1b for the test,
@@ -591,3 +591,44 @@ Full hosted CI, independent review and human QA remain unverified/unwaived.
 Root owns parent acceptance and later CI; this run will not wait for CI or
 substitute broad local gates for pending checks. Step12.3 is an external final
 action recorded in root Assets and existing outcome after the last source commit.
+
+
+### Phase 12 verification and external terminal handback
+
+Actual own-checkout Node24.22.3/PostgreSQL16.16 whole-file execution reproduced
+30passed/1failed/0skipped on the original85282 test, failing only the missing
+canonical persisted metadata expectation. The exact accepted test patch at
+89cd98b714 then passed31/31/0skipped in5.737s. All six default50-round stress
+categories reported0violations; parallel10/pool10, gateON,30s/120s timeouts,
+strict nested result/schema/legacy fields and all existing cases are unchanged.
+First/replay canonical nonleakage and captured100/Exact100 are explicit.
+
+Actual unchanged docsfile run:4passed/0failed/0skipped, Node24.22.3.
+No inventory gap exists at85282: storefront treeb5f81aa889 is reviewed, but
+JSON510af819 already contains a reasoned entry, so the conditional edit was
+skipped. No speculative red inventory run or duplicate classification occurred.
+
+Runner: local, no Compose app container running; compose configuration probes
+could not interpolate missing OPENCODE_PASSWORD, so read-only actual Docker
+container inventory established no app container. Only an owned loopback
+throwaway PostgreSQL container/database was used; no credentials/configuration
+were read or changed. Existing dependency aliases were local-only symlinks;
+own Node/Jest resolver/compiler fences reject foreign workspace source.
+Actual commands/raw results/source hashes/fences remain in parent Assets.
+
+All tracked blobs outside test/plan remain85282-identical. Original plan prefix
+and12-source credit ledger are byte-identical; prior immutable commit metadata
+and Bernard342dde provenance remain exact ancestors. Canonical upstream CLI
+256LRU/regression, quota/recovery/encryption/runtime/native/harness/config and
+lockfile remain unchanged. No native rerun is claimed: historical15passes remain
+at9ec with scoped applicability. Full exact-head hosted CI, independent review
+and human QA remain outstanding and unwaived; no approving review is submitted.
+
+Own PostgreSQL container/anonymous volume, aliases and Jest cache are actually
+gone, test commands exited and trackedtree clean before this documentation-only
+progress commit. Step12.3 runs externally afterward under fresh head/claim/reset
+fences: ordinary existingPR push, single outcome/body/current-headtriage/rationale,
+currentCI snapshot and original candidate released/in-progress removed; exact
+expected-SHA lease compare-and-delete is LAST. Final completion/cleanup evidence
+is external in platform-common-test-followup.md/json. No source/PR write follows
+lease release. Root owns independent acceptance and later CI; no CI wait.
