@@ -75,8 +75,8 @@ Starting exact PR head: 0b171f95f1558992f56398ac56801fdd0c6cae8e
 
 ### Phase 4: Compatible continuation
 
-- [ ] 4.1 Land deprecation bridge, source regressions, docs/spec/upgrade migration and inherited review fixes.
-- [ ] 4.2 Run focused units and strict source types with exact commands/results.
+- [x] 4.1 Land deprecation bridge, source regressions, docs/spec/upgrade migration and inherited review fixes. — 21f799ea60
+- [x] 4.2 Run focused units and strict source types with exact commands/results. — 205 CLI/reset/db + 28 launcher + 38 template = 271 tests; strict CLI source types (192 files) passed; commands/logs in continuation Assets.
 - [ ] 4.3 Complete substantive review/autofix and real CLI/service QA round one.
 - [ ] 4.4 Complete substantive review/autofix and real CLI/service QA round two.
 - [ ] 4.5 Complete substantive review/autofix and real CLI/service QA round three.
