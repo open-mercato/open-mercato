@@ -38,11 +38,13 @@ No runtime implementation, UI component edits, API/ACL/schema changes, dependenc
 
 ## Progress
 
-> Convention: \`- [ ]\` pending, \`- [x]\` done. Append \` — <commit sha>\` when a step lands. Do not rename step titles.
+PR: #12987
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Preserve and reconcile
 
-- [ ] 1.1 Preserve the source design commit with exact author/date and source trailer.
+- [x] 1.1 Preserve the source design commit with exact author/date and source trailer. — ad8410c903585ce30143c1e0bfbd036ef368f9c8
 - [ ] 1.2 Reconcile multiline reading and current read-only contracts, including compatibility and self-contained acceptance scenarios.
 
 ### Phase 2: Review and documentary QA
