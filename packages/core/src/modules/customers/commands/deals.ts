@@ -1243,6 +1243,8 @@ const updateDealCommand = {
     const payload = extractUndoPayload<DealUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.deal.tenantId)
+    ensureOrganizationScope(ctx, before.deal.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     const revertedStageSnapshot = before.deal.pipelineStageId
@@ -1250,8 +1252,6 @@ const updateDealCommand = {
       : null
     const restoredPipelineStageId = revertedStageSnapshot ? before.deal.pipelineStageId : null
     const restoredPipelineStageValue = await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal)
-    ensureTenantScope(ctx, before.deal.tenantId)
-    ensureOrganizationScope(ctx, before.deal.organizationId)
     const scope = { tenantId: before.deal.tenantId, organizationId: before.deal.organizationId }
     const existingDeal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id, ...scope })
     const isNewDeal = existingDeal === null

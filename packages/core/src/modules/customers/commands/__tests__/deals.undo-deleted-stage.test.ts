@@ -185,6 +185,27 @@ describe('deal undo/redo with a since-deleted pipeline stage', () => {
     jest.clearAllMocks()
   })
 
+  it.each([
+    { name: 'tenant', tenantId: 'foreign-tenant', organizationId: 'org-1' },
+    { name: 'organization', tenantId: 'tenant-1', organizationId: 'foreign-org' },
+  ])('rejects a foreign $name snapshot before any scoped lookup', async ({ tenantId, organizationId }) => {
+    const em = makeEm(makeDeal())
+    const before = dealSnapshot(LIVE_STAGE_ID, 'Marketing Qualified Lead')
+    before.deal.tenantId = tenantId
+    before.deal.organizationId = organizationId
+
+    await expect(handler('customers.deals.update').undo!(replayParams(em, {
+      resourceId: DEAL_ID,
+      commandPayload: { undo: { before } },
+    }))).rejects.toMatchObject({ status: 403 })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('update undo clears the stage id instead of restoring a deleted stage and records no transition', async () => {
     const deal = makeDeal()
     const em = makeEm(deal)
