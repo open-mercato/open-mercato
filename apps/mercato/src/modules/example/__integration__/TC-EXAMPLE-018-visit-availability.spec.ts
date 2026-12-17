@@ -93,7 +93,7 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
           await page.getByRole('button', { name: direction }).click()
         }
         await day.click()
-        if (await day.isVisible()) await day.press('Escape')
+        if (await day.isVisible()) await dialog.getByRole('button', { name: label, exact: true }).click()
         await dialog.getByRole('combobox', { name: label, exact: true }).click()
         await page.getByRole('option', { name: time, exact: true }).click()
       }
