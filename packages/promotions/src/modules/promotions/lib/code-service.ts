@@ -86,6 +86,15 @@ export async function resolveCodeByString(
   codeString: string,
   scope: PromotionsCodeScope,
 ): Promise<ResolvedCode | null> {
+  return resolveCodeIdentity(em, codeString, scope, false)
+}
+
+async function resolveCodeIdentity(
+  em: EntityManager,
+  codeString: string,
+  scope: PromotionsCodeScope,
+  includeDeletedParent: boolean,
+): Promise<ResolvedCode | null> {
   // QA F9 (Low/UX, confirmed live): `Code.code`/`GeneratedCode.code` are stored
   // upper-cased (`data/validators.ts`'s `codeBaseShape`) — normalize the presented string
   // the same way so a buyer typing `summer10` resolves the same row as a stored
@@ -113,7 +122,7 @@ export async function resolveCodeByString(
     id: generatedCode.codeId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-    deletedAt: null,
+    ...(includeDeletedParent ? {} : { deletedAt: null }),
   })
   if (!parentCode) return null
 
@@ -433,7 +442,7 @@ export class PromotionCodeService {
    */
   async useCode(em: EntityManager, input: UseCodeInput, scope: PromotionsCodeScope): Promise<CodeUseResult> {
     const resolvedVoucher = input.type === 'dynamic'
-      ? await resolveCodeByString(em, input.codeString, scope)
+      ? await resolveCodeIdentity(em, input.codeString, scope, true)
       : null
     if (input.type === 'dynamic' && (
       resolvedVoucher?.type !== 'dynamic'

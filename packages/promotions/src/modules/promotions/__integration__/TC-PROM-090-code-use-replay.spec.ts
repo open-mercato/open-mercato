@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration/api';
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures';
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
-import { createCodeFixture, deleteCodeIfExists, CODES_USE_PATH, codeGeneratedPath, uniqueStamp } from './helpers';
+import { createCodeFixture, deleteCodeIfExists, CODES_PATH, CODES_USE_PATH, codeGeneratedPath, uniqueStamp } from './helpers';
 import { readCodeRow, countCodeUsageRowsInDb, readGeneratedCodeReplayState } from './helpers/db';
 
 /**
@@ -186,6 +186,18 @@ test.describe('TC-PROM-090: codes/use replay is idempotent', () => {
           await useVoucher(voucher);
           expect(await readGeneratedCodeReplayState(scope)).toEqual(consumed);
         }
+        const deletion = await apiRequest(request, 'DELETE', `${CODES_PATH}?id=${encodeURIComponent(codeId)}`, { token: actor.token });
+        expect(deletion.ok(), 'Soft-delete the consumed voucher batch').toBe(true);
+        for (const voucher of vouchers) {
+          await useVoucher(voucher);
+          expect(await readGeneratedCodeReplayState(scope)).toEqual(consumed);
+        }
+        const newConsumption = await apiRequest(request, 'POST', CODES_USE_PATH, {
+          token: actor.token,
+          data: { codeId, codeString: vouchers[0].code, cartId: randomUUID(), orderId, customerId: null, type: 'dynamic' },
+        });
+        expect(newConsumption.status(), 'A deleted batch must reject new consumption').toBe(422);
+        expect(await readGeneratedCodeReplayState(scope)).toEqual(consumed);
       } finally {
         try {
           await deleteCodeIfExists(request, actor.token, codeId);

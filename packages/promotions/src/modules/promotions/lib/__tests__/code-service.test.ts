@@ -692,14 +692,13 @@ describe('PromotionCodeService.extendReservation', () => {
 })
 
 describe('PromotionCodeService.useCode', () => {
-  it.each(['unknown', 'missing-parent', 'deleted-parent', 'different-parent', 'static-collision'])('rejects invalid dynamic resolver identity (%s) before replay or mutation', async (scenario) => {
+  it.each(['unknown', 'missing-parent', 'different-parent', 'static-collision'])('rejects invalid dynamic resolver identity (%s) before replay or mutation', async (scenario) => {
     const { em, tables } = createFakeEm()
     const code = seedCode(tables, { type: 'dynamic', code: null })
     const voucher = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
     const inputCodeId = scenario === 'different-parent' ? 'other-parent' : String(code.id)
     if (scenario === 'different-parent') seedCode(tables, { id: inputCodeId, type: 'dynamic', code: null })
     if (scenario === 'missing-parent') tables.set(Code, [])
-    if (scenario === 'deleted-parent') code.deletedAt = new Date()
     if (scenario === 'static-collision') seedCode(tables, { code: 'VOUCHER1' })
     seedCodeUsage(tables, { codeId: inputCodeId, generatedCodeId: String(voucher.id), cartId: 'cart-1', orderId: 'order-1' })
     const reads = jest.spyOn(em, 'findOne')
@@ -716,6 +715,27 @@ describe('PromotionCodeService.useCode', () => {
     expect(voucher.active).toBe(true)
     expect(tables.get(CodeUsage)).toHaveLength(1)
     expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('replays a consumed generated voucher after its batch is soft-deleted without admitting a new use', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const voucher = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const unused = seedGeneratedCode(tables, { codeId: code.id, code: 'UNUSED1', active: true })
+    const service = new PromotionCodeService(fakeContainer())
+    const typedEm = em as unknown as import('@mikro-orm/postgresql').EntityManager
+    const input = { codeId: String(code.id), codeString: ' voucher1 ', cartId: 'cart-1', orderId: 'order-1', customerId: null, type: 'dynamic' as const }
+    await service.useCode(typedEm, input, SCOPE)
+    code.deletedAt = new Date()
+    const flushes = em.flushCalls
+    await expect(service.useCode(typedEm, input, SCOPE)).resolves.toEqual({ ok: true })
+    expect(em.flushCalls).toBe(flushes)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
+    expect(voucher.active).toBe(false)
+    await expectCrudError(service.useCode(typedEm, { ...input, cartId: 'new-cart' }, SCOPE), 422, CODE_INVALID_REASON)
+    await expectCrudError(service.useCode(typedEm, { ...input, codeString: 'UNUSED1', cartId: 'new-cart' }, SCOPE), 422, CODE_INVALID_REASON)
+    expect(unused.active).toBe(true)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
   })
 
   it.each([undefined, 'order-1'])('consumes both vouchers from one batch on the same cart (order %s), and replays each once', async (orderId) => {
