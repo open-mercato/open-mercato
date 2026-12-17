@@ -2246,6 +2246,7 @@
   "customers.identifiers.primary": "Główny identyfikator podatkowy",
   "customers.identifiers.saveError": "Nie udało się zapisać identyfikatora.",
   "customers.identifiers.saved": "Zapisano identyfikator.",
+  "customers.identifiers.scrollColumns": "Przesuń, by zobaczyć więcej kolumn",
   "customers.identifiers.types.deHrb": "Niemiecki numer rejestru handlowego (HRB)",
   "customers.identifiers.types.euVat": "NIP UE",
   "customers.identifiers.types.gbCrn": "Brytyjski numer rejestracyjny firmy",

@@ -2246,6 +2246,7 @@
   "customers.identifiers.primary": "Primary tax ID",
   "customers.identifiers.saveError": "Could not save the identifier.",
   "customers.identifiers.saved": "Identifier saved.",
+  "customers.identifiers.scrollColumns": "Swipe for more columns",
   "customers.identifiers.types.deHrb": "German commercial register number (HRB)",
   "customers.identifiers.types.euVat": "EU VAT ID",
   "customers.identifiers.types.gbCrn": "UK company registration number",

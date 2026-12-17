@@ -2246,6 +2246,7 @@
   "customers.identifiers.primary": "Identificador fiscal principal",
   "customers.identifiers.saveError": "No se pudo guardar el identificador.",
   "customers.identifiers.saved": "Identificador guardado.",
+  "customers.identifiers.scrollColumns": "Desliza para ver más columnas",
   "customers.identifiers.types.deHrb": "Número de registro mercantil alemán (HRB)",
   "customers.identifiers.types.euVat": "NIF-IVA de la UE",
   "customers.identifiers.types.gbCrn": "N.º de registro de empresa británica",

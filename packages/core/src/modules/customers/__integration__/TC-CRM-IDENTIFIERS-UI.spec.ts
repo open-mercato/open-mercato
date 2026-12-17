@@ -172,6 +172,7 @@ for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 
     const row = item(page, value)
     await expect(row).toContainText('Unverified')
     await expect(row).toContainText(registerType)
+    await expect(page.getByText('Swipe for more columns', { exact: true })).toBeVisible({ visible: viewport.width === 390 })
     const [initial] = await rows(id)
     expect(initial.rawValue).toBe(value)
     await rowAction(page, value, 'Edit')

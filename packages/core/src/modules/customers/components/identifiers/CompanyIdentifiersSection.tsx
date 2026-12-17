@@ -19,9 +19,11 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { listCompanyIdentifierTypes } from '../../lib/companyIdentifierTypes'
 import type { GuardedMutationRunner } from '../detail/hooks/useInteractionMutations'
-import { IdentifierDialog } from './CompanyIdentifierDialog'
 import { canEditRow, identifierResource, identifierPageSchema, type EditableIdentifier, type Identifier } from './identifierRows'
 
+const IdentifierDialog = React.lazy(async () => ({
+  default: (await import('./CompanyIdentifierDialog')).IdentifierDialog,
+}))
 const pageSize = 20
 
 type Props = {
@@ -158,16 +160,34 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
   )
   if (!data) return <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
 
+  const header = {
+    title: t('customers.companies.detail.tabs.identifiers'),
+    count: data.totalIsCapped ? undefined : data.total,
+  }
+  const addAction = canManage ? (
+    <Button ref={addButton} type="button" size="sm" onClick={() => setEditor(null)} disabled={!editable}>
+      <Plus className="size-4" aria-hidden />{t('customers.identifiers.add')}
+    </Button>
+  ) : undefined
+
   return (
     <div ref={section} tabIndex={-1} className="min-w-0 space-y-4">
-      <SectionHeader title={t('customers.companies.detail.tabs.identifiers')} count={data.totalIsCapped ? undefined : data.total} action={canManage ? (
-        <Button ref={addButton} type="button" size="sm" onClick={() => setEditor(null)} disabled={!editable}>
-          <Plus className="size-4" aria-hidden />{t('customers.identifiers.add')}
-        </Button>
-      ) : undefined} />
       {canManage && companyBusy && <p className="text-sm text-muted-foreground">{t('customers.identifiers.unsaved')}</p>}
-      {data.total === 0 ? <TabEmptyState title={t('customers.identifiers.empty')} /> : (
+      {data.total === 0 ? (
+        <>
+          <SectionHeader {...header} action={addAction} />
+          <TabEmptyState title={t('customers.identifiers.empty')} />
+        </>
+      ) : (
         <DataTable
+          title={<SectionHeader {...header} />}
+          actions={(
+            <>
+              {addAction}
+              <span className="text-xs text-muted-foreground sm:hidden">{t('customers.identifiers.scrollColumns')}</span>
+            </>
+          )}
+          showQueryTime={false}
           columns={columns}
           data={data.items}
           extensionTableId="customers.company_identifiers.list"
@@ -185,17 +205,19 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
         />
       )}
       {canManage && !companyBusy && editor !== undefined && (
-        <IdentifierDialog companyId={companyId} row={editor} close={() => setEditor(undefined)} restoreFocus={() => {
-          const cell = editor && section.current?.querySelector(`[data-identifier-id="${editor.id}"]`)
-          const opener = cell?.closest('tr')?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
-          const button = opener ?? addButton.current
-          if (button && !button.disabled) button.focus()
-          else section.current?.focus()
-        }} saved={() => {
-          setEditor(undefined)
-          flash(t('customers.identifiers.saved'), 'success')
-          refresh()
-        }} />
+        <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
+          <IdentifierDialog companyId={companyId} row={editor} close={() => setEditor(undefined)} restoreFocus={() => {
+            const cell = editor && section.current?.querySelector(`[data-identifier-id="${editor.id}"]`)
+            const opener = cell?.closest('tr')?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+            const button = opener ?? addButton.current
+            if (button && !button.disabled) button.focus()
+            else section.current?.focus()
+          }} saved={() => {
+            setEditor(undefined)
+            flash(t('customers.identifiers.saved'), 'success')
+            refresh()
+          }} />
+        </React.Suspense>
       )}
       {ConfirmDialogElement}
     </div>

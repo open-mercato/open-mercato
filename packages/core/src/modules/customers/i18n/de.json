@@ -2246,6 +2246,7 @@
   "customers.identifiers.primary": "Primäre Steuerkennung",
   "customers.identifiers.saveError": "Die Kennung konnte nicht gespeichert werden.",
   "customers.identifiers.saved": "Kennung gespeichert.",
+  "customers.identifiers.scrollColumns": "Für weitere Spalten wischen",
   "customers.identifiers.types.deHrb": "Deutsche Handelsregisternummer (HRB)",
   "customers.identifiers.types.euVat": "EU-USt-IdNr.",
   "customers.identifiers.types.gbCrn": "Britische Unternehmensregisternummer",

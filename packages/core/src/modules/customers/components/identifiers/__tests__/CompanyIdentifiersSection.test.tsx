@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { CrudFormProps } from '@open-mercato/ui/backend/CrudForm'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -11,6 +11,9 @@ import CompanyIdentifiersSection from '../CompanyIdentifiersSection'
 import type { Identifier } from '../identifierRows'
 
 type TableProps = {
+  title?: React.ReactNode
+  actions?: React.ReactNode
+  extensionTableId?: string
   pagination: { page: number; totalIsCapped?: boolean; onPageChange: (page: number) => void }
   data: Identifier[]
   columns: Array<{ accessorKey: string; cell: (input: { row: { original: Identifier } }) => React.ReactNode }>
@@ -27,8 +30,9 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   },
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data, columns, rowActions, pagination }: TableProps) => (
+  DataTable: ({ data, columns, rowActions, pagination, title, actions, extensionTableId }: TableProps) => (
     <div>
+      <div data-testid={extensionTableId}>{title}{actions}</div>
       {pagination.totalIsCapped && <button type="button" onClick={() => pagination.onPageChange(pagination.page + 1)}>Next capped page</button>}
       {data.map((original) => (
         <div key={original.id}>
@@ -52,17 +56,27 @@ const identifier = {
   isPrimary: true, verifiedAt: null, verificationSource: null, updatedAt: '2026-12-01T04:05:06.000Z',
 }
 
-function renderRow(changes: Record<string, unknown> = {}, totalIsCapped?: boolean) {
+function renderRow(changes: Record<string, unknown> = {}, totalIsCapped?: boolean, canManage = true) {
   jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({ total: 1, totalIsCapped, items: [{ ...identifier, ...changes }] })
   return renderWithProviders(<CompanyIdentifiersSection
-    companyId={companyId} canManage companyBusy={false} refreshKey={0} onChange={jest.fn()} runGuardedMutation={jest.fn()}
+    companyId={companyId} canManage={canManage} companyBusy={false} refreshKey={0} onChange={jest.fn()} runGuardedMutation={jest.fn()}
   />, { dict: en })
 }
 
 describe('Company identifier projections', () => {
+  it.each([true, false])('uses the table header for the count, scrolling hint and permitted actions (manage %s)', async (canManage) => {
+    renderRow({}, false, canManage)
+    const header = within(await screen.findByTestId('customers.company_identifiers.list'))
+    expect(header.getByRole('heading', { name: 'Identifiers' })).toBeVisible()
+    expect(header.getByText('1')).toBeVisible()
+    expect(header.getByText(en['customers.identifiers.scrollColumns'])).toBeInTheDocument()
+    expect(header.queryAllByRole('button', { name: 'Add identifier' })).toHaveLength(canManage ? 1 : 0)
+  })
+
   it('keeps pages beyond a capped count accessible', async () => {
     renderRow({}, true)
     const nextPage = await screen.findByRole('button', { name: 'Next capped page' })
+    expect(screen.queryByText('1')).not.toBeInTheDocument()
     jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({
       total: 1, totalIsCapped: true, items: [{ ...identifier, rawValue: 'PL 001-24' }],
     })
@@ -110,8 +124,9 @@ describe('Company identifier projections', () => {
     jest.mocked(updateCrud).mockClear()
     renderRow()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit identifier' }))
+    const dialog = await screen.findByRole('dialog')
     const previous = form
-    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Add identifier' }))
     await act(async () => {
@@ -125,6 +140,7 @@ describe('Company identifier projections', () => {
   it('keeps the original child version and entered value in an editable form', async () => {
     renderRow()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit identifier' }))
+    await screen.findByRole('dialog')
     await waitFor(() => expect(form.initialValues).toMatchObject({
       id: identifier.id, updatedAt: identifier.updatedAt, identifier: { value: identifier.rawValue },
     }))

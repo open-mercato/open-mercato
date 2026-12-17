@@ -2246,6 +2246,7 @@
   "customers.identifiers.primary": "기본 납세자 번호",
   "customers.identifiers.saveError": "식별자를 저장할 수 없습니다.",
   "customers.identifiers.saved": "식별자를 저장했습니다.",
+  "customers.identifiers.scrollColumns": "옆으로 밀어 열 더 보기",
   "customers.identifiers.types.deHrb": "독일 상업 등기 번호(HRB)",
   "customers.identifiers.types.euVat": "EU VAT 번호",
   "customers.identifiers.types.gbCrn": "영국 회사 등록 번호",
