@@ -249,6 +249,22 @@ describe('buildCartLineRepricePhases', () => {
       }))
     })
 
+    it('keeps the override under an admin_reprice (§10.2 trigger 7)', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const plainLine = makeLine({ id: 'line-1' })
+      const overrideLine = makeOverrideLine()
+      const container = makeContainer({ resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ taxRatePercent: 23 })) })
+
+      const changes: CartPriceChange[] = []
+      const phases = buildCartLineRepricePhases(em, container, cart, [plainLine, overrideLine], 'admin_reprice', new Date('2026-02-01T00:00:00.000Z'), changes, [])
+      for (const phase of phases) await phase()
+
+      expect(plainLine.unitPriceNet).toBe('8')
+      expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(changes.map((change) => change.lineId)).toEqual(['line-1'])
+      expect(changes[0].reason).toBe('admin_reprice')
+    })
+
     it('keeps the stored tax rate when no catalog row resolves one, and never skips the override line as unpriceable', async () => {
       const cart = makeCart({ channel: 'pay_link' })
       const overrideLine = makeOverrideLine({ taxRate: '8' })
