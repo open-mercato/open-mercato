@@ -1,5 +1,6 @@
 import { inspectRecentJobs, redactJobPayload } from '../lib/queue-job-inspector'
 import * as registry from '../lib/queue-status-registry'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 jest.mock('../lib/queue-status-registry')
 
@@ -158,6 +159,19 @@ describe('inspectRecentJobs — tenant isolation (#3105 R1, critical)', () => {
     })
 
     expect(JSON.stringify(result)).not.toContain('a-secret')
+  })
+
+  it('refuses the inspection when the access-log row cannot be sealed with no key under reject', async () => {
+    mockResolveStatusQueue.mockReturnValue(queueWith([tenantBJob]))
+    const refusal = new EncryptionUnavailableError({ retryAfterSeconds: 5 })
+    const audit = { log: jest.fn(async () => { throw refusal }) }
+
+    await expect(inspectRecentJobs({
+      queue: 'q',
+      limit: 20,
+      actor: { actorUserId: 'user-b', tenantId: 'tenant-b', isSuperAdmin: false },
+      audit,
+    })).rejects.toBe(refusal)
   })
 
   it('writes an audit record for every call, including a zero-result call', async () => {

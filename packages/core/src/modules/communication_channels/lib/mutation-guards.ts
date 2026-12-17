@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -141,24 +142,27 @@ export async function guardOutboundCreate(
     input.scope,
   )
   if (!channel) {
+    const { t } = await resolveTranslations()
     throw new ChannelMutationBlockedError(
       'channel_not_found',
       input.channelId,
-      'Channel not found in this tenant scope.',
+      t('communication_channels.detail.notFound', 'Channel not found'),
     )
   }
   if (channel.status === 'requires_reauth') {
+    const { t } = await resolveTranslations()
     throw new ChannelMutationBlockedError(
       'channel_requires_reauth',
       input.channelId,
-      'This channel needs reconnection before it can send messages. Open Profile -> Communication channels to reconnect.',
+      t('communication_channels.errors.sendRequiresReauth', 'This channel needs reconnection before it can send messages. Open Profile -> Communication channels to reconnect.'),
     )
   }
   if (channel.status === 'disconnected') {
+    const { t } = await resolveTranslations()
     throw new ChannelMutationBlockedError(
       'channel_disconnected',
       input.channelId,
-      'This channel is disconnected and cannot send messages.',
+      t('communication_channels.errors.sendDisconnected', 'This channel is disconnected and cannot send messages.'),
     )
   }
 }

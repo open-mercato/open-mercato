@@ -1,10 +1,16 @@
+import { isEncryptedReadEnabled } from './readGate'
 import type { EntityManager } from '@mikro-orm/core'
-import { CrudHttpError } from '../crud/errors'
 import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
-import { TenantDataEncryptionService, type DecryptStatus } from './tenantDataEncryptionService'
-import { isTenantDataEncryptionEnabled } from './toggles'
-import { resolveServiceCurrentReadDek, resolveServiceWriteDek } from './serviceKeys'
+import {
+  TenantDataEncryptionService,
+  isUnavailableKeyLookupKept,
+  type DecryptStatus,
+} from './tenantDataEncryptionService'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
+import { resolveEncryptionRetryAfterSeconds } from './kms'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
+import { requireServiceWriteDek, resolveServiceCurrentReadDek } from './serviceKeys'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
@@ -73,7 +79,7 @@ async function resolveReadDekKey(
   cache?: Map<string | null, string | null>,
 ): Promise<string | null> {
   const scopedTenantId = tenantId ?? null
-  if (!service || !service.isEnabled() || !scopedTenantId) return null
+  if (!service || !isEncryptedReadEnabled(service) || !scopedTenantId) return null
   if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
   const current = await resolveServiceCurrentReadDek(service, scopedTenantId)
   const key = current?.key ?? null
@@ -81,28 +87,49 @@ async function resolveReadDekKey(
   return key
 }
 
+/**
+ * The key a custom-field write seals under, through `requireWriteDek` (D7; a replacement service
+ * without it goes through the `serviceKeys.ts` bridge, D42): `null` means the
+ * `plaintext` policy stores the value as is. A missing key under `reject` throws
+ * `EncryptionUnavailableError`; a lookup that fails for another reason is mapped to it.
+ */
 async function resolveWriteDekKey(
   service: TenantDataEncryptionService | null,
-  tenantId: string | null | undefined,
+  tenantId: string,
   cache?: Map<string | null, string | null>,
 ): Promise<string | null> {
-  const scopedTenantId = tenantId ?? null
-  if (!service || !service.isEnabled() || !scopedTenantId) return null
-  const cacheEntry = writeKeyCacheEntry(scopedTenantId)
+  const cacheEntry = writeKeyCacheEntry(tenantId)
   if (cache?.has(cacheEntry)) {
     const cached = cache.get(cacheEntry) ?? null
     if (isUsableDekKey(cached)) return cached
   }
-  const dek = await resolveServiceWriteDek(service, scopedTenantId)
-  let key = dek?.key ?? null
-  if (!key && typeof service.createDek === 'function') {
-    const created = await service.createDek(scopedTenantId)
-    key = created?.key ?? null
+  if (!service) {
+    if (resolveEncryptionUnavailablePolicy() === 'plaintext') return null
+    throw new EncryptionUnavailableError({ retryAfterSeconds: retryAfterSeconds() })
   }
-  if (!isUsableDekKey(key)) key = null
+  let dek: Awaited<ReturnType<TenantDataEncryptionService['requireWriteDek']>>
+  try {
+    dek = await requireServiceWriteDek(service, tenantId)
+  } catch (error) {
+    cache?.set(cacheEntry, null)
+    if (isEncryptionUnavailableError(error)) throw error
+    throw new EncryptionUnavailableError({ cause: error, retryAfterSeconds: retryAfterSeconds() })
+  }
+  const key = dek?.key ?? null
+  if (!isUsableDekKey(key)) {
+    if (key !== null) {
+      cache?.set(cacheEntry, null)
+      throw new EncryptionUnavailableError({ retryAfterSeconds: retryAfterSeconds() })
+    }
+    return null
+  }
   cache?.set(cacheEntry, key)
-  if (key && cache && !cache.get(scopedTenantId)) cache.set(scopedTenantId, key)
+  if (cache && !cache.get(tenantId)) cache.set(tenantId, key)
   return key
+}
+
+function retryAfterSeconds(): number | null {
+  return resolveEncryptionRetryAfterSeconds()
 }
 
 /** @internal Seeds a per-call key cache with the write key a caller already resolved. */
@@ -162,12 +189,15 @@ function rejectEncryptedWrite(
   cause?: unknown,
 ): never {
   warnOnEncryptionUnavailable(tenantId, options)
-  throw new CrudHttpError(503, {
-    error: 'api.errors.serviceUnavailable',
-    code: 'ENCRYPTION_UNAVAILABLE',
-  }, { cause })
+  if (isEncryptionUnavailableError(cause)) throw cause
+  throw new EncryptionUnavailableError({ cause, retryAfterSeconds: retryAfterSeconds() })
 }
 
+/**
+ * Seals a custom-field value with the tenant's write key. Without one the value follows
+ * `OM_ENCRYPTION_UNAVAILABLE_POLICY` (D7): `reject` throws a 503 `EncryptionUnavailableError` with
+ * `Retry-After`, `plaintext` stores it as is.
+ */
 export async function encryptCustomFieldValue(
   value: unknown,
   tenantId: string | null | undefined,
@@ -177,14 +207,14 @@ export async function encryptCustomFieldValue(
 ): Promise<unknown> {
   if (value === undefined || value === null || !tenantId || !isTenantDataEncryptionEnabled()) return value
 
-  let key: string | null = null
-  let cause: unknown
+  let key: string | null
   try {
     key = await resolveWriteDekKey(service, tenantId, cache)
   } catch (error) {
-    cause = error
+    if (isEncryptionUnavailableError(error)) rejectEncryptedWrite(tenantId, options, error)
+    throw error
   }
-  if (!key) rejectEncryptedWrite(tenantId, options, cause)
+  if (!key) return value
   const serialized = typeof value === 'string' ? value : JSON.stringify(value)
   const encrypted = encryptWithAesGcm(serialized, key).value
   clearEncryptionUnavailableWarnings(tenantId)
@@ -214,6 +244,25 @@ export async function decryptWithOtherReadKeys(
   return null
 }
 
+/**
+ * A sealed custom-field value that no read key opened fails closed when its key is unavailable
+ * (`TenantDataEncryptionService.assertSealedReadAllowed`); a replacement service without the
+ * method keeps the stored value.
+ */
+function assertSealedValueReadable(
+  service: TenantDataEncryptionService | null,
+  tenantId: string | null | undefined,
+  options?: DecryptCustomFieldOptions,
+): void {
+  if (!service || !tenantId || typeof service.assertSealedReadAllowed !== 'function') return
+  try {
+    service.assertSealedReadAllowed(tenantId)
+  } catch (error) {
+    if (options?.writeContext && isTenantDataEncryptionEnabled()) rejectEncryptedWrite(tenantId, options.writeContext, error)
+    throw error
+  }
+}
+
 export async function decryptCustomFieldValue(
   value: unknown,
   tenantId: string | null | undefined,
@@ -222,7 +271,12 @@ export async function decryptCustomFieldValue(
   options?: DecryptCustomFieldOptions,
 ): Promise<unknown> {
   if (value === undefined || value === null || typeof value !== 'string') return value
-  const keyLookupAttempted = Boolean(tenantId && service?.isEnabled())
+  const keyLookupAttempted = Boolean(tenantId && isEncryptedReadEnabled(service))
+  const status = options?.status
+  const keepSealed = () => {
+    if (status) status.readKeyAvailable = false
+    return value
+  }
   let key: string | null
   try {
     key = await resolveReadDekKey(service, tenantId, cache)
@@ -230,16 +284,30 @@ export async function decryptCustomFieldValue(
     if (tenantId && options?.writeContext && isTenantDataEncryptionEnabled()) {
       rejectEncryptedWrite(tenantId, options.writeContext, error)
     }
+    if (isUnavailableKeyLookupKept(error) && isEncryptedPayloadShape(value)) return keepSealed()
     throw error
   }
-  const status = options?.status
   if (!key) {
-    if (status && keyLookupAttempted && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    if (keyLookupAttempted && isEncryptedPayloadShape(value)) {
+      keepSealed()
+      assertSealedValueReadable(service, tenantId, options)
+      return value
+    }
     return value
   }
-  const decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)
+  let decrypted: string | null
+  try {
+    decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)
+  } catch (error) {
+    if (isUnavailableKeyLookupKept(error)) return keepSealed()
+    throw error
+  }
   if (decrypted === null) {
-    if (status && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    if (isEncryptedPayloadShape(value)) {
+      keepSealed()
+      assertSealedValueReadable(service, tenantId, options)
+      return value
+    }
     return value
   }
   if (shouldPreserveAsString(options?.kind ?? null)) return decrypted

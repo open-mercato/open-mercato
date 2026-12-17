@@ -3,6 +3,7 @@
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { PUT } from '../route'
 import { PUT as putDraft } from '../draft/route'
+import { POST as publish } from '../publish/route'
 import { WorkflowDefinition, WorkflowDefinitionDraft, WorkflowInstance } from '../../../../data/entities'
 import { STRUCTURAL_EDIT_CONFLICT_CODE } from '../../../../lib/definition-edit-safety'
 
@@ -225,6 +226,51 @@ describe('workflows definition PUT edit-safety rule', () => {
     expect(res.status).toBe(200)
     expect(mockEm.count).not.toHaveBeenCalled()
     expect(definitionRecord.workflowName).toBe('Renamed flow')
+  })
+
+  it('requires execution authority to lower or remove a stored minimum engine version', async () => {
+    definitionRecord.createdBy = 'original-author'
+    definitionRecord.metadata = { minEngineVersion: 999, editor: { samples: {} } }
+
+    const response = await PUT(definitionRequest({ metadata: { editor: { samples: {} } } }) as never, context as never)
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('allows descriptive metadata edits without changing another author’s minimum engine version', async () => {
+    definitionRecord.createdBy = 'original-author'
+    definitionRecord.metadata = { minEngineVersion: 999, editor: { samples: {} } }
+
+    const response = await PUT(definitionRequest({ metadata: {
+      minEngineVersion: 999, tags: ['updated'], editor: { samples: {} },
+    } }) as never, context as never)
+
+    expect(response.status).toBe(200)
+    expect(definitionRecord.metadata).toMatchObject({ minEngineVersion: 999, tags: ['updated'] })
+  })
+
+  it.each(['publish', 'enable'])('refuses to %s a stored definition that directly references itself', async (action) => {
+    definitionRecord.enabled = false
+    definitionRecord.definition = {
+      ...storedDefinition,
+      steps: [
+        ...storedDefinition.steps,
+        { stepId: 'legacy-child', stepType: 'SUB_WORKFLOW', config: { subWorkflowId: definitionRecord.workflowId } },
+      ],
+    }
+
+    const response = action === 'publish'
+      ? await publish(new Request(`http://localhost/api/workflows/definitions/${DEFINITION_ID}/publish`, {
+          method: 'POST', body: '{}',
+        }) as never, context as never)
+      : await PUT(definitionRequest({ enabled: true }) as never, context as never)
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_SUB_WORKFLOW_SELF_REFERENCE' })
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockEm.persist).not.toHaveBeenCalled()
   })
 
   it('never blocks per-user draft autosave, structural or not', async () => {

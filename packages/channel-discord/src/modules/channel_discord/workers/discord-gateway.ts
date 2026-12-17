@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import {
   COMMUNICATION_CHANNELS_QUEUES,
@@ -185,13 +186,6 @@ export function reconcileGatewayConnections(
   return removed
 }
 
-type CredentialsServiceLike = {
-  resolve: (
-    integrationId: string,
-    scope: { organizationId: string; tenantId: string; userId?: string | null },
-  ) => Promise<Record<string, unknown> | null>
-}
-
 export default async function handle(job: QueuedJob<GatewayJobPayload>, ctx: HandlerContext): Promise<void> {
   if (parseBooleanWithDefault(process.env.OM_CHANNEL_DISCORD_GATEWAY_DISABLED, false)) {
     logger.info('gateway disabled via OM_CHANNEL_DISCORD_GATEWAY_DISABLED — skipping connect')
@@ -199,9 +193,9 @@ export default async function handle(job: QueuedJob<GatewayJobPayload>, ctx: Han
   }
 
   const em = (ctx.resolve('em') as EntityManager).fork()
-  let credentialsService: CredentialsServiceLike | null = null
+  let credentialsService: ChannelCredentialsService | null = null
   try {
-    credentialsService = ctx.resolve<CredentialsServiceLike>('integrationCredentialsService')
+    credentialsService = ctx.resolve<ChannelCredentialsService>('integrationCredentialsService')
   } catch {
     credentialsService = null
   }
@@ -259,9 +253,9 @@ export default async function handle(job: QueuedJob<GatewayJobPayload>, ctx: Han
   logger.debug('discord gateway reconciliation finished', { started, kept, quarantined, removed: removed.length })
 }
 
-async function startChannelConnection(
+export async function startChannelConnection(
   channel: CommunicationChannel,
-  credentialsService: CredentialsServiceLike,
+  credentialsService: ChannelCredentialsService,
   em: EntityManager,
 ): Promise<void> {
   const scope: GatewayChannelScope = {
@@ -273,7 +267,7 @@ async function startChannelConnection(
 
   let credentials: Record<string, unknown> | null = null
   try {
-    credentials = await credentialsService.resolve('channel_discord', {
+    credentials = await resolveChannelCredentials(credentialsService, channel, {
       tenantId: channel.tenantId,
       organizationId: channel.organizationId ?? channel.tenantId,
       userId: channel.userId ?? null,

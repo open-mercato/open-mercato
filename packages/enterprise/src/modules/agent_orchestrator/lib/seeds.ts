@@ -172,6 +172,7 @@ function buildSeedCommandContext(
   return {
     container,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],
@@ -296,8 +297,8 @@ async function seedDealsHealthCheckEval(
     em.create(AgentEvalCase, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-      sourceType: 'golden_run',
-      sourceId: randomUUID(),
+      sourceType: 'manual',
+      sourceId: null,
       agentDefinitionId: DEMO_AGENT_ID,
       processType: null,
       input,

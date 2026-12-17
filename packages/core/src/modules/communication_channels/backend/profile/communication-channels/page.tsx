@@ -30,9 +30,15 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { OAuthProviderSetupHint } from '../../../components/OAuthProviderSetupHint'
 import { ConnectChannelMenu } from './ConnectChannelMenu'
+import { InboundSourcesDialog } from './InboundSourcesDialog'
+import {
+  isInboundSourceIssueError,
+  parseInboundSourceIssueError,
+} from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
 
 type ChannelRow = {
   id: string
@@ -64,6 +70,12 @@ type ChannelRow = {
   supportsRealtimePush: boolean
   /** `true` when the adapter implements `registerPush` (Gmail-style subscriptions). */
   supportsPushRegistration: boolean
+  /** Selected IMAP folders / Gmail labels; `null` reads INBOX. */
+  inboundSources?: string[] | null
+  /** Version token of `inboundSources` for its optimistic-lock header. */
+  inboundSourcesVersion?: string | null
+  /** `true` when the adapter can read selected inbound sources. */
+  supportsInboundSources?: boolean
   createdAt: string | null
 }
 
@@ -80,6 +92,7 @@ type ChannelMutationContext = {
 
 export default function ProfileCommunicationChannelsPage() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const flashType = searchParams?.get(OAUTH_RESULT_QUERY_PARAM)
@@ -94,6 +107,7 @@ export default function ProfileCommunicationChannelsPage() {
   const [automaticSyncEnabled, setAutomaticSyncEnabled] = React.useState(true)
   const [importChannel, setImportChannel] = React.useState<ChannelRow | null>(null)
   const [disconnectChannel, setDisconnectChannel] = React.useState<ChannelRow | null>(null)
+  const [sourcesChannel, setSourcesChannel] = React.useState<ChannelRow | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: PROFILE_CHANNELS_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -442,7 +456,24 @@ export default function ProfileCommunicationChannelsPage() {
       {
         header: t('communication_channels.columns.status', 'Status'),
         accessorKey: 'status',
-        cell: ({ row }) => statusTag(row.original.status, t),
+        cell: ({ row }) => {
+          const sourceIssues = isInboundSourceIssueError(row.original.lastError)
+            ? parseInboundSourceIssueError(row.original.lastError)
+            : []
+          if (sourceIssues.length === 0) return statusTag(row.original.status, t)
+          return (
+            <div className="flex flex-col items-start gap-1">
+              {statusTag(row.original.status, t)}
+              <Tag variant="warning" dot className="max-w-60">
+                {t(
+                  'communication_channels.profile.inboundSources.unavailable',
+                  'Source not found or unreadable: {sources}. Update the inbound sources.',
+                  { sources: sourceIssues.join(', ') },
+                )}
+              </Tag>
+            </div>
+          )
+        },
       },
       {
         id: 'pushStatus',
@@ -530,12 +561,10 @@ export default function ProfileCommunicationChannelsPage() {
         header: t('communication_channels.profile.columns.lastPolled', 'Last synced'),
         accessorKey: 'lastPolledAt',
         cell: ({ row }) =>
-          row.original.lastPolledAt
-            ? new Date(row.original.lastPolledAt).toLocaleString()
-            : '—',
+          formatDisplayDateTime(row.original.lastPolledAt, locale) ?? '—',
       },
     ],
-    [t],
+    [locale, t],
   )
 
   /**
@@ -593,6 +622,20 @@ export default function ProfileCommunicationChannelsPage() {
         })
       }
 
+      if (
+        channel.supportsInboundSources &&
+        channel.isActive &&
+        (channel.status === 'connected' || channel.status === 'error')
+      ) {
+        items.push({
+          id: 'inbound-sources',
+          label: channel.providerKey === 'gmail'
+            ? t('communication_channels.profile.actions.inboundLabels', 'Inbound labels')
+            : t('communication_channels.profile.actions.inboundFolders', 'Inbound folders'),
+          onSelect: () => setSourcesChannel(channel),
+        })
+      }
+
       // Same eligibility the History column enforced.
       if (channel.isActive && channel.status === 'connected' && channel.channelType === 'email') {
         items.push({
@@ -620,9 +663,12 @@ export default function ProfileCommunicationChannelsPage() {
         })
       }
 
+      const disconnected = channel.status === 'disconnected'
       items.push({
-        id: 'disconnect',
-        label: t('communication_channels.profile.actions.disconnect', 'Disconnect'),
+        id: disconnected ? 'remove' : 'disconnect',
+        label: disconnected
+          ? t('communication_channels.profile.remove.confirm', 'Remove channel')
+          : t('communication_channels.profile.actions.disconnect', 'Disconnect'),
         destructive: true,
         onSelect: () => setDisconnectChannel(channel),
       })
@@ -717,6 +763,14 @@ export default function ProfileCommunicationChannelsPage() {
           onQueued={() => {
             setImportChannel(null)
             router.refresh()
+          }}
+        />
+        <InboundSourcesDialog
+          channel={sourcesChannel}
+          onClose={() => setSourcesChannel(null)}
+          onSaved={() => {
+            setSourcesChannel(null)
+            setReloadKey((k) => k + 1)
           }}
         />
         <DisconnectChannelDialog
@@ -988,6 +1042,10 @@ function DisconnectChannelDialog({
 }: DisconnectChannelDialogProps): React.JSX.Element {
   const t = useT()
   const [submitting, setSubmitting] = React.useState(false)
+  const removing = channel?.status === 'disconnected'
+  const failureMessage = removing
+    ? t('communication_channels.profile.remove.failed', 'Failed to remove channel.')
+    : t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel')
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: DISCONNECT_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -1009,8 +1067,8 @@ function DisconnectChannelDialog({
         // keyed by channel id; there is no concurrent-edit lost-update window to
         // guard, and the row carries no client-surfaced `updatedAt` round-trip.
         operation: () => apiCall(
-          `/api/communication_channels/channels/${encodeURIComponent(channel.id)}`,
-          { method: 'DELETE' },
+          `/api/communication_channels/channels/${encodeURIComponent(channel.id)}${removing ? '' : '/disconnect'}`,
+          { method: removing ? 'DELETE' : 'POST' },
         ),
         context: {
           formId: DISCONNECT_MUTATION_CONTEXT_ID,
@@ -1018,14 +1076,12 @@ function DisconnectChannelDialog({
           resourceId: channel.id,
           retryLastMutation,
         },
-        mutationPayload: { action: 'disconnect' },
+        mutationPayload: { action: removing ? 'remove' : 'disconnect' },
       })
     } catch (err) {
       setSubmitting(false)
       flash(
-        err instanceof Error
-          ? err.message
-          : t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel'),
+        err instanceof Error ? err.message : failureMessage,
         'error',
       )
       return
@@ -1034,21 +1090,19 @@ function DisconnectChannelDialog({
     if (!response.ok) {
       const body = response.result as { error?: string } | undefined
       flash(
-        body?.error ??
-          t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel'),
+        body?.error ?? failureMessage,
         'error',
       )
       return
     }
     flash(
-      t(
-        'communication_channels.profile.actions.disconnectSuccess',
-        'Channel disconnected. You can reconnect it anytime.',
-      ),
+      removing
+        ? t('communication_channels.profile.remove.success', 'Channel removed.')
+        : t('communication_channels.profile.actions.disconnectSuccess', 'Channel disconnected. You can reconnect it anytime.'),
       'success',
     )
     onDisconnected()
-  }, [channel, submitting, runMutation, retryLastMutation, t, onDisconnected])
+  }, [channel, failureMessage, removing, submitting, runMutation, retryLastMutation, t, onDisconnected])
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent) => {
@@ -1065,13 +1119,17 @@ function DisconnectChannelDialog({
       <DialogContent onKeyDown={handleKeyDown}>
         <DialogHeader>
           <DialogTitle>
-            {t('communication_channels.profile.disconnect.title', 'Disconnect channel')}
+            {removing
+              ? t('communication_channels.profile.remove.confirm', 'Remove channel')
+              : t('communication_channels.profile.disconnect.title', 'Disconnect channel')}
           </DialogTitle>
           <DialogDescription>
-            {t(
-              'communication_channels.profile.disconnect.description',
-              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime.',
-            )}
+            {removing
+              ? t('communication_channels.profile.remove.description', 'Removing this channel takes its shared emails off your team’s timelines.')
+              : t(
+                  'communication_channels.profile.disconnect.description',
+                  'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
+                )}
           </DialogDescription>
         </DialogHeader>
 
@@ -1087,9 +1145,13 @@ function DisconnectChannelDialog({
             {t('communication_channels.profile.disconnect.cancel', 'Cancel')}
           </Button>
           <Button type="button" variant="destructive-solid" onClick={() => void handleConfirm()} disabled={submitting}>
-            {submitting
-              ? t('communication_channels.profile.disconnect.submitting', 'Disconnecting…')
-              : t('communication_channels.profile.disconnect.confirm', 'Disconnect')}
+            {removing
+              ? submitting
+                ? t('communication_channels.profile.remove.submitting', 'Removing…')
+                : t('communication_channels.profile.remove.confirm', 'Remove channel')
+              : submitting
+                ? t('communication_channels.profile.disconnect.submitting', 'Disconnecting…')
+                : t('communication_channels.profile.disconnect.confirm', 'Disconnect')}
           </Button>
         </DialogFooter>
       </DialogContent>

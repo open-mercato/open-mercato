@@ -1,6 +1,9 @@
 /** @jest-environment node */
-import { GET, POST } from '../status/route'
+import { GET, POST, openApi } from '../status/route'
+import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
+import type { Module } from '@open-mercato/shared/modules/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { transactionNotFound } from '../../lib/transaction-not-found'
 import { createPaymentGatewayService } from '../../lib/gateway-service'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -93,6 +96,56 @@ describe('payment_gateways status route', () => {
     mockRunGuardAfter.mockResolvedValue(undefined)
   })
 
+  it.each(['GET', 'POST'] as const)('documents the actual %s success response', async (method) => {
+    const response = method === 'GET'
+      ? await GET(getRequest())
+      : await POST(postRequest({ transactionId: TRANSACTION_ID }))
+    const body: unknown = await response.json()
+    const schema = openApi.methods[method].responses[0].schema!
+    expect(schema.parse(body)).toEqual(body)
+    expect(schema.safeParse({ amount: '100' }).success).toBe(false)
+    const modules: Module[] = [{
+      id: 'payment_gateways',
+      apis: [{
+        path: '/payment_gateways/status',
+        handlers: { GET, POST },
+        docs: openApi,
+      }],
+    }]
+    const document = buildOpenApiDocument(modules)
+    const operation = document.paths['/payment_gateways/status'][method.toLowerCase()] as {
+      responses: Record<string, { content: { 'application/json': { schema: {
+        properties: Record<string, unknown>
+        required: string[]
+      } } } }>
+    }
+    const generated = operation.responses['200'].content['application/json'].schema
+    expect(generated.properties).toMatchObject({
+      transactionId: { type: 'string', format: 'uuid' },
+      paymentId: { type: 'string', format: 'uuid' },
+      amount: { type: 'number' },
+      createdAt: { type: 'string' },
+      updatedAt: { type: 'string' },
+    })
+    expect(Object.keys(generated.properties).sort()).toEqual(Object.keys(body as object).sort())
+    expect(generated.required).toEqual(expect.arrayContaining(['amount', 'amountExact', 'status', 'updatedAt']))
+    expect(JSON.stringify(generated)).not.toContain('Schema not declared')
+  })
+
+  it.each(['GET', 'POST'] as const)('documents omitted provider identifiers in the %s response', async (method) => {
+    service.findTransaction.mockResolvedValue({
+      ...makeTransaction(),
+      providerSessionId: undefined,
+      gatewayStatus: undefined,
+      redirectUrl: undefined,
+    })
+    const response = method === 'GET'
+      ? await GET(getRequest())
+      : await POST(postRequest({ transactionId: TRANSACTION_ID }))
+    const body: unknown = await response.json()
+    expect(openApi.methods[method].responses[0].schema!.parse(body)).toEqual(body)
+  })
+
   it('preserves a not-found refusal if the transaction disappears during refresh', async () => {
     service.getPaymentStatus.mockRejectedValue(transactionNotFound('Transaction not found'))
 
@@ -109,7 +162,34 @@ describe('payment_gateways status route', () => {
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
     expect(response.status).toBe(502)
-    expect(await response.json()).toEqual({ error: 'Provider unavailable' })
+    expect(await response.json()).toEqual({
+      error: 'Provider unavailable',
+      requestId: response.headers.get('x-request-id'),
+    })
+    expect(response.headers.get('x-request-id')).toBeTruthy()
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 502 for an unexpected provider error', async () => {
+    service.getPaymentStatus.mockRejectedValue(new Error('Synthetic provider diagnostic'))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+    const requestId = response.headers.get('x-request-id')
+
+    expect(response.status).toBe(502)
+    expect(requestId).toBeTruthy()
+    expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 with the code and Retry-After when the tenant key is unavailable during refresh', async () => {
+    service.getPaymentStatus.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(await response.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 
@@ -121,12 +201,15 @@ describe('payment_gateways status route', () => {
       em: { nativeUpdate: jest.fn(async () => 1) } as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
     expect(response.status).toBe(502)
-    expect(await response.json()).toEqual({ error })
+    expect(await response.json()).toEqual({ error, requestId: response.headers.get('x-request-id') })
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 
@@ -137,7 +220,10 @@ describe('payment_gateways status route', () => {
       em: {} as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 

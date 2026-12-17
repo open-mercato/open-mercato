@@ -128,9 +128,21 @@ test.describe('TC-AGENT-UXC-001: trace detail live refresh', () => {
 
       // 2. The detail page renders the Running badge.
       await loginAs(page, email, password)
+      await page.context().addCookies([
+        { name: 'om_selected_tenant', value: tenantId!, url: new URL(page.url()).origin },
+        { name: 'om_selected_org', value: orgId!, url: new URL(page.url()).origin },
+      ])
       await page.goto(`/backend/traces/${first.runId}`, { waitUntil: 'domcontentloaded' })
       const statusBadge = page.getByText('Running', { exact: true }).first()
       await expect(statusBadge).toBeVisible({ timeout: 15_000 })
+      // Broadcasts emitted before the SSE stream is registered (or during a
+      // scope-cookie reconnect) are not replayed. Wait for bridge readiness
+      // before sending the completing ingest.
+      await page.waitForFunction(
+        () => (window as unknown as { __omEventBridgeReady?: boolean }).__omEventBridgeReady === true,
+        undefined,
+        { timeout: 30_000 },
+      )
 
       // 3. Second ingest of the same (runtime, externalRunId) completes the
       //    run. The run.ingested clientBroadcast reaches the open page (SSE);

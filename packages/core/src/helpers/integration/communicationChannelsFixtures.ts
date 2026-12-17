@@ -567,3 +567,9 @@ export async function waitForSystemEmailDeliveryStatus(
   }
   return last;
 }
+
+export async function listInboxSubjects(request: APIRequestContext, token: string): Promise<string[]> {
+  const response = await apiRequest(request, 'GET', '/api/messages?folder=inbox&pageSize=50', { token })
+  const body = (await response.json()) as { items?: Array<{ subject?: string }> }
+  return (body.items ?? []).map((message) => message.subject ?? '')
+}

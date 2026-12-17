@@ -10,7 +10,7 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QuoteValiditySettings as Settings } from '../data/validators'
 import { MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 
@@ -30,7 +30,7 @@ export function QuoteValiditySettings() {
       .then((settings) => { if (active) setLoaded({ scopeVersion, settings }) })
       .catch((error: unknown) => {
         if (active) {
-          getTelemetryRuntime()?.reportError(error, { module: 'sales', code: 'sales.quote_validity_settings_load_failed' })
+          reportTelemetryError(error, { module: 'sales', code: 'sales.quote_validity_settings_load_failed' })
           setLoadError(true)
         }
       })

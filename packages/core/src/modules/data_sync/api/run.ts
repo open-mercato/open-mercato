@@ -1,14 +1,16 @@
 import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { resolveProgressService } from '../lib/resolve-progress-service'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import type { SyncRunService } from '../lib/sync-run-service'
-import { runSyncSchema } from '../data/validators'
+import { runSyncRequestSchema } from '../data/validators'
 import { startDataSyncRun } from '../lib/start-run'
 import { getDataSyncAdapter } from '../lib/adapter-registry'
 import { normalizeRunParameters, type RunParameterError } from '../lib/run-parameters'
@@ -41,16 +43,22 @@ export async function POST(req: Request) {
     if (!auth?.tenantId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    let organizationId: string | null
+    try {
+      organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+    } catch (scopeError) {
+      if (isCrudHttpError(scopeError)) return NextResponse.json(scopeError.body, { status: scopeError.status })
+      throw scopeError
+    }
     if (!organizationId) {
       return organizationScopeRequiredResponse()
     }
 
     const payload = await readJsonSafe(req)
-    const parsed = runSyncSchema.safeParse(payload)
+    const parsed = runSyncRequestSchema.safeParse(payload)
     if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
-    const container = await createRequestContainer()
     const syncRunService = container.resolve('dataSyncRunService') as SyncRunService
     const progressService = resolveProgressService(container)
     const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
@@ -126,7 +134,7 @@ export async function POST(req: Request) {
       return guardResult.response
     }
     if (guardResult.modifiedPayload) {
-      const updated = runSyncSchema.safeParse({
+      const updated = runSyncRequestSchema.safeParse({
         ...guardResult.modifiedPayload,
         integrationId: parsed.data.integrationId,
         entityType: parsed.data.entityType,

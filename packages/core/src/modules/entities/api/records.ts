@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { QueryEngine, QueryOptions, Where, Sort } from '@open-mercato/shared/lib/query/types'
+import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { normalizeExportFormat, serializeExport, defaultExportFilename, ensureColumns } from '@open-mercato/shared/lib/crud/exporters'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScope, resolveOrganizationScopeForRequest, getSelectedOrganizationFromRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -308,7 +309,7 @@ export async function GET(req: Request) {
       if (rawItems.length >= pageSize) {
         let nextPage = 2
         for (;;) {
-          const nextRes = await qe.query(entityId as any, {
+          const nextRes = await queryExportContinuation(qe, entityId as any, {
             ...qopts,
             page: { page: nextPage, pageSize },
           })
@@ -403,11 +404,19 @@ export async function POST(req: Request) {
     const norm = normalizeValues(values)
 
     // Validate against custom field definitions
+    let fieldErrors: Record<string, string> | undefined
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
       const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true })
-      if (!check.ok) return NextResponse.json({ error: 'Validation failed', fields: check.fieldErrors }, { status: 400 })
+      if (!check.ok) fieldErrors = check.fieldErrors
     } catch { /* ignore if helper missing */ }
+    if (fieldErrors) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+        fields: fieldErrors,
+      }, { status: 400 })
+    }
 
     const normalizedRecordId = (() => {
       const raw = String(recordId || '').trim()
@@ -487,11 +496,19 @@ export async function PUT(req: Request) {
     const norm = normalizeValues(values)
 
     // Validate against custom field definitions
+    let fieldErrors: Record<string, string> | undefined
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
       const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true })
-      if (!check.ok) return NextResponse.json({ error: 'Validation failed', fields: check.fieldErrors }, { status: 400 })
+      if (!check.ok) fieldErrors = check.fieldErrors
     } catch { /* ignore if helper missing */ }
+    if (fieldErrors) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+        fields: fieldErrors,
+      }, { status: 400 })
+    }
 
     // Normalize recordId: if blank/sentinel/non-uuid => create instead of update
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i

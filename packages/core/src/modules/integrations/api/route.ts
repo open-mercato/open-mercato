@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { isCredentialsEncryptionUnavailableError, type CredentialsService } from '../lib/credentials-service'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { type CredentialsService } from '../lib/credentials-service'
 import type { IntegrationStateService } from '../lib/state-service'
 import type { IntegrationLogService } from '../lib/log-service'
 import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../lib/health-service'
 import type { IntegrationHealthDisplayStatus } from '../lib/health-service'
+import { resolveCredentialsStatusFromError, type IntegrationCredentialsStatus } from '../lib/credentials-status'
 import { getAllBundles, getAllIntegrations } from '@open-mercato/shared/modules/integrations/types'
 import { listIntegrationsQuerySchema } from '../data/validators'
 import { buildIntegrationsCrudOpenApi, integrationsListResponseSchema } from './openapi'
@@ -14,7 +16,7 @@ import {
   integrationApiRoutePaths,
   runIntegrationsReadBeforeInterceptors,
 } from './umes-read'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['integrations.view'] },
@@ -50,7 +52,8 @@ export async function GET(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -62,11 +65,11 @@ export async function GET(req: Request) {
   }
   const query = parsedQuery.data
 
-  const container = await createRequestContainer()
   const beforeInterceptors = await runIntegrationsReadBeforeInterceptors({
     routePath: integrationApiRoutePaths.list,
     request: req,
     auth,
+    organizationId,
     container,
   })
   if (!beforeInterceptors.ok) {
@@ -76,7 +79,7 @@ export async function GET(req: Request) {
   const stateService = container.resolve('integrationStateService') as IntegrationStateService
   const logService = container.resolve('integrationLogService') as IntegrationLogService
 
-  const scope = { organizationId: organizationId, tenantId: auth.tenantId as string }
+  const scope = { organizationId, tenantId: auth.tenantId as string }
   const searchNeedle = query.q?.trim().toLowerCase() ?? ''
 
   type ListRow = {
@@ -92,6 +95,7 @@ export async function GET(req: Request) {
     company: string | null
     version: string | null
     hasCredentials: boolean
+    credentialsStatus?: IntegrationCredentialsStatus
     isEnabled: boolean
     apiVersion: string | null
     healthStatus: IntegrationHealthDisplayStatus
@@ -106,10 +110,13 @@ export async function GET(req: Request) {
 
   const baseRows: ListRow[] = await Promise.all(
     getAllIntegrations().map(async (integration) => {
+      let credentialsStatus: IntegrationCredentialsStatus | undefined
       const [resolvedCredentials, state] = await Promise.all([
         credentialsService.resolve(integration.id, scope).catch((err) => {
-          if (isCredentialsEncryptionUnavailableError(err)) return null
-          throw err
+          const status = resolveCredentialsStatusFromError(err)
+          if (!status) throw err
+          credentialsStatus = status
+          return null
         }),
         stateService.resolveState(integration.id, scope),
       ])
@@ -140,6 +147,7 @@ export async function GET(req: Request) {
         company: integration.company ?? null,
         version: integration.version ?? null,
         hasCredentials,
+        credentialsStatus,
         isEnabled: state.isEnabled,
         apiVersion: state.apiVersion,
         healthStatus,
@@ -221,6 +229,7 @@ export async function GET(req: Request) {
       company: row.company,
       version: row.version,
       hasCredentials: row.hasCredentials,
+      credentialsStatus: row.credentialsStatus,
       isEnabled: row.isEnabled,
       apiVersion: row.apiVersion,
       healthStatus: row.healthStatus,
@@ -256,6 +265,7 @@ export async function GET(req: Request) {
     routePath: integrationApiRoutePaths.list,
     request: req,
     auth,
+    organizationId,
     container,
     interceptorRequest: beforeInterceptors.request,
     beforeMetadata: beforeInterceptors.metadataByInterceptor,

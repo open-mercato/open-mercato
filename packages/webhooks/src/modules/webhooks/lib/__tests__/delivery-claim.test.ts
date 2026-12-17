@@ -113,6 +113,22 @@ describe('processWebhookDeliveryJob — delivery claim', () => {
     expect(enqueueWebhookDeliveryMock).not.toHaveBeenCalled()
   })
 
+  it('enqueues a retry without starting a consumer from the delivery worker', async () => {
+    const delivery = buildDelivery()
+    const em = buildEm(delivery, 1)
+    safeWebhookFetchMock.mockResolvedValueOnce(new Response('retry later', { status: 503 }))
+
+    await expect(processWebhookDeliveryJob(em as unknown as EntityManager, JOB)).resolves.toEqual({
+      deliveryId: JOB.deliveryId,
+      status: 'pending',
+    })
+
+    expect(delivery.attemptNumber).toBe(1)
+    expect(delivery.nextRetryAt).toEqual(expect.any(Date))
+    expect(enqueueFromJobMock).toHaveBeenCalledWith(JOB, expect.any(Number))
+    expect(enqueueWebhookDeliveryMock).not.toHaveBeenCalled()
+  })
+
   it('rechecks a delivery with a scheduled retry once the retry is due', async () => {
     const em = buildEm(buildDelivery({ nextRetryAt: new Date(Date.now() + 120_000) }), 0)
 

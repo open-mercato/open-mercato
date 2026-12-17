@@ -621,6 +621,32 @@ describe('Action Executor', () => {
         },
       }
 
+      it.each(['/api/auth/login', '/api/business_rules/execute', '/api/business_rules/execute/'])(
+        'refuses %s before creating a key or dispatching a request',
+        async (endpoint) => {
+          const { context, createdApiKeys } = createOpenMercatoContext({
+            openMercatoEndpointOptions: [{
+              id: `POST ${endpoint}`,
+              path: endpoint,
+              method: 'POST',
+              label: `POST ${endpoint}`,
+              summary: null,
+              operationId: null,
+            }],
+          })
+
+          const result = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint, method: 'POST', apiKeyId: apiKeyProfileId },
+          }, context)
+
+          expect(result.success).toBe(false)
+          expect(result.error).toContain('currently available /api/* endpoint')
+          expect(createdApiKeys).toHaveLength(0)
+          expect(mockFetch).not.toHaveBeenCalled()
+        },
+      )
+
       it('should refuse to mint a key when the rule author cannot grant the profile roles', async () => {
         mockSuccessfulResponse()
         mockAssertActorCanGrantRoles.mockImplementation(async () => {
@@ -895,6 +921,28 @@ describe('Action Executor', () => {
         expect(options.headers['X-Business-Rule-Entity-Type']).toBe('WorkOrder')
         expect(options.headers['X-Business-Rule-Entity-Id']).toBe('wo-001')
         expect(JSON.parse(options.body)).toEqual({ entityId: 'wo-001', priority: 'HIGH' })
+      })
+
+      it('preserves quotes in a JSON string and serializes bare placeholders as typed values', async () => {
+        mockFetch.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }))
+        const displayName = 'Marta "MJ" Nowak'
+        const options = { weekdays: ['Monday'], retries: 2 }
+        const { context } = createOpenMercatoContext({
+          data: { displayName, options, enabled: true },
+        })
+        await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"displayName":"{{data.displayName}}","options":{{data.options}},"enabled":{{data.enabled}}}',
+          },
+        }, context)
+
+        const requestBody = mockFetch.mock.calls[0]?.[1]?.body
+        expect(typeof requestBody).toBe('string')
+        expect(JSON.parse(String(requestBody))).toEqual({ displayName, options, enabled: true })
       })
 
       it('should mark the action as failed on non-2xx responses', async () => {

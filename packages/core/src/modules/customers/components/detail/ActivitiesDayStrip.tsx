@@ -10,7 +10,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { ScrollAreaRoot, ScrollAreaViewport, ScrollAreaScrollbar, ScrollAreaThumb } from '@open-mercato/ui/primitives/scroll-area'
 import type { InteractionSummary } from './types'
-import { isSameDay, toLocalZonedDate } from '../../lib/localDay'
+import { fromZonedTime } from 'date-fns-tz'
+import { getUserTimeZone, isSameDay, toLocalZonedDate } from '../../lib/localDay'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -110,8 +111,10 @@ function emptyBusyness(): DayBusyness {
 
 function computeDayBusyness(events: InteractionSummary[], day: Date): DayBusyness {
   if (events.length === 0) return emptyBusyness()
-  const dayStart = startOfDay(day).getTime()
-  const slotMs = ((SLOT_END_HOUR - SLOT_START_HOUR) * 60 * 60 * 1000) / BUSYNESS_SLOTS
+  const zone = getUserTimeZone()
+  const slotsStartMs = fromZonedTime(new Date(day.getFullYear(), day.getMonth(), day.getDate(), SLOT_START_HOUR), zone).getTime()
+  const slotsEndMs = fromZonedTime(new Date(day.getFullYear(), day.getMonth(), day.getDate(), SLOT_END_HOUR), zone).getTime()
+  const slotMs = (slotsEndMs - slotsStartMs) / BUSYNESS_SLOTS
   const slotMinutes = slotMs / 60000
   const slotCounts: number[] = Array(BUSYNESS_SLOTS).fill(0)
   const slotMinutesUsed: number[] = Array(BUSYNESS_SLOTS).fill(0)
@@ -132,7 +135,6 @@ function computeDayBusyness(events: InteractionSummary[], day: Date): DayBusynes
     totalMinutes += durationMinutes
     const eventStartMs = start.getTime()
     const eventEndMs = eventStartMs + durationMinutes * 60000
-    const slotsStartMs = dayStart + SLOT_START_HOUR * 60 * 60 * 1000
     for (let slot = 0; slot < BUSYNESS_SLOTS; slot += 1) {
       const slotStart = slotsStartMs + slot * slotMs
       const slotEnd = slotStart + slotMs
@@ -186,6 +188,7 @@ function formatDayLabel(date: Date, t: TranslateFn): string {
 export function ActivitiesDayStrip({ entityId, selectedDate, onSelectDate, refreshKey = 0, events: providedEvents }: ActivitiesDayStripProps) {
   const t = useT()
   const monthLabelId = React.useId()
+  const viewportRef = React.useRef<HTMLDivElement>(null)
   const [anchor, setAnchor] = React.useState<Date>(() => anchorCenteredOn(selectedDate))
   const [fetchedEvents, setFetchedEvents] = React.useState<InteractionSummary[]>([])
   // When the parent supplies `events` (preferred path — keeps day strip and
@@ -204,6 +207,20 @@ export function ActivitiesDayStrip({ entityId, selectedDate, onSelectDate, refre
 
   const visibleDays = React.useMemo(() => buildVisibleDays(anchor), [anchor])
   const headerLabel = React.useMemo(() => formatMonthLabel(visibleDays[0], t), [visibleDays, t])
+  const selectedTimestamp = selectedDate.getTime()
+
+  React.useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    const selected = viewport?.querySelector<HTMLElement>('button[aria-pressed="true"]')
+    if (!viewport || !selected) return
+    const viewportBounds = viewport.getBoundingClientRect()
+    const selectedBounds = selected.getBoundingClientRect()
+    if (selectedBounds.left < viewportBounds.left) {
+      viewport.scrollLeft += selectedBounds.left - viewportBounds.left
+    } else if (selectedBounds.right > viewportBounds.right) {
+      viewport.scrollLeft += selectedBounds.right - viewportBounds.right
+    }
+  }, [anchor, selectedTimestamp])
 
   React.useEffect(() => {
     if (useProvidedEvents) return
@@ -236,7 +253,7 @@ export function ActivitiesDayStrip({ entityId, selectedDate, onSelectDate, refre
     return () => controller.abort()
   }, [entityId, visibleDays, refreshKey, useProvidedEvents])
 
-  const todayDate = React.useMemo(() => startOfDay(new Date()), [])
+  const todayDate = React.useMemo(() => startOfDay(toLocalZonedDate(new Date())), [])
 
   const handlePrev = React.useCallback(() => {
     setAnchor((current) => addDays(current, -VISIBLE_DAYS))
@@ -293,7 +310,7 @@ export function ActivitiesDayStrip({ entityId, selectedDate, onSelectDate, refre
           <ChevronLeft className="size-4 text-foreground" />
         </IconButton>
         <ScrollAreaRoot className="h-30 min-w-0 flex-1" type="auto">
-          <ScrollAreaViewport tabIndex={0} role="group" aria-labelledby={monthLabelId} className="focus-visible:shadow-focus">
+          <ScrollAreaViewport ref={viewportRef} tabIndex={0} role="group" aria-labelledby={monthLabelId} className="focus-visible:shadow-focus">
             <div className="flex w-max min-w-full items-stretch justify-center gap-1 px-1 pt-1 pb-3">
               {visibleDays.map((day) => {
                 const busy = computeDayBusyness(events, day)
