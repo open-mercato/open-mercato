@@ -1,6 +1,6 @@
 # Operator-reset maintenance basket
 
-Status: in-progress
+Status: complete
 Source doc: .ai/specs/2026-12-15-destructive-database-reset-confirmation.md
 Source PR: #12629 at a3d3590a81d26d1462bd3875ec997690a2a3d80c
 Source author: open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>
@@ -77,13 +77,24 @@ Starting exact PR head: 0b171f95f1558992f56398ac56801fdd0c6cae8e
 
 - [x] 4.1 Land deprecation bridge, source regressions, docs/spec/upgrade migration and inherited review fixes. — 21f799ea60
 - [x] 4.2 Run focused units and strict source types with exact commands/results. — 205 CLI/reset/db + 28 launcher + 38 template = 271 tests; strict CLI source types (192 files) passed; commands/logs in continuation Assets.
-- [ ] 4.3 Complete substantive review/autofix and real CLI/service QA round one.
-- [ ] 4.4 Complete substantive review/autofix and real CLI/service QA round two.
-- [ ] 4.5 Complete substantive review/autofix and real CLI/service QA round three.
-- [ ] 4.6 Publish current evidence, normalize labels/body, account for and close superseded #12629 when justified; stop own resources and release claim last.
+- [x] 4.3 Complete substantive review/autofix and real CLI/service QA round one. — [COMMENT review](https://github.com/open-mercato/open-mercato/pull/12866#pullrequestreview-6391919798); [7/7 actual live probes](https://github.com/open-mercato/open-mercato/pull/12866#issuecomment-7807134509); code2d81b263f6
+- [x] 4.4 Complete substantive review/autofix and real CLI/service QA round two. — [COMMENT review](https://github.com/open-mercato/open-mercato/pull/12866#pullrequestreview-6391929758); [7/7 actual live probes](https://github.com/open-mercato/open-mercato/pull/12866#issuecomment-7807159079); code2d81b263f6
+- [x] 4.5 Complete substantive review/autofix and real CLI/service QA round three. — [COMMENT review](https://github.com/open-mercato/open-mercato/pull/12866#pullrequestreview-6391943820); [7/7 actual live probes](https://github.com/open-mercato/open-mercato/pull/12866#issuecomment-7807180519); code2d81b263f6
+- [x] 4.6 Publish current evidence, normalize labels/body, account for and close superseded #12629 when justified; stop own resources and release claim last. — all final evidence published; #12629 closed with credits and branch retained; task-owned services removed. Metadata normalization and exact-SHA claim release are the finalization transaction recorded in outcome/Assets.
 
 ### Live-harness isolation correction
 
 The first preliminary harness linked the shared dependency tree into the temporary app; its symlinked core package made createResolver choose the shared checkout for generator output. Actual database/Redis reset connections stayed on the disposable fixtures, but the generator isolation/full-init statements were invalid. Shared tracked git status is clean, .env mtime unchanged; ignored generated artifacts were refreshed and are not blindly reverted while other tasks are active. Parent notified.
 
 Preliminary native reviews/QA were explicitly marked superseded on the PR and do not count toward the three final rounds. The corrected harness has no app dependency link and asserts actual source resolver standalone mode, exact temporary appDir and zero modules BEFORE any invocation. Final rounds run at this corrected code; the production compatibility bridge is unchanged.
+
+
+## Continuation result (supersedes historical gates above)
+
+- Verified production-code/live-harness head: 2d81b263f69888002a7cffc0619cae48b35e161f. This final follow-up changes the tracked plan/spec compliance report only.
+- 271 distinct narrow tests and strict192-file CLI source types passed; help123 tests passed again after its autofix. No broad gate, diagnostic suppression or dependency install.
+- Three final substantive source COMMENT reviews and three **fenced** actual CLI/service/PTY rounds passed21/21. Preliminary symlink-escaped fixture reports are explicitly invalidated and excluded. Corrected source resolver is asserted standalone/exact temporary appDir/zero modules before every round.
+- All six final PostgreSQL/Redis containers and their new anonymous volumes are independently verified absent. Preliminary fixtures were also removed; no task-owned process, server or browser remains. Shared tracked git status is clean and its .env mtime unchanged; preliminary generator refresh of ignored shared artifacts was reported to parent and not blindly reverted.
+- Original #12629 source a3d3590a81 is accounted by credited cherry-pick19e6eba120, preserved bot author/date/source SHA and later history; source closed as superseded, branch retained. Replacement carries Closes #11154; issue stays open until merge.
+- Ordinary 0.12.x deprecation bridge resolves the prior immediate non-TTY contract break. Earliest removal0.13.0 remains conditional on a minor bridge release having shipped; future mandatory consent is separately documented, no automatic cutoff/waiver.
+- Explicit limit: actual fenced empty-module fixture reaches reset, generation and empty migrations, then bootstrap fails (undefined constructor). Full application initialization, real enabled-module graph and compiled distribution remain unverified. Hosted current-head CI and independent approval still control merge; human QA flags remain. No merge or QA/review waiver is claimed.

@@ -88,7 +88,7 @@ Mocked CLI tests exercise legacy non-terminal acceptance/deprecation ordering, e
 
 ## Final Compliance Report
 
-The implementation uses the existing maintenance connection, target formatter, encryption gate and Redis prefix resolver. It adds no dependencies or production configuration changes. Validation uses local fixtures and mocks.
+The implementation uses the existing maintenance connection, target formatter, encryption gate and Redis prefix resolver. It adds no dependencies or production configuration changes. Validation includes271 focused tests, strict192-file CLI source types and three actual disposable PostgreSQL16/Redis7/PTY rounds (21/21) at2d81b263f6. The fenced empty-module fixture completes reset/generation/empty migrations, then full application bootstrap fails with an undefined constructor; real module-graph initialization and compiled distribution remain unverified. Native author reviews are COMMENT evidence, not independent approvals. Current-head CI and human QA remain separate; no waiver is granted.
 
 ## Changelog
 
