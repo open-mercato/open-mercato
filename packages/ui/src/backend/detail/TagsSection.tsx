@@ -84,7 +84,7 @@ function TagsSectionImpl({
   labels,
   controllerRef,
 }: TagsSectionProps) {
-  const [editing, setEditing] = React.useState(autoSave)
+  const [editing, setEditing] = React.useState(autoSave && canEdit)
   const [draft, setDraft] = React.useState<string[]>([])
   const [saving, setSaving] = React.useState(false)
   const [, setOptions] = React.useState<Map<string, TagOption>>(() => new Map())
@@ -133,6 +133,7 @@ function TagsSectionImpl({
 
   const loadSuggestions = React.useCallback(
     async (query?: string) => {
+      if (!canEdit) return []
       try {
         const fetched = await loadOptions(query)
         syncFetchedOptions(fetched)
@@ -142,7 +143,7 @@ function TagsSectionImpl({
         return []
       }
     },
-    [loadOptions, syncFetchedOptions],
+    [canEdit, loadOptions, syncFetchedOptions],
   )
 
   const startEditing = React.useCallback(async () => {
@@ -195,6 +196,7 @@ function TagsSectionImpl({
   )
 
   const handleSave = React.useCallback(async () => {
+    if (!canEdit) return
     if (saveTaskRef.current) {
       await saveTaskRef.current
       if (!autoSave || !hasPendingDraftChanges()) return
@@ -267,7 +269,7 @@ function TagsSectionImpl({
     if (shouldContinueAutoSave) {
       void handleSave()
     }
-  }, [autoSave, ensureTagOption, hasPendingDraftChanges, labels.success, labels.updateError, onChange, onSave])
+  }, [autoSave, canEdit, ensureTagOption, hasPendingDraftChanges, labels.success, labels.updateError, onChange, onSave])
 
   const activeTags = editing ? draft : tags.map((tag) => tag.label)
 
@@ -289,8 +291,17 @@ function TagsSectionImpl({
   )
 
   const autoSaveInitializedRef = React.useRef(false)
+  const autoSaveUserEditedRef = React.useRef(false)
 
   React.useEffect(() => {
+    if (!canEdit) {
+      autoSaveInitializedRef.current = false
+      autoSaveUserEditedRef.current = false
+      setEditing(false)
+      setDraft((prev) => (prev.length === 0 ? prev : []))
+      setError((prev) => (prev === null ? prev : null))
+      return
+    }
     if (!autoSave || autoSaveInitializedRef.current) return
     autoSaveInitializedRef.current = true
     setEditing(true)
@@ -300,11 +311,13 @@ function TagsSectionImpl({
       if (cancelled) return
       syncFetchedOptions(fetched)
     }).catch(() => {})
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      autoSaveInitializedRef.current = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoSave])
+  }, [autoSave, canEdit])
 
-  const autoSaveUserEditedRef = React.useRef(false)
   const originalOnChange = React.useCallback(
     (values: string[]) => {
       autoSaveUserEditedRef.current = true
@@ -314,19 +327,19 @@ function TagsSectionImpl({
   )
 
   React.useEffect(() => {
-    if (!autoSave || !editing || !autoSaveUserEditedRef.current) return
+    if (!autoSave || !canEdit || !editing || !autoSaveUserEditedRef.current) return
     if (!hasPendingDraftChanges()) return
     void handleSave()
-  }, [autoSave, draft, editing, handleSave, hasPendingDraftChanges])
+  }, [autoSave, canEdit, draft, editing, handleSave, hasPendingDraftChanges])
 
   const flush = React.useCallback(async () => {
     if (saveTaskRef.current) {
       await saveTaskRef.current
-      if (!autoSave || !editing || !hasPendingDraftChanges()) return
+      if (!autoSave || !canEdit || !editing || !hasPendingDraftChanges()) return
     }
-    if (!autoSave || !editing || !hasPendingDraftChanges()) return
+    if (!autoSave || !canEdit || !editing || !hasPendingDraftChanges()) return
     await handleSave()
-  }, [autoSave, editing, handleSave, hasPendingDraftChanges])
+  }, [autoSave, canEdit, editing, handleSave, hasPendingDraftChanges])
 
   React.useEffect(() => {
     if (!controllerRef) return
@@ -350,7 +363,7 @@ function TagsSectionImpl({
           {title}
         </h2>
         {autoSave ? (
-          autoSaveStatusLabel ? <p className="text-xs text-muted-foreground">{autoSaveStatusLabel}</p> : null
+          canEdit && autoSaveStatusLabel ? <p className="text-xs text-muted-foreground">{autoSaveStatusLabel}</p> : null
         ) : (
           <Button
             type="button"
@@ -412,7 +425,11 @@ function TagsSectionImpl({
         </div>
       ) : (
         <div
-          className="group/tags relative rounded-lg border bg-muted/30 p-4 transition-colors hover:border-primary/40 focus-visible:border-primary focus-visible:outline-none"
+          className={
+            disableInteraction
+              ? 'relative rounded-lg border bg-muted/30 p-4'
+              : 'group/tags relative rounded-lg border bg-muted/30 p-4 transition-colors hover:border-primary/40 focus-visible:border-primary focus-visible:outline-none'
+          }
           role={disableInteraction ? undefined : 'button'}
           tabIndex={disableInteraction ? -1 : 0}
           onClick={disableInteraction ? undefined : startEditing}
@@ -424,12 +441,14 @@ function TagsSectionImpl({
             }
           }}
         >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute right-3 top-3 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/tags:opacity-100 group-focus-within/tags:opacity-100"
-          >
-            <Pencil className="h-4 w-4" />
-          </span>
+          {disableInteraction ? null : (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-3 top-3 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/tags:opacity-100 group-focus-within/tags:opacity-100"
+            >
+              <Pencil className="h-4 w-4" />
+            </span>
+          )}
           {tags.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {labels.empty}

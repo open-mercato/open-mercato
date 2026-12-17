@@ -1937,6 +1937,67 @@ export function warnIfRegisterCommandNotAtImportTime(sourcePath: string, quiet =
   )
 }
 
+const PRIVACY_DECLARATION_FILENAMES = ['privacy.ts', 'privacy.tsx', 'privacy.mts', 'privacy.js', 'privacy.mjs'] as const
+const ORM_ENTITY_CANDIDATES = ['data/entities.ts', 'data/entities.js', 'db/entities.ts', 'db/entities.js'] as const
+
+function readSnapshotTableNames(appBase: string): string[] {
+  const snapshotPath = path.join(appBase, 'migrations', '.snapshot-open-mercato.json')
+  if (!fs.existsSync(snapshotPath)) return []
+  try {
+    const raw = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as {
+      tables?: Array<{ name?: unknown }>
+    }
+    if (!Array.isArray(raw?.tables)) return []
+    const names = raw.tables
+      .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
+      .filter((name) => name.length > 0)
+    return Array.from(new Set(names)).sort((left, right) => left.localeCompare(right))
+  } catch {
+    return []
+  }
+}
+
+function hasDeclaredOrmEntities(appBase: string): boolean {
+  for (const relativePath of ORM_ENTITY_CANDIDATES) {
+    const candidate = path.join(appBase, relativePath)
+    if (!fs.existsSync(candidate)) continue
+    try {
+      const source = fs.readFileSync(candidate, 'utf8')
+      if (/@Entity\s*\(/.test(source) || /\bnew\s+EntitySchema\s*\(/.test(source)) {
+        return true
+      }
+    } catch {
+      // Ignore unreadable entity files; this diagnostic must stay non-fatal.
+    }
+  }
+  return false
+}
+
+export function warnIfAppModuleMissingPrivacyDeclaration(
+  moduleId: string,
+  appBase: string,
+  quiet = false,
+): void {
+  if (quiet || PRIVACY_DECLARATION_FILENAMES.some((fileName) => fs.existsSync(path.join(appBase, fileName)))) return
+  if (alreadyWarned(`privacy:${appBase}`)) return
+  const snapshotTables = readSnapshotTableNames(appBase)
+  const tableDetail = snapshotTables.length > 0
+    ? ` defines ${snapshotTables.length} table${snapshotTables.length === 1 ? '' : 's'} (${snapshotTables.join(', ')})`
+    : hasDeclaredOrmEntities(appBase) ? ' declares ORM entities' : ''
+  console.warn(
+    `[generate] ⚠ App module "${moduleId}"${tableDetail} is missing a privacy.ts declaration — `
+    + `register each table in dataClasses or exemptTables with a reason, or declare an empty inventory: ${appBase}`,
+  )
+}
+
+export function warnIfAppModuleMissingDataExitDeclaration(moduleId: string, appBase: string, quiet = false): void {
+  if (quiet || alreadyWarned(`data-exit:${appBase}`)) return
+  console.warn(
+    `[generate] ⚠ App module "${moduleId}" is missing a data-exit.ts declaration — `
+    + `declare its data-exit adapters or explicitly document its export posture: ${appBase}`,
+  )
+}
+
 const COMMAND_IMPORTING_CONVENTION_FILES = ['di.ts', 'cli.ts', 'setup.ts'] as const
 
 function isModuleCommandsSpecifier(specifier: string, moduleId: string): boolean {
@@ -2811,8 +2872,11 @@ async function processApiRoutes(options: {
       const metadataLiteral = buildApiMetadataLiteral(metadata, method)
       const hasOpenApi = await moduleHasExport(sourceFile, 'openApi')
       const docsPart = hasOpenApi ? `, docs: ((${metaName} as any).openApi as any)` : ''
-      eagerImports.push(buildImportStatement(`${importName}, * as ${metaName}`, importPath))
-      eagerApis.push(`{ method: ${toLiteral(method)}, path: (${metaName}.metadata?.path ?? ${toLiteral(routePath)}), handler: ${importName}, metadata: ${metaName}.metadata${docsPart} }`)
+      const usesNamedMethod = !hasDefaultExport(sourceFile) && detectExportedHttpMethods(sourceFile).includes(method)
+      const eagerHandler = usesNamedMethod ? `${metaName}.${method}` : importName
+      const importClause = usesNamedMethod ? `* as ${metaName}` : `${importName}, * as ${metaName}`
+      eagerImports.push(buildImportStatement(importClause, importPath))
+      eagerApis.push(`{ method: ${toLiteral(method)}, path: (${metaName}.metadata?.path ?? ${toLiteral(routePath)}), handler: ${eagerHandler}, metadata: ${metaName}.metadata${docsPart} }`)
       runtimeApis.push(`{ method: ${toLiteral(method)}, path: ${toLiteral(resolvedPath)}, handler: async (req: Request, ctx?: any) => { const mod = await ${buildDynamicImportExpression(importPath)}; const handler = ((mod as any).default ?? (mod as any).${method} ?? (mod as any).handler) as any; return handler(req, ctx) }, metadata: ${metadataLiteral} }`)
       const metadataEntries: GeneratedObjectEntry[] = [
         { name: 'moduleId', value: modId },
@@ -4330,11 +4394,13 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
       if (dataExit) dataExitImportName = dataExit.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
     }
 
     {
       const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
       if (privacy) privacyImportName = privacy.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4975,12 +5041,14 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
       if (dataExit) dataExitImportName = dataExit.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
     }
 
     {
       const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
       if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
       if (privacy) privacyImportName = privacy.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -5403,11 +5471,13 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) dataExitImportName = dataExit.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, discovered.roots.appBase, quiet)
     }
 
     {
       const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
       if (privacy) privacyImportName = privacy.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, discovered.roots.appBase, quiet)
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule

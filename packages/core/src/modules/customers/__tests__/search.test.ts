@@ -20,6 +20,17 @@ import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access
 const encryptionPolicyContainer = { resolve: () => ({ getEncryptedFieldNames: async () => [] }) }
 
 describe('customers search config', () => {
+  test('company identifiers are excluded from global search and query-index token writes', async () => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_company_identifier')
+    expect(config?.enabled).toBe(false)
+    expect(config?.aclFeatures).toEqual(['customers.companies.view'])
+    expect(config?.fieldPolicy?.excluded).toEqual(expect.arrayContaining(['value', 'raw_value', 'rawValue', 'value_hash', 'valueHash']))
+    expect(await config?.shouldIndex?.({
+      record: { id: 'identifier', value: 'GB1234', raw_value: 'GB 1234' },
+      customFields: {},
+    })).toBe(false)
+  })
+
   test('exclusions override searchable custom fields across supported key spellings', async () => {
     const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_company_profile')!
     const originalPolicy = config.fieldPolicy

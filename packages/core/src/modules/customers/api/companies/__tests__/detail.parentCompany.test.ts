@@ -54,8 +54,8 @@ jest.mock('../../../lib/interactionFeatureFlags', () => ({
   resolveCustomerInteractionFeatureFlags: async () => ({ unified: false }),
 }))
 
-function setChildParent(parentCompanyId: string | null) {
-  const profile = { ...scope, id: childProfileId, parentCompanyId, legalName: 'Child Ltd.' }
+function setChildParent(parentCompanyId: string | null, taxId: string | null = null, updatedAt = new Date('2026-10-22T13:00:00Z')) {
+  const profile = { ...scope, id: childProfileId, parentCompanyId, legalName: 'Child Ltd.', taxId }
   const child = {
     ...scope,
     id: childId,
@@ -63,7 +63,7 @@ function setChildParent(parentCompanyId: string | null) {
     displayName: 'Child',
     isActive: true,
     createdAt: new Date('2026-10-22T12:00:00Z'),
-    updatedAt: new Date('2026-10-22T13:00:00Z'),
+    updatedAt,
   }
   mockFindOneWithDecryption.mockImplementation(async (_em, entity) => {
     if (entity === CustomerEntity) return child
@@ -105,6 +105,25 @@ describe('company detail parent', () => {
     ]])
     const schema = openApi.methods?.GET?.responses?.find((response) => response.status === 200)?.schema
     expect(schema?.parse(detail)).toMatchObject({ parentCompanyId: parentId, parentCompany: detail.parentCompany })
+  })
+
+  it('keeps the tax mirror out of cached detail and supplies the current scoped value on a hit', async () => {
+    setChildParent(parentId, 'DE00999')
+    expect((await getDetail()).profile.taxId).toBe('DE00999')
+    expect(mockCache.size).toBe(1)
+    expect(JSON.stringify([...mockCache.values()])).not.toContain('DE00999')
+    setChildParent(parentId, 'DE00111')
+    expect((await getDetail()).profile.taxId).toBe('DE00111')
+    expect(JSON.stringify([...mockCache.values()])).not.toContain('DE00111')
+  })
+
+  it('never pairs a fresh VAT ID with the company version cached before the edit', async () => {
+    setChildParent(parentId, 'DE00999')
+    await getDetail()
+    const newer = new Date('2026-10-22T13:00:01Z')
+    setChildParent(parentId, 'DE00444', newer)
+    expect(await getDetail()).toMatchObject({ company: { updatedAt: newer.toISOString() }, profile: { taxId: 'DE00444' } })
+    expect(JSON.stringify([...mockCache.values()])).not.toContain('DE00444')
   })
 
   it('preserves the stored id when a previously cached parent becomes ineligible, then reflects an edge clear', async () => {
