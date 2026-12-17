@@ -51,12 +51,14 @@ Isolate per-module compilation and import failures in the standalone bundled gen
 
 ## Progress
 
+PR: #12973
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Isolate per-module loading in the MCP registry loader
 
 - [x] 1.1 Isolate per-entry compilation and import in `generated-registry-loader.ts` — 71e74ae822c
-- [x] 1.2 Add per-entry error isolation in `tool-loader.ts` — 71e74ae822c
+- [x] 1.2 Add per-entry error isolation in `tool-loader.ts` — 71e74ae822c (telemetry context & guard fix — 60091d7f153)
 
 ### Phase 2: Update Agent Orchestrator guidelines
 
@@ -65,4 +67,4 @@ Isolate per-module compilation and import failures in the standalone bundled gen
 
 ### Phase 3: Regression tests and verification
 
-- [ ] 3.1 Add regression tests for isolation, caching, registration, and C8 gate
+- [x] 3.1 Add regression tests for isolation, caching, registration, and C8 gate — 9ac39065810
