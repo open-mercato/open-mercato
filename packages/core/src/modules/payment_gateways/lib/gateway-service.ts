@@ -28,7 +28,12 @@ import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, t
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
+<<<<<<< HEAD
 import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+=======
+import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
+import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import {
   alignCapturedAmountWithStatus,
@@ -304,7 +309,11 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           `Cannot replay ${input.action} because the payment status has changed since the operation completed`,
         )
       }
-      return prepared.result as unknown as TResult
+      const reconciliation = prepared.recordId && input.action === 'capture'
+        ? readReconciliation({ operationType: input.action, status: 'succeeded', updatedAt: transaction.updatedAt,
+          result: { ...prepared.result, __settledTransactionStatus: settledStatus } }, transaction.currencyCode)
+        : null
+      return { ...prepared.result, ...(reconciliation && prepared.recordId ? { reconciliation: reconciliationResponse(prepared.recordId) } : {}) } as unknown as TResult
     }
 
     const operation = prepared.claim.record
@@ -332,6 +341,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction: currentTransaction,
           idempotencyKey: prepared.claim.providerIdempotencyKey,
         })
+        let completionResult = result
         providerInvoked = true
         const statusChanged = await completePaymentOperation(
           targetEm,
@@ -349,14 +359,23 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
               ? current.unifiedStatus as UnifiedPaymentStatus
               : null
             input.applyResult(current, result)
+            const reconciliation = input.action === 'capture'
+              ? readReconciliation({ operationType: input.action, status: 'succeeded', updatedAt: new Date(),
+                result: { ...result, __settledTransactionStatus: current.unifiedStatus } }, current.currencyCode)
+              : null
+            if (reconciliation) {
+              completionResult = { ...result, reconciliation: reconciliationResponse(operation.id) }
+              incompatibleConcurrentStatus = current.unifiedStatus as UnifiedPaymentStatus
+            }
             return {
               statusChanged: outcome === 'applied',
               settledStatus: current.unifiedStatus,
-              reconciliationRequired: outcome === 'incompatible',
+              reconciliationRequired: outcome === 'incompatible' || reconciliation !== null,
+              ...(reconciliation ? { storedResult: { ...(completionResult as unknown as Record<string, unknown>), [RECONCILIATION_KEY]: storeReconciliationState(reconciliation) } } : {}),
             }
           },
         )
-        return { result, statusChanged }
+        return { result: completionResult, statusChanged }
       }
       const { result, statusChanged } = input.action === 'cancel'
         ? await withFreshCancelIdentityMap(async (tx) => {

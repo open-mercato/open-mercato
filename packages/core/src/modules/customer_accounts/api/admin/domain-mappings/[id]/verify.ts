@@ -5,7 +5,9 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+
+import { hasDomainMappingErrorCode } from '../../../../lib/domainMappingLifecycle'
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -52,10 +54,22 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     result = await service.verify(id)
   } catch (err) {
+<<<<<<< HEAD
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : 'DNS verification failed' },
       { status: 500 },
     )
+=======
+    if (hasDomainMappingErrorCode(err, 'domain_mapping_unavailable')) {
+      return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
+    }
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'customer_accounts',
+      code: 'customer_accounts.domain_verify_failed',
+      body: (message) => ({ ok: false, error: message }),
+    })
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   }
 
   await guardResult.runAfterSuccess()
@@ -83,7 +97,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Trigger DNS verification',
       description:
-        'Runs DNS verification (CNAME → A → reverse-resolve fallback) for the domain mapping. Returns diagnostics on failure.',
+        'Checks the mapping-specific TXT record and the CNAME, A, or reverse-resolve routing configuration. Returns diagnostics on failure.',
       responses: [
         {
           status: 200,
