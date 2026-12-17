@@ -19,6 +19,8 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateSalesNewOrdersSettings, type DatePeriodOption, type SalesNewOrdersSettings } from './config'
 import { readString, toDateInputValue, openNativeDatePicker, formatAmount } from '../shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { SALES_RECURRENCE_FREQUENCIES, type SalesRecurrenceFrequency } from '../../../lib/recurrence'
+import { formatRecurringTotalLabel } from '../../../lib/recurrenceLabel'
 
 const logger = createLogger('sales')
 
@@ -32,6 +34,13 @@ type NewOrderItem = {
   grossAmount: string
   currency: string | null
   createdAt: string
+  recurrenceFrequency: SalesRecurrenceFrequency | null
+}
+
+function readRecurrenceFrequency(value: unknown): SalesRecurrenceFrequency | null {
+  return typeof value === 'string' && (SALES_RECURRENCE_FREQUENCIES as readonly string[]).includes(value)
+    ? (value as SalesRecurrenceFrequency)
+    : null
 }
 
 type NewOrdersApiPayload = {
@@ -59,6 +68,7 @@ function parseNewOrderItems(payload: NewOrdersApiPayload | null): NewOrderItem[]
         grossAmount: readString(data.grossAmount) ?? '0',
         currency: readString(data.currency),
         createdAt,
+        recurrenceFrequency: readRecurrenceFrequency(data.recurrenceFrequency),
       }
     })
     .filter((item): item is NewOrderItem => !!item)
@@ -236,7 +246,11 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
     <ul className="space-y-3">
       {items.map((item) => {
         const detailHref = resolveDetailHref(item)
-        const amountLabel = formatAmount(item.grossAmount, item.currency, locale)
+        const amountLabel = formatRecurringTotalLabel(
+          formatAmount(item.grossAmount, item.currency, locale),
+          item.recurrenceFrequency ?? undefined,
+          translate,
+        )
         const createdLabel = formatRelativeTime(item.createdAt, { locale: appLocale, translate }) ?? ''
         return (
           <li key={item.id} className="rounded-md border p-3">
@@ -262,7 +276,7 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
                 <p className="text-xs text-muted-foreground">{createdLabel}</p>
               </div>
               <div className="text-right">
-                <p className="text-sm font-semibold">{amountLabel}</p>
+                <p className="text-sm font-semibold" data-testid={`sales-new-orders-amount-${item.id}`}>{amountLabel}</p>
               </div>
             </div>
           </li>

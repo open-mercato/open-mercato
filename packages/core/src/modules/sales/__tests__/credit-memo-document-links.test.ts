@@ -177,6 +177,16 @@ describe('sales.credit_memos.create invoice link', () => {
       }),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
+      getKysely: () => {
+        const chain = {
+          selectFrom: () => chain,
+          select: () => chain,
+          where: () => chain,
+          forNoKeyUpdate: () => chain,
+          executeTakeFirst: async () => undefined,
+        }
+        return chain
+      },
     }
     const ctx = {
       container: {

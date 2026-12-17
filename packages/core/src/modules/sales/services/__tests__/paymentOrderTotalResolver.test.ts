@@ -4,6 +4,7 @@ import { createSalesPaymentOrderTotalResolver, resolveOrderAmountDue } from '../
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn().mockResolvedValue([]),
 }))
 
 const findOneMock = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>

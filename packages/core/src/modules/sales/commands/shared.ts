@@ -61,7 +61,7 @@ export async function enforceSalesDocumentOptimisticLock(
   })
 }
 
-type SalesDocumentLockTable = 'sales_orders' | 'sales_quotes'
+type SalesDocumentLockTable = 'sales_orders' | 'sales_quotes' | 'sales_invoices'
 type SalesDocumentLockRow = {
   id: string
   tenant_id: string

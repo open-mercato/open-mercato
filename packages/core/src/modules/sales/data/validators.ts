@@ -11,7 +11,16 @@ import { recurrenceInputSchema } from '../lib/recurrenceInput'
 export {
   SALES_RECURRENCE_MAX_PERIOD_COUNT,
   recurrenceInputSchema,
+  recurringCancelPreviewSchema,
+  recurringCancelRequestSchema,
+  recurringOrderCancelSchema,
+  recurringSettingsSchema,
+  recurringSettingsSaveSchema,
   type RecurrenceInput,
+  type RecurringCancelPreviewInput,
+  type RecurringCancelRequestInput,
+  type RecurringOrderCancelInput,
+  type RecurringSettingsSaveInput,
 } from '../lib/recurrenceInput'
 import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
