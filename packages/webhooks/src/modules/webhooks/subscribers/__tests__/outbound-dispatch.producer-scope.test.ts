@@ -313,7 +313,11 @@ describe('outbound dispatch through a real producer', () => {
   ] as const)('routes a %s tenant-only queued event to its authorized webhook subscriptions', async (kind, stamp, expectedWebhooks) => {
     const tenantId = 'tenant-1'
     const event = 'test.tenant.announced'
-    const payload = { organizationId: 'outside-org', scopeProvenance: eventScopeProvenanceVersion }
+    const payload = {
+      organizationId: 'outside-org',
+      organizationIds: ['outside-org'],
+      scopeProvenance: eventScopeProvenanceVersion,
+    }
     const bus = setUpIsolatedSubscriptions({ tenantId, organizationId: 'org-1' })
     const otherSubscriber = jest.fn()
     bus.on(event, otherSubscriber, { persistent: true })
@@ -333,6 +337,37 @@ describe('outbound dispatch through a real producer', () => {
     expect(otherSubscriber).toHaveBeenCalledWith(payload, expect.objectContaining({ tenantId, organizationId: null }))
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => delivery.webhook.id).sort()).toEqual(expectedWebhooks)
     expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(expectedWebhooks.length)
+  })
+
+  it.each(['inline', 'queued'])('withholds %s webhook delivery when scope has only an organization list', async (mode) => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const event = 'test.organization.announced'
+    const payload = { id: 'notice' }
+    const options = { tenantId: scope.tenantId, organizationIds: [scope.organizationId, 'org-2'] }
+    const bus = setUpIsolatedSubscriptions(scope)
+    const otherSubscriber = jest.fn()
+    bus.on(event, otherSubscriber, { persistent: true })
+
+    if (mode === 'inline') {
+      await bus.emit(event, payload, options)
+    } else {
+      const services: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
+      await handleQueuedEvent({
+        id: 'organization-event',
+        createdAt: new Date().toISOString(),
+        payload: { event, payload, options, scopeProvenance: eventScopeProvenanceVersion },
+      }, {
+        jobId: 'organization-event',
+        queueName: 'events',
+        attemptNumber: 1,
+        resolve: <T,>(name: string) => services[name] as T,
+      })
+    }
+
+    expect(otherSubscriber).toHaveBeenCalledWith(payload, expect.objectContaining({ tenantId: scope.tenantId }))
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(createWebhookDelivery).not.toHaveBeenCalled()
+    expect(enqueueWebhookDelivery).not.toHaveBeenCalled()
   })
 
   it.each(['single', 'bulk'])('routes %s notification reads only by persisted organization', async (mode) => {

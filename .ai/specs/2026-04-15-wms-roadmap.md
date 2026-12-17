@@ -236,7 +236,7 @@ Some source modules or event streams may not exist yet on a given deployment (e.
 
 | Toggle identifier | Events gated | Default | Notes |
 |-------------------|--------------|---------|--------|
-| `wms_integration_sales_order_inventory` | `sales.order.confirmed`, `sales.order.cancelled` | `true` | Disable only if reservations must be API-only (e.g. migration window). |
+| `wms_integration_sales_order_inventory` | `sales.order.confirmed`, `sales.order.cancelled`, `sales.document.totals.calculated` | `true` | Disable only if reservations must be API-only (e.g. migration window). |
 | `wms_integration_procurement_goods_receipt` | `procurement.goods_receipt.created` | `false` | Enable when Procurement emits this event. |
 | `wms_integration_shipping_shipments` | emission of `wms.packing.label_requested` | `true` | Already seeded. Kill switch for label requests. Does not allocate stock and does not decrement on-hand. The never-seeded id `wms_integration_shipping_shipment_lifecycle` is not used. |
 | `wms_integration_freight_shipment_eta` | `freight.shipment.eta_updated` | `false` | Enable when Freight module exists and emits ETAs. |
@@ -652,3 +652,9 @@ None.
 - **Commands**: Passed
 - **Risks**: Passed
 - **Verdict**: Approved
+
+## Migration & Backward Compatibility
+
+WMS inventory commands resolve warehouses, locations, balance buckets, putaway tasks, and receipt history within the target tenant and organization. Receive, adjustment, and cycle count require any explicit lot to belong to the same scope and catalog variant. Creating a balance requires a live catalog variant in that scope. Relocating an authorized existing balance still works after its catalog variant is removed.
+
+Clients should send warehouse, location, variant, and lot IDs from the target tenant and organization. Operators should reconcile any historically mis-scoped records before using them in stock operations. The security fix requires no schema migration. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-16-wms-inventory-balance-org-scope.md) for affected calls.

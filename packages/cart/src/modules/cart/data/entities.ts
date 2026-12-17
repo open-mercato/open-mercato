@@ -48,6 +48,8 @@ export type CartMergeOutcomeEntry = {
 @Index({ name: 'carts_tenant_status_expires_idx', properties: ['tenantId', 'status', 'expiresAt'] })
 @Index({ name: 'carts_tenant_status_activity_idx', properties: ['tenantId', 'status', 'lastActivityAt'] })
 @Index({ name: 'carts_tenant_status_resolved_idx', properties: ['tenantId', 'status', 'resolvedAt'] })
+@Index({ name: 'carts_tenant_status_grand_total_idx', properties: ['tenantId', 'status', 'grandTotalGrossAmount'] })
+@Index({ name: 'carts_tenant_org_kind_activity_idx', properties: ['tenantId', 'organizationId', 'kind', 'lastActivityAt'] })
 @Index({
   // Partial index backing "what has been proposed to this buyer and is still live"
   // (§4.1) — only proposal carts carry a non-null proposed_to_cart_id in the first place,
@@ -85,6 +87,7 @@ export class Cart {
     | 'convertedCheckoutAttempt'
     | 'convertedDocumentId'
     | 'convertedDocumentKind'
+    | 'grandTotalGrossAmount'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -184,6 +187,19 @@ export class Cart {
 
   @Property({ name: 'totals_computed_at', type: Date })
   totalsComputedAt!: Date
+
+  // Read-only sort projection of `totals` for the admin list (§4.1, §10.2), computed by
+  // Postgres from the exact key first. Unbounded `numeric`, so no total overflows a cart write.
+  // Its currency is `currency_code`; no code writes it or computes with it.
+  @Property({
+    name: 'grand_total_gross_amount',
+    type: 'string',
+    columnType: 'numeric',
+    nullable: true,
+    generated: (cols) =>
+      `(coalesce(${cols.totals}->>'grandTotalGrossAmountExact', ${cols.totals}->>'grandTotalGrossAmount')::numeric) stored`,
+  })
+  grandTotalGrossAmount?: string | null
 
   @Property({ name: 'promotion_effects', type: 'jsonb', nullable: true })
   promotionEffects?: unknown
