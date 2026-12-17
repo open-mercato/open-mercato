@@ -1,6 +1,7 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createHash } from 'node:crypto'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import { registerAiAssistantRetentionSchedule } from './lib/retention'
 
 const logger = createLogger('ai_assistant')
 
@@ -169,6 +170,11 @@ export const setup: ModuleSetupConfig = {
     await ensurePendingActionCleanupSchedule(container)
     await ensureTokenUsagePruneSchedule(container)
     await ensureAgentRunPruneSchedule(container)
+    try {
+      await registerAiAssistantRetentionSchedule(container)
+    } catch (error) {
+      logger.warn('Failed to register AI assistant operational retention schedule', { err: error })
+    }
   },
 }
 

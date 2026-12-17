@@ -16,6 +16,7 @@ import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trig
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
+import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -1246,6 +1247,17 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
+const encryptionPolicyServiceCommands = new Set([
+  'server:start',
+  'queue:worker',
+  'scheduler:start',
+  'search:worker',
+  'ai_assistant:mcp:serve',
+  'ai_assistant:mcp:serve-http',
+  'workflows:start-worker',
+  'channel_discord:start-gateway',
+])
+
 export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
@@ -1254,6 +1266,19 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
+  if (!helpRequested && encryptionPolicyServiceCommands.has(`${first}:${second}`)) {
+    const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+    const serverStart = first === 'server' && second === 'start'
+    if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
+    try {
+      assertEncryptionKeyPolicy(serverStart ? { ...process.env, NODE_ENV: 'production' } : process.env)
+    } catch (error) {
+      if (!isPublishedEncryptionKeyError(error)) throw error
+      process.stderr.write(`${error.message}\n`)
+      return 1
+    }
+  }
+
 
   // Object.hasOwn, not a truthiness check: the map is indexed with raw user input, and an
   // inherited Object.prototype member (`constructor`, `toString`, …) would otherwise pass the
@@ -2480,6 +2505,108 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         command: 'redrive',
         run: runQueueRedrive,
       },
+      {
+        command: 'prune-failed',
+        help: [
+          'Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]',
+          'Prunes expired failed queue jobs (async) or quarantined queue files (local) without starting workers.',
+          'Retention window is controlled by QUEUE_FAILED_JOB_RETENTION_HOURS (default 168; 0 disables age pruning).',
+        ].join('\n'),
+        run: async (args: string[]) => {
+          let queueName: string | undefined
+          let allQueues = false
+          let dryRun = false
+
+          for (let index = 0; index < args.length; index += 1) {
+            const arg = args[index]!
+            if (arg === '--all') {
+              allQueues = true
+              continue
+            }
+            if (arg === '--dry-run') {
+              dryRun = true
+              continue
+            }
+            if (arg === '--queue') {
+              const next = args[index + 1]
+              if (!next || next.startsWith('-')) {
+                throw new Error('[internal] Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              if (queueName !== undefined) {
+                throw new Error('[internal] Specify --queue at most once. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              queueName = next
+              index += 1
+              continue
+            }
+            if (arg.startsWith('--queue=')) {
+              const value = arg.slice('--queue='.length).trim()
+              if (!value) {
+                throw new Error('[internal] Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              if (queueName !== undefined) {
+                throw new Error('[internal] Specify --queue at most once. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              queueName = value
+              continue
+            }
+            throw new Error(`[internal] Unknown argument "${arg}". Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]`)
+          }
+
+          if (queueName && allQueues) {
+            throw new Error('[internal] Cannot combine --queue and --all. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+          }
+
+          try {
+            const { pruneFailedQueues } = await import('@open-mercato/queue')
+            const knownQueueNames = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            const report = await pruneFailedQueues({
+              queueName,
+              all: queueName ? false : true,
+              dryRun,
+              knownQueueNames,
+            })
+
+            if (report.retentionHours === null) {
+              console.log(
+                'Failed-job age retention is disabled (QUEUE_FAILED_JOB_RETENTION_HOURS=0, count-only mode). No failed entries pruned.',
+              )
+              return
+            }
+
+            if (report.queues.length === 0) {
+              console.log(`No queues found to prune (strategy=${report.strategy}, retention=${report.retentionHours}h).`)
+              return
+            }
+
+            const modeLabel = report.dryRun ? 'dry-run' : 'pruned'
+            for (const item of report.queues) {
+              if (item.skipped) {
+                console.log(`  ${item.queue}: skipped (${item.reason})`)
+                continue
+              }
+              const skippedAbandonedSuffix = item.skippedUnacknowledgedAbandoned > 0
+                ? `, skippedUnacknowledgedAbandoned=${item.skippedUnacknowledgedAbandoned}`
+                : ''
+              const truncatedSuffix = item.truncated ? ', truncated=true' : ''
+              console.log(
+                `  ${item.queue}: scanned=${item.scanned}, eligible=${item.eligible}, removed=${item.removed}${skippedAbandonedSuffix}${truncatedSuffix}`,
+              )
+            }
+            console.log(
+              `Queue failed-job retention (${modeLabel}, strategy=${report.strategy}, retention=${report.retentionHours}h): ` +
+              `queues=${report.queues.length - report.skippedQueues}, scanned=${report.totalScanned}, ` +
+              `eligible=${report.totalEligible}, removed=${report.totalRemoved}` +
+              (report.totalSkippedUnacknowledgedAbandoned > 0
+                ? `, skippedUnacknowledgedAbandoned=${report.totalSkippedUnacknowledgedAbandoned}`
+                : '') +
+              (report.skippedQueues > 0 ? `, skippedQueues=${report.skippedQueues}` : ''),
+            )
+          } finally {
+            await closeQueueProviders()
+          }
+        },
+      },
     ],
   } as any)
 
@@ -2898,6 +3025,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
+              applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -3172,6 +3301,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           })
 
           console.log('[server] Starting Open Mercato in production mode...')
+          applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
 
           const nextBin = resolveInstalledBinary(nodeModulesBases, 'next/dist/bin/next')
           const mercatoBin = resolveInstalledBinary(nodeModulesBases, '@open-mercato/cli/bin/mercato')

@@ -556,12 +556,17 @@ function resolveRotationMaps(
   maps: EncryptionMap[],
   metaByEntityId: ReturnType<typeof buildEntityMetaRegistry>,
   translate: TranslateWithFallbackFn,
-) {
+): {
+  resolved: Array<{ map: EncryptionMap; mapMeta: EncryptionMapMeta }>
+  skippedVector: boolean
+} {
+  let skippedVector = false
   const applicable = maps.flatMap((map) => {
     if (!Array.isArray(map.fieldsJson) || !map.fieldsJson.length) return [map]
     const meta = metaByEntityId.get(map.entityId)
     const exclusion = rotationMapExclusion(map.entityId, map.fieldsJson, meta?.tableName, Boolean(resolveProperty(meta, 'tenant_id').columnName))
     if (exclusion) {
+      if (exclusion === 'vector') skippedVector = true
       rotationNotice(exclusion === 'vector'
         ? translate('entities.rotation.skipVectorProjection', 'Skipping {entityId}: search projection outside the ORM. Rebuild it after rotation.', { entityId: map.entityId })
         : translate('entities.rotation.skipCustomerSession', 'Skipping {entityId}: the session table has no tenant column. Historical session metadata is outside this rotation.', { entityId: map.entityId }))
@@ -572,7 +577,10 @@ function resolveRotationMaps(
     )
     return [fieldsJson.length === map.fieldsJson.length ? map : { ...map, fieldsJson }]
   })
-  return resolveMapsOrFail(applicable, metaByEntityId, rotationNotice)
+  return {
+    resolved: resolveMapsOrFail(applicable, metaByEntityId, rotationNotice),
+    skippedVector,
+  }
 }
 
 function formatValueForColumn(prop: any, value: unknown): unknown {
@@ -769,7 +777,7 @@ const rotateEncryptionKey: ModuleCli = {
     const rotationMaps = includeGlobalAccessLogPolicy
       ? maps.filter(map => map.tenantId !== null || map.entityId !== accessLogRotationEntityId)
       : maps
-    const resolvedMaps = resolveRotationMaps(rotationMaps, metaByEntityId, translate)
+    const { resolved: resolvedMaps, skippedVector } = resolveRotationMaps(rotationMaps, metaByEntityId, translate)
     const accessLogMeta = metaByEntityId.get(accessLogRotationEntityId)
     const aggregateAccessLogColumns = rotate && !organizationIdArg && accessLogMeta
       ? resolveAccessLogOrganizationAggregate(maps.flatMap(map => {
@@ -1158,6 +1166,14 @@ const rotateEncryptionKey: ModuleCli = {
     } else {
       console.log('All mapped entity fields already encrypted for the selected scope.')
     }
+    if (skippedVector) {
+      const vectorReindexCommand = `mercato search reindex --tenant ${tenantIdArg ?? '<id>'}${organizationIdArg ? ` --org ${organizationIdArg}` : ''} --purgeFirst`
+      console.log(translate(
+        'entities.rotation.vectorReindexSummary',
+        '{prefix}vector entries are rebuilt, not rotated: run `{command}`',
+        { prefix: dryRun ? '[dry-run] ' : '', command: vectorReindexCommand },
+      ))
+    }
     if (unrecoverableCount) {
       const maxListed = 20
       console.log(
@@ -1272,7 +1288,7 @@ function noticeRotationReindex(
     {
       queryIndexCommand: `mercato query_index reindex${scope} --force`,
       searchTokensStatusCommand: `mercato query_index search-tokens:status${tenantScope}`,
-      vectorCommand: `mercato search reindex${scope} --force`,
+      vectorCommand: `mercato search reindex${scope} --purgeFirst`,
     },
   )
   rotationNotice(`${dryRun ? '[dry-run] ' : ''}${notice}`)
@@ -1734,20 +1750,25 @@ const decryptDatabase: ModuleCli = {
 }
 
 /**
- * Encrypt rows that a **system-scoped** encryption map covers but that were written
- * before the map existed.
+ * Encrypt rows that a **system-scoped** encryption map covers, and optionally rotate
+ * already-encrypted system-scoped rows from a previous derived root key.
  *
- * `rotate-encryption-key` cannot reach them: it walks the `encryption_maps` table and
- * skips every row without a `tenant_id`, while system-scoped maps are declared in module
- * code (`defaultEncryptionMaps` with `keyScope: 'system'`) and cover pre-tenant records
- * that have no tenant at all — onboarding requests being the first such entity. Without a
+ * `rotate-encryption-key` walks the `encryption_maps` table and skips every row without
+ * a `tenant_id`, while system-scoped maps are declared in module code
+ * (`defaultEncryptionMaps` with `keyScope: 'system'`) and cover pre-tenant records that
+ * have no tenant at all — onboarding requests being the first such entity. Without a
  * backfill those historical rows stay plaintext forever, since only the write path
  * encrypts.
  *
- * The command is forward-only (plaintext → ciphertext), never accepts an old key and never
- * decrypts, so it cannot re-encrypt data under the wrong key. It is idempotent: values that
- * already decrypt under the current system DEK are left untouched by
- * `encryptEntityPayload`, so a partial run can simply be repeated.
+ * Without `TENANT_DATA_ENCRYPTION_OLD_KEY`, the command is forward-only
+ * (plaintext → ciphertext) and skips already-encrypted envelopes. When
+ * `TENANT_DATA_ENCRYPTION_OLD_KEY` is set, any ciphertext that does not open under the
+ * current system DEK is decrypted with the DEK derived from the old root
+ * (`DerivedKeyKmsService`), resealed under the current system DEK, and has its lookup
+ * hash recomputed; values that already open under the current system DEK are left
+ * untouched, and values that open under neither key are left untouched, counted, and
+ * cause the command to exit non-zero. It is idempotent, so a partial run can simply be
+ * repeated.
  */
 const backfillSystemEncryption: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
@@ -1758,6 +1779,9 @@ const backfillSystemEncryption: ModuleCli = {
     const dryRun = Boolean(args['dry-run'] || args.dry)
     const batchSize = Math.max(1, parseInt(String(args['batch-size'] || args.batchSize || '500'), 10) || 500)
     const debug = Boolean(args.debug)
+    const rawOldKey = process.env[OLD_ENCRYPTION_KEY_ENV]
+    const oldKey = rawOldKey ? normalizeKeyInput(rawOldKey) || null : null
+    const oldKms = oldKey ? new DerivedKeyKmsService(oldKey) : null
 
     if (!isTenantDataEncryptionEnabled()) {
       console.error('TENANT_DATA_ENCRYPTION is disabled; aborting. Enable encryption before backfilling.')
@@ -1787,7 +1811,9 @@ const backfillSystemEncryption: ModuleCli = {
 
     const encryptionService = new TenantDataEncryptionService(em as any, {
       kms: createKmsService(),
+      isolatedKeyCache: true,
       defaultEncryptionMaps: systemMaps,
+      ...(oldKms ? { strictProvider: true } : {}),
     })
     if (!encryptionService.isEnabled()) {
       console.error('Encryption service is not enabled (KMS unhealthy). Aborting without touching any row.')
@@ -1808,6 +1834,15 @@ const backfillSystemEncryption: ModuleCli = {
     let totalRowsScanned = 0
     let totalRowsUpdated = 0
     let totalRowsUnchanged = 0
+    let totalUnreadableFields = 0
+    const unreadableSamples: Array<{ entityId: string; field: string }> = []
+    const recordUnreadable = (entityId: string, field: string) => {
+      totalUnreadableFields += 1
+      if (unreadableSamples.length < 20) unreadableSamples.push({ entityId, field })
+      console.warn(
+        `Skipping ${entityId}.${field}: its ciphertext opens under neither the current nor the previous system key. Re-run with the key that sealed it.`,
+      )
+    }
 
     for (const map of selectedMaps) {
       const entityId = map.entityId
@@ -1840,14 +1875,24 @@ const backfillSystemEncryption: ModuleCli = {
 
       // Same dry-run guarantee as rotate-encryption-key: previewing must not make
       // the KMS provision this entity's system DEK as a side effect (#5950).
-      const systemDekAvailable = dryRun
-        ? Boolean(await encryptionService.getWriteDek(resolveEncryptionKeyId(entityId, 'system', null)))
-        : true
+      const keyId = resolveEncryptionKeyId(entityId, 'system', null)
+      let currentDekLoaded = dryRun
+      let currentDek: TenantDek | null = dryRun && keyId
+        ? await encryptionService.getWriteDek(keyId)
+        : null
+      const systemDekAvailable = dryRun ? Boolean(currentDek) : true
       if (!systemDekAvailable) {
         console.warn(
           `[dry-run] ${entityId} has no system data-encryption key yet. Reporting the rows a real run would encrypt; no key material was provisioned.`,
         )
       }
+      const loadCurrentDek = async (): Promise<TenantDek | null> => {
+        if (currentDekLoaded) return currentDek
+        currentDekLoaded = true
+        currentDek = keyId ? await encryptionService.getWriteDek(keyId) : null
+        return currentDek
+      }
+      const oldDek = oldKms && keyId ? await oldKms.getTenantDek(keyId) : null
 
       let cursor: unknown = null
       let entityRowsScanned = 0
@@ -1868,26 +1913,47 @@ const backfillSystemEncryption: ModuleCli = {
           entityRowsScanned += 1
           cursor = row[pkColumn]
           const payload: Record<string, unknown> = {}
-          let hasPlaintext = false
+          const rotatedFields = new Set<string>()
+          let hasWork = false
           for (const rule of map.fields) {
             const resolved = resolveProperty(meta, rule.field)
             if (!resolved.columnName) continue
             const rawValue = row[resolved.columnName]
-            // Only plaintext belongs in the payload. An already-encrypted column produced no
-            // update anyway (the service skips what decrypts under the current key), but if the
-            // system key ever changed, passing its ciphertext through would abort the whole
-            // backfill rather than let the row's genuinely-plaintext fields through (#5951).
-            if (rawValue !== null && rawValue !== undefined && isEncryptedPayloadShape(rawValue)) continue
+            // Without an old key, only plaintext belongs in the payload (#5951). With
+            // `TENANT_DATA_ENCRYPTION_OLD_KEY`, ciphertext that already opens under the
+            // current system DEK stays untouched; ciphertext that opens under the old
+            // derived DEK is decrypted so it can be resealed and rehashed; unreadable
+            // ciphertext is left untouched, counted, and fails the run at the end.
+            if (rawValue !== null && rawValue !== undefined && isEncryptedPayloadShape(rawValue)) {
+              if (!oldKms) continue
+              const activeDek = await loadCurrentDek()
+              if (activeDek?.key && decryptWithAesGcm(rawValue, activeDek.key) !== null) {
+                continue
+              }
+              const decrypted = decryptWithOldKey(rawValue, oldDek)
+              if (decrypted === null) {
+                recordUnreadable(entityId, rule.field)
+                continue
+              }
+              payload[rule.field] = decrypted
+              rotatedFields.add(rule.field)
+              hasWork = true
+              if (rule.hashField) {
+                const resolvedHash = resolveProperty(meta, rule.hashField)
+                if (resolvedHash.columnName) payload[rule.hashField] = row[resolvedHash.columnName]
+              }
+              continue
+            }
             payload[rule.field] = rawValue
-            if (rawValue !== null && rawValue !== undefined) hasPlaintext = true
+            if (rawValue !== null && rawValue !== undefined) hasWork = true
             if (rule.hashField) {
               const resolvedHash = resolveProperty(meta, rule.hashField)
               if (resolvedHash.columnName) payload[rule.hashField] = row[resolvedHash.columnName]
             }
           }
-          if (!hasPlaintext) continue
+          if (!hasWork) continue
           if (!systemDekAvailable) {
-            // `hasPlaintext` already means a real run would rewrite this row.
+            // `hasWork` already means a real run would rewrite this row.
             entityRowsUpdated += 1
             continue
           }
@@ -1901,9 +1967,15 @@ const backfillSystemEncryption: ModuleCli = {
           )
           const updates: Record<string, unknown> = {}
           for (const rule of map.fields) {
+            if (!Object.prototype.hasOwnProperty.call(payload, rule.field)) continue
             const resolved = resolveProperty(meta, rule.field)
             if (resolved.columnName) {
               const nextValue = encrypted[rule.field]
+              if (rotatedFields.has(rule.field)) {
+                if (typeof nextValue !== 'string' || nextValue === payload[rule.field] || !isEncryptedPayloadShape(nextValue)) {
+                  failCli(`Current system DEK is unavailable for ${entityId}.${rule.field}; refusing to overwrite ciphertext with plaintext.`)
+                }
+              }
               if (nextValue !== undefined && nextValue !== row[resolved.columnName]) {
                 updates[resolved.columnName] = formatValueForColumn(resolved.prop, nextValue)
               }
@@ -1943,9 +2015,27 @@ const backfillSystemEncryption: ModuleCli = {
     console.log(`\n${prefix}Backfill summary:`)
     console.log(`  Rows scanned:   ${totalRowsScanned}`)
     console.log(`  Rows encrypted: ${totalRowsUpdated}`)
+    if (totalUnreadableFields > 0) {
+      console.log(`  Unreadable fields: ${totalUnreadableFields}`)
+    }
     if (totalRowsUnchanged > 0) {
       console.warn(
         `  ⚠ ${totalRowsUnchanged} row(s) held plaintext that could not be encrypted — the system DEK was unavailable. Verify the KMS/fallback key, then re-run (use --debug to list the rows).`,
+      )
+    }
+    if (totalUnreadableFields > 0) {
+      const maxListed = 20
+      console.warn(
+        `  ⚠ ${totalUnreadableFields} field value(s) could not be opened under either the current or previous system key and were left untouched.`,
+      )
+      for (const sample of unreadableSamples.slice(0, maxListed)) {
+        console.warn(`    - ${sample.entityId}.${sample.field}`)
+      }
+      if (totalUnreadableFields > maxListed) {
+        console.warn(`    ... and ${totalUnreadableFields - maxListed} more`)
+      }
+      failCli(
+        `${totalUnreadableFields} system-encrypted field value(s) could not be decrypted under the current or previous system key. The command left them untouched and did not complete successfully.`,
       )
     }
     if (!dryRun && totalRowsUpdated > 0) {
