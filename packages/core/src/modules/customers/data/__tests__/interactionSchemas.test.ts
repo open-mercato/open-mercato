@@ -15,6 +15,18 @@ const userA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const userB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 describe('interaction validators — extended scheduling fields', () => {
+  it('retains calendar roles and RSVPs through both CRM command schemas', () => {
+    const participants = [
+      { userId: userA, role: 'organizer', rsvpStatus: 'accepted' },
+      { email: 'guest@example.test', role: 'attendee', rsvpStatus: 'tentative' },
+    ]
+    const linkedEntities = [{ type: 'person', id: personId, label: 'Guest' }]
+    expect(interactionCreateSchema.parse({
+      entityId, tenantId, organizationId: orgId, interactionType: 'meeting', participants, linkedEntities,
+    })).toMatchObject({ participants, linkedEntities })
+    expect(interactionUpdateSchema.parse({ id: interactionId, participants, linkedEntities })).toMatchObject({ participants, linkedEntities })
+  })
+
   it('passes task widget values through scoped create and update validation', () => {
     const ctx: ScopedContext = {
       auth: { sub: userA, tenantId, orgId },

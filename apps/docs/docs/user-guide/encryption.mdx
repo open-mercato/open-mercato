@@ -377,8 +377,17 @@ The lookup pepper keys the hashes used for exact matches such as sign-in by emai
    ```
 
 4. Run the [CRM person phone backfill](#backfilling-crm-person-phone-lookup) for each tenant and organization with indexed contacts.
-5. Re-run the previews and check that they report zero rows to update. Verify email sign-in and other exact lookups. Finish any search token transition before removing `LOOKUP_HASH_OLD_PEPPER` from every instance.
-6. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
+5. Refresh company identifier digests for every tenant and organization that uses them. These hashes include the organization ID and need a separate pass. Use the same release and key configuration as the writers. For a fresh checkout, run `yarn install --immutable`, `yarn build:packages`, `yarn generate` and then `yarn build:packages` again. Preview the changes, apply them during a quiet period and verify that the final preview reports `changed` equal to zero.
+
+   ```bash
+   node apps/mercato/scripts/backfill-company-identifier-digests.mjs --tenant TENANT_UUID --org ORG_UUID
+   node apps/mercato/scripts/backfill-company-identifier-digests.mjs --tenant TENANT_UUID --org ORG_UUID --apply
+   node apps/mercato/scripts/backfill-company-identifier-digests.mjs --tenant TENANT_UUID --org ORG_UUID
+   ```
+
+   The write locks company rows for the organization transaction and preserves values, verification and edit timestamps. Use this same procedure when enabling keyed lookup for the first time.
+6. Re-run the previews and check that they report zero rows to update. Verify email sign-in, company identifier duplicate previews and other exact lookups. Finish any search token transition before removing `LOOKUP_HASH_OLD_PEPPER` from every instance.
+7. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
 
 #### Search tokens during a pepper change
 
