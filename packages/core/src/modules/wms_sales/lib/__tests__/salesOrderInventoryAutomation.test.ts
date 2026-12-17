@@ -336,7 +336,9 @@ describe('reserveInventoryForConfirmedOrder', () => {
     const queryEngine = {
       query: jest
         .fn()
-        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-PAGE' }] })
+        .mockResolvedValueOnce({
+          items: [{ id: 'order-1', order_number: 'SO-PAGE', status: 'confirmed' }],
+        })
         .mockResolvedValueOnce({ items: fillerLines })
         .mockResolvedValueOnce({
           items: [
@@ -351,7 +353,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
         }),
     }
 
-    const em = { fork: () => ({}) }
+    const em = { fork: () => forkWithLockTransaction() }
     const featureTogglesService = {
       getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
       invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
