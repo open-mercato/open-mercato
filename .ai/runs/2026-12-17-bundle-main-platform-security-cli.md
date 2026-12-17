@@ -1,0 +1,71 @@
+# Bundle 5 (main-only): Platform, Auth, Encryption, CLI & Vite Security Fixes
+
+## Goal
+
+Bundle 5 still-open maintenance PRs targeting `main` (no backport labels) into one clean, verified, reviewed PR against `main`, then close the superseded PRs and complete 2-3 rounds of `om-auto-review-pr --autofix` + `om-auto-qa-pr`.
+
+## Scope
+
+Included open PRs (5 of 6 listed):
+1. `#12688` — `fix(auth): restore the shared fallback quota (#10195)` (Closes `#10195`)
+2. `#12935` — `fix(encryption): restore HTTP 503 for post-commit write failures (#12859)` (Closes `#12859`)
+3. `#12936` — `fix(security): authorize command recovery (#12858)` (Closes `#12858`)
+4. `#12937` — `fix(deps): patch Vite for Dependabot alert 630` (Vite `8.2.4` -> `8.2.6`, GHSA-p4f5-76q4-ffq7 / CVE-2026-140097)
+5. `#12941` — `fix(cli): support an explicit production bind address (#10926)` (Closes `#10926`)
+
+Skipped PR (1 of 6 listed):
+- `#12967` — `feat(auth): revoke staff and customer sessions in bulk` — already `MERGED` on `main` (linked issue `#12665` is `CLOSED`; design-only spec PR `#12965` left untouched).
+
+Backport check: none of the 5 included PRs or their linked issues (`#10195`, `#12859`, `#12858`, `#10926`) carry a `backport` label.
+
+Non-goals:
+- Do not modify design-system governance files.
+- Do not touch spec PR `#12965`.
+- Do not port scratch run files from superseded PRs.
+
+## Implementation Plan
+
+### Phase 1: Port the 5 open maintenance PRs
+- 1.1 Port `#12688` (auth shared fallback quota + CLI fixture readiness + SPEC-030a update)
+- 1.2 Port `#12935` (encryption post-commit HTTP 503 mapping)
+- 1.3 Port `#12936` (command recovery authorization, reconciling cleanly with `9fc524a3b7` `undoable` parameter on `persistLog`)
+- 1.4 Port `#12937` (Vite `8.2.4` -> `8.2.6` in `package.json` & `yarn.lock`, verifying lockfile & age gate)
+- 1.5 Port `#12941` (CLI explicit production bind address `OM_SERVER_HOSTNAME`, `turbo.json`, docs & tests)
+
+### Phase 2: Targeted validation and PR finalization
+- 2.1 Run targeted builds, `yarn generate`, scoped typechecks, targeted Jest suites, Vite/lockfile checks, and diff hygiene checks
+- 2.2 Update PR description (`Closes #...`, `Supersedes #...`), apply normalized labels + rationale comment, and close the 5 superseded PRs
+
+### Phase 3: Review & QA rounds (2-3 full rounds)
+- 3.1 Round 1: `om-auto-review-pr --autofix` + `om-auto-qa-pr` on port `3105`
+- 3.2 Round 2: Re-review + autofix + re-QA on updated head
+- 3.3 Round 3 (if needed): Re-review + re-QA until 0 Critical/High/Medium findings & QA PASS, then mark PR ready
+
+## Risks
+
+- `#12936` conflicts with `origin/main` commit `9fc524a3b7` in `packages/shared/src/lib/commands/command-bus.ts` (`persistLog` signature and `undoable` gating of `__redoInput`). Must preserve both the GDPR non-undoable suppression and the command-recovery metadata/authorization.
+- `#12937` bumps `vite` and `rolldown` in `yarn.lock`; must verify `yarn install --immutable`, `yarn why vite`, `npm-minimal-age-gate.test.mjs`, and Storybook/Vite consumers.
+- Shared GitHub REST API rate limits may constrain REST endpoints; prefer GraphQL queries where needed.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Port the 5 open maintenance PRs
+
+- [ ] 1.1 Port #12688 (auth shared fallback quota and fixture readiness)
+- [ ] 1.2 Port #12935 (encryption post-commit HTTP 503 mapping)
+- [ ] 1.3 Port #12936 (command recovery authorization reconciled with main)
+- [ ] 1.4 Port #12937 (Vite 8.2.6 Dependabot alert 630 patch)
+- [ ] 1.5 Port #12941 (CLI explicit production bind address OM_SERVER_HOSTNAME)
+
+### Phase 2: Targeted validation and PR finalization
+
+- [ ] 2.1 Run targeted builds, generation, typechecks, Jest suites, and Vite checks
+- [ ] 2.2 Finalize PR body, apply labels, and close the 5 superseded PRs
+
+### Phase 3: Review and QA rounds
+
+- [ ] 3.1 Round 1: om-auto-review-pr (--autofix) and om-auto-qa-pr on port 3105
+- [ ] 3.2 Round 2: Re-review (--autofix) and re-QA on updated head
+- [ ] 3.3 Round 3 / finalize ready PR and release lock
