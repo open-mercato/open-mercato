@@ -44,6 +44,7 @@ describeWithPostgres('checkout seam migration', () => {
 
     await orm!.em.fork().transactional(async (transaction) => {
       await transaction.execute('create temporary table carts (id uuid primary key) on commit drop')
+      await transaction.execute('insert into carts (id) values (gen_random_uuid())')
       for (const statement of up) {
         if (typeof statement !== 'string') throw new Error('[internal] Expected SQL migration statement')
         await transaction.execute(statement)
@@ -75,7 +76,7 @@ describeWithPostgres('checkout seam migration', () => {
       const columns = await transaction.execute<{ attname: string }[]>(`select attname from pg_attribute where attrelid = 'pg_temp.carts'::regclass and attnum > 0 and not attisdropped`)
       expect(columns).toEqual([{ attname: 'id' }])
       const records = await transaction.execute<{ count: number }[]>('select count(*)::int as count from carts')
-      expect(records).toEqual([{ count: 3 }])
+      expect(records).toEqual([{ count: 4 }])
     })
   })
 
