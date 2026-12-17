@@ -1399,7 +1399,20 @@ describe('Business Rules API - /api/business_rules/rules', () => {
     const effectiveToBeforeFromError = `Validation failed: effectiveTo: ${enStrings['business_rules.rules.form.errors.effectiveToBeforeFrom']}`
 
     function primeStoredRule(effectiveFrom: Date | null, effectiveTo: Date | null) {
-      const storedRule = {
+      const storedRule: {
+        id: string
+        ruleId: string
+        ruleName: string
+        ruleType: string
+        entityType: string
+        tenantId: string
+        organizationId: string
+        deletedAt: Date | null
+        successActions: unknown
+        failureActions: unknown
+        effectiveFrom: Date | null
+        effectiveTo: Date | null
+      } = {
         id: ruleId,
         ruleId: 'RULE-WINDOW',
         ruleName: 'Window rule',
@@ -1498,7 +1511,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
             apiKeyId: '123e4567-e89b-42d3-a456-426614174010',
           },
         },
-      ] as any
+      ]
 
       const response = await putRule({ effectiveFrom: '2026-03-01T00:00:00.000Z' })
 

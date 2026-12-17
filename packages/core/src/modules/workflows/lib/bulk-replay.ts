@@ -97,7 +97,10 @@ export function canApplyBulkReplay(
 ): boolean {
   if (action === 'cancel') return CANCELLABLE_STATUSES.has(status)
   if (!RETRYABLE_STATUSES.has(status)) return false
-  if (status === 'PAUSED' && metadata?.attention?.reason == null) return false
+  if (status === 'PAUSED') {
+    const reason = metadata?.attention?.reason
+    if (typeof reason !== 'string' || reason.trim().length === 0) return false
+  }
   if (outcome != null && !isRetryableRunOutcome(outcome)) return false
   return true
 }

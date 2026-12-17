@@ -60,6 +60,12 @@ test.describe('TC-BR-021: Rule PUT checks the effective window against the store
       })
       expect(invertEnd.status()).toBe(400)
 
+      const zeroLength = await apiRequest(request, 'PUT', '/api/business_rules/rules', {
+        token,
+        data: { id: ruleId, effectiveFrom: '2026-02-01T00:00:00.000Z' },
+      })
+      expect(zeroLength.status()).toBe(400)
+
       expect(await readWindow(request, token, ruleId)).toEqual({
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         effectiveTo: '2026-02-01T00:00:00.000Z',
@@ -74,6 +80,17 @@ test.describe('TC-BR-021: Rule PUT checks the effective window against the store
       expect(await readWindow(request, token, ruleId)).toEqual({
         effectiveFrom: '2026-01-15T00:00:00.000Z',
         effectiveTo: '2026-02-01T00:00:00.000Z',
+      })
+
+      const clearEnd = await apiRequest(request, 'PUT', '/api/business_rules/rules', {
+        token,
+        data: { id: ruleId, effectiveTo: null },
+      })
+      expect(clearEnd.status()).toBe(200)
+
+      expect(await readWindow(request, token, ruleId)).toEqual({
+        effectiveFrom: '2026-01-15T00:00:00.000Z',
+        effectiveTo: null,
       })
     } finally {
       await deleteBusinessRuleIfExists(request, token, ruleId)

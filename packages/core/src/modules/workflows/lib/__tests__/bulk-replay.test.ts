@@ -116,6 +116,8 @@ describe('canApplyBulkReplay', () => {
     expect(canApplyBulkReplay('retry', 'PAUSED', null, null)).toBe(false)
     expect(canApplyBulkReplay('retry', 'PAUSED', null, {})).toBe(false)
     expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: null })).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: '', at: 'x' } })).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: '   ', at: 'x' } })).toBe(false)
   })
 
   test('cancel targets only what is still in flight', () => {
