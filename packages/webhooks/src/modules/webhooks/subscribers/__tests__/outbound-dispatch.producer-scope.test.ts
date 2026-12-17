@@ -464,7 +464,10 @@ describe('outbound dispatch through a real producer', () => {
     const services = {
       em: { findOne: jest.fn(async () => user) },
       rbacService: { userHasAllFeatures: jest.fn(async () => true) },
-      customerRbacService: { loadAcl: jest.fn(async () => ({ isPortalAdmin: true })) },
+      customerRbacService: {
+        loadAcl: jest.fn(async () => ({ isPortalAdmin: true })),
+        invalidateUserCache: jest.fn(),
+      },
       customerUserService: { softDelete: jest.fn() },
       customerSessionService: { revokeAllUserSessions: jest.fn() },
     }
