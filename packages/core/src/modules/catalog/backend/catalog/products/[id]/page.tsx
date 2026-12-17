@@ -282,6 +282,30 @@ function normalizeVariantOptionValues(
   return Object.keys(result).length ? result : null;
 }
 
+const DEFAULT_SALES_CONVERSION_REQUIRED_CODE = "uom.default_sales_unit_conversion_required";
+
+function isDefaultSalesConversionRequiredError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.message === DEFAULT_SALES_CONVERSION_REQUIRED_CODE) return true;
+  return (err as Error & { error?: unknown }).error === DEFAULT_SALES_CONVERSION_REQUIRED_CODE;
+}
+
+async function runConversionSync<T>(
+  operation: () => Promise<T>,
+  translate: (key: string, fallback: string) => string,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (err) {
+    if (!isDefaultSalesConversionRequiredError(err)) throw err;
+    const message = translate(
+      "catalog.products.uom.errors.defaultSalesConversionRequired",
+      "Active conversion for default sales unit is required when it differs from base unit.",
+    );
+    throw createCrudFormError(message, { defaultSalesUnit: message, unitConversions: message }, { status: 409 });
+  }
+}
+
 function readProductConversionRows(
   items: Array<Record<string, unknown>> | undefined,
   locale?: string,
@@ -1473,29 +1497,35 @@ export default function EditCatalogProductPage({
         (id) => !nextConversionIds.has(id),
       );
       for (const conversionId of removedConversionIds) {
-        await withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
-          () => deleteCrud("catalog/product-unit-conversions", conversionId, {
-            errorMessage: t(
-              "catalog.products.uom.errors.sync",
-              "Failed to synchronize product conversions.",
-            ),
-          }),
+        await runConversionSync(
+          () => withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
+            () => deleteCrud("catalog/product-unit-conversions", conversionId, {
+              errorMessage: t(
+                "catalog.products.uom.errors.sync",
+                "Failed to synchronize product conversions.",
+              ),
+            }),
+          ),
+          t,
         );
       }
       const persistedConversions: ProductUnitConversionDraft[] = [];
       for (const conversion of conversionInputs) {
         if (conversion.id) {
           const conversionId = conversion.id;
-          await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
-            () => updateCrud("catalog/product-unit-conversions", {
-              id: conversionId,
-              unitCode: conversion.unitCode,
-              toBaseFactor: conversion.toBaseFactor,
-              sortOrder: conversion.sortOrder,
-              isActive: conversion.isActive,
-            }),
+          await runConversionSync(
+            () => withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
+              () => updateCrud("catalog/product-unit-conversions", {
+                id: conversionId,
+                unitCode: conversion.unitCode,
+                toBaseFactor: conversion.toBaseFactor,
+                sortOrder: conversion.sortOrder,
+                isActive: conversion.isActive,
+              }),
+            ),
+            t,
           );
           persistedConversions.push({
             id: conversion.id,
@@ -1506,15 +1536,18 @@ export default function EditCatalogProductPage({
           });
           continue;
         }
-        const created = await createCrud<{ id?: string }>(
-          "catalog/product-unit-conversions",
-          {
-            productId,
-            unitCode: conversion.unitCode,
-            toBaseFactor: conversion.toBaseFactor,
-            sortOrder: conversion.sortOrder,
-            isActive: conversion.isActive,
-          },
+        const created = await runConversionSync(
+          () => createCrud<{ id?: string }>(
+            "catalog/product-unit-conversions",
+            {
+              productId,
+              unitCode: conversion.unitCode,
+              toBaseFactor: conversion.toBaseFactor,
+              sortOrder: conversion.sortOrder,
+              isActive: conversion.isActive,
+            },
+          ),
+          t,
         );
         const createdId =
           created.result &&
