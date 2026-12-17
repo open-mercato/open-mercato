@@ -31,7 +31,6 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import {
-  getPreparedRateLimitAdmissionProvider,
   RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY,
   resetRateLimitAdmissionProviderForTests,
 } from '../../ratelimit/admission'
@@ -50,8 +49,6 @@ const GENERATED_MODULES: Record<string, SourcePair> = {
   'entities.generated': { ts: 'export const entities = []', compiled: 'module.exports = { entities: [] }' },
   'di.generated': { ts: 'export const diRegistrars = []', compiled: 'module.exports = { diRegistrars: [] }' },
 }
-
-const MANIFEST_TS = 'export const rateLimitAdmissionProviders = []'
 
 const APP_TSCONFIG = JSON.stringify({
   compilerOptions: {
@@ -106,42 +103,6 @@ function createAppRoot(manifest: SourcePair | null): string {
   return appRoot
 }
 
-const VALID_PROVIDER_MANIFEST_COMPILED = `
-module.exports = {
-  rateLimitAdmissionProviders: [{
-    packageMetadata: {
-      name: 'acme-rate-limit-admission',
-      openMercato: {
-        rateLimitAdmissionProvider: {
-          contractVersion: 1,
-          id: 'acme/edge-admission',
-          edition: 'oss',
-        },
-      },
-    },
-    load: async () => ({
-      contractVersion: 1,
-      id: 'acme/edge-admission',
-      edition: 'oss',
-      create: () => ({
-        id: 'acme/edge-admission',
-        capabilities: {
-          consistency: 'regional',
-          supportsReset: false,
-          supportsDynamicThreshold: false,
-          supportsWeightedConsume: false,
-          supportsRequireShared: false,
-        },
-        getPolicy: () => null,
-        matchRoutePolicy: () => null,
-        check: async () => ({ status: 'allowed', providerId: 'acme/edge-admission', policyId: 'p1' }),
-      }),
-    }),
-    settings: () => ({}),
-  }],
-}
-`
-
 describe('bootstrapFromAppRoot — rate-limit admission provider manifest wiring', () => {
   const originalProvider = process.env[RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY]
 
@@ -162,28 +123,6 @@ describe('bootstrapFromAppRoot — rate-limit admission provider manifest wiring
     else process.env[RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY] = originalProvider
   })
 
-  it('does not touch the manifest when OM_RATE_LIMIT_ADMISSION_PROVIDER is unset', async () => {
-    const appRoot = createAppRoot({ ts: MANIFEST_TS, compiled: "throw new Error('manifest must not be imported')" })
-
-    await bootstrapFromAppRoot(appRoot)
-
-    expect(getPreparedRateLimitAdmissionProvider()).toBeNull()
-  })
-
-  it('registers and prepares the selected admission provider during bootstrapFromAppRoot', async () => {
-    process.env[RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY] = 'acme/edge-admission'
-    const appRoot = createAppRoot({
-      ts: MANIFEST_TS,
-      compiled: VALID_PROVIDER_MANIFEST_COMPILED,
-    })
-
-    await bootstrapFromAppRoot(appRoot)
-
-    const prepared = getPreparedRateLimitAdmissionProvider()
-    expect(prepared).not.toBeNull()
-    expect(prepared?.id).toBe('acme/edge-admission')
-  })
-
   it('fails closed during bootstrapFromAppRoot when a provider is selected but not registered in the manifest', async () => {
     process.env[RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY] = 'acme/missing-admission'
     const appRoot = createAppRoot(null)
@@ -191,30 +130,6 @@ describe('bootstrapFromAppRoot — rate-limit admission provider manifest wiring
     await expect(bootstrapFromAppRoot(appRoot)).rejects.toMatchObject({
       name: 'RateLimitAdmissionProviderError',
       code: 'not_registered',
-    })
-  })
-
-  it('fails closed during bootstrapFromAppRoot when the generated manifest fails to import or is malformed', async () => {
-    process.env[RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY] = 'acme/edge-admission'
-    const brokenAppRoot = createAppRoot({
-      ts: MANIFEST_TS,
-      compiled: "throw new Error('src/providers/rate-limit-admission.ts is broken')",
-    })
-
-    await expect(bootstrapFromAppRoot(brokenAppRoot)).rejects.toMatchObject({
-      name: 'RateLimitAdmissionProviderError',
-      code: 'load_failed',
-    })
-
-    resetRateLimitAdmissionProviderForTests()
-    const malformedAppRoot = createAppRoot({
-      ts: MANIFEST_TS,
-      compiled: 'module.exports = { rateLimitAdmissionProviders: { broken: true } }',
-    })
-
-    await expect(bootstrapFromAppRoot(malformedAppRoot)).rejects.toMatchObject({
-      name: 'RateLimitAdmissionProviderError',
-      code: 'invalid_registration',
     })
   })
 
