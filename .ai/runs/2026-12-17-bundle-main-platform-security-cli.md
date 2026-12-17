@@ -562,3 +562,32 @@ update, currentCI/cleanup evidence and exact owned lease CAS release last.
 No source write follows release. Root owns independent acceptance, required
 hostedCI follow-up and unwaived independent approval/humanQA. Existing
 changes-requested and QA labels are preserved; no selfapproval is submitted.
+
+
+## Commissioned common CI test correction — 2026-12-18
+
+Owner: run `c63126e9-5d7e-40b3-84a0-aa93467d8732`; exact trusted starting
+public head `85282e1a35b61df611bfcc9f3c8c954a42aa9bdc`, fresh normal claim.
+
+### Phase 12: Preserve canonical reconciliation and all existing race oracles
+
+- [ ] 12.1 Verify accepted single-test patch/source/provenance identity, then carry only credited test commit0c1b42ea25; retain strict canonical metadata/schema, legacy fields, first/replay nonleakage and every other race oracle.
+- [ ] 12.2 Run actual own-source Node24 whole-file real PostgreSQL31 cases with unchanged default6x50 stress/parallel10/pool10/timeouts; run exact Node24 docs4 and prove every other tracked blob/credit unchanged.
+- [ ] 12.3 Publish ordinary existing-branch update under fresh ownership/head/reset fences, update existing outcome/body/current-head triage/rationale, record exact CI and cleanup, then release only this exact owned lease by atomic expected-SHA compare-and-delete LAST.
+
+Source identity at85282 matches accepted privacy64ca/pre0c1b for the test,
+producer, reconciliation helper/schema and operation/public sanitizer. Accepted
+commit0c1b42ea25 changes only the test and has verified original author/date.
+Only this test and this existing plan may change. The reviewed storefront tree
+is exactb5f81aa889f6896e3ab448af7f27f9260c05d170, but the JSON is510af819,
+with an existing reasoned storefront-ui entry from85282. Conditional missing-
+entry repair is therefore inapplicable; preserve the current JSON exactly.
+
+No production, gate, schema, API, timeout, rounds, skip, provider, dependency,
+lockfile, workflow or other PR mutation. Preserve all runtime/quota/CLI/native/
+harness/credit records. Historical3native/15passes remain tied to9ec; this
+bounded expectation-only correction requires no new native/browser rounds.
+Full hosted CI, independent review and human QA remain unverified/unwaived.
+Root owns parent acceptance and later CI; this run will not wait for CI or
+substitute broad local gates for pending checks. Step12.3 is an external final
+action recorded in root Assets and existing outcome after the last source commit.
