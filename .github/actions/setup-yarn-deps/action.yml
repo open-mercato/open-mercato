@@ -7,13 +7,6 @@ inputs:
   save-cache:
     description: Seed the shared dependency caches on pushes.
     default: 'false'
-  restore-turbo-cache:
-    description: Restore cached Turbo lint results.
-    default: 'false'
-outputs:
-  turbo-cache-hit:
-    description: Whether the exact Turbo lint cache key was restored.
-    value: ${{ steps.turbo.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -70,12 +63,3 @@ runs:
       with:
         path: .yarn/cache
         key: ${{ steps.yarn.outputs.cache-primary-key }}
-
-    - name: Restore Turbo lint cache
-      id: turbo
-      if: inputs.restore-turbo-cache == 'true'
-      uses: actions/cache/restore@v6
-      with:
-        path: .turbo
-        key: turbo-lint-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-${{ github.sha }}
-        restore-keys: turbo-lint-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-
