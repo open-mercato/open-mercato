@@ -38,7 +38,7 @@ This file is the single spec for persistent cache sealing; the design-only copy 
    - *Everyone else (0.13.0).* The code default flips from `off` to `write` in the next minor release. The 0.12.0 upgrade note tells fleets that set no value to set `read-only` explicitly first if they cannot switch every process at once. #10179 stays open until that flip lands.
 
    An unreadable sealed entry is only a miss, unlike an unreadable sealed queue job, so starting in `write` cannot lose data. The startup warning and the `om.cache.sealing_issues` metric make a misconfigured `write` deployment visible.
-4. **Performance budget.** Acceptance on a local Redis, measured by the opt-in benchmark in `packages/cache/src/__tests__/redis.performance.live.test.ts` (`OM_CACHE_SEALING_BENCHMARK=1 CACHE_REDIS_URL=…`): sealed cache-hit p95 within +1 ms of legacy for list entries up to 64 KB JSON; seal and open p95 under 0.2 ms at 64 KB; stored size with compression off at most 1 KB fixed overhead per entry plus 1.4× the legacy size (the envelope, IV, tag, base64 and the sealed metadata record cost a constant ~0.8 KB that dominates small entries); cold key resolution paid once per tenant and process. Measured against that budget: all list entries pass (1.34×), and the 1-row detail entry passes the fixed-overhead form (2.3 KB ≤ 1 + 1.4 × 1.5 KB) although its plain ratio is 1.53×. The benchmark prints numbers and does not assert the budget, and it resolves keys through a stub key service. End-to-end CRUD list latency through the HTTP route and Vault cold-start key resolution are not measured; they remain open ([#12848](https://github.com/open-mercato/open-mercato/issues/12848)).
+4. **Performance budget.** Acceptance on a local Redis, measured by the opt-in benchmark in `packages/cache/src/__tests__/redis.performance.live.test.ts` (`OM_CACHE_SEALING_BENCHMARK=1 CACHE_REDIS_URL=…`): sealed cache-hit p95 within +1 ms of legacy for list entries up to 64 KB JSON; seal and open p95 under 0.2 ms at 64 KB; stored size with compression off at most 1 KB fixed overhead per entry plus 1.4× the legacy size (the envelope, IV, tag, base64 and the sealed metadata record cost a constant ~0.8 KB that dominates small entries); cold key resolution paid once per tenant and process. Measured against that budget: all list entries pass (1.34×), and the 1-row detail entry passes the fixed-overhead form (2.3 KB ≤ 1 + 1.4 × 1.5 KB) although its plain ratio is 1.53×. The benchmark prints numbers and does not assert the budget, and it resolves keys through a stub key service. A second opt-in benchmark, `packages/core/src/modules/customers/api/people/__tests__/cache-sealing.benchmark.pg.test.ts` (`OM_PG_INTEGRATION=1 OM_CACHE_SEALING_BENCHMARK=1`), measures end-to-end people list latency through the route and key resolution through a real Vault ([#12848](https://github.com/open-mercato/open-mercato/issues/12848)). Sealing adds no latency on the route beyond run-to-run noise, and a Vault key lookup costs ~1–2 ms once per tenant and process and again after each DEK cache expiry (results below).
 5. **Observability.** `CacheServiceOptions.onSealingIssue` receives every skipped seal and failed open (`operation`, `reason`, `strategy`, and `error` only when the sealer threw) without keys, values or tenant ids. Core counts them as `om.cache.sealing_issues{operation,reason,strategy}`, reports thrown errors to `reportError` (`cache.seal_failed`, `cache.open_failed`) unthrottled, and logs at most one warning per minute per operation, reason and strategy (`unscoped` is counted only). With `write` and tenant data encryption disabled, Core logs one startup warning because every tenant fill would be skipped.
 
 #### Measured results (2026-12-16, local Redis 7 in Docker, Apple Silicon, Node 24)
@@ -53,7 +53,30 @@ People-like list payloads; times in ms; stored bytes are the value plus metadata
 | List, 100 rows | 62 KB | off | 62.7 KB | 83.9 KB | 0.50 / 1.12 | 0.69 / 1.47 | 0.042 / 0.057 | 0.054 / 0.168 |
 | List, 100 rows | 62 KB | zstd | 8.2 KB | 63.4 KB | 0.37 / 0.51 | 0.75 / 1.31 | 0.042 / 0.057 | 0.054 / 0.168 |
 
-Cold key resolution through `TenantDataEncryptionService` with the env-derived key: p50 62 ms, p95 69 ms (PBKDF2 derivation), once per tenant and process; the same key then serves the data path. With Vault, the first operation after a cold start or the 15-minute DEK expiry adds one Vault round trip, not measured here. Steady-state reads try the current key first and walk the other permitted read keys only when it fails; writes seal value and metadata concurrently. The sealer builds its key service lazily on first use and reuses the process KMS.
+Cold key resolution through `TenantDataEncryptionService` with the env-derived key: p50 62 ms, p95 69 ms (PBKDF2 derivation), once per tenant and process; the same key then serves the data path. With Vault, the first operation after a cold start or the 15-minute DEK expiry adds one Vault round trip, measured below. Steady-state reads try the current key first and walk the other permitted read keys only when it fails; writes seal value and metadata concurrently. The sealer builds its key service lazily on first use and reuses the process KMS.
+
+#### End-to-end and Vault results (2026-12-17, #12848)
+
+Measured by `cache-sealing.benchmark.pg.test.ts`: the production people list route (`GET /api/customers/people?pageSize=50`, 50 encrypted people) runs against Postgres 16, Redis 7 and a HashiCorp Vault 1.18 dev server in local Docker containers (Apple Silicon, Node 24), with tenant data encryption on, `ENABLE_CRUD_API_CACHE=true` and compression off. Auth, organization scope and DI are mocked as in the other people `.pg` suites, so Next.js routing and the auth lookup are excluded; both modes pay them equally. Modes alternate over 3 rounds; times in ms.
+
+| Mode | Stored (list entry + metadata) | Miss p50 / p95 (n=90) | Hit p50 / p95 (n=300) |
+| --- | --- | --- | --- |
+| `off` | 62.1 KB | 54.8 / 62.2 | 44.3 / 49.3 |
+| `write` | 79.0 KB | 54.9 / 60.1 | 44.5 / 50.2 |
+
+The sealing cost on the route is lost in run-to-run noise: +0.3 ms p50 and +0.9 ms p95 on a hit, and no measurable difference on a miss, where the database read and row decryption dominate. Earlier runs on the same, busier machine gave hit p50 45.8 (`off`) / 46.4 (`write`) and 44.9 / 44.8, and miss p50 56.7 / 55.2 and 58.4 / 60.8 (with noisier p95 values on the busy machine, so only the p50 deltas are meaningful at this sample size). A hit still costs ~45 ms because the people route's `afterList` hook re-reads and decrypts the listed entities and profiles on every request, cached or not. That cost is independent of sealing.
+
+First sealed cache operation through the same Vault, 15 fresh processes per operation (new ORM, KMS and key caches, Redis already connected). The 15-minute `get` and `set` cases each advance the clock past `DEFAULT_VAULT_DEK_TTL_MS` in a separate warm process so both hit Vault:
+
+| Case | p50 / p95 |
+| --- | --- |
+| Cold start, first `get` (sealed hit) | 1.6 / 2.4 |
+| Cold start, first `set` | 2.4 / 3.0 |
+| Warm `get`, same process | 0.4 / 0.7 |
+| After DEK cache expiry, first `get` | 1.4 / 2.4 |
+| After DEK cache expiry, first `set` | 2.1 / 2.9 |
+
+A local Vault round trip adds ~1–2 ms at p50, paid once per tenant and process and again after each expiry. A remote Vault adds its network round trip to these figures once per tenant every 15 minutes, which the budget's once-per-tenant-and-process rule allows.
 
 ### Feasibility within the current package boundaries
 
@@ -126,16 +149,19 @@ New entries use the current DEK. Existing sealed entries remain usable with perm
 ### Phase 2 — Rollout (shipped in #12785, except the 0.13.0 default flip)
 
 1. The live Redis CRUD suite (`crud-factory.redis.live.test.ts`) runs list reads through sealed entries under both compression settings and checks invalidation. Key rotation, tenant scopes and structural purge are covered in the cache suite.
-2. The upgrade note documents the staged rollout, legacy cleanup and rollback. New installs and compose stacks start in `write`. Still to do: flip the code default in 0.13.0 (#10179), measure end-to-end CRUD latency and Vault cold-start key resolution (#12848), then archive this spec. Hardening follow-ups: key-outage backoff and a distinct read reason (#12846), a per-record HKDF salt (#12847).
+2. The upgrade note documents the staged rollout, legacy cleanup and rollback. New installs and compose stacks start in `write`. End-to-end CRUD latency and Vault cold-start key resolution are measured (#12848, results above). Still to do: flip the code default in 0.13.0 (#10179), then archive this spec.
+3. If lazy initialization of the key service fails, cache operations share the failure for one second before retrying. Reads with unavailable keys report `key_unavailable` (#12846). New ciphertext envelopes use a version marker and a random 32-byte HKDF salt for each record (#12847). The physical key format stays the same, so cache invalidation works across both ciphertext versions. Readers accept the original unsalted envelopes until they expire. During a mixed-version rollout, older readers treat newer ciphertext as a miss.
 
 ## Final Compliance Report
 
 The implementation preserves provider methods and HTTP contracts and reuses the established tenant key policy. Runtime rollout is opt-in. Authorization to change application code does not perform the fleet cutover or delete legacy records.
 
-The cache, Core bootstrap, CLI and Akeneo importer suites listed under the requirements pass, as do the live Redis CRUD tests. The opt-in benchmark supplies the measurements above. Not verified: end-to-end CRUD latency through HTTP and Vault cold-start key resolution.
+The cache, Core bootstrap, CLI and Akeneo importer suites listed under the requirements pass, as do the live Redis CRUD tests. The two opt-in benchmarks supply the measurements above, including people list latency through the route and Vault key resolution (#12848). Not covered: Next.js routing and auth on top of the route handler, and a remote Vault's network latency.
 
 ## Changelog
 
 - 2026-12-16 — Proposed and implemented opt-in persistent-boundary sealing with tenant key resolution and compatible maintenance.
 - 2026-12-16 — Review follow-up: recorded the compression-order, global-scope, default-mode and performance decisions with benchmark results; added the global allowlist, sealing-issue reporting and the `write`-without-encryption startup warning.
 - 2026-12-16 — Re-review follow-up: the `yarn generate` purge registers the generated entities before resolving keys and drops sealed records it cannot open instead of aborting; the Akeneo media-rejection marker is tenant-scoped and the last wildcard allowlist pattern is gone; new installs and compose stacks start in `write` and the code default flips in 0.13.0; budget restated as fixed overhead plus ratio; Risks table gains Redis growth; requirement evidence and implementation text describe the shipped code.
+- 2026-12-17 — Added key-service retry backoff, distinct read-outage telemetry and per-record HKDF salt with compatible reads.
+- 2026-12-17 — Measured end-to-end people list latency through the route (miss and hit, `off` vs `write`) and Vault cold-start and DEK-expiry key resolution with a new opt-in benchmark (#12848).

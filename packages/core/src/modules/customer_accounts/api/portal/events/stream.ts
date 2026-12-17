@@ -17,6 +17,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isPortalBroadcastEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getCustomerAuthFromRequest, type CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 
@@ -24,6 +25,10 @@ export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth:
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_PAYLOAD_BYTES = 4096
+const PORTAL_EVENT_REQUIRED_FEATURES = new Map([
+  ['warranty_claims.claim.portal_status_changed', 'portal.warranty_claims.view'],
+  ['warranty_claims.claim.comment_added', 'portal.warranty_claims.view'],
+])
 
 type PortalSseIdentity = {
   tenantId: string
@@ -42,6 +47,7 @@ type PortalSseConnection = {
   tenantId: string
   organizationId: string
   customerUserId: string
+  resolvedFeatures: readonly string[]
   send: (data: string) => void
   close: () => void
 }
@@ -177,6 +183,8 @@ async function broadcastPortalEvent(
   const data = payload ?? {}
   const audience = applyTrustedScope(normalizeAudience(data), options)
   if (!audience) return
+  const requiredFeature = PORTAL_EVENT_REQUIRED_FEATURES.get(eventName)
+  if (requiredFeature && audience.recipientUserScopes.length === 0) return
   const organizationId = audience.organizationScopes[0] ?? ''
 
   let ssePayload = JSON.stringify({
@@ -204,6 +212,7 @@ async function broadcastPortalEvent(
 
   for (const conn of portalConnections) {
     if (!matchesAudience(conn, audience)) continue
+    if (requiredFeature && !authorizeFeatures([requiredFeature], { grantedFeatures: conn.resolvedFeatures })) continue
     try {
       conn.send(ssePayload)
     } catch {
@@ -321,6 +330,7 @@ export async function GET(req: Request): Promise<Response> {
         tenantId: authorizedIdentity.tenantId,
         organizationId: authorizedIdentity.organizationId,
         customerUserId: authorizedIdentity.customerUserId,
+        resolvedFeatures: auth.resolvedFeatures,
         send,
         close: closeConnection,
       }
@@ -365,6 +375,8 @@ export async function GET(req: Request): Promise<Response> {
       if (cleanedUp) return
       if (!freshAuth || !identitiesMatch(authorizedIdentity, toIdentity(freshAuth))) {
         closeConnection()
+      } else if (connection) {
+        connection.resolvedFeatures = freshAuth.resolvedFeatures
       }
     } catch (error) {
       getTelemetryRuntime()?.reportError(error, {
@@ -427,7 +439,7 @@ export async function GET(req: Request): Promise<Response> {
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Subscribe to portal events via SSE (Portal Event Bridge)',
-  description: 'Server-bounded SSE connection that receives server-side events marked with portalBroadcast: true. Events are filtered by the customer\'s tenant, organization, and recipient user audience. The customer session is revalidated periodically and the connection is closed once the session is no longer valid or its bounded lifetime ends; clients must reconnect.',
+  description: 'Server-bounded SSE connection that receives server-side events marked with portalBroadcast: true. Events are filtered by the customer\'s tenant, organization, recipient user audience, and applicable feature permissions. The customer session is revalidated periodically and the connection is closed once the session is no longer valid or its bounded lifetime ends; clients must reconnect.',
   tags: ['Customer Portal'],
   responses: [
     {

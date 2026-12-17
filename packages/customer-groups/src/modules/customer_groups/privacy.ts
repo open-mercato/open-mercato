@@ -26,6 +26,18 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase', 'retention'],
     },
+    {
+      id: 'customer_groups.purchase_approvals',
+      subjectKinds: ['customer_accounts:user', 'auth:user'],
+      identifierKinds: ['portal_user_id', 'user_id'],
+      tables: ['customer_purchase_approvals'],
+      handler: 'customerPurchaseApprovalPrivacyHandler',
+      eraseMode: 'anonymize',
+      erasePhase: 'dependant',
+      eraseOrder: 60,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['erase', 'retention'],
+    },
   ],
   exemptTables: {
     customer_groups: {

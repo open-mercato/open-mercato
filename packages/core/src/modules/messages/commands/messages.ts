@@ -815,6 +815,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
           tenantId: input.tenantId,
           organizationId: input.organizationId,
           excludeIds: input.attachmentIds,
+          keepCopiesOfExcludedIds: true,
         })
         await linkAttachmentsToMessage(
           em,
@@ -1230,6 +1231,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
           forwardThreadSlice.map((item) => item.id),
           newMessage.id,
           input.tenantId,
+          resolveAttachmentLinkAccess(ctx),
         )
       }
       newMessageId = newMessage.id

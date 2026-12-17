@@ -3613,8 +3613,15 @@ function ScopedSalesDocumentDetail({
           !!record.shippingAddressId ||
           !!record.billingAddressId ||
           !!record.shippingAddressSnapshot ||
-          !!record.billingAddressSnapshot
+          !!record.billingAddressSnapshot ||
+          !!record.shippingAddressCustomValues ||
+          !!record.billingAddressCustomValues
         if (hasAddresses) {
+          if (addressGuardMessage) {
+            setCustomerError(addressGuardMessage)
+            flash(addressGuardMessage, 'error')
+            throw new Error(addressGuardMessage)
+          }
           const confirmed = await confirm({
             title: t(
               'sales.documents.detail.customerChangeConfirm',
@@ -3681,7 +3688,7 @@ function ScopedSalesDocumentDetail({
         setCustomerSaving(false)
       }
     },
-    [customerOptions, record, t, updateDocument]
+    [addressGuardMessage, confirm, customerGuardMessage, customerOptions, record, t, updateDocument]
   )
 
   const handleUpdateCustomerSnapshot = React.useCallback(
@@ -4466,6 +4473,8 @@ function ScopedSalesDocumentDetail({
           kind={kind}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          customerId={record.customerEntityId ?? null}
+          channelId={record.channelId ?? null}
           organizationId={(record as any)?.organizationId ?? (record as any)?.organization_id ?? null}
           tenantId={(record as any)?.tenantId ?? (record as any)?.tenant_id ?? null}
           onActionChange={handleSectionActionChange}

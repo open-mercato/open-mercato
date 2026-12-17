@@ -606,6 +606,12 @@ The handler:
      before proceeding and reject custom `actionData`. The digest binds the stored content;
      the server-only write boundary supplies authenticity. The tenant bot's mutable email is
      not an authorization credential. Separate filings receive separate nonces.
+   - **Repeat delivery.** The subscriber skips inbound messages with a persisted auto-reply
+     or bot proposal, including soft-deleted outcomes. If deliveries overlap during drafting,
+     their compose transactions contend on a bounded advisory lock scoped to the tenant,
+     organization, and inbound message. Each transaction checks for an earlier outcome before
+     committing. A losing transaction rolls back before compose emits any events. Model work
+     runs outside the transaction. Explicit proposal filings keep independent origin keys.
 
 The two proposal commands are dispatchable because `channel_discord/message-types.ts` declares them
 as `defaultActions` of its message type: the messages module builds its allowlist of dispatchable
@@ -1199,6 +1205,11 @@ rule 3), and no variant should be considered done without it.
 ---
 
 ## Changelog
+
+### 2026-12-14 — Deduplicate overlapping AI auto-reply deliveries (#8279)
+
+- Check for a winning outcome inside the compose transaction so overlapping deliveries
+  persist one reply or proposal per scoped inbound message.
 
 ### 2026-10-29 — Bound public signed interaction bodies (#7241)
 
