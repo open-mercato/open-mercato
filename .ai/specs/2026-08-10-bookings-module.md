@@ -1025,11 +1025,12 @@ differently, because they have different standing:
 - **`staff`** is optional and on its way out of core, and its guide says other modules reach it
   only through its public surfaces. It has no listing service today — what it registers checks
   access or computes time tracking. A proposed `staff` spec defines a read-only directory service
-  for another consumer; this change adds two methods to it: list team members or teams of an
-  organization with a search, and look them up by id, returning the name, the card link, the
-  schedule id, the role ids and whether they are active, scoped by tenant and organization and
-  decrypted through the platform's helpers. The `staff` and `staff_teams` plugins use only that
-  service.
+  for another consumer, under the DI key `staffMemberDirectory`. The plugins need that service
+  with four more read methods: list team members and list teams of an organization with a search,
+  and look each up by id, returning the name, the card link, the schedule id, the role ids and
+  whether they are active, scoped by tenant and organization and decrypted through the platform's
+  helpers. The `staff` and `staff_teams` plugins use only that service. Its contract and who
+  delivers it are proposed below ("The `staff` directory service").
 
 Importing a foreign entity class would make a compile-time dependency across a module boundary,
 and server-to-server HTTP is not a platform pattern. Writes to the registries go through the
@@ -1061,6 +1062,106 @@ The `resources` and `staff` plugins answer the unavailability question the same 
 each subject from their registry and ask the read method in `planner` (section 5). The question
 is part of the contract so that a foreign registry can answer differently — for example from its
 own calendar.
+
+### The `staff` directory service
+
+This is a proposal to the maintainers of `staff`, with the alternative we considered. It is one of
+the decisions section 21 lists.
+
+**What exists.** Nothing yet. `staff` registers no directory service (`staff/di.ts`), and it has no
+`services/` folder. The specification `.ai/specs/2026-07-15-staff-member-directory.md` is merged
+with status `Proposed`. It defines the DI key `staffMemberDirectory`, the interface
+`StaffMemberDirectory` with one method, `listActiveSchedulingRefs`, keyed by user ids for another
+consumer, the file `staff/services/staffMemberDirectory.ts`, and the public import path
+`@open-mercato/core/modules/staff`. Issue #4350 records the intent to implement it and says it
+"does not start implementation".
+
+**What this module needs on top.** That one method answers "which staff members are these users".
+The provider plugins ask two other questions, for members and for teams: "list what you have, with
+a search" and "give me these records by id".
+
+**Proposal: the same key, the same interface, four optional methods.**
+
+```ts
+// packages/core/src/modules/staff/services/staffMemberDirectory.ts — DI key `staffMemberDirectory`
+
+export type StaffDirectoryMember = {
+  staffMemberId: string
+  displayName: string
+  href: string                           // the member's card in the staff backend
+  userId: string | null
+  teamId: string | null
+  roleIds: string[]
+  availabilityRuleSetId: string | null
+  isActive: boolean
+}
+
+export type StaffDirectoryTeam = {
+  teamId: string
+  name: string
+  href: string
+  isActive: boolean
+}
+
+export type StaffDirectoryPage<T> = { items: T[]; total: number; page: number; pageSize: number }
+
+type StaffDirectoryScope = { tenantId: string; organizationId: string }
+type StaffDirectoryListParams = StaffDirectoryScope & {
+  search?: string                        // matches the name; case-insensitive
+  includeInactive?: boolean              // default false
+  page?: number                          // default 1
+  pageSize?: number                      // default 50, at most 100
+}
+
+export interface StaffMemberDirectory {
+  listActiveSchedulingRefs(/* as the staff directory spec defines it; unchanged */)
+
+  listMembers?(params: StaffDirectoryListParams): Promise<StaffDirectoryPage<StaffDirectoryMember>>
+  getMembersByIds?(params: StaffDirectoryScope & { ids: string[] }): Promise<StaffDirectoryMember[]>
+  listTeams?(params: StaffDirectoryListParams): Promise<StaffDirectoryPage<StaffDirectoryTeam>>
+  getTeamsByIds?(params: StaffDirectoryScope & { ids: string[] }): Promise<StaffDirectoryTeam[]>
+}
+```
+
+- **Same rules as the base method.** Tenant and organization in every query predicate and in the
+  scope of the decrypting read helper; soft-deleted rows never returned; no write, no event, no
+  cache; typed internal input, with authorization left to the consumer. The plugins check
+  `staff.view` before they list (below).
+- **Lists** are sorted by name, then id, and paged with a total. The search runs inside `staff`, on
+  the name as `staff` stores it, so the consumer never learns whether that column is encrypted.
+- **Lookups by id** deduplicate their input, read in chunks of at most 500 ids — one query per
+  chunk, as the base method does — and return inactive records too, because a subject's name must
+  still resolve after its member is deactivated. An id that is missing, soft-deleted or in another
+  organization is simply absent from the result.
+- **Optional on the interface**, for the same reason as the planner method: the staff directory
+  specification allows that "additive optional fields or methods may be introduced later". The
+  plugins check for the method they call and are not registered when it is missing.
+- **Stable once released.** The key, the types and the import path become contract surfaces under
+  `BACKWARD_COMPATIBILITY.md`, and the staff directory specification already says the key and the
+  method semantics "remain unchanged across the move" when `staff` leaves core. The change adds
+  the service to the DI table of `staff/AGENTS.md` and the `./modules/staff` export to
+  `packages/core/package.json`, as that specification requires.
+- **Phase 3** adds a fifth method on the same service — the organization's team roles by name
+  (section 16). It is not part of phase 1.
+
+**Who delivers it — two options.**
+
+*Option A (recommended): this work delivers the whole service.* It implements the base contract
+exactly as `2026-07-15-staff-member-directory.md` defines it — the method, the registration, the
+export, its tests — and the four methods above, and it references #4350. Consequences: step 5 of
+the plan does not wait for anyone; the base method ships with a consumer-independent test suite
+from its own specification; the change needs the agreement of whoever holds #4350, and it is a
+change to `staff`, which keeps its own distribution agreement under the modularization
+specification. It can reach `main` as its own change before the bookings change (section 22).
+
+*Option B: the maintainers of `staff` deliver the base service first, and this work adds the four
+methods after it.* Consequences: the ownership of the base contract stays where its specification
+put it; the people and crews part of step 5 waits for a change this work does not schedule. The
+module can still ship for things only — the `resources` plugin needs nothing from `staff` — with
+people and crews following when the service lands.
+
+We did not propose a second service under another key for this module's needs: two directory
+services in `staff` with overlapping reads would be harder to keep stable than one.
 
 ### How it looks in the interface
 
