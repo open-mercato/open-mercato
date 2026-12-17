@@ -95,6 +95,15 @@ describeWithPostgres('wms inventory reserve demand race against real PostgreSQL'
       pool: { min: 0, max: 8 },
     })
     await orm.schema.create()
+    await orm.em.execute(`
+      create table if not exists catalog_product_variants (
+        id uuid primary key,
+        product_id uuid,
+        organization_id uuid not null,
+        tenant_id uuid not null,
+        deleted_at timestamptz null
+      )
+    `)
   }, 120_000)
 
   afterAll(async () => {
