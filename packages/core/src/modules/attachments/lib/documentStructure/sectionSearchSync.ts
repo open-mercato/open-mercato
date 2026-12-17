@@ -26,7 +26,11 @@ export type DocumentSectionSearchEventBus = {
   emitEvent(
     event: string,
     payload: Record<string, unknown>,
-    options?: { rethrowHandlerErrors?: boolean },
+    options?: {
+      tenantId?: string | null
+      organizationId?: string | null
+      rethrowHandlerErrors?: boolean
+    },
   ): Promise<unknown>
 }
 
@@ -217,14 +221,18 @@ async function emitForIds(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     }
+    const scopeOptions = {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    }
     if (propagateDeleteFailure) {
       await eventBus.emitEvent(event, {
         ...payload,
         propagateSearchDeleteFailure: true,
         coverageBaseDelta: 0,
-      }, { rethrowHandlerErrors: true })
+      }, { ...scopeOptions, rethrowHandlerErrors: true })
     } else {
-      await eventBus.emitEvent(event, payload)
+      await eventBus.emitEvent(event, payload, scopeOptions)
     }
   }
   return recordIds.length
