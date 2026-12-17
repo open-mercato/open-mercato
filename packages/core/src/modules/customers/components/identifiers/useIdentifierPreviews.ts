@@ -1,6 +1,5 @@
 import * as React from 'react'
 import { getCurrentOrganizationScope, getCurrentOrganizationScopeVersion, readRequestOrganizationScope, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
-import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 
@@ -14,8 +13,11 @@ function sameScope(left: OrganizationScopeChangedDetail, right: OrganizationScop
   return left.organizationId === right.organizationId && left.tenantId === right.tenantId
 }
 
-function createScopeCheck(version: number) {
+function createScopeCheck() {
+  const version = getCurrentOrganizationScopeVersion()
+  const initial = getCurrentOrganizationScope()
   let expected = readRequestOrganizationScope()
+  if (expected && (initial.organizationId || initial.tenantId)) expected = initial
   return () => {
     if (version !== getCurrentOrganizationScopeVersion()) return false
     const current = readRequestOrganizationScope()
@@ -29,8 +31,7 @@ function createScopeCheck(version: number) {
 }
 
 export function useIdentifierPreviews(enabled = true) {
-  const scopeVersion = useOrganizationScopeVersion()
-  const isScopeCurrent = React.useMemo(() => createScopeCheck(scopeVersion), [scopeVersion])
+  const [isScopeCurrent] = React.useState(createScopeCheck)
   const latest = React.useRef(0)
   const [revision, setRevision] = React.useState(0)
   const previews = React.useMemo(() => {

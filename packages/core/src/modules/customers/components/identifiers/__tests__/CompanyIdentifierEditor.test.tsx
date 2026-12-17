@@ -54,6 +54,25 @@ describe('Company identifier fields', () => {
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
   })
 
+  it('keeps the original request scope if the first switcher event reports a different organization', () => {
+    const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
+    document.cookie = 'om_selected_org=company-org'
+    document.cookie = 'om_selected_tenant=company-tenant'
+    try {
+      const { result, rerender } = renderHook(() => useIdentifierPreviews())
+      expect(result.current.previews.isScopeCurrent()).toBe(true)
+      document.cookie = 'om_selected_org=another-org'
+      act(() => emitOrganizationScopeChanged({ ...initial, organizationId: 'another-org' }, initial))
+      rerender()
+      expect(result.current.previews.isScopeCurrent()).toBe(false)
+      expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+      document.cookie = 'om_selected_tenant=; max-age=0'
+      act(() => emitOrganizationScopeChanged(initial))
+    }
+  })
+
   it('accepts the initial organization when the switcher persists the server selection after the form mounts', () => {
     const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
     const version = getCurrentOrganizationScopeVersion()
@@ -87,8 +106,12 @@ describe('Company identifier fields', () => {
     document.cookie = 'om_selected_tenant=company-tenant'
     try {
       const { result } = renderHook(() => useIdentifierPreviews())
+      const pendingSubmit = result.current.assertCurrent
       expect(result.current.previews.isScopeCurrent()).toBe(false)
-      expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
+      expect(() => pendingSubmit(t)).toThrow('customers.identifiers.errors.scopeChanged')
+      document.cookie = 'om_selected_org=company-org'
+      expect(() => pendingSubmit(t)).not.toThrow()
+      expect(result.current.previews.isScopeCurrent()).toBe(true)
     } finally {
       document.cookie = 'om_selected_org=; max-age=0'
       document.cookie = 'om_selected_tenant=; max-age=0'
@@ -251,7 +274,6 @@ describe('Private company identifier duplicate preview', () => {
     const edited = Promise.withResolvers<ApiCallResult<unknown>>()
     const switched = Promise.withResolvers<ApiCallResult<unknown>>()
     jest.mocked(apiCall).mockReturnValueOnce(edited.promise).mockReturnValueOnce(switched.promise)
-      .mockResolvedValueOnce(response([match], false))
     renderWithProviders(<IdentifierForm save={save} />, { dict: en })
     const form = screen.getByRole('form')
     fireEvent.submit(form)
@@ -264,10 +286,10 @@ describe('Private company identifier duplicate preview', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(save).not.toHaveBeenCalled()
     await act(() => jest.advanceTimersByTimeAsync(350))
-    expect(screen.getByRole('alert')).toHaveTextContent(match.displayName)
-    fireEvent.submit(form)
-    expect(save).toHaveBeenCalledTimes(1)
-    expect(apiCall).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('alert')).toHaveTextContent(en['customers.identifiers.errors.scopeChanged'])
+    await act(async () => { fireEvent.submit(form) })
+    expect(save).not.toHaveBeenCalled()
+    expect(apiCall).toHaveBeenCalledTimes(2)
   })
 
   it('allows manual submission when the preview times out', async () => {

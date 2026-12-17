@@ -164,7 +164,7 @@ describe('Company create duplicate checks', () => {
     }
   })
 
-  it('rejects a pending submission when the organization changes after a successful preview', async () => {
+  it('never sends a surviving draft under a different organization after a successful preview', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
     jest.mocked(apiCall).mockResolvedValue({ ...created, status: 200, result: { matches: [], truncated: false } })
     await renderDraftForm()
@@ -177,9 +177,10 @@ describe('Company create duplicate checks', () => {
     })
     expect(createCrud).not.toHaveBeenCalled()
     await act(() => jest.advanceTimersByTimeAsync(350))
-    expect(apiCall).toHaveBeenCalledTimes(2)
-    await act(async () => { await form.onSubmit?.(company) })
-    expect(createCrud).toHaveBeenCalledTimes(1)
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('alert')).toHaveTextContent(en['customers.identifiers.errors.scopeChanged'])
+    await expect(form.onSubmit?.(company)).rejects.toMatchObject({ message: en['customers.identifiers.errors.scopeChanged'] })
+    expect(createCrud).not.toHaveBeenCalled()
   })
 
   it('freezes drafts until the company request fails or the page redirects', async () => {
