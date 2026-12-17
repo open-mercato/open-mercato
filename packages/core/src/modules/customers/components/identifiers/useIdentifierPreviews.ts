@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { getCurrentOrganizationScopeVersion, readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
-import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScope, getCurrentOrganizationScopeVersion, readRequestOrganizationScope, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 
@@ -10,21 +10,27 @@ export type PreviewCheck = {
   run: () => Promise<boolean>
 }
 
+function sameScope(left: OrganizationScopeChangedDetail, right: OrganizationScopeChangedDetail) {
+  return left.organizationId === right.organizationId && left.tenantId === right.tenantId
+}
+
+function createScopeCheck(version: number) {
+  let expected = readRequestOrganizationScope()
+  return () => {
+    if (version !== getCurrentOrganizationScopeVersion()) return false
+    const current = readRequestOrganizationScope()
+    if (!current) return expected === null
+    if (expected && !sameScope(expected, current)) return false
+    const selected = getCurrentOrganizationScope()
+    if ((!expected || selected.organizationId || selected.tenantId) && !sameScope(selected, current)) return false
+    expected ??= current
+    return true
+  }
+}
+
 export function useIdentifierPreviews(enabled = true) {
   const scopeVersion = useOrganizationScopeVersion()
-  const selection = useOrganizationScopeDetail()
-  const requestScope = React.useMemo(() => readRequestOrganizationScope() ?? selection, [selection])
-  const acceptedScope = React.useRef({ selection, requestScope })
-  React.useLayoutEffect(() => {
-    acceptedScope.current = { selection, requestScope }
-  }, [selection, requestScope])
-  const isScopeCurrent = React.useCallback(() => {
-    const current = readRequestOrganizationScope() ?? acceptedScope.current.selection
-    const expected = acceptedScope.current.requestScope
-    return scopeVersion === getCurrentOrganizationScopeVersion()
-      && expected.organizationId === current.organizationId
-      && expected.tenantId === current.tenantId
-  }, [scopeVersion])
+  const isScopeCurrent = React.useMemo(() => createScopeCheck(scopeVersion), [scopeVersion])
   const latest = React.useRef(0)
   const [revision, setRevision] = React.useState(0)
   const previews = React.useMemo(() => {
@@ -60,7 +66,7 @@ export function useIdentifierPreviews(enabled = true) {
         loading.focus()
         return
       }
-      const pending = [...checks].filter((check) => !check.ready && check.element.closest('form') === form)
+      const pending = [...checks].filter((check) => check.element.closest('form') === form && (!check.ready || !isScopeCurrent()))
       if (!pending.length) return
       event.preventDefault()
       event.stopPropagation()

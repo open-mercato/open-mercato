@@ -49,40 +49,67 @@ export function CompanyIdentifierPreview({ input, previews }: {
 
   React.useLayoutEffect(() => {
     if (!host.current) return
-    const controller = new AbortController()
-    let active = true
+    let controller: AbortController | undefined
+    let blocked = false
     let timeout: number | undefined
     let result: Promise<boolean> | undefined
-    const check: PreviewCheck = { element: host.current, ready: false, run: () => result ??= load() }
+    const check: PreviewCheck = { element: host.current, ready: false, run }
     const unregister = previews?.register(check)
-    const timer = window.setTimeout(check.run, 350)
+    const timer = window.setTimeout(run, 350)
+
+    function cancel() {
+      window.clearTimeout(timer)
+      window.clearTimeout(timeout)
+      controller?.abort()
+      controller = undefined
+      result = undefined
+    }
 
     function rejectScopeChange() {
-      check.ready = true
+      cancel()
+      check.ready = false
+      blocked = true
       setState({ request, preview: 'scopeChanged' })
       return true
     }
 
+    function refreshScope() {
+      if (!previews?.isScopeCurrent()) rejectScopeChange()
+      else if (blocked) void run()
+    }
+
+    function run() {
+      if (previews && !previews.isScopeCurrent()) return Promise.resolve(rejectScopeChange())
+      return result ??= load()
+    }
+
     async function load() {
       window.clearTimeout(timer)
-      if (previews && !previews.isScopeCurrent()) return rejectScopeChange()
+      blocked = false
+      const active = new AbortController()
+      controller = active
       setState({ request, preview: 'loading' })
-      timeout = window.setTimeout(() => controller.abort(), 5000)
-      const preview = await fetchPreview(request.body, request.isDraft, controller.signal)
+      timeout = window.setTimeout(() => active.abort(), 5000)
+      const preview = await fetchPreview(request.body, request.isDraft, active.signal)
+      if (controller !== active) return false
       window.clearTimeout(timeout)
-      if (!active) return false
       if (previews && !previews.isScopeCurrent()) return rejectScopeChange()
       check.ready = true
       setState({ request, preview })
       return typeof preview !== 'string' && (preview.matches.length > 0 || preview.truncated)
     }
 
+    if (previews) {
+      window.addEventListener('focus', refreshScope)
+      window.addEventListener('pageshow', refreshScope)
+      document.addEventListener('visibilitychange', refreshScope)
+    }
     return () => {
-      active = false
       unregister?.()
-      window.clearTimeout(timer)
-      window.clearTimeout(timeout)
-      controller.abort()
+      cancel()
+      window.removeEventListener('focus', refreshScope)
+      window.removeEventListener('pageshow', refreshScope)
+      document.removeEventListener('visibilitychange', refreshScope)
     }
   }, [previews, request])
 

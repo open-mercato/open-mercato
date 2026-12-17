@@ -62,13 +62,33 @@ describe('Company identifier fields', () => {
     try {
       document.cookie = 'om_selected_org=company-org'
       document.cookie = 'om_selected_tenant=company-tenant'
-      act(() => emitOrganizationScopeChanged(initial, initial))
+      act(() => {
+        emitOrganizationScopeChanged(initial, initial)
+        expect(() => pendingSubmit(t)).not.toThrow()
+      })
       expect(getCurrentOrganizationScopeVersion()).toBe(version)
       expect(() => result.current.assertCurrent(t)).not.toThrow()
       expect(() => pendingSubmit(t)).not.toThrow()
+      document.cookie = 'om_selected_org=; max-age=0'
+      expect(() => pendingSubmit(t)).toThrow('customers.identifiers.errors.scopeChanged')
       document.cookie = 'om_selected_org=another-org'
       expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
       expect(() => pendingSubmit(t)).toThrow('customers.identifiers.errors.scopeChanged')
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+      document.cookie = 'om_selected_tenant=; max-age=0'
+    }
+  })
+
+  it('does not adopt another tab’s cookie when opening an editor under a known selection', () => {
+    const selection = { organizationId: 'company-org', tenantId: 'company-tenant' }
+    act(() => emitOrganizationScopeChanged(selection))
+    document.cookie = 'om_selected_org=another-org'
+    document.cookie = 'om_selected_tenant=company-tenant'
+    try {
+      const { result } = renderHook(() => useIdentifierPreviews())
+      expect(result.current.previews.isScopeCurrent()).toBe(false)
+      expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
     } finally {
       document.cookie = 'om_selected_org=; max-age=0'
       document.cookie = 'om_selected_tenant=; max-age=0'

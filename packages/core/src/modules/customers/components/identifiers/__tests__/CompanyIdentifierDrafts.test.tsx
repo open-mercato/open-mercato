@@ -115,6 +115,55 @@ describe('Company create duplicate checks', () => {
     }
   })
 
+  it('hides old matches on focus and checks again before submitting when the original cookie returns', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
+    jest.mocked(apiCall).mockResolvedValue(duplicate)
+    document.cookie = 'om_selected_org=company-org'
+    try {
+      await renderDraftForm()
+      await act(() => jest.advanceTimersByTimeAsync(350))
+      expect(screen.getByText(match.displayName)).toBeInTheDocument()
+      document.cookie = 'om_selected_org=other-org'
+      fireEvent.focus(window)
+      expect(screen.queryByText(match.displayName)).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent(en['customers.identifiers.errors.scopeChanged'])
+      expect(apiCall).toHaveBeenCalledTimes(1)
+      document.cookie = 'om_selected_org=company-org'
+      await act(async () => { fireEvent.submit(screen.getByRole('form')) })
+      expect(apiCall).toHaveBeenCalledTimes(2)
+      expect(screen.getByText(match.displayName)).toBeInTheDocument()
+      expect(createCrud).not.toHaveBeenCalled()
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+    }
+  })
+
+  it('keeps the first selection when a cookie changes before the first scope event commits', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
+    const pending = Promise.withResolvers<typeof duplicate>()
+    jest.mocked(apiCall).mockReturnValueOnce(pending.promise)
+    const selection = { organizationId: 'company-org', tenantId: 'company-tenant' }
+    document.cookie = 'om_selected_org=company-org'
+    document.cookie = 'om_selected_tenant=company-tenant'
+    try {
+      await renderDraftForm()
+      const startSubmit = form.onSubmit
+      await act(() => jest.advanceTimersByTimeAsync(350))
+      act(() => {
+        emitOrganizationScopeChanged(selection, selection)
+        document.cookie = 'om_selected_org=other-org'
+      })
+      await act(async () => pending.resolve(duplicate))
+      expect(screen.queryByText(match.displayName)).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent(en['customers.identifiers.errors.scopeChanged'])
+      await expect(startSubmit?.(company)).rejects.toMatchObject({ message: en['customers.identifiers.errors.scopeChanged'] })
+      expect(createCrud).not.toHaveBeenCalled()
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+      document.cookie = 'om_selected_tenant=; max-age=0'
+    }
+  })
+
   it('rejects a pending submission when the organization changes after a successful preview', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
     jest.mocked(apiCall).mockResolvedValue({ ...created, status: 200, result: { matches: [], truncated: false } })
