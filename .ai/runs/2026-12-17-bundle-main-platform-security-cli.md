@@ -330,3 +330,23 @@ Sales test retains `c4973b612349df88d809dfadf1b1687a5289ee54` as a cherry-pick
 source trailer; it preserves the complete ordered command assertion.
 The full new-head native run remains pending and is not inferred from that
 blob proof or the previous three-round reports.
+
+### Third source pass: optional audit module boundary
+
+Root found a major new coupling failure at the fixture's hard runtime import
+of the optional `audit_logs` entity (`R1:example:audit_logs`). This is an
+actionable fixture defect, not an inherited baseline failure. Stop the owned
+bootstrap before editing. Replace the hard dependency with canonical optional
+`actionLogService` resolution, fail closed before writes when absent, and
+create replay audit rows through the existing service. Preserve exact actor,
+tenant, organization and resource boundaries during cleanup. The service
+returns detached rows and exposes no delete API; coordinate a legitimate
+cleanup seam rather than using a class-name/metadata trick or changing its
+production contract. Mirror the template, run missing-service guards and the
+unchanged coupling checker, obtain a fresh source rereview, rebuild and execute
+three actual new native rounds. Historical `9698b94aa7` reports retain their
+original head and do not clear this architecture finding.
+
+- [ ] 8.1 Remove the hard optional-module dependency and prove missing-service no-write behavior and exact fixture cleanup.
+- [ ] 8.2 Pass the actual module-coupling check and focused guards; re-review the resulting source.
+- [ ] 8.3 Rebuild the managed environment, qualify three native rounds at the fixed code head, publish evidence and perform terminal cleanup.
