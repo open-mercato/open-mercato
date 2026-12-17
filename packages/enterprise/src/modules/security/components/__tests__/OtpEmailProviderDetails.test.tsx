@@ -13,12 +13,15 @@ test('Email OTP UI waits for the emailed code before confirming enrollment', asy
   mutate.mockResolvedValueOnce({ setupId: 'pending', clientData: {} }).mockResolvedValueOnce({ ok: true })
   const onMethodsChanged = jest.fn()
   render(<I18nProvider locale="en" dict={{}}><OtpEmailProviderDetails onMethodsChanged={onMethodsChanged} /></I18nProvider>)
-  fireEvent.click(screen.getByRole('button', { name: 'Enable email OTP' }))
-  const codeInput = await screen.findByLabelText('security.login.mfaChallenge.otpEmail.codeLabel')
+  fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+  const codeCells = await screen.findAllByRole('textbox')
+  expect(codeCells).toHaveLength(6)
   expect(mutate).toHaveBeenCalledTimes(1)
   expect(onMethodsChanged).not.toHaveBeenCalled()
-  fireEvent.change(codeInput, { target: { value: '123456' } })
-  fireEvent.click(screen.getByRole('button', { name: 'security.profile.mfa.generic.confirm' }))
+  '123456'.split('').forEach((digit, index) => {
+    fireEvent.change(codeCells[index], { target: { value: digit } })
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm setup' }))
   await waitFor(() => expect(onMethodsChanged).toHaveBeenCalledTimes(1))
   expect(mutate).toHaveBeenLastCalledWith('/api/security/mfa/provider/otp_email', expect.objectContaining({
     method: 'PUT',
@@ -33,6 +36,6 @@ test('Email OTP setup displays a localized error for a malformed response', asyn
       <OtpEmailProviderDetails />
     </I18nProvider>,
   )
-  fireEvent.click(screen.getByRole('button', { name: 'Enable email OTP' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
   expect(await screen.findByText('Failed to process the MFA request.')).toBeVisible()
 })

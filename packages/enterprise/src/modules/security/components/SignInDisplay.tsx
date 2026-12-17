@@ -3,7 +3,7 @@
 import type { z } from 'zod'
 import type { adminSignInDtoSchema, profileSignInDtoSchema } from '../data/sign-in-query-validators'
 import { Monitor, Smartphone, Tablet, Bot } from 'lucide-react'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -32,6 +32,19 @@ const mfaLabels = {
 
 const deviceIcons = { desktop: Monitor, mobile: Smartphone, tablet: Tablet, bot: Bot, unknown: Monitor }
 
+const deviceIconNames = { desktop: 'monitor', mobile: 'smartphone', tablet: 'smartphone', bot: 'bot', unknown: 'monitor' } as const
+
+export function resolveSignInDeviceIconName(deviceType: ProfileSignIn['deviceType']): string {
+  return deviceIconNames[deviceType] ?? deviceIconNames.unknown
+}
+
+export function resolveSignInDeviceLabel(item: ProfileSignIn, t: TranslateFn): string {
+  const browser = [item.browserName, item.browserMajor].filter(Boolean).join(' ')
+  return browser && item.osName
+    ? t('security.signIns.deviceLabel', { browser, os: item.osName })
+    : browser || item.osName || t('security.signIns.unknownDevice')
+}
+
 export function SignInReason({ reason }: { reason: ProfileSignIn['reason'] }) {
   const t = useT()
   if (!reason) return '—'
@@ -58,10 +71,7 @@ export function SignInNewDeviceBadge() {
 
 export function SignInDevice({ item, icon = false }: { item: ProfileSignIn; icon?: boolean }) {
   const t = useT()
-  const browser = [item.browserName, item.browserMajor].filter(Boolean).join(' ')
-  const label = browser && item.osName
-    ? t('security.signIns.deviceLabel', { browser, os: item.osName })
-    : browser || item.osName || t('security.signIns.unknownDevice')
+  const label = resolveSignInDeviceLabel(item, t)
   const DeviceIcon = deviceIcons[item.deviceType] ?? Monitor
   return (
     <span className="inline-flex items-center gap-2">

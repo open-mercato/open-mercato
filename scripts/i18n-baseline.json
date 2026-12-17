@@ -1494,7 +1494,7 @@
         "empty": []
       },
       "enterprise/security": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "security.admin.admin.sudo.form.targetIdentifierPlaceholder",
           "security.admin.admin.sudo.table.status",
@@ -1525,7 +1525,6 @@
           "security.audit.sudo.update",
           "security.login.mfaChallenge.recovery.placeholder",
           "security.profile.mfa.passkey.description",
-          "security.profile.mfa.passkey.nicknamePlaceholder",
           "security.profile.mfa.passkey.unsupported",
           "ui.actions.create",
           "ui.actions.retry"
@@ -4107,7 +4106,7 @@
         "empty": []
       },
       "enterprise/security": {
-        "count": 52,
+        "count": 49,
         "identical": [
           "security.admin.admin.sudo.form.targetIdentifierPlaceholder",
           "security.admin.admin.sudo.table.ttlValue",
@@ -4141,15 +4140,12 @@
           "security.login.mfaChallenge.totp.description",
           "security.login.mfaChallenge.totp.title",
           "security.profile.mfa.passkey.description",
-          "security.profile.mfa.passkey.nicknamePlaceholder",
           "security.profile.mfa.passkey.unsupported",
           "security.profile.mfa.totp.confirmError",
           "security.profile.mfa.totp.loadingQr",
           "security.profile.mfa.totp.loadingQrFallback",
           "security.profile.mfa.totp.manualHint",
-          "security.profile.mfa.totp.scanTitle",
           "security.profile.mfa.totp.setupError",
-          "security.profile.mfa.totp.verifyTitle",
           "ui.actions.create",
           "ui.actions.retry"
         ],
@@ -8900,7 +8896,7 @@
         "empty": []
       },
       "enterprise/security": {
-        "count": 55,
+        "count": 52,
         "identical": [
           "security.admin.admin.sudo.form.targetIdentifierPlaceholder",
           "security.admin.admin.sudo.table.status",
@@ -8937,15 +8933,12 @@
           "security.login.mfaChallenge.totp.description",
           "security.login.mfaChallenge.totp.title",
           "security.profile.mfa.passkey.description",
-          "security.profile.mfa.passkey.nicknamePlaceholder",
           "security.profile.mfa.passkey.unsupported",
           "security.profile.mfa.totp.confirmError",
           "security.profile.mfa.totp.loadingQr",
           "security.profile.mfa.totp.loadingQrFallback",
           "security.profile.mfa.totp.manualHint",
-          "security.profile.mfa.totp.scanTitle",
           "security.profile.mfa.totp.setupError",
-          "security.profile.mfa.totp.verifyTitle",
           "ui.actions.create",
           "ui.actions.retry"
         ],

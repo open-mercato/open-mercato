@@ -2,19 +2,20 @@
 
 import * as React from 'react'
 import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser'
-import { formatDistanceToNow, type Locale as DateFnsLocale } from 'date-fns'
-import { Eye, EyeOff, Loader2, Shield, Trash2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useMfaMutation } from './hooks/useMfaMutation'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { RecordList } from '@open-mercato/ui/blocks/record-list'
+import { Section } from '@open-mercato/ui/blocks/section'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import type { MfaMethod } from '../types'
-import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
+import { formatMfaLastUsed, formatMfaRelativeTime } from './MfaEnabledMethodSection'
+import { useMfaMutation } from './hooks/useMfaMutation'
 import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
+
+const removeActionKey = 'remove'
 
 type RegisterOptionsResponse = {
   setupId: string
@@ -50,13 +51,6 @@ type PasskeyProviderDetailsProps = {
   onMethodAdded?: () => Promise<void> | void
 }
 
-function formatRelative(value: string | null, fallback: string, locale?: DateFnsLocale): string {
-  if (!value) return fallback
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return fallback
-  return formatDistanceToNow(parsed, { addSuffix: true, locale })
-}
-
 export default function PasskeyProviderDetails({
   methods = [],
   saving = false,
@@ -65,10 +59,11 @@ export default function PasskeyProviderDetails({
 }: PasskeyProviderDetailsProps) {
   const t = useT()
   const apiBase = useMfaApiBase()
-  const dateLocale = useDateFnsLocale()
   const mutateMfa = useMfaMutation()
+  const dateLocale = useDateFnsLocale()
   const [label, setLabel] = React.useState('')
   const [loading, setLoading] = React.useState(false)
+  const [adding, setAdding] = React.useState(false)
 
   const handleAddPasskey = React.useCallback(async () => {
     if (!browserSupportsWebAuthn()) {
@@ -112,6 +107,7 @@ export default function PasskeyProviderDetails({
       )
 
       setLabel('')
+      setAdding(false)
       await onMethodAdded?.()
       flash(t('security.profile.mfa.passkey.success', 'Passkey enabled.'), 'success')
     } catch (error) {
@@ -128,93 +124,96 @@ export default function PasskeyProviderDetails({
     ? t('security.profile.mfa.providers.passkey.keySingle', '1 key')
     : t('security.profile.mfa.providers.passkey.keyMany', '{count} keys', { count: String(configuredCount) })
 
-  return (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-4 text-foreground">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Shield className="size-4 text-foreground" aria-hidden="true" />
-            <h2 className="text-lg font-semibold">
-              {t('security.profile.mfa.passkey.title', 'Security keys')}
-            </h2>
-            {configuredCount > 0 ? (
-              <MfaConfiguredBadge label={t('security.profile.mfa.providers.totp.configured', 'Configured')} />
-            ) : null}
-            <Badge variant="outline">
-              {keysLabel}
-            </Badge>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              'security.profile.mfa.passkey.description',
-              'Security keys are WebAuthn credentials that can only be used as a second factor of authentication.',
-            )}
-          </p>
-        </div>
-      </div>
+  const hasKeys = configuredCount > 0
+  const showForm = adding || !hasKeys
+  const addLabel = t('security.profile.mfa.passkey.add', 'Add key')
+  const nameLabel = t('security.profile.mfa.passkey.nicknamePlaceholder', 'Key name')
+  const unknownTime = t('security.profile.mfa.method.unknownTime', 'Unknown')
 
-      {configuredCount > 0 ? (
-        <div className="space-y-2">
-          {methods.map((method) => (
-            <article
-              key={method.id}
-              className="flex items-start justify-between gap-3 border-b border-border pb-3 last:border-none last:pb-0"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {method.label ?? t('security.profile.mfa.providers.passkey.title', 'Security key')}
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {t('ui.table.registeredAt', 'Registered')}: {formatRelative(method.createdAt, t('security.profile.mfa.method.unknownTime', 'Unknown'), dateLocale)}
-                  {' '}|{' '}
-                  {t('security.profile.mfa.method.lastUsed', 'Last used')}: {formatRelative(method.lastUsedAt, t('security.profile.mfa.method.neverUsed', 'Never used'), dateLocale)}
-                </p>
-              </div>
-              {onRemoveMethod ? (
-                <IconButton
+  return (
+    <Section
+      title={hasKeys ? keysLabel : t('security.profile.mfa.status.notSetUp', 'Not set up')}
+      icon="key-round"
+      headerTrailing={hasKeys && !adding ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="font-normal"
+          disabled={loading || saving}
+          onClick={() => setAdding(true)}
+        >
+          {addLabel}
+        </Button>
+      ) : undefined}
+    >
+      <div className="flex flex-col gap-4 pl-6">
+        {hasKeys ? (
+          <RecordList
+            ariaLabel={t('security.profile.mfa.providers.passkey.title', 'Security keys')}
+            variant="plain"
+            items={methods.map((method) => ({
+              id: method.id,
+              title: method.label ?? t('security.profile.mfa.providers.passkey.title', 'Security key'),
+              subtitle: `${t('ui.table.registeredAt', 'Registered')}: ${formatMfaRelativeTime(method.createdAt, unknownTime, dateLocale)}`,
+              description: formatMfaLastUsed(method.lastUsedAt, t, dateLocale),
+              actions: onRemoveMethod
+                ? [{
+                  key: removeActionKey,
+                  label: t('security.profile.mfa.method.remove', 'Remove'),
+                  icon: 'trash-2',
+                  tone: 'destructive' as const,
+                  disabled: saving || loading,
+                }]
+                : undefined,
+            }))}
+            onItemAction={(itemId, actionKey) => {
+              if (actionKey !== removeActionKey) return
+              const method = methods.find((entry) => entry.id === itemId)
+              if (method) return Promise.resolve(onRemoveMethod?.(method))
+            }}
+          />
+        ) : null}
+        {showForm ? (
+          <form
+            className="flex flex-col gap-2 sm:flex-row sm:items-center"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (loading || saving) return
+              void handleAddPasskey()
+            }}
+          >
+            <Input
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              placeholder={nameLabel}
+              aria-label={nameLabel}
+              autoFocus={adding}
+              className="sm:flex-1"
+            />
+            <div className="flex shrink-0 justify-end gap-2">
+              {hasKeys ? (
+                <Button
                   type="button"
                   variant="outline"
-                  size="sm"
-                  className="shrink-0"
-                  disabled={saving || loading}
-                  aria-label={t('ui.actions.delete', 'Delete')}
-                  title={t('ui.actions.delete', 'Delete')}
+                  className="font-normal"
+                  disabled={loading}
                   onClick={() => {
-                    void onRemoveMethod(method)
+                    setAdding(false)
+                    setLabel('')
                   }}
                 >
-                  <Trash2 className="size-4 text-destructive" />
-                </IconButton>
+                  {t('ui.actions.cancel', 'Cancel')}
+                </Button>
               ) : null}
-            </article>
-          ))}
-        </div>
-      ) : null}
-
-      <form
-        className="flex items-center gap-0 space-x-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (loading || saving) return
-          void handleAddPasskey()
-        }}
-      >
-        <Input
-          value={label}
-          onChange={(event) => setLabel(event.target.value)}
-          placeholder={t('security.profile.mfa.passkey.nicknamePlaceholder', 'Enter a nickname for this security key')}
-          size="lg"
-        />
-        <Button
-          type="submit"
-          disabled={loading || saving}
-          variant="outline"
-          size="lg"
-        >
-          {loading ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
-          {t('ui.actions.add', 'Add')}
-        </Button>
-      </form>
-    </section>
+              <Button type="submit" className="font-normal" disabled={loading || saving}>
+                {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+                {addLabel}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </div>
+    </Section>
   )
 }

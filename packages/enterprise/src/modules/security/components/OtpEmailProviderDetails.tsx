@@ -1,19 +1,16 @@
 'use client'
 
 import * as React from 'react'
-import { formatDistanceToNow, type Locale as DateFnsLocale } from 'date-fns'
-import { Loader2, Mail, Trash2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
+import { Section } from '@open-mercato/ui/blocks/section'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { IconButton } from '@open-mercato/ui/primitives/icon-button'
-import { Input } from '@open-mercato/ui/primitives/input'
+import { DigitInput } from '@open-mercato/ui/primitives/digit-input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import type { MfaMethod } from '../types'
+import MfaEnabledMethodSection from './MfaEnabledMethodSection'
 import { useMfaMutation } from './hooks/useMfaMutation'
-import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
 import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type OtpEmailProviderDetailsProps = {
@@ -33,12 +30,8 @@ type OtpConfirmResponse = {
   recoveryCodes?: string[]
 }
 
-function formatRelative(value: string | null, fallback: string, locale?: DateFnsLocale): string {
-  if (!value) return fallback
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return fallback
-  return formatDistanceToNow(parsed, { addSuffix: true, locale })
-}
+const emailCodeLength = 6
+const emailCodePattern = /^\d{6}$/
 
 function readMetadataEmail(method: MfaMethod): string | null {
   const emailValue = method.providerMetadata?.email
@@ -54,12 +47,12 @@ export default function OtpEmailProviderDetails({
 }: OtpEmailProviderDetailsProps) {
   const t = useT()
   const apiBase = useMfaApiBase()
-  const dateLocale = useDateFnsLocale()
   const mutateMfa = useMfaMutation()
   const [loading, setLoading] = React.useState(false)
   const [setupId, setSetupId] = React.useState<string | null>(null)
   const [code, setCode] = React.useState('')
   const [error, setError] = React.useState<string | null>(null)
+  const codeInputId = React.useId()
 
   const configuredMethod = methods[0] ?? null
   const configuredEmail = configuredMethod ? readMetadataEmail(configuredMethod) : null
@@ -90,7 +83,7 @@ export default function OtpEmailProviderDetails({
   }, [apiBase, configuredMethod, loading, mutateMfa, t])
 
   const confirmSetup = React.useCallback(async () => {
-    if (!setupId || loading || !/^\d{6}$/.test(code)) return
+    if (!setupId || loading || !emailCodePattern.test(code)) return
     setLoading(true)
     setError(null)
     try {
@@ -116,101 +109,115 @@ export default function OtpEmailProviderDetails({
     }
   }, [apiBase, code, loading, mutateMfa, onMethodsChanged, setupId, t])
 
-  return (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-4 text-foreground">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Mail className="size-4 text-foreground" aria-hidden="true" />
-            <h2 className="text-lg font-semibold">
-              {t('security.profile.mfa.providers.otpEmail.title', 'Email OTP')}
-            </h2>
-            {configuredMethod ? (
-              <MfaConfiguredBadge label={t('security.profile.mfa.providers.totp.configured', 'Configured')} />
-            ) : null}
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              'security.profile.mfa.providers.otpEmail.description',
-              'Receive one-time verification codes by email when signing in.',
-            )}
-          </p>
-        </div>
-      </div>
+  const cancelSetup = React.useCallback(() => {
+    setSetupId(null)
+    setCode('')
+    setError(null)
+  }, [])
 
-      {configuredMethod ? (
-        <article className="flex items-start justify-between gap-3 border-b border-border pb-3 last:border-none last:pb-0">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">
-              {configuredMethod.label ?? t('security.profile.mfa.providers.otpEmail.title', 'Email OTP')}
-            </p>
-            {configuredEmail ? (
-              <p className="truncate text-xs text-muted-foreground">{configuredEmail}</p>
-            ) : null}
-            <p className="truncate text-xs text-muted-foreground">
-              {t('security.profile.mfa.method.lastUsed', 'Last used')}:{' '}
-              {formatRelative(configuredMethod.lastUsedAt, t('security.profile.mfa.method.neverUsed', 'Never used'), dateLocale)}
-            </p>
-          </div>
-          {onRemoveMethod ? (
-            <IconButton
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={saving || loading}
-              aria-label={t('ui.actions.delete', 'Delete')}
-              title={t('ui.actions.delete', 'Delete')}
-              onClick={() => {
-                void onRemoveMethod(configuredMethod)
-              }}
-            >
-              <Trash2 className="size-4 text-status-error-text" />
-            </IconButton>
-          ) : null}
-        </article>
-      ) : (
-        <div className="grid gap-3">
-          {error ? <ErrorMessage label={error} /> : null}
-          {setupId ? (
-            <form
-              onSubmit={(event) => { event.preventDefault(); void confirmSetup() }}
-              className="grid gap-3"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') { setSetupId(null); setCode('') }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void confirmSetup() }
-              }}
-            >
-              <Label htmlFor="mfa-email-setup-code">{t('security.login.mfaChallenge.otpEmail.codeLabel')}</Label>
-              <p className="text-sm text-muted-foreground">{t('security.login.mfaChallenge.otpEmail.description')}</p>
-              <Input
-                id="mfa-email-setup-code"
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                maxLength={6}
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-              />
-              <Button type="submit" disabled={loading || !/^\d{6}$/.test(code)}>
-                {t('security.profile.mfa.generic.confirm')}
-              </Button>
-              <Button type="button" variant="outline" disabled={loading} onClick={() => setSetupId(null)}>
-                {t('ui.actions.cancel')}
-              </Button>
-            </form>
-          ) : null}
+  if (configuredMethod) {
+    return (
+      <MfaEnabledMethodSection
+        method={configuredMethod}
+        detail={configuredEmail ?? configuredMethod.label}
+        disabled={saving || loading}
+        onRemove={onRemoveMethod}
+      />
+    )
+  }
+
+  const title = t('security.profile.mfa.status.notSetUp', 'Not set up')
+  const errorLine = error ? (
+    <p className="text-sm leading-5 text-status-error-text" role="alert">{error}</p>
+  ) : null
+
+  if (!setupId) {
+    return (
+      <Section
+        title={title}
+        icon="mail"
+        headerTrailing={(
           <Button
             type="button"
-            disabled={loading || saving || setupId !== null}
-            className="h-10"
+            size="sm"
+            className="font-normal"
+            disabled={loading || saving}
             onClick={() => {
               void handleEnable()
             }}
           >
-            {loading ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
-            {t('security.profile.mfa.providers.setupOtpEmail', 'Enable email OTP')}
+            {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+            {t('security.profile.mfa.method.enable', 'Turn on')}
           </Button>
+        )}
+      >
+        {errorLine ? <div className="pl-6">{errorLine}</div> : null}
+      </Section>
+    )
+  }
+
+  const codeLabel = t('security.login.mfaChallenge.otpEmail.codeLabel', 'Verification code')
+  const canConfirm = !loading && emailCodePattern.test(code)
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        void confirmSetup()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          cancelSetup()
+          return
+        }
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault()
+          void confirmSetup()
+        }
+      }}
+    >
+      <Section
+        title={title}
+        icon="mail"
+        footer={(
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="font-normal"
+              disabled={loading}
+              onClick={cancelSetup}
+            >
+              {t('ui.actions.cancel', 'Cancel')}
+            </Button>
+            <Button type="submit" size="sm" className="font-normal" disabled={!canConfirm}>
+              {loading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+              {t('security.profile.mfa.generic.confirm', 'Confirm setup')}
+            </Button>
+          </>
+        )}
+      >
+        <div className="flex flex-col items-start gap-3 pl-6">
+          <Label htmlFor={codeInputId} className="text-sm font-normal leading-5 text-foreground">
+            {t(
+              'security.login.mfaChallenge.otpEmail.description',
+              'Enter the 6-digit code sent to your email address.',
+            )}
+          </Label>
+          <DigitInput
+            id={codeInputId}
+            value={code}
+            onChange={setCode}
+            length={emailCodeLength}
+            autoFocus
+            aria-label={codeLabel}
+            aria-invalid={error ? true : undefined}
+            cellClassName="h-12 w-10 text-lg font-normal sm:w-10"
+          />
+          {errorLine}
         </div>
-      )}
-    </section>
+      </Section>
+    </form>
   )
 }

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import SecurityProfilePage from '../page'
 
 let mockGrantedFeatures: string[] | undefined
@@ -12,16 +12,20 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({ InjectionSpot: () => null }))
-jest.mock('../../../../components/PasswordChangeForm', () => ({
+jest.mock('../../../../components/PasswordChangeDialog', () => ({
   __esModule: true,
-  default: () => <button type="button">Save password</button>,
+  default: ({ open }: { open: boolean }) => (open ? <div role="dialog" aria-label="Change password" /> : null),
 }))
 jest.mock('../../../../components/MfaSettingsRedirect', () => ({
   __esModule: true,
-  default: () => <a href="/backend/profile/security/mfa">MFA settings</a>,
+  default: () => <li><a href="/backend/profile/security/mfa">MFA settings</a></li>,
 }))
 
 describe('SecurityProfilePage password controls', () => {
@@ -29,18 +33,21 @@ describe('SecurityProfilePage password controls', () => {
     mockGrantedFeatures = undefined
     const { rerender } = render(<SecurityProfilePage />)
 
-    expect(screen.queryByRole('button', { name: 'Save password' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change password' })).toBeNull()
     mockGrantedFeatures = ['security.profile.view']
     rerender(<SecurityProfilePage />)
 
-    expect(screen.queryByRole('button', { name: 'Save password' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change password' })).toBeNull()
     expect(screen.getByRole('link', { name: 'MFA settings' })).toBeTruthy()
   })
 
-  it.each(['security.profile.password', 'security.*', '*'])('shows the password form with %s', (feature) => {
+  it.each(['security.profile.password', 'security.*', '*'])('opens the password dialog on request with %s', (feature) => {
     mockGrantedFeatures = ['security.profile.view', feature]
     render(<SecurityProfilePage />)
 
-    expect(screen.getByRole('button', { name: 'Save password' })).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Change password' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+
+    expect(screen.getByRole('dialog', { name: 'Change password' })).toBeTruthy()
   })
 })
