@@ -28,5 +28,5 @@ Keep this QA follow-up scoped to the user's request. The PR description separate
 
 ### Phase 2: Regression coverage and evidence
 
-- [ ] 2.1 Add self-contained Playwright coverage for email-change confirmation with the original password and focus restoration after Escape, Cancel, and close.
+- [x] 2.1 Add self-contained Playwright coverage for email-change confirmation with the original password and focus restoration after Escape, Cancel, and close. — dbbe6125df
 - [ ] 2.2 Verify the scoped GDPR notice test and the new Playwright coverage, run the validation gate, and record exact-head review and QA evidence.
