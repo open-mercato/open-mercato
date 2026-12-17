@@ -64,6 +64,10 @@ Per-line resolver (`resolveLinePrice`) for `cart`/`sales` call sites — winning
 
 Both paths MUST derive a missing net/gross side (`deriveBuyerPriceSide`) and select a fallback tax rate (`selectBuyerTaxRate`) through `lib/buyerPriceDerivation.ts`. Callers pass precision explicitly and keep their own query, caching, and error contracts: the storefront gates on `hasPositiveBuyerTaxFactor` and returns `null` for an unusable rate or out-of-range result, while `resolveLinePrice` does not gate and lets those errors throw. Changing either contract is a behavior change, not a refactor. Never reimplement this math in a caller.
 
+### Catalog reads for other modules (`services/catalogPriceRowService.ts`)
+
+DI key `catalogPriceRowService`, used by `product_configurator` instead of reading catalog tables. Every method takes the caller's `EntityManager` first and filters by tenant and organization: `resolveProducts`, `resolveSkus` (at most 500 SKUs; a SKU on both a product and a variant is `ambiguous`; `unit` is the base unit tiers use), `resolvePriceKinds` and `findPriceRows` (product items get product-level rows only, variant items add their own rows via `filterRowsForVariant`). Changes must stay additive.
+
 ### Resolver-chain tie-break
 
 `registerCatalogPricingResolver`'s chain is sorted by `priority` (descending) using a stable sort, so two resolvers registered at the **same priority** run in **registration order** — the first-registered resolver is asked first. This is deterministic and tested (`lib/__tests__/pricing.test.ts`), not an accident of array order; a resolver depending on running before/after a same-priority peer should still set an explicit, distinct `priority` rather than relying on load order.
