@@ -1,0 +1,24 @@
+{
+  "pidsExited": [
+    1090462,
+    1109777,
+    1109789,
+    1109808,
+    1109867,
+    1109868
+  ],
+  "databaseContainerRemoved": "515c714ef2b4",
+  "fixtureCounts": {
+    "ownerPid": 1090462,
+    "dbContainerId": "515c714ef2b4",
+    "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+    "fixtureTodos": 0,
+    "fixtureLogs": 0,
+    "activeFixtureRoles": 0
+  },
+  "ownCaptureRowsRestored": 12,
+  "sourceStatus": "clean",
+  "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+  "browsers": "headless Playwright tests and standalone capture finished; capture browser closed in finally",
+  "foreignServicesTouched": false
+}
