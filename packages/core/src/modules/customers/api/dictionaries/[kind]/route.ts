@@ -12,6 +12,7 @@ import {
   resolveDictionaryEntrySortMode,
   sortDictionaryEntries,
 } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
+import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
@@ -222,6 +223,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     const context = await resolveDictionaryRouteContext(req)
     const organizationId = requireDictionaryWriteOrganizationId(context, ctx.params?.kind)
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
+<<<<<<< HEAD
     const body = postSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(context.auth)
     const guardResult = await validateCrudMutationGuard(context.container, {
@@ -237,6 +239,48 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     })
     if (guardResult && !guardResult.ok) {
       return NextResponse.json(guardResult.body, { status: guardResult.status })
+=======
+    const organizationId = requireDictionaryOrganizationId(context, mappedKind)
+    let body = postSchema.parse(await readJsonSafe(req, {}))
+    const scope = { tenantId: context.tenantId, organizationId }
+    const resolveTarget = async (payload: typeof body) => {
+      const existing = await findOneWithDecryption(
+        context.em,
+        CustomerDictionaryEntry,
+        { ...scope, kind: mappedKind, normalizedValue: normalizeDictionaryValue(payload.value) },
+        { fields: ['id'] },
+        scope,
+      )
+      return {
+        operation: existing && !payload.createOnly ? 'update' : 'create',
+        resourceId: existing?.id ?? null,
+      } as const
+    }
+    const validate = (target: Awaited<ReturnType<typeof resolveTarget>>, payload: typeof body) =>
+      runRouteMutationGuards({
+        container: context.container,
+        req,
+        auth: { ...scope, userId: resolveDictionaryActorId(context.auth) },
+        input: { resourceKind: 'customers.dictionary_entry', ...target, mutationPayload: payload },
+        legacyOperation: 'create',
+        legacyValidationResourceId: '',
+      })
+
+    let target = await resolveTarget(body)
+    let guard = await validate(target, body)
+    for (let pass = 1; guard.ok && guard.modifiedPayload; pass++) {
+      body = postSchema.parse(guard.modifiedPayload)
+      const rewrittenTarget = await resolveTarget(body)
+      if (rewrittenTarget.operation === target.operation && rewrittenTarget.resourceId === target.resourceId) break
+      if (pass === 2) {
+        throw new CrudHttpError(409, { error: context.translate('customers.errors.dictionary_guard_target_changed') })
+      }
+      target = rewrittenTarget
+      guard = await validate(target, body)
+    }
+    if (!guard.ok) {
+      return guard.response
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     }
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
@@ -250,6 +294,12 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
           color: body.color,
           icon: body.icon,
           behavior: body.behavior,
+<<<<<<< HEAD
+=======
+          ...(body.createOnly ? { createOnly: true } : {}),
+          expectedOperation: target.operation,
+          expectedEntryId: target.resourceId,
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
@@ -264,6 +314,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       organizationIds: [entry.organizationId],
     })
 
+<<<<<<< HEAD
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(context.container, {
         tenantId: context.tenantId,
@@ -277,6 +328,9 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
         metadata: guardResult.metadata ?? null,
       })
     }
+=======
+    await guard.runAfterSuccess(entry.id)
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
     const response = NextResponse.json(
       {

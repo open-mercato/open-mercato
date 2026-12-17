@@ -197,3 +197,245 @@ describe('record-lock presence session freshness', () => {
     },
   )
 })
+<<<<<<< HEAD
+=======
+
+describe('record-lock conflict retries', () => {
+  const sourceId = 'header-stage-change'
+  const conflict: RecordLockUiConflict = {
+    id: '445cec8a-ce95-48a6-9dda-6736ef05e09e',
+    resourceKind: context.resourceKind,
+    resourceId: context.resourceId,
+    baseActionLogId: 'log-1',
+    incomingActionLogId: 'log-2',
+    allowIncomingOverride: true,
+    canOverrideIncoming: true,
+    resolutionOptions: ['accept_mine'],
+    changes: [],
+  }
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(context.formId)
+    clearRecordLockFormState(sourceId)
+    mockTriggerEvent.mockReset()
+    mockedApiCall.mockReset()
+  })
+
+  test.each([true, false])('retries the blocked write with a details form mounted = %s', async (formMounted) => {
+    const submitDetails = jest.fn((event: React.FormEvent) => event.preventDefault())
+    const saveStage = jest.fn(async () => 'saved')
+    const onSuccess = jest.fn()
+    const validate = jest.fn()
+      .mockReturnValueOnce(buildApiResult({ ok: false, conflict, lock: { ...lock, token: null } }, 409))
+      .mockReturnValueOnce(buildApiResult({ ok: true, latestActionLogId: 'log-2', lock: { ...lock, token: null } }))
+    mockedApiCall.mockImplementation(async (url, options) => {
+      if (url === '/api/record_locks/validate') return validate(JSON.parse(String(options?.body)))
+      return buildApiResult({ ok: true, acquired: true, lock, latestActionLogId: 'log-1' })
+    })
+    mockTriggerEvent.mockImplementation(async (event, payload, eventContext) => {
+      if (event === 'onBeforeSave') return recordLockWidget.eventHandlers?.onBeforeSave?.(payload, eventContext)
+      await recordLockWidget.eventHandlers?.onAfterSave?.(payload, eventContext)
+      return { ok: true }
+    })
+    render(
+      <>
+        {formMounted ? <form id={context.formId} onSubmit={submitDetails} /> : null}
+        <RecordLockingWidget context={context} data={{}} />
+      </>,
+    )
+    await waitFor(() => expect(getRecordLockFormState(context.formId)?.lock?.token).toBe(lock.token))
+    const mutationFormId = formMounted ? context.formId : sourceId
+    const { result } = renderHook(() => useGuardedMutation({ contextId: mutationFormId }))
+    const mutationPayload = { id: context.resourceId, pipelineStageId: 'stage-2' }
+
+    await act(async () => {
+      await expect(result.current.runMutation({
+        operation: saveStage,
+        context: { ...context, formId: mutationFormId },
+        mutationPayload,
+        onSuccess,
+      })).rejects.toThrow('Record conflict detected')
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep my changes' }))
+    await waitFor(() => expect(saveStage).toHaveBeenCalledTimes(1))
+    expect(submitDetails).not.toHaveBeenCalled()
+    expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({
+      token: lock.token,
+      conflictId: conflict.id,
+      resolution: 'accept_mine',
+      mutationPayload,
+    }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+    expect(getRecordLockFormState(mutationFormId)?.conflict ?? null).toBeNull()
+  })
+
+  test('retries the form when the form itself reports the conflict', async () => {
+    await mountOwnedRecord()
+    const submitDetails = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(<form id={context.formId} onSubmit={submitDetails} />)
+    await act(async () => {
+      dispatchBackendMutationError({
+        formId: context.formId,
+        error: { code: 'record_lock_conflict', conflict },
+      })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep my changes' }))
+
+    await waitFor(() => expect(submitDetails).toHaveBeenCalledTimes(1))
+    expect(getRecordLockFormState(context.formId)?.pendingResolution).toBe('accept_mine')
+  })
+})
+
+describe('record-lock validate outage while the widget is mounted', () => {
+  beforeEach(() => {
+    clearRecordLockFormState(context.formId)
+    mockedApiCall.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(context.formId)
+  })
+
+  test('returns a translated message and keeps the conflict dialog closed', async () => {
+    await mountOwnedRecord()
+    mockedApiCall.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const result = await recordLockWidget.eventHandlers!.onBeforeSave!({}, context)
+
+    expect(result).toEqual({
+      ok: false,
+      message: 'Lock validation is temporarily unavailable. Try saving again in a moment.',
+      details: { code: 'record_lock_validation_unavailable' },
+    })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: result.details },
+      }))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(getRecordLockFormState(context.formId)?.conflict ?? null).toBeNull()
+  })
+
+  test('keeps the provider translation after a second widget unmounts during a guarded save flow', async () => {
+    const otherContext = { ...context, formId: 'record-lock:sales.quote:quote-2', resourceId: 'quote-2' }
+    const translatedMessage = 'Sprawdzanie blokady jest tymczasowo niedostępne.'
+    const dict = { 'record_locks.errors.validation_unavailable': translatedMessage }
+    const save = jest.fn(async () => 'saved')
+    mockedApiCall.mockImplementation(async (url, options) => {
+      if (url === '/api/record_locks/validate') return buildApiResult({}, 503)
+      const resourceId = JSON.parse(String(options?.body ?? '{}')).resourceId
+      return buildApiResult({ ok: true, acquired: true, lock: { ...lock, resourceId }, latestActionLogId: 'log-1' })
+    })
+    mockTriggerEvent.mockImplementation(async (event, payload, eventContext) => {
+      if (event === 'onBeforeSave') return recordLockWidget.eventHandlers?.onBeforeSave?.(payload, eventContext)
+      return { ok: true }
+    })
+
+    const renderWidgets = (showSecondWidget: boolean) => (
+      <I18nProvider locale="pl" dict={dict}>
+        <RecordLockingWidget context={context} data={{}} />
+        {showSecondWidget && <RecordLockingWidget context={otherContext} data={{}} />}
+      </I18nProvider>
+    )
+
+    try {
+      const mounted = render(renderWidgets(true))
+      await waitFor(() => {
+        expect(getRecordLockFormState(context.formId)?.lock?.token).toBe(lock.token)
+        expect(getRecordLockFormState(otherContext.formId)?.lock?.token).toBe(lock.token)
+      })
+      mounted.rerender(renderWidgets(false))
+
+      const { result } = renderHook(() => useGuardedMutation({ contextId: context.formId }))
+      await act(async () => {
+        await expect(result.current.runMutation({
+          operation: save,
+          context,
+          mutationPayload: { id: context.resourceId },
+        })).rejects.toThrow(translatedMessage)
+      })
+      expect(save).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      clearRecordLockFormState(otherContext.formId)
+      mockTriggerEvent.mockReset()
+    }
+  })
+
+  test('hands off catalog.product ownership from page-level context to CrudForm without releasing the server lock and supports consecutive saves', async () => {
+    const productId = 'b0000000-0000-4000-8000-000000000052'
+    const pageContext = { resourceKind: 'catalog.product', resourceId: productId }
+    const formContext = { formId: 'product-edit-form', resourceKind: 'catalog.product', resourceId: productId }
+    const pageFormId = `record-lock:catalog.product:${productId}`
+    let currentBaseline = 'log-1'
+    let lockSeq = 1
+    mockedApiCall.mockImplementation(async (url, options) => {
+      const body = JSON.parse(String(options?.body ?? '{}'))
+      if (url === '/api/record_locks/acquire') {
+        const nextLock = { ...lock, id: `lock-${lockSeq}`, token: `token-${lockSeq}`, resourceKind: 'catalog.product', resourceId: productId, baseActionLogId: currentBaseline }
+        return buildApiResult({ ok: true, acquired: true, lock: nextLock, latestActionLogId: currentBaseline, currentUserId: 'user-1' })
+      }
+      if (url === '/api/record_locks/validate') {
+        if (body.baseLogId !== currentBaseline) {
+          return buildApiResult({ ok: false, code: 'record_lock_conflict', conflict: { id: 'c-1', resourceKind: 'catalog.product', resourceId: productId, baseActionLogId: body.baseLogId, incomingActionLogId: currentBaseline, allowIncomingOverride: true, canOverrideIncoming: true, resolutionOptions: ['accept_mine'], changes: [] } }, 409)
+        }
+        return buildApiResult({ ok: true, latestActionLogId: currentBaseline, lock: { ...lock, id: `lock-${lockSeq}`, token: null, resourceKind: 'catalog.product', resourceId: productId, baseActionLogId: currentBaseline } })
+      }
+      return buildApiResult({ ok: true, released: true })
+    })
+
+    const mounted = render(<RecordLockingWidget context={pageContext} data={{}} />)
+    try {
+      await waitFor(() => expect(getRecordLockFormState(pageFormId)?.lock?.token).toBe('token-1'))
+      mockedApiCall.mockClear()
+
+      mounted.rerender(
+        <>
+          <RecordLockingWidget context={pageContext} data={{}} />
+          <RecordLockingWidget context={formContext} data={{}} />
+        </>,
+      )
+      await waitFor(() => expect(getRecordLockFormState(formContext.formId)?.lock?.token).toBe('token-1'))
+      expect(mockedApiCall.mock.calls.some(([url]) => url === '/api/record_locks/release')).toBe(false)
+
+      // First save
+      let firstBefore: unknown
+      await act(async () => {
+        firstBefore = await recordLockWidget.eventHandlers!.onBeforeSave!({ title: 'First' }, formContext)
+      })
+      expect(firstBefore).toMatchObject({ ok: true })
+      currentBaseline = 'log-2'
+      lockSeq = 2
+      await act(async () => {
+        await recordLockWidget.eventHandlers!.onAfterSave!({ title: 'First' }, formContext)
+      })
+      expect(getRecordLockFormState(formContext.formId)?.latestActionLogId).toBe('log-2')
+
+      // Consecutive second save
+      let secondBefore: unknown
+      await act(async () => {
+        secondBefore = await recordLockWidget.eventHandlers!.onBeforeSave!({ title: 'Second' }, formContext)
+      })
+      expect(secondBefore).toMatchObject({
+        ok: true,
+        requestHeaders: expect.objectContaining({ 'x-om-record-lock-base-log-id': 'log-2' }),
+      })
+      currentBaseline = 'log-3'
+      lockSeq = 3
+      await act(async () => {
+        await recordLockWidget.eventHandlers!.onAfterSave!({ title: 'Second' }, formContext)
+      })
+      expect(getRecordLockFormState(formContext.formId)?.latestActionLogId).toBe('log-3')
+    } finally {
+      mounted.unmount()
+      clearRecordLockFormState(pageFormId)
+      clearRecordLockFormState(formContext.formId)
+    }
+  })
+})
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))

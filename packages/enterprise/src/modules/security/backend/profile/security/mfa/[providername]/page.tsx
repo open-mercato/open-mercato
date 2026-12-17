@@ -1,12 +1,12 @@
 'use client'
 
+import { SudoProvider } from '../../../../../components/SudoProvider'
 import * as React from 'react'
 import { useRouter } from 'next/navigation.js'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useMfaStatus } from '../../../../../components/hooks/useMfaStatus'
 import type { MfaMethod } from '../../../../../types'
@@ -20,21 +20,16 @@ type MfaProviderMethodsPageProps = {
   }
 }
 
-export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPageProps) {
+function MfaProviderMethodsPageContent({ params }: MfaProviderMethodsPageProps) {
   const t = useT()
   const router = useRouter()
   const providerType = (params?.providername ?? '').trim()
+<<<<<<< HEAD
   const { loading, saving, providers, methods, removeMethod, reload } = useMfaStatus()
+=======
+  const { loading, loadError, saving, providers, methods, removeMethod, reload } = useMfaStatus(providerType)
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
-
-  const mutationContextId = React.useMemo(
-    () => `security-mfa-provider:${providerType || 'unknown'}`,
-    [providerType],
-  )
-  const { runMutation } = useGuardedMutation({
-    contextId: mutationContextId,
-    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
-  })
 
   const provider = React.useMemo(() => {
     if (!providerType) return null
@@ -64,21 +59,13 @@ export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPag
     })
     if (!accepted) return
 
-    await runMutation({
-      operation: async () => {
-        await removeMethod(method.id)
-      },
-      context: {
-        providerType,
-        methodId: method.id,
-      },
-      mutationPayload: {
-        methodId: method.id,
-        providerType,
-      },
-    })
-    flash(t('security.profile.mfa.remove.success', 'MFA method removed.'), 'success')
-  }, [confirm, providerType, removeMethod, runMutation, t])
+    try {
+      await removeMethod(method.id)
+      flash(t('security.profile.mfa.remove.success', 'MFA method removed.'), 'success')
+    } catch (error) {
+      flash(error instanceof Error ? error.message : t('security.api.errors.mfaRequestFailed'), 'error')
+    }
+  }, [confirm, removeMethod, t])
 
   if (loading) {
     return <LoadingMessage label={t('security.profile.mfa.loading', 'Loading MFA settings...')} />
@@ -131,5 +118,13 @@ export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPag
         {ConfirmDialogElement}
       </PageBody>
     </Page>
+  )
+}
+
+export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPageProps) {
+  return (
+    <SudoProvider>
+      <MfaProviderMethodsPageContent params={params} />
+    </SudoProvider>
   )
 }

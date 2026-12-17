@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation.js'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useMfaMutation } from './hooks/useMfaMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -80,6 +80,7 @@ export default function TotpProviderDetails({
 }: TotpProviderDetailsProps) {
   const t = useT()
   const dateLocale = useDateFnsLocale()
+  const mutateMfa = useMfaMutation()
   const router = useRouter()
   const [loading, setLoading] = React.useState(false)
   const [setup, setSetup] = React.useState<TotpSetupState | null>(null)
@@ -93,8 +94,13 @@ export default function TotpProviderDetails({
     setLoading(true)
     setSetupError(null)
     try {
+<<<<<<< HEAD
       const result = await readApiResultOrThrow<TotpSetupResponse>(
         '/api/security/mfa/provider/totp',
+=======
+      const result = await mutateMfa<TotpSetupResponse>(
+        buildMfaApiPath(apiBase, 'provider', 'totp'),
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -112,15 +118,24 @@ export default function TotpProviderDetails({
     } finally {
       setLoading(false)
     }
+<<<<<<< HEAD
   }, [hasConfiguredMethod, t])
+=======
+  }, [apiBase, hasConfiguredMethod, mutateMfa, t])
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   const confirmSetup = React.useCallback(async () => {
     if (!setup || hasConfiguredMethod || code.trim().length === 0) return
     setLoading(true)
     setSetupError(null)
     try {
+<<<<<<< HEAD
       await readApiResultOrThrow<TotpConfirmResponse>(
         '/api/security/mfa/provider/totp',
+=======
+      await mutateMfa<TotpConfirmResponse>(
+        buildMfaApiPath(apiBase, 'provider', 'totp'),
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -148,7 +163,11 @@ export default function TotpProviderDetails({
     } finally {
       setLoading(false)
     }
+<<<<<<< HEAD
   }, [code, hasConfiguredMethod, onMethodsChanged, router, setup, t])
+=======
+  }, [apiBase, code, hasConfiguredMethod, mutateMfa, onMethodsChanged, router, setup, t])
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   React.useEffect(() => {
     if (hasConfiguredMethod || setup != null) return

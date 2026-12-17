@@ -293,7 +293,8 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         }
       }
 
-      const job = em.create(ProgressJob, {
+      const targetEm = ctx.em ?? em
+      const job = targetEm.create(ProgressJob, {
         jobType: input.jobType,
         name: input.name,
         description: input.description,
@@ -309,13 +310,29 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         status: 'pending',
       })
 
-      await em.persist(job).flush()
+      await targetEm.persist(job).flush()
 
+<<<<<<< HEAD
       await eventBus.emit(PROGRESS_EVENTS.JOB_CREATED, {
         ...buildJobPayload(job),
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
       })
+=======
+      const emitCreated = async () => {
+        await eventBus.emit(PROGRESS_EVENTS.JOB_CREATED, {
+          ...buildJobPayload(job),
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+        }, organizationEventScope(job))
+      }
+
+      if (ctx.deferAfterCommit) {
+        ctx.deferAfterCommit(emitCreated)
+      } else {
+        await emitCreated()
+      }
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
       return job
     },

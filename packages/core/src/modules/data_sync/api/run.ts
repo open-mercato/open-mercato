@@ -6,6 +6,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import type { ProgressService } from '../../progress/lib/progressService'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
+<<<<<<< HEAD
 import type { SyncRunService } from '../lib/sync-run-service'
 import { runSyncSchema } from '../data/validators'
 import { startDataSyncRun } from '../lib/start-run'
@@ -16,6 +17,15 @@ import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+=======
+import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
+import { runSyncRequestSchema } from '../data/validators'
+import { startDataSyncRun } from '../lib/start-run'
+import { getDataSyncAdapter } from '../lib/adapter-registry'
+import { normalizeRunParameters, type RunParameterError } from '../lib/run-parameters'
+import { persistsSharedCursor } from '../lib/start-cursor'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('data_sync').child({ component: 'run' })
@@ -104,7 +114,7 @@ export async function POST(req: Request) {
       scope,
     )
     if (overlap) {
-      return NextResponse.json({ error: 'A sync run is already in progress for this integration and entity direction' }, { status: 409 })
+      return NextResponse.json({ error: SYNC_RUN_OVERLAP_MESSAGE }, { status: 409 })
     }
 
     const guardResult = await validateCrudMutationGuard(container, {
@@ -122,16 +132,9 @@ export async function POST(req: Request) {
       return NextResponse.json(guardResult.body, { status: guardResult.status })
     }
 
-    const cursor = parsed.data.fullSync
-      ? null
-      : await resolveStartCursor({
-        syncRunService,
-        adapter,
-        integrationId: parsed.data.integrationId,
-        entityType: parsed.data.entityType,
-        direction: parsed.data.direction,
-        scope,
-      })
+    const resolveCursorOnAdmission = parsed.data.fullSync
+      ? undefined
+      : (persistsSharedCursor(adapter, parsed.data.entityType) ? 'shared' as const : 'resume' as const)
 
     const { run, progressJob } = await startDataSyncRun({
       syncRunService,
@@ -144,7 +147,8 @@ export async function POST(req: Request) {
         integrationId: parsed.data.integrationId,
         entityType: parsed.data.entityType,
         direction: parsed.data.direction,
-        cursor,
+        cursor: null,
+        ...(resolveCursorOnAdmission ? { resolveCursorOnAdmission } : {}),
         triggeredBy: parsed.data.triggeredBy ?? auth.sub,
         batchSize: parsed.data.batchSize,
         parameters: Object.keys(normalizedParameters.values).length > 0
@@ -169,6 +173,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ id: run.id, progressJobId: progressJob?.id ?? null }, { status: 201 })
   } catch (error) {
+    if (isSyncRunOverlapError(error)) {
+      return NextResponse.json({ error: SYNC_RUN_OVERLAP_MESSAGE }, { status: 409 })
+    }
     const message = error instanceof Error ? error.message : String(error)
     const stack = error instanceof Error ? error.stack : undefined
     logger.error('Unhandled error starting sync run', { message, stack })

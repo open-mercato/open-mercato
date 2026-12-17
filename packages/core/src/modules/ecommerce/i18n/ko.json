@@ -173,6 +173,7 @@
   "ecommerce.backend.store.domains.failure.dnsLookup": "{recordType} 레코드 DNS 조회에 실패했습니다",
   "ecommerce.backend.store.domains.failure.httpStatus": "TLS 상태 확인이 HTTP {status}을(를) 반환했습니다",
   "ecommerce.backend.store.domains.failure.noRecords": "CNAME 또는 A 레코드를 찾을 수 없습니다",
+  "ecommerce.backend.store.domains.failure.ownershipUnverified": "필수 TXT 소유권 확인 레코드를 추가하고 다시 시도하세요",
   "ecommerce.backend.store.domains.failure.proxyUnreachable": "도메인이 이 플랫폼으로 트래픽을 전달하지 않는 프록시 뒤에 있습니다",
   "ecommerce.backend.store.domains.failure.tlsFailed": "TLS 상태 확인에 실패했습니다",
   "ecommerce.backend.store.domains.failure.tlsTimeout": "TLS 상태 확인 시간이 초과되었습니다",
