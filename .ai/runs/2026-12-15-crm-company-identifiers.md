@@ -62,7 +62,9 @@ PR: #12656
 - [x] Apply organization checks when resolving list filters before pagination and export — 156b8b45b6
 - [x] Preserve stored parent links and scope advanced company filters across organizations in both query engines — ff5abc7b60
 - [x] Apply profile read policies to direct and advanced hierarchy filters, including mixed empty conditions — a2262c625c
+- [x] Apply the page wrapper during lazy loading and declare the create form as a client component — 0f73c2d156
+- [x] Enforce profile read and field policies in the company list and exports without exposing masked parent IDs — 2e9e3e268c
 
 ### Validation record, 2026-12-17
 
-The 33 changed suites passed locally with 514 tests. The last profile policy correction reproduced in both PostgreSQL engines before the fix. All five SQL API tests and 62 focused tests passed afterward. The generated table inventory passed its consistency check. The upgrade, digest repair and integration checks used disposable databases. See [PR #12656](https://github.com/open-mercato/open-mercato/pull/12656) for build, browser, review and QA results.
+All 514 tests in 33 changed suites passed locally after the last profile policy correction. Tests reproduced denied profile reads, hidden lookup keys and masked parent IDs in both PostgreSQL query engines before the fixes. The 210 focused form and authorization tests passed after the client component correction. The generated table inventory passed its consistency check. The upgrade, digest repair and integration checks used disposable databases. See [PR #12656](https://github.com/open-mercato/open-mercato/pull/12656) for build, browser, review and QA results.
