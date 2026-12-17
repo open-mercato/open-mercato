@@ -7,3 +7,7 @@
 - External skill URLs: none
 - Claim run id: d82c4ff6-dab0-43c3-b008-ec45d9f5d98a
 - Decision: CA3 #12950 is merged on origin/main, so the slice extends CA3's CartService type and test file (prompt "extend both" path).
+
+## 2026-12-17T17:40:00Z — checkpoint 1 + final gate
+- Steps 1.1–1.6 done. Card checks green; full gate green apart from pre-existing failures (see final-gate-checks.md). Rebased onto d511691ab8 (#13002 fixed two of them); card checks re-run green.
+- Playwright suite and DS pass skipped: no UI, no route, no caller.
