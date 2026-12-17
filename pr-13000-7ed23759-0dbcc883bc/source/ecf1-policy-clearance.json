@@ -1,0 +1,66 @@
+{
+  "reviewedAndCarriedHead": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+  "proposalDefaultBudgetHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+  "changedFiles": [
+    "packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts"
+  ],
+  "exactChange": "Remove only inherited test.slow() line",
+  "allProductionOtherNativeCasesHelpersLocksConfigUnchanged": true,
+  "proposalTimeoutBeforeMs": 60000,
+  "requiredActualTimeoutAfterMs": 20000,
+  "sourceReviewScope": "Existing three whole-basket reviews at25bb plus this root-requested narrow policy fix; no native/GitHub approval",
+  "carryAuthorization": "root-medium-inherited-test-slow-default-budget.md",
+  "carriedScopes": [
+    "CRM labels case",
+    "WMS/catalog3cases",
+    "credit2cases",
+    "WMS/SalesPG21",
+    "creditPG23"
+  ],
+  "notCarriedAsCurrentBudgetProof": "Proposal60s executions at25bb; retained historical raw only",
+  "actualProposalDefaultBudgetRuns": [
+    {
+      "actualTimeoutMs": 20000,
+      "stats": {
+        "startTime": "2026-12-17T20:06:10.300Z",
+        "duration": 20206.212,
+        "expected": 1,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "sourceHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+      "verdict": "PASS",
+      "defaultBudgetUnchanged": true
+    },
+    {
+      "actualTimeoutMs": 20000,
+      "stats": {
+        "startTime": "2026-12-17T20:06:34.526Z",
+        "duration": 18874.343,
+        "expected": 1,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "sourceHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+      "verdict": "PASS",
+      "defaultBudgetUnchanged": true
+    },
+    {
+      "actualTimeoutMs": 20000,
+      "stats": {
+        "startTime": "2026-12-17T20:06:57.368Z",
+        "duration": 18541.797,
+        "expected": 1,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "sourceHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+      "verdict": "PASS",
+      "defaultBudgetUnchanged": true
+    }
+  ],
+  "rootSourceClearance": "Root independently accepted the exact one-file/one-line diff; original three whole-basket reviews apply with M3 resolved."
+}
