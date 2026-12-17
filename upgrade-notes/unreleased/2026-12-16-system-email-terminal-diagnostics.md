@@ -7,6 +7,8 @@ spec: .ai/specs/2026-10-29-queued-system-email-delivery.md
 
 No database migration. Newly completed deliveries clear `last_error`; retry diagnostics and future failure events/logs/telemetry contain only fixed classifications.
 
+Before applying the one-time cleanup during a rolling upgrade, upgrade every process that enqueues system email, then drain or replace all workers still running the older code. Old enqueue processes or workers can write unsanitized diagnostics after the sweep; the completion ledger skips later runs in the same scope, so a completed action must not be used as evidence that those later writes were sanitized.
+
 For existing data, enable the optional `upgrade_actions` module and `UPGRADE_ACTIONS_ENABLED`, regenerate and rebuild as described in `packages/upgrade-actions/README.md`. Apply the supported module-owned action once for each tenant:
 
 ```sh
