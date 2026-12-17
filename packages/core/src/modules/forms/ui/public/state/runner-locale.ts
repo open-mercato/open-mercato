@@ -1,3 +1,7 @@
+function normalizeLocaleTag(value: string): string {
+  return value.trim().toLowerCase().replace(/_/g, '-')
+}
+
 /**
  * Match a preferred locale (for example a personal invitation's) against the
  * locales a form supports: the exact tag first, then its base language
@@ -8,8 +12,11 @@ export function resolveRunnerLocale(
   supportedLocales: readonly string[] | null | undefined,
 ): string | null {
   if (!preferred || !supportedLocales?.length) return null
-  if (supportedLocales.includes(preferred)) return preferred
-  const language = preferred.split('-')[0]
-  if (language && supportedLocales.includes(language)) return language
-  return null
+  const normalized = normalizeLocaleTag(preferred)
+  if (!normalized) return null
+  const exact = supportedLocales.find((entry) => normalizeLocaleTag(entry) === normalized)
+  if (exact) return exact
+  const language = normalized.split('-')[0]
+  if (!language) return null
+  return supportedLocales.find((entry) => normalizeLocaleTag(entry) === language) ?? null
 }

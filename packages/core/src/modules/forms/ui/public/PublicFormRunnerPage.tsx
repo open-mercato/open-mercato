@@ -5,7 +5,9 @@ import { useRouter } from 'next/navigation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useLocaleLocked, useSupportedLocales } from '@open-mercato/shared/lib/i18n/context'
 import { resolveSupportedLocale } from '@open-mercato/shared/lib/i18n/locale'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { EmbeddedForm, type EmbeddedFormSource } from './EmbeddedForm'
+import { resolveRunnerLocale } from './state/runner-locale'
 import type { PublicFormContext } from './state/runtime-client'
 
 /**
@@ -36,7 +38,12 @@ export function PublicFormRunnerPage(props: PublicFormRunnerPageProps) {
   const handleContextResolved = React.useCallback(
     (context: PublicFormContext) => {
       setFormName(context.form.name?.trim() || null)
-      if (isInvitation) adoptInvitationLocale(context.invitation?.locale)
+      if (!isInvitation) return
+      const supportedInvitationLocale = resolveRunnerLocale(
+        context.invitation?.locale,
+        context.form.supportedLocales,
+      )
+      if (supportedInvitationLocale) adoptInvitationLocale(supportedInvitationLocale)
     },
     [adoptInvitationLocale, isInvitation],
   )
@@ -58,7 +65,11 @@ function PublicLayout({ children }: { children: React.ReactNode }) {
 
 function hasStoredLocalePreference(): boolean {
   if (typeof document === 'undefined') return false
-  return document.cookie.split(';').some((part) => part.trim().startsWith('locale='))
+  return document.cookie.split(';').some((part) => {
+    const trimmed = part.trim()
+    if (!trimmed.startsWith('locale=')) return false
+    return trimmed.slice('locale='.length).trim().length > 0
+  })
 }
 
 function useAdoptInvitationLocale() {
@@ -79,7 +90,12 @@ function useAdoptInvitationLocale() {
         .then((response) => {
           if (response.ok) router.refresh()
         })
-        .catch(() => undefined)
+        .catch((error) => {
+          reportTelemetryError(error, {
+            module: 'forms',
+            code: 'forms.runner_locale_adopt_failed',
+          })
+        })
     },
     [locale, localeLocked, router, supportedLocales],
   )

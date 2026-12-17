@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { renderHook, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { EmbeddedForm } from '../ui/public/EmbeddedForm'
@@ -20,6 +21,7 @@ const formRunnerProps: FormRunnerProps[] = []
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ refresh, push: jest.fn(), replace: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 jest.mock('@open-mercato/ui/portal/hooks/usePortalAppEvent', () => ({ usePortalAppEvent: jest.fn() }))
 jest.mock('../ui/public/state/useAutosave', () => ({ useAutosave: jest.fn(), mergeOnConflict: jest.fn() }))
 jest.mock('../ui/public/FormRunner', () => ({
@@ -83,6 +85,7 @@ function clearLocaleCookie() {
 
 beforeEach(() => {
   mockedApiCall.mockReset()
+  jest.mocked(reportTelemetryError).mockReset()
   refresh.mockReset()
   formRunnerProps.length = 0
   clearLocaleCookie()
@@ -93,6 +96,8 @@ describe('resolveRunnerLocale', () => {
   it('matches the exact tag, then the base language, else nothing', () => {
     expect(resolveRunnerLocale('pl', ['en', 'pl'])).toBe('pl')
     expect(resolveRunnerLocale('pl-PL', ['en', 'pl'])).toBe('pl')
+    expect(resolveRunnerLocale('PL_pl', ['en', 'pl'])).toBe('pl')
+    expect(resolveRunnerLocale('  PL  ', ['en', 'pl'])).toBe('pl')
     expect(resolveRunnerLocale('de', ['en', 'pl'])).toBeNull()
     expect(resolveRunnerLocale(null, ['en', 'pl'])).toBeNull()
     expect(resolveRunnerLocale('pl', [])).toBeNull()
@@ -196,6 +201,39 @@ describe('PublicFormRunnerPage (#12044)', () => {
 
     await waitFor(() => expect(document.title).toBe('Ankieta satysfakcji'))
     expect(localeCalls()).toHaveLength(0)
+  })
+
+  it('does not switch app language when the form does not support the invitation locale', async () => {
+    mockPublicApi(invitationContext('de'))
+    renderWithProviders(<PublicFormRunnerPage mode="personal" token="token" />, { supportedLocales })
+
+    await waitFor(() => expect(formRunnerProps.length).toBeGreaterThan(0))
+    expect(document.title).toBe('Ankieta satysfakcji')
+    expect(localeCalls()).toHaveLength(0)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('reports telemetry if persisting the invitation locale fails', async () => {
+    const networkError = new Error('locale request failed')
+    mockedApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/forms/public/invitations/')) {
+        return { ok: true, status: 200, result: invitationContext('pl'), response: new Response() } as never
+      }
+      if (url === '/api/forms/public/start') {
+        return { ok: true, status: 200, result: startedResponse, response: new Response() } as never
+      }
+      if (url === '/api/auth/locale') {
+        throw networkError
+      }
+      return { ok: false, status: 404, result: null, response: new Response() } as never
+    })
+    renderWithProviders(<PublicFormRunnerPage mode="personal" token="token" />, { supportedLocales })
+
+    await waitFor(() => expect(reportTelemetryError).toHaveBeenCalledWith(networkError, {
+      module: 'forms',
+      code: 'forms.runner_locale_adopt_failed',
+    }))
+    expect(refresh).not.toHaveBeenCalled()
   })
 })
 

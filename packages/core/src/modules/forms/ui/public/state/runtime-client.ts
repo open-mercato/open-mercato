@@ -3,6 +3,7 @@
 /* eslint-disable om-ds/require-loading-state -- Runtime clients return promises; FormRunner owns their loading presentation. */
 
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { resolveRunnerLocale } from './runner-locale'
 import type {
   RunnerActiveFormResponse,
   RunnerActor,
@@ -379,7 +380,10 @@ export function createAnonymousRuntimeClient(
     const body: { slug?: string; token?: string; locale?: string } = {}
     if (mode === 'personal' && token) body.token = token
     else if (slug) body.slug = slug
-    if (context.default_locale) body.locale = context.default_locale
+    const startLocale =
+      resolveRunnerLocale(context.invitation?.locale, context.form.supportedLocales)
+      ?? context.default_locale
+    if (startLocale) body.locale = startLocale
     const response = await apiCall<PublicStartResponse>('/api/forms/public/start', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

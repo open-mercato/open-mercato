@@ -147,6 +147,7 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
   const baseSnapshotRef = useRef<Record<string, unknown>>({})
   const flushingRef = useRef(false)
   const submissionGeneration = useRef(0)
+  const userSelectedLocaleRef = useRef(false)
 
   const schema = schemaResponse?.schema ?? null
   const sections: RunnerSection[] = useMemo(() => {
@@ -197,6 +198,7 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
   )
 
   const setLocale = useCallback((next: string) => {
+    userSelectedLocaleRef.current = true
     setLocaleState(next)
   }, [])
 
@@ -280,17 +282,18 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
     dirtyFieldsRef.current = {}
     baseSnapshotRef.current = {}
     flushingRef.current = false
+    userSelectedLocaleRef.current = false
     async function load() {
       try {
         const schemaResp = await loadActiveSchema()
         if (!isCurrent()) return
         setSchemaResponse(schemaResp)
-        setLocaleState((prev) => (
-          prev === 'en'
-            ? resolveRunnerLocale(initialLocaleRef.current, schemaResp.form.supportedLocales)
-              ?? schemaResp.form.defaultLocale
-            : prev
-        ))
+        if (!userSelectedLocaleRef.current) {
+          setLocaleState(
+            resolveRunnerLocale(initialLocaleRef.current, schemaResp.form.supportedLocales)
+              ?? schemaResp.form.defaultLocale,
+          )
+        }
 
         if (initialSubmissionId) {
           const view = await client.loadSubmissionDetail(initialSubmissionId, schemaResp.form.id)
