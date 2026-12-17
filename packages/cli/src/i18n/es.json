@@ -13,5 +13,6 @@
   "cli.reset.reinstallPrompt": "Escriba el nombre de la base de datos {database} para confirmar la reinstalación: ",
   "cli.reset.reinstallRequiresYes": "La reinstalación requiere --yes si la entrada estándar no es un terminal.",
   "cli.reset.reinstallTargetChanged": "La base de datos ha cambiado desde la vista previa. Revise el destino y vuelva a intentarlo.",
+  "cli.reset.reinstallUnattendedDeprecated": "Obsoleto: la reinstalación desatendida sin --yes sigue restableciendo el destino mostrado durante el período de compatibilidad 0.12.x; eliminación más temprana: 0.13.0. Añada --yes a la automatización que restablezca esta base de datos intencionalmente.",
   "cli.reset.target": "Destino del reinicio de la base de datos: {target}, esquema: {schema}, tablas: {tableCount}."
 }

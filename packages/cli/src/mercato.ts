@@ -1374,7 +1374,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             await client.connect()
           } catch (error) {
             if (ephemeralDatabaseGuard || runtimeEnabled || (error as { code?: string })?.code !== '3D000') throw error
-            missingDatabase = decodeURI(new URL(dbUrl).pathname.slice(1))
+            missingDatabase = decodeURIComponent(new URL(dbUrl).pathname.replace(/^\/+/, ''))
             if (!missingDatabase) throw error
             printDatabaseResetTarget(maintenanceUrl, missingDatabase, null, 0)
             if (!await confirmDatabaseReinstall(missingDatabase, yes)) return 1

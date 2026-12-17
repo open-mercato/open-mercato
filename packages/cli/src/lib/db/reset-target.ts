@@ -28,13 +28,18 @@ export function printDatabaseResetTarget(
   }))
 }
 
+/** @deprecated Pass --yes for unattended reinstall; implicit approval earliest-removal=0.13.0, after the 0.12.x bridge release. */
+function confirmLegacyUnattendedReinstall(): boolean {
+  console.warn(createInitTranslator(process.env)('cli.reset.reinstallUnattendedDeprecated'))
+  return true
+}
+
 export async function confirmDatabaseReinstall(database: string, yes: boolean): Promise<boolean> {
   if (yes) return true
 
   const translate = createInitTranslator(process.env)
   if (!process.stdin.isTTY) {
-    console.error(translate('cli.reset.reinstallRequiresYes'))
-    return false
+    return confirmLegacyUnattendedReinstall()
   }
 
   const terminal = createInterface({ input: process.stdin, output: process.stderr })

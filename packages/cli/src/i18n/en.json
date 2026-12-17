@@ -13,5 +13,6 @@
   "cli.reset.reinstallPrompt": "Type the database name {database} to confirm reinstall: ",
   "cli.reset.reinstallRequiresYes": "Reinstall requires --yes when standard input is not a terminal.",
   "cli.reset.reinstallTargetChanged": "The database changed since the reset preview. Review the target and retry.",
+  "cli.reset.reinstallUnattendedDeprecated": "Deprecated: unattended reinstall without --yes still resets the displayed target during the 0.12.x compatibility bridge; earliest removal: 0.13.0. Add --yes to automation that intentionally resets this database.",
   "cli.reset.target": "Database reset target: {target}, schema: {schema}, tables: {tableCount}."
 }

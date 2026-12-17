@@ -4,7 +4,9 @@ spec: .ai/specs/2026-12-15-destructive-database-reset-confirmation.md
 
 ## Confirm destructive database resets
 
-`mercato init --reinstall` displays the PostgreSQL target, current schema and table count before proceeding. In a terminal, type the database name shown to confirm. Unattended reinstall now exits unless the caller supplies `--yes`. Update automation that deliberately resets a database.
+`mercato init --reinstall` displays the PostgreSQL target, current schema and table count before proceeding. In a terminal, type the database name shown to confirm. Legacy unattended reinstall without `--yes` remains accepted throughout the 0.12.x compatibility bridge and prints a localized deprecation warning before mutation. It still erases the displayed target without prompting: audit DATABASE_URL and Redis scope before running existing automation. Explicit `--yes` suppresses the warning. Update automation that deliberately resets a database now.
+
+Implicit non-terminal approval is deprecated, with **earliest-removal=0.13.0**, after at least one minor bridge release has shipped. A future removal change will require `--yes` and document the removal; this change has no automatic cutoff. Terminal invocations require the exact database name or `--yes` already. No security-exception waiver is used. No database migration or configuration-default change.
 
 | Environment | Unattended reinstall |
 | --- | --- |

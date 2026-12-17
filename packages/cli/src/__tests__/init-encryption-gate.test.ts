@@ -124,7 +124,7 @@ describe('mercato init tenant encryption gate', () => {
       })),
     }))
     jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { events.push(args.map(String).join(' ')) })
-    jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    jest.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { events.push(args.map(String).join(' ')) })
     jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')) })
   })
 
@@ -233,18 +233,25 @@ describe('mercato init tenant encryption gate', () => {
   })
 
 
-  it('previews the connected database without credentials and stops unattended without --yes', async () => {
+  it('preserves legacy unattended reinstall with a warning before mutation during the minor bridge', async () => {
     database.users = 2
+    process.env.TENANT_DATA_ENCRYPTION = 'off'
+    process.env.OM_SEARCH_ENABLED = 'false'
     process.env.REDIS_URL = 'redis://127.0.0.1:6533/3'
 
     await expect(runInit('--reinstall')).resolves.toBe(1)
 
     expect(events).toContain('Database reset target: "127.0.0.1:5432/open_mercato", schema: "app_fixture", tables: 1.')
     expect(events.filter((event) => event.startsWith('Database reset target')).join(' ')).not.toContain('secret')
-    expect(errors).toContain('Reinstall requires --yes when standard input is not a terminal.')
-    expect(statements.every((statement) => statement.startsWith('SELECT'))).toBe(true)
-    expect(redisConstructor).not.toHaveBeenCalled()
-    expect(generatorBoundary).not.toHaveBeenCalled()
+    const preview = events.findIndex((event) => event.startsWith('Database reset target'))
+    const warning = events.findIndex((event) => event.includes('earliest removal: 0.13.0'))
+    const drop = events.indexOf('DROP TABLE IF EXISTS "app_fixture"."users" CASCADE')
+    expect(warning).toBeGreaterThan(preview)
+    expect(drop).toBeGreaterThan(warning)
+    expect(droppedAnything()).toBe(true)
+    expect(redisSelect).toHaveBeenCalledWith(3)
+    expect(redisFlush).toHaveBeenCalledTimes(1)
+    expect(generatorBoundary).toHaveBeenCalledTimes(1)
     expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
   })
 
@@ -307,11 +314,36 @@ describe('mercato init tenant encryption gate', () => {
 
   it('does not create a missing database without consent', async () => {
     databaseMissing = true
+    const stdin = Object.assign(Readable.from([]), { isTTY: true })
+    jest.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin)
+    jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
     await expect(runInit('--reinstall')).resolves.toBe(1)
 
     expect(events).toContain('Database reset target: "127.0.0.1:5432/open_mercato", schema: —, tables: 0.')
     expect(statements).toEqual([])
     expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('keeps the encryption gate before mutation on legacy unattended reinstall', async () => {
+    database.users = 2
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+
+    await expect(runInit('--reinstall')).resolves.toBe(78)
+
+    expect(droppedAnything()).toBe(false)
+    expect(redisConstructor).not.toHaveBeenCalled()
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('decodes the missing database name consistently before the approved creation', async () => {
+    databaseMissing = true
+    process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/%6fpen_mercato'
+
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(1)
+
+    expect(statements).toContain('CREATE DATABASE "open_mercato"')
+    expect(events.join('\n')).not.toContain('earliest removal: 0.13.0')
   })
 
   it('previews a missing database before creating it with --yes', async () => {
