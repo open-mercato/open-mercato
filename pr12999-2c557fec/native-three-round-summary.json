@@ -1,0 +1,214 @@
+{
+  "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+  "rounds": [
+    {
+      "round": 1,
+      "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+      "runtime": {
+        "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+        "round": 1,
+        "ownerPid": 1090462,
+        "baseUrl": "http://127.0.0.1:32923",
+        "bind": "LISTEN 0      511                                 127.0.0.1:32923      0.0.0.0:*    users:((\"next-server (v1\",pid=1109867,fd=21))",
+        "vite": "8.2.6",
+        "rolldown": "1.2.19",
+        "chunks": 1,
+        "result": "PASS"
+      },
+      "phases": {
+        "recovery": {
+          "stats": {
+            "startTime": "2026-12-17T18:43:58.094Z",
+            "duration": 27541.892,
+            "expected": 3,
+            "skipped": 0,
+            "unexpected": 0,
+            "flaky": 0
+          },
+          "sha256": "fd8d12df1ca43a6ddc3d5018be40431119258d1908456190c1f0f1004255d5a4",
+          "rawReport": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-1/recovery/results.json"
+        },
+        "quota": {
+          "stats": {
+            "startTime": "2026-12-17T18:44:34.405Z",
+            "duration": 10895.116,
+            "expected": 2,
+            "skipped": 4,
+            "unexpected": 0,
+            "flaky": 0
+          },
+          "sha256": "4fe6430d85e8331470af13fb8834e921a7f9e703352fd28bac54b46836f9991e",
+          "rawReport": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-1/quota/results.json"
+        }
+      },
+      "quotaCases": [
+        {
+          "title": "staff login enforces the shared fallback quota across identifiers",
+          "durationMs": 769,
+          "nativeOwnerPid": 1090462,
+          "nativeReused": true
+        },
+        {
+          "title": "portal login enforces the shared fallback quota across identifiers",
+          "durationMs": 720,
+          "nativeOwnerPid": 1090462,
+          "nativeReused": true
+        }
+      ],
+      "screenshots": [
+        {
+          "path": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-1/recovery/html/data/8da81c9fb11c4b86f00b3e17bd8a4862740eb84c.png",
+          "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+      "runtime": {
+        "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+        "round": 2,
+        "ownerPid": 1090462,
+        "baseUrl": "http://127.0.0.1:32923",
+        "bind": "LISTEN 0      511                                 127.0.0.1:32923      0.0.0.0:*    users:((\"next-server (v1\",pid=1109867,fd=21))",
+        "vite": "8.2.6",
+        "rolldown": "1.2.19",
+        "chunks": 1,
+        "result": "PASS"
+      },
+      "phases": {
+        "recovery": {
+          "stats": {
+            "startTime": "2026-12-17T18:44:55.101Z",
+            "duration": 27242.913,
+            "expected": 3,
+            "skipped": 0,
+            "unexpected": 0,
+            "flaky": 0
+          },
+          "sha256": "1d18dadd4515604e7836fc7c4eeb03d61a01192349c715b507229276330474a9",
+          "rawReport": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-2/recovery/results.json"
+        },
+        "quota": {
+          "stats": {
+            "startTime": "2026-12-17T18:45:31.131Z",
+            "duration": 10712.489,
+            "expected": 2,
+            "skipped": 4,
+            "unexpected": 0,
+            "flaky": 0
+          },
+          "sha256": "03ae6bb09cb7dbd4d17f163cfe8be67656bb1387365379fe51662ce487abab3e",
+          "rawReport": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-2/quota/results.json"
+        }
+      },
+      "quotaCases": [
+        {
+          "title": "staff login enforces the shared fallback quota across identifiers",
+          "durationMs": 772,
+          "nativeOwnerPid": 1090462,
+          "nativeReused": true
+        },
+        {
+          "title": "portal login enforces the shared fallback quota across identifiers",
+          "durationMs": 703,
+          "nativeOwnerPid": 1090462,
+          "nativeReused": true
+        }
+      ],
+      "screenshots": [
+        {
+          "path": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-2/recovery/html/data/8da81c9fb11c4b86f00b3e17bd8a4862740eb84c.png",
+          "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+      "runtime": {
+        "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+        "round": 3,
+        "ownerPid": 1090462,
+        "baseUrl": "http://127.0.0.1:32923",
+        "bind": "LISTEN 0      511                                 127.0.0.1:32923      0.0.0.0:*    users:((\"next-server (v1\",pid=1109867,fd=21))",
+        "vite": "8.2.6",
+        "rolldown": "1.2.19",
+        "chunks": 1,
+        "result": "PASS"
+      },
+      "phases": {
+        "recovery": {
+          "stats": {
+            "startTime": "2026-12-17T18:45:51.767Z",
+            "duration": 27525.622,
+            "expected": 3,
+            "skipped": 0,
+            "unexpected": 0,
+            "flaky": 0
+          },
+          "sha256": "cfdcbbac0f564ceb63f3584cfa3f7ddd3c104204b3b5666801ba1b9f50353a3e",
+          "rawReport": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-3/recovery/results.json"
+        },
+        "quota": {
+          "stats": {
+            "startTime": "2026-12-17T18:46:28.114Z",
+            "duration": 10962.871000000001,
+            "expected": 2,
+            "skipped": 4,
+            "unexpected": 0,
+            "flaky": 0
+          },
+          "sha256": "9f1e6a7a8a1cf8e1a92e5db5a730a7729dd08b04058dbbbb04638287d6c489f4",
+          "rawReport": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-3/quota/results.json"
+        }
+      },
+      "quotaCases": [
+        {
+          "title": "staff login enforces the shared fallback quota across identifiers",
+          "durationMs": 760,
+          "nativeOwnerPid": 1090462,
+          "nativeReused": true
+        },
+        {
+          "title": "portal login enforces the shared fallback quota across identifiers",
+          "durationMs": 751,
+          "nativeOwnerPid": 1090462,
+          "nativeReused": true
+        }
+      ],
+      "screenshots": [
+        {
+          "path": "/home/pkarw/Projects/open-mercato/.ai/cezar/artifacts/2c557fec-0dfe-4e75-bf95-2b6d531df471/native-qa/round-3/recovery/html/data/8da81c9fb11c4b86f00b3e17bd8a4862740eb84c.png",
+          "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c"
+        }
+      ]
+    }
+  ],
+  "requiredCasesPerRound": 5,
+  "actualRequiredPasses": 15,
+  "flaky": 0,
+  "unexpected": 0,
+  "intentionalOtherProfileSkipsPerRound": 4,
+  "sameManagedEnvironment": true,
+  "environment": {
+    "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+    "node": "v24.22.3",
+    "ownerPid": 1090462,
+    "startedAt": "2026-12-17T18:43:29.839Z",
+    "baseUrl": "http://127.0.0.1:32923",
+    "databaseFingerprint": "dd840e6edfa853931ef5f29f04d269831e1a2af9f70de1bd77b37accae821da0",
+    "dbContainerId": "515c714ef2b4",
+    "privateDisposable": true
+  },
+  "screenshotsInspected": [
+    "round1mobile",
+    "finaldesktop"
+  ],
+  "notes": [
+    "Backend changes verified through actual full production Mercado routes/DI/DB/CommandBus; login is nearest observable UI, no UI source change.",
+    "Stock Enterprise privacy notice remains visible; no UI behavior waiver.",
+    "Environment-only KMS wrong-key 503 deliberately has no Retry-After; unavailable postcommit 503 preserves 7.",
+    "Native fixture/anonymous quota all gated flags ON; no developer env/services used."
+  ]
+}
