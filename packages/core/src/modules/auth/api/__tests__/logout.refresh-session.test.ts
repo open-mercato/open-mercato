@@ -71,7 +71,7 @@ describe('refresh-only logout with AuthService', () => {
       sessionId,
       sessionRevoked: true,
       at: expect.any(String),
-    }, { persistent: true, tenantId, organizationId })
+    }, { persistent: true })
     expect(mockDeleteSession).toHaveBeenCalledTimes(1)
     expect(mockDeleteSession).toHaveBeenCalledWith(Session, { token: hashAuthToken(refreshToken) })
     expect(mockFindSession.mock.invocationCallOrder[0]).toBeLessThan(mockDeleteSession.mock.invocationCallOrder[0])

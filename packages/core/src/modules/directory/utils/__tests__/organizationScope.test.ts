@@ -1027,13 +1027,13 @@ describe('request-bound feature scope with explicit tenant overrides', () => {
   })
 
   it('propagates registered dependency initialization errors on a real Awilix container while falling back when unregistered', async () => {
-    const auth = createAuth({ sub: 'user-1', orgId: ORG_A_ID })
+    const auth = createAuth({ sub: 'user-1', orgId: ORG_A.id })
 
     const emptyContainer = createContainer()
     await expect(resolveOrganizationScopeForRequest({ container: emptyContainer, auth })).resolves.toEqual({
-      selectedId: ORG_A_ID,
-      filterIds: [ORG_A_ID],
-      allowedIds: [ORG_A_ID],
+      selectedId: ORG_A.id,
+      filterIds: [ORG_A.id],
+      allowedIds: [ORG_A.id],
       tenantId: 'tenant-1',
     })
 
