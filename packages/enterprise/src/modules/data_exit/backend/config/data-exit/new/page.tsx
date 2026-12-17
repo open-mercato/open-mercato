@@ -11,11 +11,16 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
+import {
+  ArchivePasswordFields,
+  validateArchivePasswordInputs,
+} from '../../../../components/ArchivePasswordFields'
 import { DryRunCard, type DryRunRequest } from '../../../../components/DryRunCard'
 import { DataExitLoadError } from '../../../../components/LoadError'
 import type { DataExitOptions } from '../../../../components/types'
 
 type FormValues = {
+  profile: 'standard' | 'gdpr_return'
   scope: 'organization' | 'tenant'
   tenantId: string
   organizationId: string
@@ -24,6 +29,9 @@ type FormValues = {
   mode: 'encrypted' | 'plain'
   plainAcknowledged: boolean
   includeFiles: boolean
+  archiveEncrypted: boolean
+  archivePassword: string
+  archivePasswordConfirm: string
   partSizeMb: number
   when: 'now' | 'schedule'
   scheduledFor: string
@@ -38,6 +46,7 @@ function toRequest(values: Partial<FormValues>, options: DataExitOptions): DryRu
     moduleIds: values.moduleSelection === 'pick' && values.moduleIds?.length ? values.moduleIds : null,
     includeFiles: values.includeFiles !== false,
     partSizeBytes: Math.round(Number(values.partSizeMb || options.partSize.defaultBytes / MB) * MB),
+    ...(values.profile === 'gdpr_return' ? { profile: 'gdpr_return' as const } : {}),
   }
 }
 
@@ -131,6 +140,7 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
     const maxMb = options.partSize.maxBytes / MB
     return z
       .object({
+        profile: z.enum(['standard', 'gdpr_return']).default('standard'),
         scope: z.enum(['organization', 'tenant']),
         tenantId: z.string().optional(),
         organizationId: z.string().optional(),
@@ -139,6 +149,9 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         mode: z.enum(['encrypted', 'plain']),
         plainAcknowledged: z.boolean().optional(),
         includeFiles: z.boolean().optional(),
+        archiveEncrypted: z.boolean().optional(),
+        archivePassword: z.string().optional(),
+        archivePasswordConfirm: z.string().optional(),
         partSizeMb: z.coerce
           .number()
           .min(minMb, t('data_exit.form.errors.partSizeRange', 'Choose between {min} MB and {max} MB.', { min: minMb, max: maxMb }))
@@ -155,7 +168,7 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         if (values.moduleSelection === 'pick' && !values.moduleIds?.length) {
           ctx.addIssue({ code: 'custom', path: ['moduleIds'], message: t('data_exit.form.errors.modulesRequired', 'Select at least one module.') })
         }
-        if (values.mode === 'plain' && !values.plainAcknowledged) {
+        if ((values.mode === 'plain' || values.profile === 'gdpr_return') && !values.plainAcknowledged) {
           ctx.addIssue({
             code: 'custom',
             path: ['plainAcknowledged'],
@@ -165,15 +178,61 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         if (values.when === 'schedule' && (!values.scheduledFor || new Date(values.scheduledFor).getTime() <= Date.now())) {
           ctx.addIssue({ code: 'custom', path: ['scheduledFor'], message: t('data_exit.form.errors.scheduleFuture', 'Pick a time in the future.') })
         }
+        const passwordValidation = validateArchivePasswordInputs({
+          enabled: values.archiveEncrypted === true,
+          password: values.archivePassword ?? '',
+          confirmPassword: values.archivePasswordConfirm ?? '',
+          t,
+        })
+        if (passwordValidation.passwordError) {
+          ctx.addIssue({ code: 'custom', path: ['archiveEncrypted'], message: passwordValidation.passwordError })
+        } else if (passwordValidation.confirmError) {
+          ctx.addIssue({ code: 'custom', path: ['archiveEncrypted'], message: passwordValidation.confirmError })
+        }
       })
   }, [options, matchedOptions, loadFailed, loadLabel, t])
 
   const fields = React.useMemo<CrudField[]>(() => {
+    const profileItems = [
+      { value: 'standard', label: t('data_exit.profile.standard', 'Standard export') },
+      ...(options.capabilities.exportPlain ? [{ value: 'gdpr_return', label: t('data_exit.profile.gdpr_return', 'GDPR tenant return') }] : []),
+    ]
     const scopeItems = [
       ...(options.capabilities.exportOrganization ? [{ value: 'organization', label: t('data_exit.scope.organization', 'One organization') }] : []),
       ...(options.capabilities.exportTenant ? [{ value: 'tenant', label: t('data_exit.scope.tenant', 'Whole tenant') }] : []),
     ]
     const list: CrudField[] = [
+      {
+        id: 'profile',
+        label: t('data_exit.form.profile', 'Export profile'),
+        type: 'custom',
+        description: t(
+          'data_exit.form.profileHelp',
+          'Standard exports all mapped tables. GDPR tenant return exports decrypted allowlist projections and owner-enumerated external files, reporting missing projections or sources as incomplete.',
+        ),
+        component: ({ value, setValue, setFormValue, labelId, disabled }) => (
+          <SegmentedControl
+            value={typeof value === 'string' ? value : 'standard'}
+            onValueChange={(next: string) => {
+              setValue(next)
+              if (next === 'gdpr_return') {
+                setFormValue?.('mode', 'plain')
+                setFormValue?.('moduleSelection', 'all')
+                setFormValue?.('includeFiles', true)
+              }
+            }}
+            aria-labelledby={labelId}
+            disabled={disabled}
+            data-testid="data-exit-profile"
+          >
+            {profileItems.map((item) => (
+              <SegmentedControlItem key={item.value} value={item.value}>
+                {item.label}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        ),
+      },
       { id: 'scope', label: t('data_exit.form.scope', 'Scope'), type: 'custom', component: segmented(scopeItems, 'data-exit-scope') },
     ]
     if (options.isSuperAdmin) {
@@ -235,13 +294,30 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         id: 'mode',
         label: t('data_exit.form.mode', 'Field-level encrypted data'),
         type: 'custom',
-        component: segmented(
-          [
-            { value: 'encrypted', label: t('data_exit.form.modeEncrypted', 'Keep encrypted') },
-            ...(options.capabilities.exportPlain ? [{ value: 'plain', label: t('data_exit.form.modePlain', 'Decrypt (plain)') }] : []),
-          ],
-          'data-exit-mode',
-        ),
+        component: ({ value, setValue, values, labelId, disabled }) => {
+          const isGdprReturn = values?.profile === 'gdpr_return'
+          const modeItems = isGdprReturn
+            ? [{ value: 'plain', label: t('data_exit.form.modePlain', 'Decrypt (plain)') }]
+            : [
+                { value: 'encrypted', label: t('data_exit.form.modeEncrypted', 'Keep encrypted') },
+                ...(options.capabilities.exportPlain ? [{ value: 'plain', label: t('data_exit.form.modePlain', 'Decrypt (plain)') }] : []),
+              ]
+          return (
+            <SegmentedControl
+              value={isGdprReturn ? 'plain' : typeof value === 'string' ? value : modeItems[0]?.value}
+              onValueChange={(next: string) => setValue(next)}
+              aria-labelledby={labelId}
+              disabled={disabled || isGdprReturn}
+              data-testid="data-exit-mode"
+            >
+              {modeItems.map((item) => (
+                <SegmentedControlItem key={item.value} value={item.value}>
+                  {item.label}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          )
+        },
         description: t(
           'data_exit.form.modeHelp',
           'Keep encrypted exports ciphertext exactly as stored, with the encryption maps. Decrypt writes readable personal data.',
@@ -266,6 +342,32 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         ),
       },
       { id: 'includeFiles', label: t('data_exit.form.includeFiles', 'Include stored files'), type: 'checkbox' },
+      {
+        id: 'archiveEncrypted',
+        label: t('data_exit.archivePassword.sectionLabel', 'Archive password protection'),
+        type: 'custom',
+        component: ({ value, setValue, setFormValue, values, disabled }) => {
+          const enabled = value === true
+          const password = typeof values?.archivePassword === 'string' ? values.archivePassword : ''
+          const confirmPassword = typeof values?.archivePasswordConfirm === 'string' ? values.archivePasswordConfirm : ''
+          const validation = enabled
+            ? validateArchivePasswordInputs({ enabled, password, confirmPassword, t })
+            : { passwordError: null, confirmError: null }
+          return (
+            <ArchivePasswordFields
+              enabled={enabled}
+              password={password}
+              confirmPassword={confirmPassword}
+              passwordError={password || confirmPassword ? validation.passwordError : null}
+              confirmError={confirmPassword ? validation.confirmError : null}
+              disabled={disabled}
+              onEnabledChange={(next) => setValue(next)}
+              onPasswordChange={(next) => setFormValue?.('archivePassword', next)}
+              onConfirmPasswordChange={(next) => setFormValue?.('archivePasswordConfirm', next)}
+            />
+          )
+        },
+      },
       {
         id: 'partSizeMb',
         label: t('data_exit.form.partSize', 'Maximum archive size (MB)'),
@@ -303,10 +405,10 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         id: 'scope',
         title: t('data_exit.form.groups.scope', 'What to export'),
         column: 1,
-        fields: [...(options.isSuperAdmin ? ['tenantId'] : []), 'scope', 'organizationId', 'moduleSelection', 'moduleIds'],
+        fields: ['profile', ...(options.isSuperAdmin ? ['tenantId'] : []), 'scope', 'organizationId', 'moduleSelection', 'moduleIds'],
       },
       { id: 'contents', title: t('data_exit.form.groups.contents', 'Contents'), column: 1, fields: ['mode', 'plainAcknowledged', 'includeFiles'] },
-      { id: 'archive', title: t('data_exit.form.groups.archive', 'Archive and timing'), column: 1, fields: ['partSizeMb', 'when', 'scheduledFor'] },
+      { id: 'archive', title: t('data_exit.form.groups.archive', 'Archive and timing'), column: 1, fields: ['archiveEncrypted', 'partSizeMb', 'when', 'scheduledFor'] },
       {
         id: 'dryRun',
         title: t('data_exit.form.groups.dryRun', 'Dry run'),
@@ -323,6 +425,7 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
   }, [options, matchedOptions, tenantId, t])
 
   const initialValues: Partial<FormValues> = {
+    profile: 'standard',
     scope: initialOptions.capabilities.exportOrganization ? 'organization' : 'tenant',
     tenantId: initialOptions.tenantId,
     organizationId: initialOptions.organizations.length === 1 ? initialOptions.organizations[0].id : '',
@@ -331,6 +434,9 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
     mode: 'encrypted',
     plainAcknowledged: false,
     includeFiles: true,
+    archiveEncrypted: false,
+    archivePassword: '',
+    archivePasswordConfirm: '',
     partSizeMb: initialOptions.partSize.defaultBytes / MB,
     when: 'now',
     scheduledFor: '',
@@ -365,7 +471,8 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
             'data_exit/runs',
             {
               ...request,
-              mode: values.mode,
+              mode: values.profile === 'gdpr_return' ? 'plain' : values.mode,
+              ...(values.archiveEncrypted && values.archivePassword ? { archivePassword: values.archivePassword } : {}),
               scheduledFor: values.when === 'schedule' && values.scheduledFor ? new Date(values.scheduledFor).toISOString() : null,
             },
             { errorMessage: t('data_exit.form.submitFailed', 'Could not start the data exit.') },

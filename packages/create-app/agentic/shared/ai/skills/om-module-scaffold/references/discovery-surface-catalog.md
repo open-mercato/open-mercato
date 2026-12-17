@@ -13,6 +13,8 @@ Load this reference when deciding which convention files a complete module needs
 | Custom entities/fields | `ce.ts` | Declare custom entities/field sets with generated entity IDs and DSL helpers. |
 | DI and lifecycle | `di.ts`, `setup.ts` | Register services; idempotent tenant hooks/default grants/seeds. |
 | ACL and encryption | `acl.ts`, `encryption.ts` | Stable feature IDs and entity encryption maps. |
+| Privacy declarations | `privacy.ts` | Register personal-data classes (`tables`, `handler`, `eraseMode`, `erasePhase`) or reasoned `exemptTables`; checked by `src/__tests__/privacy-coverage.test.ts` and `.ai/guides/privacy.md`. |
+| Tenant data return | `data-exit.ts` | Declare exports, reasoned exclusions and `gdprReturn` allowlists. Create with `privacy.ts` even for tableless modules. See `.ai/guides/privacy.md`. |
 | Domain writes | `commands/**` | Commands own mutations, guards, transactions, side effects, undo/audit. |
 | Command interception | `commands/interceptors.ts` | Cross-cutting command hooks keyed by stable command IDs; preserve command safety. |
 

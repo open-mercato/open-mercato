@@ -23,6 +23,7 @@ import type { WorkflowIoContract } from '../../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { serializeWorkflowDefinition } from '../../serialize'
 import { findSubWorkflowCallers } from '../../../../lib/caller-graph'
+import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
 import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
 import {
   authorizeWorkflowGrantChange,
@@ -97,6 +98,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
 
+    await assertNoRecursiveSubWorkflow(source.definition, source.workflowId)
+
     // Breaking-change detection: diff this definition's published port contract
     // against every caller that invokes it as a sub-workflow.
     const ports: WorkflowIoContract = (source.definition as { io?: WorkflowIoContract })?.io || {}
@@ -117,10 +120,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
-    // Next version = max existing version for this workflowId/tenant + 1.
+    // Next version = max existing version for this workflowId/tenant/organization + 1.
     const latest = await em.findOne(
       WorkflowDefinition,
-      { workflowId: source.workflowId, tenantId },
+      { workflowId: source.workflowId, tenantId, organizationId },
       { orderBy: { version: 'DESC' } },
     )
     const nextVersion = (latest?.version ?? source.version) + 1

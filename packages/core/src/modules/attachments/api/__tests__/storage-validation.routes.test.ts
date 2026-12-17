@@ -35,7 +35,8 @@ jest.mock('../../lib/documentStructure/purge', () => ({
 }))
 
 const attachment = {
-  id: 'attachment-test', tenantId: 'tenant-test', organizationId: 'org-test',
+  id: 'attachment-test', entityId: 'attachments:library', recordId: 'library-test',
+  tenantId: 'tenant-test', organizationId: 'org-test',
   partitionCode: 'privateAttachments', storageDriver: 'consumer-proof', storagePath: 'provider/file',
   fileName: 'image.png', mimeType: 'image/png', fileSize: 0,
 }
@@ -57,7 +58,8 @@ const lookupChain = {
 }
 const mockEm = {
   findOne: jest.fn(async (entity: { name?: string }) => entity.name === 'Attachment' ? attachment : mockPartition),
-  find: jest.fn(async () => [attachment]),
+  find: jest.fn(async (entity: { name?: string }) => entity.name === 'Organization'
+    ? [{ id: 'org-test', descendantIds: [] }] : [attachment]),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
   remove: mockRemove, persist: mockPersist, flush: mockFlush,
   begin: jest.fn(async () => undefined),
@@ -94,7 +96,7 @@ function mockResolve<T>(key: string): T {
     em: mockEm, dataEngine: null, attachmentQuotaService: quota,
     rbacService: {
       loadAcl: async () => ({ isSuperAdmin: false, organizations: ['org-test'] }),
-      getEffectiveFeatures: async () => ['attachments.view'],
+      getEffectiveFeatures: async () => ['attachments.view', 'attachments.manage'],
     },
     storageDriverFactory: new StorageDriverFactory(mockEm as unknown as EntityManager),
   }

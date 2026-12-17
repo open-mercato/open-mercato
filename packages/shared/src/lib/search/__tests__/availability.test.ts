@@ -17,20 +17,38 @@ import {
   type SearchTokenProbeDb,
   type SearchTokenProbeQueryBuilder,
 } from '../availability'
+import { clearSearchTokenDictionaryCache } from '../dictionary'
+import { setSearchTokenStorageModeForTests } from '../storageMode'
 
 beforeEach(() => {
   clearSearchTokenPresenceCache()
+  clearSearchTokenDictionaryCache()
+  setSearchTokenStorageModeForTests('compact_v2')
   delete process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS
 })
 
 afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
   delete process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS
 })
 
 type ProbeLog = { table: string; wheres: unknown[][] }
 
-function createFakeDb(options?: { rowsByTable?: Record<string, object | undefined>; failTables?: string[] }) {
+const DEFAULT_DICT_IDS: Record<string, number> = {
+  'example:todo': 1,
+  'example:other': 2,
+  'example:first': 3,
+  'example:second': 4,
+  'example:third': 5,
+}
+
+function createFakeDb(options?: {
+  rowsByTable?: Record<string, object | undefined>
+  failTables?: string[]
+  dictIds?: Record<string, number>
+}) {
   const probes: ProbeLog[] = []
+  const dictMap = options?.dictIds ?? DEFAULT_DICT_IDS
   const db = {
     selectFrom(table: string) {
       const log: ProbeLog = { table, wheres: [] }
@@ -42,6 +60,18 @@ function createFakeDb(options?: { rowsByTable?: Record<string, object | undefine
           return chain
         },
         limit: () => chain,
+        execute: async () => {
+          if (options?.failTables?.includes(table)) throw new Error(`probe failed for ${table}`)
+          if (table === 'search_token_entity_types') {
+            const nameWhere = log.wheres.find((w) => w[0] === 'name')
+            const requested = Array.isArray(nameWhere?.[2]) ? (nameWhere[2] as string[]) : Object.keys(dictMap)
+            return requested
+              .filter((name) => name in dictMap)
+              .map((name) => ({ id: dictMap[name], name }))
+          }
+          const row = options?.rowsByTable?.[table]
+          return row ? [row] : []
+        },
         executeTakeFirst: async () => {
           if (options?.failTables?.includes(table)) throw new Error(`probe failed for ${table}`)
           return options?.rowsByTable?.[table]
@@ -230,6 +260,15 @@ describe('createSearchTokenAvailability', () => {
     expect(global.wheres).toContainEqual(['tenant_id', 'is', null])
   })
 
+  test('hasTokens short-circuits to false with zero search_tokens SQL when entity type is absent from compact dictionary', async () => {
+    const { availability, probes } = buildAvailability({
+      rowsByTable: { search_tokens: { one: 1 } },
+      dictIds: {},
+    })
+    await expect(availability.hasTokens('example:never_indexed', 't1', null)).resolves.toBe(false)
+    expect(countProbes(probes, 'search_tokens')).toBe(0)
+  })
+
   test('anySourceHasTokens sweeps all sources when none has tokens, sharing the memo with hasTokens', async () => {
     const { availability, probes } = buildAvailability()
     const sources = [
@@ -290,30 +329,57 @@ function availabilityOver(db: object) {
 }
 
 const isProbe = (statement: RecordedStatement) => statement.sql.includes('from "search_tokens"')
+const isDictLookup = (statement: RecordedStatement) => statement.sql.includes('from "search_token_entity_types"')
+
+function respondWithDefaultDict(
+  statement: RecordedStatement,
+  custom?: (statement: RecordedStatement) => Record<string, unknown>[],
+): Record<string, unknown>[] {
+  if (isDictLookup(statement)) {
+    return Object.entries(DEFAULT_DICT_IDS).map(([name, id]) => ({ id, name }))
+  }
+  return custom?.(statement) ?? []
+}
 
 describe('presence probe planner settings (#11482)', () => {
   test('outside a transaction the probe runs in its own transaction with seq scans off and a statement timeout', async () => {
     const { db, statements } = createRecordingKysely({
-      respond: (statement) => (isProbe(statement) ? [{ one: 1 }] : []),
+      respond: (statement) => respondWithDefaultDict(statement, (s) => (isProbe(s) ? [{ one: 1 }] : [])),
     })
     await expect(availabilityOver(db).hasTokens('example:todo', 't1', { ids: ['o1'], includeNull: false })).resolves.toBe(true)
 
-    expect(statements.map((statement) => statement.sql)).toEqual([
+    const txStatements = statements.filter((statement) => !isDictLookup(statement))
+    expect(txStatements.map((statement) => statement.sql)).toEqual([
       'begin',
       `select set_config('enable_seqscan', 'off', true), set_config('statement_timeout', $1, true)`,
       expect.stringContaining('from "search_tokens"'),
       'commit',
     ])
-    expect(statements[1].parameters).toEqual(['1000ms'])
-    expect(statements[2].parameters).toEqual(['example:todo', 't1', 'o1', 1])
+    expect(txStatements[1].parameters).toEqual(['1000ms'])
+    expect(txStatements[2].sql).toContain('entity_type = $1::smallint')
+    expect(txStatements[2].parameters).toEqual([1, 't1', 'o1', 1])
+  })
+
+  test('in legacy_v1 mode entity_type is bound without ::smallint cast', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+    const { db, statements } = createRecordingKysely({
+      respond: (statement) => (isProbe(statement) ? [{ one: 1 }] : []),
+    })
+    await expect(availabilityOver(db).hasTokens('example:todo', 't1', null)).resolves.toBe(true)
+
+    const probeStatement = statements.find(isProbe)
+    expect(probeStatement).toBeDefined()
+    expect(probeStatement!.sql).toContain('"entity_type" = $1')
+    expect(probeStatement!.sql).not.toContain('::smallint')
+    expect(probeStatement!.parameters).toEqual(['example:todo', 't1', 1])
   })
 
   test('a failing probe outside a transaction rolls back its own transaction and resolves false', async () => {
     const { db, statements } = createRecordingKysely({
-      respond: (statement) => {
-        if (isProbe(statement)) throw new Error('canceling statement due to statement timeout')
+      respond: (statement) => respondWithDefaultDict(statement, (s) => {
+        if (isProbe(s)) throw new Error('canceling statement due to statement timeout')
         return []
-      },
+      }),
     })
     await expect(availabilityOver(db).hasTokens('example:todo', 't1', null)).resolves.toBe(false)
     expect(statements.at(-1)?.sql).toBe('rollback')
@@ -321,15 +387,16 @@ describe('presence probe planner settings (#11482)', () => {
 
   test('inside a caller transaction the previous enable_seqscan is restored and no timeout is set', async () => {
     const { db, statements } = createRecordingKysely({
-      respond: (statement) => {
-        if (statement.sql.includes('current_setting')) return [{ previous: 'on' }]
+      respond: (statement) => respondWithDefaultDict(statement, (s) => {
+        if (s.sql.includes('current_setting')) return [{ previous: 'on' }]
         return []
-      },
+      }),
     })
     const found = await db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', null, null))
 
     expect(found).toBe(false)
-    expect(statements.map((statement) => statement.sql)).toEqual([
+    const txStatements = statements.filter((statement) => !isDictLookup(statement))
+    expect(txStatements.map((statement) => statement.sql)).toEqual([
       'begin',
       `select current_setting('enable_seqscan') as previous`,
       `select set_config('enable_seqscan', 'off', true)`,
@@ -337,19 +404,19 @@ describe('presence probe planner settings (#11482)', () => {
       `select set_config('enable_seqscan', $1, true)`,
       'commit',
     ])
-    expect(statements[4].parameters).toEqual(['on'])
-    expect(statements.some((statement) => statement.sql.includes('statement_timeout'))).toBe(false)
+    expect(txStatements[4].parameters).toEqual(['on'])
+    expect(txStatements.some((statement) => statement.sql.includes('statement_timeout'))).toBe(false)
   })
 
   test('concurrent probes inside one caller transaction never leave seq scans disabled', async () => {
     let enableSeqscan = 'on'
     const { db } = createRecordingKysely({
-      respond: (statement) => {
-        if (statement.sql.includes('current_setting')) return [{ previous: enableSeqscan }]
-        if (statement.sql === `select set_config('enable_seqscan', 'off', true)`) enableSeqscan = 'off'
-        if (statement.sql === `select set_config('enable_seqscan', $1, true)`) enableSeqscan = String(statement.parameters[0])
+      respond: (statement) => respondWithDefaultDict(statement, (s) => {
+        if (s.sql.includes('current_setting')) return [{ previous: enableSeqscan }]
+        if (s.sql === `select set_config('enable_seqscan', 'off', true)`) enableSeqscan = 'off'
+        if (s.sql === `select set_config('enable_seqscan', $1, true)`) enableSeqscan = String(s.parameters[0])
         return []
-      },
+      }),
     })
     await db.transaction().execute(async (trx) => {
       const availability = availabilityOver(trx)
@@ -362,18 +429,20 @@ describe('presence probe planner settings (#11482)', () => {
     expect(enableSeqscan).toBe('on')
   })
 
-  test('inside a caller transaction a failing probe still attempts the restore and resolves false', async () => {
+  test('inside a caller transaction a failing probe still attempts the restore and rethrows instead of returning false', async () => {
     const { db, statements } = createRecordingKysely({
-      respond: (statement) => {
-        if (statement.sql.includes('current_setting')) return [{ previous: 'off' }]
-        if (isProbe(statement)) throw new Error('probe failed')
+      respond: (statement) => respondWithDefaultDict(statement, (s) => {
+        if (s.sql.includes('current_setting')) return [{ previous: 'off' }]
+        if (isProbe(s)) throw new Error('probe failed')
         return []
-      },
+      }),
     })
-    const found = await db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', 't1', null))
+    await expect(
+      db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', 't1', null)),
+    ).rejects.toThrow('probe failed')
 
-    expect(found).toBe(false)
     const restore = statements.find((statement) => statement.sql === `select set_config('enable_seqscan', $1, true)`)
     expect(restore?.parameters).toEqual(['off'])
+    expect(statements.at(-1)?.sql).toBe('rollback')
   })
 })

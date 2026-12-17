@@ -1,0 +1,191 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Cart } from '../data/entities'
+import { freshLockNeedsRouteContext, lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
+import { recordSessionBindingCaller } from './sessionBinding'
+import type {
+  CartLockInput,
+  CartLockResult,
+  CartMarkConvertedInput,
+  CartMarkConvertedResult,
+  CartUnlockInput,
+  CartUnlockResult,
+} from '../commands/lock'
+import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './routeContext'
+import type { ResolvedCartRouteContext } from './routeContext'
+import { isStorefrontResolutionError } from './storefrontResolutionError'
+import { getCartCheckoutView, resolveCheckoutCartRefByToken } from './checkoutView'
+import type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput } from './checkoutView'
+
+import { getCartSalesSnapshot } from './toSalesSnapshots'
+import type { CartSalesSnapshot, GetCartSalesSnapshotInput } from './toSalesSnapshots'
+
+export type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput }
+export type { CartSalesSnapshot, GetCartSalesSnapshotInput }
+
+// Step 7.5 — §9/§3.1a's own prose repeatedly says `cartService.lock`/`.unlock`/
+// `.markConverted` ("checkout calls the DI service/command directly, in-process") — but
+// this module has never built an actual `cartService` class before this step; every other
+// "service-shaped" capability here is a plain command dispatched via
+// `commandBus.execute(...)`. Mirrors `promotions/lib/promotions-service.ts`'s
+// `PromotionsServiceImpl` (Step 2.6) at this module's own much smaller scale: a thin class
+// wrapping `container.resolve('commandBus').execute(...)` per method, so the spec's own
+// named call shape is real and callable for whenever `checkout` lands. The commands in
+// `commands/lock.ts` remain the actual source of truth — this facade adds no logic of its
+// own beyond resolving the command bus and building a minimal `CommandRuntimeContext`.
+
+export type CartServiceContainer = {
+  resolve: <T = unknown>(name: string) => T
+}
+
+/**
+ * §9.1: `request` is checkout's buyer request. For a `storefront` cart without a `routeContext`,
+ * `lock` resolves one from it (`{ fresh: true }`); for any other channel it is ignored.
+ */
+export type CartServiceLockInput = CartLockInput & { request?: Request | null }
+
+export type CartService = {
+  /** §9.1: a fresh lock, or (same holder, live lock, or `extendOnly`) an extend of it; `extended` tells which. */
+  lock(input: CartServiceLockInput): Promise<CartLockResult>
+  /**
+   * §9.1: releases the lock held by `input.checkoutSessionId`. Pass it on every call; omitting it
+   * is deprecated (Release 4 behaviour plus the `cart.session_binding.missing` warning) and
+   * becomes the uniform `404` in a later minor release (earliest-removal=0.13.0).
+   */
+  unlock(input: CartUnlockInput): Promise<CartUnlockResult>
+  /**
+   * §9.1: converts the live lock held by `input.checkoutSessionId`; `salesOrderId` /
+   * `salesQuoteId` must match the lock purpose. Omitting the session id is deprecated as on
+   * `unlock` (earliest-removal=0.13.0).
+   */
+  markConverted(input: CartMarkConvertedInput): Promise<CartMarkConvertedResult>
+  /**
+   * §3.1a (rev 10.2 — D-R5-CA14): the live cart for checkout's session create, `/current` reads
+   * and submit precondition 3; `null` for an unknown, out-of-scope or proposal cart. Optional so
+   * a Release 4 replacement still compiles; checkout answers `503` without it.
+   */
+  getCheckoutView?(input: CartServiceCheckoutViewInput): Promise<CartServiceCheckoutView | null>
+  /**
+   * §3.1a (rev 10.13 — D-CA3-2): the basket a cart token names, with its scope, for checkout's
+   * rate-limited `POST /api/checkout/sessions`; `null` without telling unknown and proposal apart.
+   */
+  resolveCheckoutCartByToken?(input: { token: string }): Promise<CartServiceCheckoutCartRef | null>
+  /**
+   * §3.1a / §9.1 "Snapshot read" (C7): the lines, order-scope adjustments and applied codes behind
+   * `Cart.totals`, for the live lock of `(checkoutSessionId, checkoutAttempt)` only; anything else
+   * is the uniform `404`.
+   */
+  getSalesSnapshot?(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot>
+}
+
+type CartServiceAuthContext = CommandRuntimeContext['auth']
+
+// Same "resolve `auth` off whatever is registered on the container, tolerate it being
+// absent" convention `promotions-service.ts`'s `resolvePromotionsServiceScope` documents at
+// length — unlike that facade, none of `cart.lock`/`.unlock`/`.markConverted` read
+// `ctx.auth` themselves (every scope field they need arrives explicitly on the command
+// input, since `checkout`, the only intended caller, already has its own resolved
+// tenant/organization by the time it reaches this facade), so a missing `auth` token is not
+// a failure here — it only affects the command bus's own interceptor/audit attribution.
+function resolveCartServiceAuth(container: CartServiceContainer): CartServiceAuthContext {
+  try {
+    return (container.resolve<CartServiceAuthContext>('auth') ?? null) as CartServiceAuthContext
+  } catch {
+    return null
+  }
+}
+
+function buildCartServiceCommandContext(
+  container: CartServiceContainer,
+  input: { tenantId: string; organizationId: string },
+): CommandRuntimeContext {
+  return {
+    container: container as unknown as CommandRuntimeContext['container'],
+    auth: resolveCartServiceAuth(container),
+    organizationScope: null,
+    selectedOrganizationId: input.organizationId,
+    organizationIds: [input.organizationId],
+  }
+}
+
+function resolveCartServiceCommandBus(container: CartServiceContainer): CommandBus {
+  return container.resolve<CommandBus>('commandBus')
+}
+
+export class CartServiceImpl implements CartService {
+  constructor(private readonly container: CartServiceContainer) {}
+
+  async lock(input: CartServiceLockInput): Promise<CartLockResult> {
+    const { request, ...commandInput } = input
+    const routeContext = commandInput.routeContext ?? (request ? await this.resolveLockRouteContext(commandInput, request) : undefined)
+    const commandBus = resolveCartServiceCommandBus(this.container)
+    const ctx = buildCartServiceCommandContext(this.container, commandInput)
+    const { result } = await commandBus.execute<CartLockInput, CartLockResult>(lockCartCommand.id, {
+      input: { ...commandInput, routeContext },
+      ctx,
+    })
+    return result
+  }
+
+  async getCheckoutView(input: CartServiceCheckoutViewInput): Promise<CartServiceCheckoutView | null> {
+    return getCartCheckoutView(this.container.resolve<EntityManager>('em').fork(), input)
+  }
+
+  async resolveCheckoutCartByToken(input: { token: string }): Promise<CartServiceCheckoutCartRef | null> {
+    return resolveCheckoutCartRefByToken(this.container.resolve<EntityManager>('em').fork(), input.token)
+  }
+
+  async getSalesSnapshot(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot> {
+    return getCartSalesSnapshot(this.container.resolve<EntityManager>('em').fork(), input)
+  }
+
+  /**
+   * §9.1 "Route context" (C2, I7): reads the cart first and resolves a context only for a fresh
+   * lock of a `storefront` cart that reaches the context check (never for `extendOnly`, this
+   * holder's live lock or a refused cart). Without `ecommerce` the context stays unset (the command then answers
+   * `400` for a storefront cart); a `StorefrontResolutionError` keeps its own status and code;
+   * any other error propagates.
+   */
+  private async resolveLockRouteContext(input: CartLockInput, request: Request): Promise<ResolvedCartRouteContext | undefined> {
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const cart = await findOneWithDecryption(
+      em,
+      Cart,
+      { id: input.cartId, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'basket' as const },
+      {},
+      scope,
+    )
+    if (!cart || !freshLockNeedsRouteContext(cart, input, new Date())) return undefined
+    try {
+      return await resolveCartRouteContext(request, this.container, { fresh: true })
+    } catch (error) {
+      if (isCartStoreContextUnavailableError(error)) return undefined
+      if (isStorefrontResolutionError(error)) {
+        throw new CrudHttpError(error.status, { error: `[internal] ${error.code}`, code: error.code })
+      }
+      throw error
+    }
+  }
+
+  async unlock(input: CartUnlockInput): Promise<CartUnlockResult> {
+    const commandBus = resolveCartServiceCommandBus(this.container)
+    const ctx = buildCartServiceCommandContext(this.container, input)
+    if (input.checkoutSessionId === undefined) recordSessionBindingCaller(ctx, new Error().stack)
+    const { result } = await commandBus.execute<CartUnlockInput, CartUnlockResult>(unlockCartCommand.id, { input, ctx })
+    return result
+  }
+
+  async markConverted(input: CartMarkConvertedInput): Promise<CartMarkConvertedResult> {
+    const commandBus = resolveCartServiceCommandBus(this.container)
+    const ctx = buildCartServiceCommandContext(this.container, input)
+    if (input.checkoutSessionId === undefined) recordSessionBindingCaller(ctx, new Error().stack)
+    const { result } = await commandBus.execute<CartMarkConvertedInput, CartMarkConvertedResult>(
+      markConvertedCommand.id,
+      { input, ctx },
+    )
+    return result
+  }
+}

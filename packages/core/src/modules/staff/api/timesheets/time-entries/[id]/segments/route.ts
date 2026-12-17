@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -14,6 +15,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../data/entities'
 import { staffTimeEntrySegmentCreateSchema } from '../../../../../data/validators'
+import { assertTimeEntryUnlocked } from '../../../../../commands/timesheets-entries'
 import { getOwnStaffMemberIds } from '../../../../../lib/staffMemberResolver'
 import {
   STAFF_TIME_TRACKING_RESOURCE_KINDS,
@@ -132,12 +134,14 @@ export async function POST(req: Request) {
         trx,
         StaffTimeEntry,
         { id: entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
         throw new CrudHttpError(404, { error: translate('staff.timesheets.errors.entryNotFound', 'Time entry not found.') })
       }
+
+      assertTimeEntryUnlocked(lockedEntry, translate)
 
       const segmentData = {
         tenantId: input.tenantId,
@@ -171,7 +175,7 @@ export async function POST(req: Request) {
       timeEntryId: segment.timeEntryId,
       tenantId,
       organizationId,
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_entry_segment.created failed', { err })
     })
 

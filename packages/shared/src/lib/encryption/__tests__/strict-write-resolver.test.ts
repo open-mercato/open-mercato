@@ -273,6 +273,37 @@ describe('strict write resolver, Vault with the env fallback key', () => {
     expect(readKeys.map((dek) => decryptWithAesGcm(sealed, dek.key)).filter(Boolean)).toEqual(['vault value'])
   })
 
+  it('withHeldCurrentDek forwards optional isConfigured and describeMode methods and omits them when absent', () => {
+    const source = { getHeldCurrentDek: () => null }
+    const baseWithOptionals = {
+      configured: false,
+      mode: 'vault+env-fallback' as const,
+      isHealthy: () => false,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+      isConfigured() {
+        return this.configured
+      },
+      describeMode() {
+        return this.mode
+      },
+    }
+    const wrappedWithOptionals = withHeldCurrentDek(baseWithOptionals, source)
+    expect(wrappedWithOptionals.isConfigured?.()).toBe(false)
+    expect(wrappedWithOptionals.describeMode?.()).toBe('vault+env-fallback')
+    baseWithOptionals.configured = true
+    expect(wrappedWithOptionals.isConfigured?.()).toBe(true)
+
+    const baseWithoutOptionals = {
+      isHealthy: () => true,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const wrappedWithoutOptionals = withHeldCurrentDek(baseWithoutOptionals, source)
+    expect(wrappedWithoutOptionals.isConfigured).toBeUndefined()
+    expect(wrappedWithoutOptionals.describeMode).toBeUndefined()
+  })
+
   it('reads a key another process created within one cooldown, and a cold process reads derived-only rows on a healthy Vault (D71)', async () => {
     configureVault()
     process.env.VAULT_RECOVERY_COOLDOWN_MS = '40'

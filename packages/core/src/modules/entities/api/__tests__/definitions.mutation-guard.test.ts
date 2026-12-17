@@ -245,6 +245,16 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
   describe('POST /api/entities/definitions/restore', () => {
     const body = { entityId: 'mod:thing', key: 'color' }
 
+    it('keeps a reserved address definition inactive on restore', async () => {
+      allow()
+      const request = { entityId: 'customers:customer_address', key: 'tax_id' }
+      mockEm.findOne.mockResolvedValue({ ...request, id: 'def-1', kind: 'text', isActive: false })
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', request))
+      expect(response.status).toBe(400)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(afterSuccess).not.toHaveBeenCalled()
+    })
+
     it('blocks the restore when the guard rejects the mutation', async () => {
       block()
       mockEm.findOne.mockResolvedValue({ id: 'def-1', updatedAt: new Date() })

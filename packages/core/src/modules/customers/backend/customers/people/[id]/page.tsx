@@ -9,7 +9,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
@@ -60,6 +60,7 @@ type PersonOverview = {
     displayName: string
     description?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
@@ -464,6 +465,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
           payload,
         )
       } catch (err) {
+        if (extractOptimisticLockConflict(err) || extractRecordLockConflict(err)) throw err
         const { message: helperMessage, fieldErrors } = mapCrudServerErrorToFormErrors(err)
         const mappedErrors = fieldErrors
           ? Object.entries(fieldErrors).reduce<Record<string, string>>((acc, [key, value]) => {
@@ -699,6 +701,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
             person={person}
             profile={profile}
             createdByUserId={person.createdByUserId}
+            createdByName={person.createdByName}
             validators={{
               email: validators.email,
               phone: validators.phone,
@@ -850,6 +853,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                 return (
                   <ActivitiesSection
                     entityId={personId}
+                    includeLinked
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}

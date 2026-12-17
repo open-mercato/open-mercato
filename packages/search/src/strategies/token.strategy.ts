@@ -7,7 +7,46 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { getActiveSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import {
+  buildCustomFieldDefinitionIndexFromRows,
+  normalizeDefinitionKey,
+  selectDefinitionForRecord,
+  type CustomFieldDefinitionRow,
+} from '@open-mercato/shared/lib/crud/custom-field-definition-index'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
+import { buildSearchAccessPredicate } from '../lib/access-restrictions'
+
+const logger = createLogger('search').child({ component: 'token-strategy' })
+
+type SearchTokenEncryptionLookupService = WriteKeyService & {
+  getEncryptedFieldNames?: (
+    entityId: string,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
+  ) => Promise<string[]>
+}
+
+type CustomFieldDefsDatabase = {
+  custom_field_defs: {
+    key: string
+    entity_id: string
+    kind: string | null
+    config_json: unknown
+    organization_id: string | null
+    tenant_id: string | null
+    is_active: boolean
+    deleted_at: Date | null
+    updated_at: Date | null
+  }
+}
 
 /**
  * Configuration for TokenSearchStrategy.
@@ -22,6 +61,19 @@ export type TokenStrategyConfig = {
   minMatchRatio?: number
   /** Default limit for search results */
   defaultLimit?: number
+  /** Optional tenant encryption service for per-tenant search-token HKDF key resolution */
+  encryptionService?: SearchTokenEncryptionLookupService | null
+  /** Optional KMS service for instance/system search-token HKDF key resolution */
+  kmsService?: KmsService | null
+}
+
+const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
+
+function assertSafeSqlIdentifier(value: string, label: string): string {
+  if (!SQL_IDENTIFIER_RE.test(value)) {
+    throw new Error(`[internal] TokenSearchStrategy: invalid SQL identifier for ${label}: ${value}`)
+  }
+  return value
 }
 
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
@@ -37,31 +89,8 @@ function normalizeOrganizationIds(options: SearchOptions): string[] | null {
 
 const CF_ALIAS_PREFIX = 'cf_'
 const CF_CANONICAL_PREFIX = 'cf:'
+const TOKEN_STRATEGY_CF_DEFS_SAVEPOINT = 'om_token_strategy_cf_defs'
 
-/**
- * Rewrites the query engine's aliased custom-field keys back to the spelling `search_tokens` is
- * meant to carry.
- *
- * The engine cannot label a column `cf:<key>` — `:` is not a valid SQL identifier — so it sanitizes
- * the alias down to `cf_<key>`. Core's token writer builds from `entity_indexes.doc`, which keeps
- * `cf:<key>`, and both writers replace a record's tokens by deleting only the `(entity_id, field)`
- * pairs their own document carries. Under two spellings neither deletes the other's custom-field
- * rows: every custom field is tokenized twice under names that carry the same hashes, while the
- * base-field rows the two documents share are alternately deleted and re-inserted on every write.
- *
- * `cf:` is the side to converge on because it is the side that is read — the query engine's search
- * predicate and every caller of `findEntityIdsBySearchTokens` ask for `cf:<key>`.
- *
- * Deliberately scoped to the rows this strategy writes rather than applied to
- * `IndexableRecord.fields` upstream: the same object is handed to the fulltext driver, and
- * Meilisearch rejects an attribute name containing `:`.
- *
- * The reversal assumes word-character keys. The engine's alias sanitizer is
- * `[^a-zA-Z0-9_] -> _` and a custom-field key is an unconstrained `z.string()`, so a key named
- * `order-ref` arrives as `cf_order_ref` and is rewritten to `cf:order_ref` — a name nothing reads,
- * which leaves that one field's double-write unfixed. Inverting the sanitizer would need the
- * field-definition key list, which this strategy has not got.
- */
 function normalizeCustomFieldKeys(
   fields: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | null | undefined {
@@ -73,8 +102,6 @@ function normalizeCustomFieldKeys(
       continue
     }
     const canonical = `${CF_CANONICAL_PREFIX}${key.slice(CF_ALIAS_PREFIX.length)}`
-    // A document carrying both spellings meant the explicit one; the alias is the sanitizer's
-    // output for the same field.
     if (canonical in fields) continue
     normalized[canonical] = value
   }
@@ -82,20 +109,20 @@ function normalizeCustomFieldKeys(
 }
 
 /**
- * TokenSearchStrategy provides hash-based search using the existing search_tokens table.
+ * TokenSearchStrategy provides hash-based search backed by the active `SearchTokenProvider`.
  * This strategy is always available and serves as a fallback when other strategies fail.
- *
- * It tokenizes queries into hashes and matches against pre-indexed token hashes,
- * enabling search on encrypted fields without exposing plaintext to external services.
  */
 export class TokenSearchStrategy implements SearchStrategy {
   readonly id: SearchStrategyId = 'tokens'
   readonly name = 'Token Search'
   readonly priority = 10 // Lowest priority, always available as fallback
   readonly supportsIndexDocFilter = true
+  readonly supportsAccessTerms = true
 
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
+  private readonly keyDeps?: SearchTokenKeyDeps
+  private readonly encryptionService?: SearchTokenEncryptionLookupService | null
 
   constructor(
     private readonly db: Kysely<any>,
@@ -103,6 +130,13 @@ export class TokenSearchStrategy implements SearchStrategy {
   ) {
     this.minMatchRatio = config?.minMatchRatio ?? 1
     this.defaultLimit = config?.defaultLimit ?? 50
+    this.encryptionService = config?.encryptionService ?? null
+    if (config?.encryptionService !== undefined || config?.kmsService !== undefined) {
+      this.keyDeps = {
+        encryptionService: config.encryptionService ?? null,
+        kmsService: config.kmsService ?? null,
+      }
+    }
   }
 
   async isAvailable(): Promise<boolean> {
@@ -120,7 +154,12 @@ export class TokenSearchStrategy implements SearchStrategy {
     // Dynamically import tokenization to avoid circular dependencies
     const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
     const { resolveSearchConfig, resolveSearchMaxQueryTerms } = await import('@open-mercato/shared/lib/search/config')
-    const { listSearchTokenExcludedEntityTypes } = await import(
+    const { getSearchModuleConfigs } = await import('@open-mercato/shared/modules/search')
+    const {
+      CUSTOMERS_BASE_ENTITY_TYPE,
+      indexesCustomerBaseEntity,
+      listSearchTokenExcludedEntityTypes,
+    } = await import(
       '@open-mercato/core/modules/query_index/lib/search-entity-policy'
     )
     const { resolveQueryIndexSearchScope, buildQueryIndexSearchScopePredicate } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
@@ -130,128 +169,356 @@ export class TokenSearchStrategy implements SearchStrategy {
     const config = resolveSearchConfig()
     if (!config.enabled) return []
 
-    // The rows themselves stay in `search_tokens` — list routes and the query engines' encrypted
-    // like/ilike rewrite depend on them — so the exclusion is enforced here, at read time.
-    const excludedEntityTypes = listSearchTokenExcludedEntityTypes()
+    const moduleConfigs = getSearchModuleConfigs()
+    const enabledConfiguredEntityTypes = new Set<string>()
+    const disabledConfiguredEntityTypes = new Set<string>()
+    for (const moduleConfig of moduleConfigs) {
+      for (const entityConfig of moduleConfig.entities) {
+        const entityId = String(entityConfig.entityId)
+        if (entityConfig.enabled === false) {
+          disabledConfiguredEntityTypes.add(entityId)
+        } else {
+          enabledConfiguredEntityTypes.add(entityId)
+        }
+      }
+    }
+    const customerBaseOptIn = indexesCustomerBaseEntity()
+    const excludedEntityTypeSet = new Set<string>(listSearchTokenExcludedEntityTypes())
+    for (const entityId of disabledConfiguredEntityTypes) {
+      if (enabledConfiguredEntityTypes.has(entityId)) continue
+      if (customerBaseOptIn && entityId === CUSTOMERS_BASE_ENTITY_TYPE) continue
+      excludedEntityTypeSet.add(entityId)
+    }
+
+    const excludedEntityTypes = Array.from(excludedEntityTypeSet)
     const requestedEntityTypes = options.entityTypes?.length
       ? options.entityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
       : undefined
     if (options.entityTypes?.length && !requestedEntityTypes?.length) return []
 
-    const { hashes } = tokenizeQuery(query, config, { maxTerms: resolveSearchMaxQueryTerms(config) })
-    if (hashes.length === 0) return []
+    const { tokens, hashes } = tokenizeQuery(query, config, { maxTerms: resolveSearchMaxQueryTerms(config) })
+    if (tokens.length === 0) return []
 
-    const minMatches = Math.min(hashes.length, Math.max(1, Math.ceil(hashes.length * this.minMatchRatio)))
+    const minMatches = Math.min(tokens.length, Math.max(1, Math.ceil(tokens.length * this.minMatchRatio)))
     const limit = options.limit ?? this.defaultLimit
 
-    // Entity types declared as platform-wide catalogues are indexed once, under the
-    // null tenant, so an exact tenant match alone would never return them. This is
-    // the same widening `fetchDocsBatch()` in ../lib/presenter-enricher.ts performs
-    // for the projection row, and the two must agree: a hit this predicate returns
-    // and the enricher's does not is a result with no title and no URL.
-    //
-    // Narrowed to the entity types the rest of this query can return, so the widening
-    // never reaches a row the caller was not going to be offered anyway — and gated on
-    // the declaration rather than on `tenant_id IS NULL`, which is also the stored
-    // scope of private tables with neither scope column (`directory:tenant`,
-    // `auth:user_role`).
     const globalEntityTypes = requestedEntityTypes
       ? requestedEntityTypes.filter((entityType) => globalTypes.has(entityType))
       : scope.tenantGlobalEntityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
 
-    let queryBuilder = this.db
-      .selectFrom('search_tokens' as any)
-      .select([
-        'entity_type' as any,
-        'entity_id' as any,
-        'organization_id' as any,
-        sql<string>`count(distinct token_hash)`.as('match_count'),
-      ])
-      .where('token_hash' as any, 'in', hashes)
-      .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'search_tokens.entity_type', recordIdRef: 'search_tokens.entity_id', organizationIdRef: 'search_tokens.organization_id' }, options.tenantId))
-      .where((eb) => (globalEntityTypes.length === 0
-        ? eb('tenant_id' as any, '=', options.tenantId)
-        : eb.or([
-          eb('tenant_id' as any, '=', options.tenantId),
-          eb.and([
-            eb('tenant_id' as any, 'is', null),
-            eb('entity_type' as any, 'in', globalEntityTypes),
-          ]),
-        ])))
-      .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
-      .orderBy(sql`count(distinct token_hash) desc`)
-      .orderBy('entity_type')
-      .orderBy('entity_id')
-      .orderBy('organization_id')
-      .limit(limit)
+    const blockedSet = new Set<string>(scope.blockedEntityTypes)
+    const excludedSet = new Set<string>(excludedEntityTypes)
 
-    if (options.offset !== undefined) {
-      queryBuilder = queryBuilder.offset(options.offset)
-    }
-
-    if (scope.blockedEntityTypes.length) {
-      queryBuilder = queryBuilder.where((expression) => expression('entity_type', 'not in', [...scope.blockedEntityTypes]))
-    }
-
-    // A declared catalogue's canonical tokens carry no organization either, so the
-    // organization filter takes the same declaration-gated branch, narrowed to the fully
-    // unscoped row: `SearchService` passes the selected organization even for a superadmin,
-    // and an organization-only predicate would drop every catalogue hit.
-    if (organizationIds) {
-      queryBuilder = queryBuilder.where((eb) => (globalEntityTypes.length === 0
-        ? eb('organization_id' as any, 'in', organizationIds)
-        : eb.or([
-          eb('organization_id' as any, 'in', organizationIds),
-          eb.and([
-            eb('organization_id' as any, 'is', null),
-            eb('tenant_id' as any, 'is', null),
-            eb('entity_type' as any, 'in', globalEntityTypes),
-          ]),
-        ])))
-    }
-
-    if (requestedEntityTypes?.length) {
-      queryBuilder = queryBuilder.where('entity_type' as any, 'in', requestedEntityTypes)
-    } else if (excludedEntityTypes.length) {
-      queryBuilder = queryBuilder.where('entity_type' as any, 'not in', excludedEntityTypes)
-    }
-
-    if (options.indexDocFilter) {
-      queryBuilder = queryBuilder.where(
-        buildIndexDocFilterExists(options.indexDocFilter, {
-          entityTypeRef: 'search_tokens.entity_type',
-          recordIdRef: 'search_tokens.entity_id',
-          tenantIdRef: 'search_tokens.tenant_id',
-          tenantGlobalEntityTypes: globalEntityTypes,
-        }),
-      )
-    }
-
-    const rows = await queryBuilder.execute() as Array<{
-      entity_type: string
-      entity_id: string
-      organization_id: string | null
-      match_count: string | number
-    }>
-
-    // Rows arrive best-first, so the full matches are a prefix of the page. The partial ones are
-    // flagged, not dropped: whether any full match is left can only be decided after the per-record
-    // visibility filters that run downstream (`preferFullMatches`).
-    return rows.map((row) => {
-      const matchCount = typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count
-      return {
-        entityId: row.entity_type as EntityId,
-        recordId: row.entity_id,
-        score: matchCount / hashes.length,
-        source: this.id,
-        organizationId: row.organization_id ?? null,
-        ...(matchCount < minMatches ? { partialMatch: true } : {}),
+    const parentSourceArms: Array<{
+      profileEntityId: string
+      parentEntityId: string
+      joinTable: string
+      profileIdColumn: string
+      parentIdColumn: string
+    }> = []
+    for (const moduleConfig of moduleConfigs) {
+      for (const entityConfig of moduleConfig.entities) {
+        if (entityConfig.enabled === false || !entityConfig.tokenParentSource) continue
+        const profileEntityId = String(entityConfig.entityId)
+        const parentEntityId = String(entityConfig.tokenParentSource.entityId)
+        if (excludedSet.has(profileEntityId) || blockedSet.has(profileEntityId)) continue
+        if (requestedEntityTypes !== undefined && !requestedEntityTypes.includes(profileEntityId)) continue
+        parentSourceArms.push({
+          profileEntityId,
+          parentEntityId,
+          joinTable: assertSafeSqlIdentifier(entityConfig.tokenParentSource.joinTable, 'tokenParentSource.joinTable'),
+          profileIdColumn: assertSafeSqlIdentifier(
+            entityConfig.tokenParentSource.profileIdColumn ?? 'id',
+            'tokenParentSource.profileIdColumn',
+          ),
+          parentIdColumn: assertSafeSqlIdentifier(
+            entityConfig.tokenParentSource.parentIdColumn,
+            'tokenParentSource.parentIdColumn',
+          ),
+        })
       }
+    }
+
+    const candidates = await getActiveSearchTokenProvider().searchRankedCandidates(this.db, {
+      tenantId: options.tenantId,
+      organizationIds,
+      tokens,
+      legacyHashes: hashes,
+      requestedEntityTypes,
+      excludedEntityTypes,
+      blockedEntityTypes: scope.blockedEntityTypes,
+      globalEntityTypes,
+      parentSourceArms,
+      limit,
+      offset: options.offset,
+      keyDeps: this.keyDeps,
+      buildEligibilityPredicate: (projection) =>
+        buildQueryIndexSearchScopePredicate(
+          scope,
+          {
+            entityTypeRef: projection.entityTypeRef,
+            recordIdRef: projection.recordIdRef,
+            organizationIdRef: projection.organizationIdRef,
+          },
+          options.tenantId,
+        ),
+      ...(options.indexDocFilter
+        ? {
+            buildIndexDocPredicate: (projection) =>
+              buildIndexDocFilterExists(options.indexDocFilter!, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                tenantIdRef: projection.tenantIdRef,
+                tenantGlobalEntityTypes: globalEntityTypes,
+              }),
+          }
+        : {}),
+      ...(options.accessRestrictions?.length
+        ? {
+            buildAccessPredicate: (projection) =>
+              buildSearchAccessPredicate(options.accessRestrictions, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                recordIdIsUuid: projection.recordIdIsUuid,
+              }) ?? sql<boolean>`true`,
+          }
+        : {}),
     })
+
+    return candidates.map((candidate) => ({
+      entityId: candidate.entityType as EntityId,
+      recordId: candidate.recordId,
+      score: candidate.matchCount / tokens.length,
+      source: this.id,
+      organizationId: candidate.organizationId,
+      ...(candidate.matchCount < minMatches ? { partialMatch: true } : {}),
+    }))
+  }
+
+  private isInTransaction(): boolean {
+    return (this.db as { isTransaction?: boolean }).isTransaction === true
+  }
+
+  private async resolvePolicyMetadataForDocs(
+    records: ReadonlyArray<{
+      entityType: string
+      tenantId: string | null
+      organizationId: string | null
+      doc: Record<string, unknown> | null | undefined
+    }>,
+  ): Promise<Array<{ encryptedFields: Set<string> | null; multilineCustomFields: Set<string> }>> {
+    const { resolveEncryptedFieldsForTokenPolicy } = await import(
+      '@open-mercato/core/modules/query_index/lib/search-tokens'
+    )
+    const { resolveEntitySearchFieldPolicy } = await import(
+      '@open-mercato/shared/lib/search/fieldPolicy'
+    )
+
+    const cfKeysByEntity = new Map<string, {
+      keys: Set<string>
+      tenantIds: Set<string>
+      organizationIds: Set<string>
+    }>()
+    for (const record of records) {
+      if (!record.doc) continue
+      for (const key of Object.keys(record.doc)) {
+        if (!key.startsWith('cf:')) continue
+        const bare = key.slice(3)
+        if (!bare) continue
+        let bucket = cfKeysByEntity.get(record.entityType)
+        if (!bucket) {
+          bucket = {
+            keys: new Set<string>(),
+            tenantIds: new Set<string>(),
+            organizationIds: new Set<string>(),
+          }
+          cfKeysByEntity.set(record.entityType, bucket)
+        }
+        bucket.keys.add(bare)
+        if (record.tenantId) bucket.tenantIds.add(record.tenantId)
+        if (record.organizationId) bucket.organizationIds.add(record.organizationId)
+      }
+    }
+
+    const defIndexByEntity = new Map<string, ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null>()
+    const typedDb = this.db as unknown as Kysely<CustomFieldDefsDatabase>
+    const inTransaction = this.isInTransaction()
+    const canUseSavepoint = inTransaction && typeof (typedDb as { getExecutor?: unknown })?.getExecutor === 'function'
+    for (const [entityType, bucket] of cfKeysByEntity.entries()) {
+      if (typeof typedDb?.selectFrom !== 'function') {
+        defIndexByEntity.set(entityType, null)
+        continue
+      }
+      let savepointCreated = false
+      try {
+        if (canUseSavepoint) {
+          await sql.raw(`SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+          savepointCreated = true
+        }
+        let defQuery = typedDb
+          .selectFrom('custom_field_defs')
+          .select(['key', 'kind', 'config_json', 'organization_id', 'tenant_id', 'updated_at'])
+          .where('entity_id', '=', entityType)
+          .where('key', 'in', Array.from(bucket.keys))
+          .where('is_active', '=', true)
+          .where('deleted_at', 'is', null)
+        const tenantList = Array.from(bucket.tenantIds)
+        if (tenantList.length > 0) {
+          defQuery = defQuery.where((eb) => eb.or([
+            eb('tenant_id', 'in', tenantList),
+            eb('tenant_id', 'is', null),
+          ]))
+        } else {
+          defQuery = defQuery.where('tenant_id', 'is', null)
+        }
+        const organizationList = Array.from(bucket.organizationIds)
+        if (organizationList.length > 0) {
+          defQuery = defQuery.where((eb) => eb.or([
+            eb('organization_id', 'in', organizationList),
+            eb('organization_id', 'is', null),
+          ]))
+        } else {
+          defQuery = defQuery.where('organization_id', 'is', null)
+        }
+        const defRows = await defQuery.execute()
+        if (savepointCreated) {
+          await sql.raw(`RELEASE SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+          savepointCreated = false
+        }
+        defIndexByEntity.set(
+          entityType,
+          buildCustomFieldDefinitionIndexFromRows(
+            defRows.map((row): CustomFieldDefinitionRow => ({
+              key: String(row.key ?? ''),
+              entityId: entityType,
+              kind: typeof row.kind === 'string' ? row.kind : null,
+              configJson: row.config_json,
+              organizationId: row.organization_id ?? null,
+              tenantId: row.tenant_id ?? null,
+              deletedAt: null,
+              updatedAt: row.updated_at ?? null,
+            })),
+            { organizationIds: organizationList },
+          ),
+        )
+      } catch (error) {
+        let savepointRecovered = false
+        if (savepointCreated) {
+          try {
+            await sql.raw(`ROLLBACK TO SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+            await sql.raw(`RELEASE SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+            savepointRecovered = true
+          } catch {
+            // Outer transaction cannot be recovered via savepoint; rethrow below.
+          }
+        }
+        logger.warn('Failed to load custom_field_defs for TokenSearchStrategy write; failing closed', {
+          entityType,
+          err: error,
+        })
+        try {
+          reportTelemetryError(error, {
+            module: 'search',
+            code: 'search.token_strategy_cf_defs_failed',
+            attributes: { entityType },
+          })
+        } catch {
+          // Telemetry faults must never fail indexing.
+        }
+        if (inTransaction && !savepointRecovered) {
+          throw error
+        }
+        defIndexByEntity.set(entityType, null)
+      }
+    }
+
+    const encryptionEnabled = isTenantDataEncryptionEnabled()
+    const hasEncryptionLookup = typeof this.encryptionService?.getEncryptedFieldNames === 'function'
+    const baseEncryptedCache = new Map<string, Set<string> | null>()
+    const results: Array<{ encryptedFields: Set<string> | null; multilineCustomFields: Set<string> }> = []
+
+    for (const record of records) {
+      const multilineCustomFields = new Set<string>()
+      let encryptedCustomFields: Set<string> | null = new Set<string>()
+
+      if (record.doc) {
+        const hasCfKeys = Object.keys(record.doc).some((key) => key.startsWith('cf:'))
+        if (hasCfKeys) {
+          const defIndex = defIndexByEntity.get(record.entityType) ?? null
+          if (!defIndex) {
+            encryptedCustomFields = encryptionEnabled ? null : new Set<string>()
+          } else {
+            for (const key of Object.keys(record.doc)) {
+              if (!key.startsWith('cf:')) continue
+              const bare = key.slice(3)
+              const definitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
+              const scopedDefinitions = definitions.filter((candidate) => {
+                const candidateTenantId = candidate.tenantId ?? null
+                const candidateOrgId = candidate.organizationId ?? null
+                if (candidateTenantId !== null && candidateTenantId !== record.tenantId) {
+                  return false
+                }
+                if (candidateOrgId !== null && candidateOrgId !== record.organizationId) {
+                  return false
+                }
+                return true
+              })
+              const def = selectDefinitionForRecord(scopedDefinitions, record.organizationId, record.tenantId)
+              if (!def) continue
+              const normalizedCf = `cf:${bare.toLowerCase()}`
+              if (encryptionEnabled && def.encrypted === true) encryptedCustomFields.add(normalizedCf)
+              if (def.kind === 'multiline') multilineCustomFields.add(normalizedCf)
+            }
+          }
+        }
+      }
+
+      if (encryptedCustomFields === null) {
+        results.push({ encryptedFields: null, multilineCustomFields })
+        continue
+      }
+
+      if (!encryptionEnabled) {
+        results.push({ encryptedFields: encryptedCustomFields, multilineCustomFields })
+        continue
+      }
+
+      if (!hasEncryptionLookup) {
+        results.push({ encryptedFields: null, multilineCustomFields })
+        continue
+      }
+
+      const policy = resolveEntitySearchFieldPolicy(record.entityType)
+      const cacheKey = `${record.entityType}|${record.tenantId ?? '__null__'}|${record.organizationId ?? '__null__'}`
+      let baseEncrypted: Set<string> | null
+      const cached = baseEncryptedCache.get(cacheKey)
+      if (cached !== undefined) {
+        baseEncrypted = cached
+      } else {
+        const getEncryptedFieldNames = this.encryptionService!.getEncryptedFieldNames!.bind(this.encryptionService)
+        baseEncrypted = await resolveEncryptedFieldsForTokenPolicy({
+          entityType: record.entityType,
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+          encryption: { getEncryptedFieldNames },
+          policy,
+        })
+        baseEncryptedCache.set(cacheKey, baseEncrypted)
+      }
+
+      if (baseEncrypted === null) {
+        results.push({ encryptedFields: null, multilineCustomFields })
+      } else {
+        const merged = new Set<string>(baseEncrypted)
+        for (const field of encryptedCustomFields) merged.add(field)
+        results.push({ encryptedFields: merged, multilineCustomFields })
+      }
+    }
+
+    return results
   }
 
   async index(record: IndexableRecord): Promise<void> {
-    // Dynamically import to avoid circular dependencies
     const { replaceSearchTokensForRecord } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
@@ -260,17 +527,31 @@ export class TokenSearchStrategy implements SearchStrategy {
     const scope = await resolveQueryIndexSearchScope()
     if (!(await filterQueryIndexSearchRecords(this.db, scope, [record])).length) return
     const global = scope.tenantGlobalEntityTypes.includes(record.entityId)
+    const normalizedDoc = normalizeCustomFieldKeys(record.fields)
+    const tenantId = global ? null : record.tenantId
+    const organizationId = global ? null : (record.organizationId ?? null)
+    const [policyMeta] = await this.resolvePolicyMetadataForDocs([{
+      entityType: record.entityId,
+      tenantId,
+      organizationId,
+      doc: normalizedDoc,
+    }])
     await replaceSearchTokensForRecord(this.db, {
       entityType: record.entityId,
       recordId: record.recordId,
-      tenantId: global ? null : record.tenantId,
-      organizationId: global ? null : record.organizationId,
-      doc: normalizeCustomFieldKeys(record.fields),
+      tenantId,
+      organizationId,
+      doc: normalizedDoc,
+      encryptedFields: policyMeta?.encryptedFields,
+      multilineCustomFields: policyMeta?.multilineCustomFields,
+      keyDeps: this.keyDeps,
+    }, {
+      ...(this.isInTransaction() ? { trx: this.db } : {}),
+      scopeDeleteToDocFields: true,
     })
   }
 
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
-    // Dynamically import to avoid circular dependencies
     const { deleteSearchTokensForRecord } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
@@ -281,7 +562,8 @@ export class TokenSearchStrategy implements SearchStrategy {
       entityType: entityId,
       recordId,
       tenantId: scope.tenantGlobalEntityTypes.includes(entityId) ? null : tenantId,
-    })
+      anyOrganization: true,
+    }, this.isInTransaction() ? { trx: this.db } : undefined)
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
@@ -294,27 +576,40 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
     const allowedRecords = await filterQueryIndexSearchRecords(this.db, scope, records)
-    const payloads = allowedRecords.map((record) => ({
-      entityType: record.entityId,
-      recordId: record.recordId,
-      tenantId: scope.tenantGlobalEntityTypes.includes(record.entityId) ? null : record.tenantId,
-      organizationId: scope.tenantGlobalEntityTypes.includes(record.entityId) ? null : record.organizationId,
-      doc: normalizeCustomFieldKeys(record.fields) as Record<string, unknown>,
+    const normalizedEntries = allowedRecords.map((record) => {
+      const global = scope.tenantGlobalEntityTypes.includes(record.entityId)
+      return {
+        entityType: record.entityId,
+        recordId: record.recordId,
+        tenantId: global ? null : record.tenantId,
+        organizationId: global ? null : (record.organizationId ?? null),
+        doc: normalizeCustomFieldKeys(record.fields) as Record<string, unknown>,
+      }
+    })
+    const policyMetas = await this.resolvePolicyMetadataForDocs(normalizedEntries)
+    const payloads = normalizedEntries.map((entry, idx) => ({
+      ...entry,
+      encryptedFields: policyMetas[idx]?.encryptedFields,
+      multilineCustomFields: policyMetas[idx]?.multilineCustomFields,
+      keyDeps: this.keyDeps,
     }))
 
-    if (payloads.length) await replaceSearchTokensForBatch(this.db, payloads)
+    if (payloads.length) {
+      await replaceSearchTokensForBatch(this.db, payloads, {
+        ...(this.isInTransaction() ? { trx: this.db } : {}),
+        scopeDeleteToDocFields: true,
+      })
+    }
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
     const normalizedOrganizationId =
       typeof organizationId === 'string' && organizationId.trim().length > 0 ? organizationId.trim() : null
-    let query = this.db
-      .deleteFrom('search_tokens' as any)
-      .where('entity_type' as any, '=', entityId)
-      .where('tenant_id' as any, '=', tenantId)
-    if (normalizedOrganizationId !== null) {
-      query = query.where('organization_id' as any, '=', normalizedOrganizationId)
-    }
-    await query.execute()
+    await getActiveSearchTokenProvider().purgeEntity(this.db, {
+      entityType: entityId,
+      tenantId,
+      organizationId: normalizedOrganizationId,
+      ...(this.isInTransaction() ? { trx: this.db } : {}),
+    })
   }
 }

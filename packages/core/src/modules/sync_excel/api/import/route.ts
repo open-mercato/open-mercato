@@ -13,7 +13,8 @@ import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { SyncExcelUpload } from '../../data/entities'
-import { Attachment } from '../../../attachments/data/entities'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
+import { scopedSyncExcelUpload } from '../../lib/upload-storage'
 import { createCursor } from '../../lib/adapters/customers'
 import {
   syncExcelImportRequestSchema,
@@ -92,21 +93,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Upload preview not found.' }, { status: 404 })
     }
 
-    const attachment = await findOneWithDecryption(
-      em,
-      Attachment,
-      {
-        id: upload.attachmentId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      undefined,
-      scope,
-    )
-
-    if (!attachment) {
-      return NextResponse.json({ error: 'Upload attachment not found.' }, { status: 404 })
-    }
+    const attachmentService = container.resolve<AttachmentService>('attachmentService')
+    const attachmentInput = scopedSyncExcelUpload(upload, {
+      ...auth,
+      tenantId: scope.tenantId,
+      orgId: scope.organizationId,
+    })
+    if (attachmentService.describeScoped) await attachmentService.describeScoped(attachmentInput)
+    else await attachmentService.readScoped(attachmentInput)
 
     const guarded = await runRouteMutationGuards({
       container,

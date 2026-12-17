@@ -1,4 +1,5 @@
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import { DATA_EXIT_ERASURE_INCOMPLETE_SCRUB_MS } from './constants'
 
 export const DATA_EXIT_LOST_JOB_AFTER_MS = 10 * 60_000
 
@@ -56,6 +57,7 @@ export type ExpirePorts = {
   listLiveParts(runId: string): Promise<ExpirablePart[]>
   removeStored(scope: DataExitScope, storageKey: string): Promise<void>
   markPartDeleted(partId: string, now: Date): Promise<void>
+  deleteSealedPart?(run: SweepRun, part: ExpirablePart, now: Date, remove: () => Promise<void>): Promise<boolean>
   removePendingUploads?(run: SweepRun): Promise<void>
   claimExpiration(run: SweepRun, now: Date): Promise<boolean>
   onError?(error: unknown, runId: string): void
@@ -71,9 +73,13 @@ export async function expireRuns(ports: ExpirePorts, now: Date = new Date()): Pr
     let complete = true
     for (const part of await ports.listLiveParts(run.id)) {
       try {
-        await ports.removeStored(scope, part.storageKey)
-        await ports.markPartDeleted(part.id, now)
-        result.partsDeleted += 1
+        if (ports.deleteSealedPart) {
+          if (await ports.deleteSealedPart(run, part, now, () => ports.removeStored(scope, part.storageKey))) result.partsDeleted += 1
+        } else {
+          await ports.removeStored(scope, part.storageKey)
+          await ports.markPartDeleted(part.id, now)
+          result.partsDeleted += 1
+        }
       } catch (error) {
         complete = false
         ports.onError?.(error, run.id)
@@ -92,4 +98,29 @@ export async function expireRuns(ports: ExpirePorts, now: Date = new Date()): Pr
     }
   }
   return result
+}
+
+export type ErasureMaintenancePorts = {
+  expireOverdueApprovals(now: Date): Promise<number>
+  scrubAbandonedIncompleteErasures(before: Date, now: Date): Promise<number>
+  purgeExpiredErasureReports(now: Date): Promise<number>
+}
+
+export type ErasureMaintenanceResult = {
+  approvalsExpired: number
+  incompleteScrubbed: number
+  reportsPurged: number
+}
+
+export async function runErasureMaintenanceSweep(
+  ports: ErasureMaintenancePorts,
+  now: Date = new Date(),
+  options: { incompleteScrubAfterMs?: number } = {},
+): Promise<ErasureMaintenanceResult> {
+  const scrubAfterMs = options.incompleteScrubAfterMs ?? DATA_EXIT_ERASURE_INCOMPLETE_SCRUB_MS
+  const before = new Date(now.getTime() - scrubAfterMs)
+  const approvalsExpired = await ports.expireOverdueApprovals(now)
+  const incompleteScrubbed = await ports.scrubAbandonedIncompleteErasures(before, now)
+  const reportsPurged = await ports.purgeExpiredErasureReports(now)
+  return { approvalsExpired, incompleteScrubbed, reportsPurged }
 }

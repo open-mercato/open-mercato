@@ -38,25 +38,25 @@ New leaf `packages/core/src/modules/customers/components/detail/DetailHeaderAvat
 ```tsx
 "use client"
 
-import * as React from 'react'
 import { Building2 } from 'lucide-react'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
+import { extensionPoints } from '../../extension-points'
 import type { CompanyOverview, PersonOverview } from '../formConfig'
 
-export const COMPANY_DETAIL_HEADER_AVATAR_COMPONENT_ID = 'section:customers.companies.detailHeader.avatar'
-export const PERSON_DETAIL_HEADER_AVATAR_COMPONENT_ID = 'section:customers.people.detailHeader.avatar'
+export const COMPANY_DETAIL_HEADER_AVATAR_COMPONENT_ID = extensionPoints.hosts.companyHeaderAvatar.componentId
+export const PERSON_DETAIL_HEADER_AVATAR_COMPONENT_ID = extensionPoints.hosts.personHeaderAvatar.componentId
 
 export type CompanyDetailHeaderAvatarProps = { data: CompanyOverview; displayName: string }
 export type PersonDetailHeaderAvatarProps = { data: PersonOverview; displayName: string }
 
-function DefaultCompanyDetailHeaderAvatar(_props: CompanyDetailHeaderAvatarProps) {
+function DefaultCompanyDetailHeaderAvatar() {
   return <Avatar label="" icon={<Building2 />} size="xl" variant="monochrome" />
 }
 
 function DefaultPersonDetailHeaderAvatar({ displayName }: PersonDetailHeaderAvatarProps) {
-  return <Avatar label={displayName} size="xl" variant="monochrome" />
+  return <Avatar label={displayName} size="lg" variant="monochrome" />
 }
 
 registerComponent<CompanyDetailHeaderAvatarProps>({
@@ -84,18 +84,18 @@ export function CompanyDetailHeaderAvatar(props: CompanyDetailHeaderAvatarProps)
 
 In the headers, `<CompanyDetailHeaderAvatar data={data} displayName={displayName} />` replaces the inline `Avatar` in `CompanyDetailHeader`, and `<PersonDetailHeaderAvatar data={data} displayName={displayName} />` does the same in `PersonDetailHeader`. `displayName` is the value each header already computes, with its `…detail.untitled` fallback.
 
-Both handles are declared in `customers/extension-points.ts`, following the `staff` and `checkout` component-handle declarations:
+Both handles are declared in `customers/extension-points.ts`. The first source is the leaf that resolves the handle, so module-fact generation can verify its binding.
 
 ```ts
 companyHeaderAvatar: componentExtensionHost({
   componentId: 'section:customers.companies.detailHeader.avatar',
   propsContract: 'customers.company_detail_header_avatar.props.v1',
-  source: ['components/detail/CompanyDetailHeader.tsx', 'components/detail/DetailHeaderAvatar.tsx'],
+  source: ['components/detail/DetailHeaderAvatar.tsx', 'components/detail/CompanyDetailHeader.tsx'],
 }),
 personHeaderAvatar: componentExtensionHost({
   componentId: 'section:customers.people.detailHeader.avatar',
   propsContract: 'customers.person_detail_header_avatar.props.v1',
-  source: ['components/detail/PersonDetailHeader.tsx', 'components/detail/DetailHeaderAvatar.tsx'],
+  source: ['components/detail/DetailHeaderAvatar.tsx', 'components/detail/PersonDetailHeader.tsx'],
 }),
 ```
 
@@ -203,7 +203,7 @@ No new strings. The person default keeps using `displayName`, which already fall
 
 ## UI/UX
 
-No visual change without overrides. The avatar is the first item of the header's flex row (`sm:flex-row sm:items-start`). Overrides should keep the `size="xl"` footprint (`size-16`) so the heading does not shift; `Avatar` with `src` keeps it.
+No visual change without overrides. The avatar sits beside the record name. Use `size="xl"` for the company logo and `size="lg"` for the person photo to preserve the space reserved by each header.
 
 ## Migration & Backward Compatibility
 
@@ -211,7 +211,7 @@ No visual change without overrides. The avatar is the first item of the header's
 - The handle IDs are new, so adding them is additive (§6 "MAY add new spot IDs"). Once released they are treated as FROZEN, as the #6490 triage classifies them: no rename, no removal, no change to the props passed.
 - The new exports are additive (§2, §4). After release, `data` and `displayName` MUST NOT be removed or narrowed; optional props MAY be added.
 - The two new hosts in `customers/extension-points.ts` are additive (`ModuleExtensionPoints`, §2; `componentExtensionHost`, §3).
-- No database migration and no API change. No `UPGRADE_NOTES.md` entry, because nothing changes for existing apps. `BACKWARD_COMPATIBILITY.md` gets a dated section that lists both handles and their props as new frozen surfaces.
+- No database migration and no API change. No `UPGRADE_NOTES.md` entry, because nothing changes for existing apps. `upgrade-notes/compatibility-records/2026-11-26-customers-detail-header-avatar-handles.md` lists both handles and their props as new frozen surfaces. Dated entries are not appended to `BACKWARD_COMPATIBILITY.md`.
 
 ## Implementation Plan
 
@@ -222,7 +222,7 @@ No visual change without overrides. The avatar is the first item of the header's
 3. `PersonDetailHeader.tsx`: the same with `PersonDetailHeaderAvatar`. → Verify: the existing `PersonDetailHeader.test.tsx` passes unchanged.
 4. `customers/extension-points.ts`: add `companyHeaderAvatar` and `personHeaderAvatar`. → Verify: `yarn generate` completes without new warnings.
 5. Tests below. → Verify: `yarn test` for `packages/core` (customers).
-6. Docs: a short "Component replacement handles" section in `packages/core/src/modules/customers/AGENTS.md` listing every `section:customers.*` handle the module registers (new and existing), each with its props and the note on footprint and caching from Risks; the dated section in `BACKWARD_COMPATIBILITY.md`.
+6. Docs: a short "Component replacement handles" section in `packages/core/src/modules/customers/AGENTS.md` listing every `section:customers.*` handle the module registers (new and existing), each with its props and the note on footprint and caching from Risks; the permanent avatar-handle record under `upgrade-notes/compatibility-records/`.
 
 ### File Manifest
 
@@ -235,7 +235,7 @@ No visual change without overrides. The avatar is the first item of the header's
 | `packages/core/src/modules/customers/components/detail/__tests__/DetailHeaderAvatar.test.tsx` | Create | Handle behaviour and spelling guard |
 | `packages/core/src/modules/customers/components/detail/__tests__/CompanyDetailHeader.test.tsx`, `PersonDetailHeader.test.tsx` | Modify | One host-level override case each |
 | `packages/core/src/modules/customers/AGENTS.md` | Modify | Document the handles |
-| `BACKWARD_COMPATIBILITY.md` | Modify | Dated section for the new frozen surfaces |
+| `upgrade-notes/compatibility-records/2026-11-26-customers-detail-header-avatar-handles.md` | Create | Permanent record for the new frozen surfaces |
 
 ### Testing Strategy
 
@@ -250,7 +250,7 @@ No visual change without overrides. The avatar is the first item of the header's
 
 `CompanyDetailHeader.test.tsx` / `PersonDetailHeader.test.tsx`: one case each. With a `replacement` registered, the header renders it in the avatar position and still renders the heading and actions.
 
-No integration test: the change is client-side rendering with unchanged default markup. The consuming side of the new contract, an override module targeting the handle, is exercised by the provider-based tests above. That is the evidence a `risk-high` change needs for a shared contract surface.
+The existing Playwright header tests load both detail routes with API-created fixtures. TC-CRM-039 checks the person avatar’s accessible name and initials on `/backend/customers/people-v2/[id]`. TC-CRM-040 checks the building icon on `/backend/customers/companies-v2/[id]`. Provider-based tests exercise applications’ overrides for both handles.
 
 ## Risks & Impact Review
 
@@ -278,14 +278,14 @@ No integration test: the change is client-side rendering with unchanged default 
 - **Scenario**: A larger or differently shaped element shifts the heading and the actions.
 - **Severity**: Low
 - **Affected area**: Header layout on the two detail pages.
-- **Mitigation**: The docs name the `size="xl"` footprint; `Avatar` with `src` keeps it.
+- **Mitigation**: The docs specify the original `Avatar` size for each header, `xl` for a company and `lg` for a person.
 - **Residual risk**: Visual only, owned by the app.
 
 #### Props contract ties the handle to the detail response
 - **Scenario**: Core later reshapes `CompanyOverview` / `PersonOverview`, for example by splitting the detail payload.
 - **Severity**: Medium
 - **Affected area**: Every override that reads `data`.
-- **Mitigation**: The fields already fall under §7 (no removals from response schemas), and the handle props are listed as frozen in `BACKWARD_COMPATIBILITY.md`, so a reshape needs a bridge under the Deprecation Protocol.
+- **Mitigation**: The fields already fall under §7 (no removals from response schemas), and the handle props are listed as frozen in the permanent compatibility record, so a reshape needs a bridge under the Deprecation Protocol.
 - **Residual risk**: Accepted. Narrower props would force overrides to refetch data the header already holds.
 
 #### Handle spelled differently in core and in an app
@@ -311,7 +311,7 @@ No integration test: the change is client-side rendering with unchanged default 
 |-------------|------|--------|-------|
 | packages/ui/AGENTS.md | Replacement-aware hosts resolve via `useRegisteredComponent(handle, Fallback)` | Compliant | Host components in `DetailHeaderAvatar.tsx` |
 | packages/ui/AGENTS.md | Expose stable handle IDs (`section:*`) | Compliant | Two `section:customers.*` IDs |
-| packages/ui/AGENTS.md | Keep handle IDs stable and document them | Compliant | Module `AGENTS.md` section and `BACKWARD_COMPATIBILITY.md` entry |
+| packages/ui/AGENTS.md | Keep handle IDs stable and document them | Compliant | Module `AGENTS.md` section and permanent compatibility record |
 | packages/core/AGENTS.md | Prefer wrapper/props modes; replacement preserves props compatibility | Compliant | The example uses a wrapper; the props contract is frozen and documented |
 | BACKWARD_COMPATIBILITY.md §6 | MAY add new IDs; MUST NOT rename or remove | Compliant | Additive only |
 | BACKWARD_COMPATIBILITY.md §2, §3, §4 | Additive exports and declarations only | Compliant | No existing export changes |
@@ -339,6 +339,15 @@ None.
 Fully compliant. Ready for implementation once maintainers agree on the handle IDs and props.
 
 ## Changelog
+
+### 2026-12-12
+
+- Reconciled the branch with the fragment-based compatibility ledger and preserved both avatar contracts in their permanent record.
+
+### 2026-11-26
+
+- Implemented the company and person avatar handles using their declared extension points. Preserved the person header’s current `lg` avatar size.
+- Added component-registry coverage and browser assertions for the default avatars on both detail routes.
 
 ### 2026-09-28
 - Initial specification for #6490.

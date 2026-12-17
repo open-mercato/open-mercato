@@ -1,6 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { CustomerUser } from '../data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import type { CustomerSessionService } from '../services/customerSessionService'
@@ -25,7 +26,8 @@ export async function verifyCustomerEmail(
 
   const now = new Date()
   const newlyVerified = !user.emailVerifiedAt
-  if (newlyVerified && !user.lastLoginAt && user.createdAt <= signupExpiryCutoff(now)) return null
+  const isPendingSignup = newlyVerified && !user.lastLoginAt && !user.sessionsRevokedAt
+  if (isPendingSignup && user.createdAt <= signupExpiryCutoff(now)) return null
   if (!newlyVerified && !options) return { user, newlyVerified }
   if (!newlyVerified && !options?.reset && user.passwordHash) {
     return null
@@ -38,7 +40,7 @@ export async function verifyCustomerEmail(
   if (newlyVerified) {
     await em.nativeUpdate(CustomerUser, scope, {
       emailVerifiedAt: now,
-      ...(options ? {} : { passwordHash: null }),
+      ...(options || !isPendingSignup ? {} : { passwordHash: null }),
     })
   }
   await sessions.revokeAllUserSessions(user.id, em)
@@ -50,8 +52,9 @@ export function emitCustomerEmailVerified(user: CustomerUser, verifiedBy?: strin
     id: user.id,
     userId: user.id,
     recipientUserId: user.id,
+    email: user.email,
     tenantId: user.tenantId,
     organizationId: user.organizationId,
-    ...(verifiedBy ? { email: user.email, verifiedBy } : {}),
-  }).catch(() => undefined)
+    ...(verifiedBy ? { verifiedBy } : {}),
+  }, organizationEventScope(user)).catch(() => undefined)
 }

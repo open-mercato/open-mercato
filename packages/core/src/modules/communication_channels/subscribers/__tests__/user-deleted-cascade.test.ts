@@ -14,10 +14,16 @@ function makeChannel(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeCtx(em: { find: jest.Mock; flush: jest.Mock }) {
+function makeCtx(
+  em: { find: jest.Mock; flush: jest.Mock },
+  deleteForUser?: jest.Mock,
+) {
   return {
     resolve: <T>(name: string): T => {
       if (name === 'em') return { fork: () => em } as unknown as T
+      if (name === 'integrationCredentialsService' && deleteForUser) {
+        return { deleteForUser } as unknown as T
+      }
       return null as unknown as T
     },
   }
@@ -32,10 +38,10 @@ describe('user-deleted-cascade subscriber metadata', () => {
 })
 
 describe('user-deleted-cascade subscriber behaviour', () => {
-  it('no-ops when payload is missing userId', async () => {
+  it('no-ops when payload is missing both id and userId', async () => {
     const find = jest.fn()
     const flush = jest.fn()
-    await handler({} as never, makeCtx({ find, flush }))
+    await handler({}, makeCtx({ find, flush }))
     expect(find).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
   })
@@ -43,7 +49,7 @@ describe('user-deleted-cascade subscriber behaviour', () => {
   it('no-ops (fail-closed) when payload is missing tenantId', async () => {
     const find = jest.fn()
     const flush = jest.fn()
-    await handler({ userId: 'user-1' } as never, makeCtx({ find, flush }))
+    await handler({ id: 'user-1' }, makeCtx({ find, flush }))
     expect(find).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
   })
@@ -51,18 +57,20 @@ describe('user-deleted-cascade subscriber behaviour', () => {
   it('no-ops when the user has no channels', async () => {
     const find = jest.fn().mockResolvedValueOnce([])
     const flush = jest.fn()
-    await handler({ userId: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }))
+    await handler({ id: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }))
     expect(find).toHaveBeenCalledTimes(1)
     expect(flush).not.toHaveBeenCalled()
   })
 
-  it('disconnects every channel owned by the user', async () => {
+  it('disconnects every channel owned by the user for canonical { id, tenantId } payload and deletes credentials', async () => {
     const channelA = makeChannel({ id: 'ch-a', userId: 'user-1' })
     const channelB = makeChannel({ id: 'ch-b', userId: 'user-1', isPrimary: false })
     const find = jest.fn().mockResolvedValueOnce([channelA, channelB])
     const flush = jest.fn()
-    await handler({ userId: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }))
+    const deleteForUser = jest.fn().mockResolvedValueOnce(1)
+    await handler({ id: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }, deleteForUser))
     expect(flush).toHaveBeenCalledTimes(1)
+    expect(deleteForUser).toHaveBeenCalledWith({ tenantId: 'tenant-1', userId: 'user-1' })
     for (const ch of [channelA, channelB]) {
       expect(ch.status).toBe('disconnected')
       expect(ch.isActive).toBe(false)
@@ -71,6 +79,15 @@ describe('user-deleted-cascade subscriber behaviour', () => {
       expect(ch.lastError).toBe('user-deleted')
       expect(ch.lastPolledAt).toBeInstanceOf(Date)
     }
+  })
+
+  it('supports legacy { userId, tenantId } payload as fallback', async () => {
+    const channelA = makeChannel({ id: 'ch-a', userId: 'user-1' })
+    const find = jest.fn().mockResolvedValueOnce([channelA])
+    const flush = jest.fn()
+    await handler({ userId: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }))
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(channelA.status).toBe('disconnected')
   })
 
   it('is idempotent — already-disconnected channels are not re-flushed', async () => {
@@ -84,7 +101,7 @@ describe('user-deleted-cascade subscriber behaviour', () => {
     })
     const find = jest.fn().mockResolvedValueOnce([already])
     const flush = jest.fn()
-    await handler({ userId: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }))
+    await handler({ id: 'user-1', tenantId: 'tenant-1' }, makeCtx({ find, flush }))
     expect(flush).not.toHaveBeenCalled()
   })
 })

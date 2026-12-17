@@ -48,6 +48,14 @@ export const integration: IntegrationDefinition = {
         helpTextKey: 'sync_shopify.credentials.clientSecret.help',
       },
       {
+        key: 'accessToken',
+        label: 'Legacy access token',
+        labelKey: 'sync_shopify.credentials.accessToken.label',
+        type: 'secret',
+        helpText: 'Optional token kept for existing legacy installations. New connections should use Client ID and client secret.',
+        helpTextKey: 'sync_shopify.credentials.accessToken.help',
+      },
+      {
         key: 'apiVersion',
         label: 'API version',
         labelKey: 'sync_shopify.credentials.apiVersion.label',

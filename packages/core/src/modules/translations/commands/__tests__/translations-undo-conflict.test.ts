@@ -1,4 +1,5 @@
 import { translationEditorVersion } from '../../lib/editor-version'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 const registerCommand = jest.fn()
@@ -17,6 +18,17 @@ jest.mock('../../events', () => ({
   emitTranslationsEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
+const mockDropCache = jest.fn().mockResolvedValue(undefined)
+jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
+  invalidateTranslationOverlayCache: mockDropCache,
+}))
+
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
+}))
+
 type Translations = Record<string, Record<string, string | null>>
 type Row = {
   id: string
@@ -28,7 +40,21 @@ type Row = {
   created_at: string
   updated_at: string
 }
-type Where = { column: string; value: unknown }
+type OutboxRow = {
+  id: string
+  entity_type: string
+  entity_id: string
+  organization_id: string | null
+  tenant_id: string | null
+  event_id: 'translations.translation.updated' | 'translations.translation.deleted'
+  dispatch_token: string
+  attempts: number
+  last_error: string | null
+  next_attempt_at: Date
+  created_at: Date
+  updated_at: Date
+}
+type Where = { column: string; operator: string; value: unknown }
 
 const KEY = {
   entityType: 'catalog:catalog_product',
@@ -37,93 +63,232 @@ const KEY = {
   tenantId: '33333333-3333-4333-8333-333333333333',
 }
 
-function resolveValue(value: unknown): unknown {
-  const node = (value as { toOperationNode?: () => { parameters?: Array<{ value?: unknown }> } } | null)?.toOperationNode?.()
-  if (!node) return value
-  const parameter = node.parameters?.[0]?.value
-  if (typeof parameter === 'string') return JSON.parse(parameter)
-  return new Date().toISOString()
-}
-
 class FakeDb {
   rows: Row[] = []
+  outboxRows: OutboxRow[] = []
   nextId = 1
+  nextClockMs = Date.UTC(2026, 11, 16, 12, 0, 0)
   lockedReads = 0
   failNextInsertWithUniqueViolation = false
+  nextCommitError: Error | null = null
 
-  selectFrom() {
-    return this.query('select')
+  private tickDate(): Date {
+    this.nextClockMs += 1
+    return new Date(this.nextClockMs)
   }
 
-  updateTable() {
-    return this.query('update')
+  private resolveValue(value: unknown, asDate = false): unknown {
+    const node = (value as { toOperationNode?: () => { parameters?: Array<{ value?: unknown }> } } | null)?.toOperationNode?.()
+    if (!node) return value
+    const parameter = node.parameters?.[0]?.value
+    if (typeof parameter === 'string') return JSON.parse(parameter)
+    const now = this.tickDate()
+    return asDate ? now : now.toISOString()
   }
 
-  insertInto() {
-    return this.query('insert')
+  selectFrom(table: string) {
+    return this.query('select', table)
   }
 
-  deleteFrom() {
-    return this.query('delete')
+  updateTable(table: string) {
+    return this.query('update', table)
+  }
+
+  insertInto(table: string) {
+    return this.query('insert', table)
+  }
+
+  deleteFrom(table: string) {
+    return this.query('delete', table)
   }
 
   transaction() {
-    return { execute: async <T>(callback: (trx: FakeDb) => Promise<T>) => callback(this) }
+    return {
+      execute: async <T>(callback: (trx: FakeDb) => Promise<T>) => {
+        const beforeRows = structuredClone(this.rows)
+        const beforeOutbox = structuredClone(this.outboxRows)
+        try {
+          const result = await callback(this)
+          if (this.nextCommitError) {
+            const error = this.nextCommitError
+            this.nextCommitError = null
+            throw error
+          }
+          return result
+        } catch (error) {
+          this.rows = beforeRows
+          this.outboxRows = beforeOutbox
+          throw error
+        }
+      },
+    }
   }
 
-  private query(kind: 'select' | 'update' | 'insert' | 'delete') {
+  private query(kind: 'select' | 'update' | 'insert' | 'delete', table: string) {
     const db = this
+    const isOutbox = table === 'entity_translation_reindex_outbox'
     const wheres: Where[] = []
     let patch: Record<string, unknown> = {}
+    let conflictUpdate: Record<string, unknown> | null = null
     let columns: string[] | null = null
+    let returningColumns: string[] | null = null
     let returnDeletedRow = false
-    const matches = (row: Row) => wheres.every((where) => (row as Record<string, unknown>)[where.column] === where.value)
-    const builder = {
+    let rowLimit: number | null = null
+
+    const getTable = (): Array<Record<string, unknown>> => (
+      isOutbox ? db.outboxRows as unknown as Array<Record<string, unknown>> : db.rows as unknown as Array<Record<string, unknown>>
+    )
+    const setTable = (next: Array<Record<string, unknown>>) => {
+      if (isOutbox) db.outboxRows = next as unknown as OutboxRow[]
+      else db.rows = next as unknown as Row[]
+    }
+
+    const equalsValue = (left: unknown, right: unknown): boolean => {
+      if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime()
+      if (left instanceof Date && typeof right === 'string') return left.toISOString() === right
+      if (typeof left === 'string' && right instanceof Date) return left === right.toISOString()
+      return left === right
+    }
+
+    const matches = (row: Record<string, unknown>) => wheres.every((where) => {
+      const actual = row[where.column]
+      if (where.operator === '=') return equalsValue(actual, where.value)
+      if (where.operator === 'is') return actual === where.value
+      if (where.operator === 'in') return Array.isArray(where.value) && where.value.some((v) => equalsValue(actual, v))
+      if (where.operator === '<=') {
+        const leftMs = actual instanceof Date ? actual.getTime() : Date.parse(String(actual))
+        const rightMs = where.value instanceof Date ? where.value.getTime() : Date.parse(String(where.value))
+        return leftMs <= rightMs
+      }
+      if (where.operator === '<') {
+        return Number(actual) < Number(where.value)
+      }
+      return true
+    })
+
+    const project = (row: Record<string, unknown>, selected: string[] | null) => {
+      if (!selected) return { ...row }
+      return Object.fromEntries(selected.map((column) => [column, row[column]]))
+    }
+
+    const run = async (single: boolean): Promise<any> => {
+      if (kind === 'select') {
+        let found = getTable().filter(matches)
+        if (isOutbox) {
+          found = [...found].sort((a, b) => {
+            const aTime = (a.next_attempt_at as Date).getTime()
+            const bTime = (b.next_attempt_at as Date).getTime()
+            if (aTime !== bTime) return aTime - bTime
+            return String(a.id).localeCompare(String(b.id))
+          })
+        }
+        if (rowLimit !== null) found = found.slice(0, rowLimit)
+        if (single) {
+          const row = found[0]
+          return row ? project(row, columns) : undefined
+        }
+        return found.map((row) => project(row, columns))
+      }
+
+      if (kind === 'update') {
+        const targets = getTable().filter(matches)
+        for (const row of targets) {
+          for (const [column, value] of Object.entries(patch)) {
+            row[column] = db.resolveValue(value, isOutbox)
+          }
+        }
+        if (returningColumns) {
+          const projected = targets.map((row) => project(row, returningColumns))
+          return single ? projected[0] : projected
+        }
+        return single ? { numUpdatedRows: BigInt(targets.length) } : [{ numUpdatedRows: BigInt(targets.length) }]
+      }
+
+      if (kind === 'delete') {
+        const deleted = getTable().find(matches)
+        setTable(getTable().filter((row) => !matches(row)))
+        if (returnDeletedRow) return single ? deleted : (deleted ? [deleted] : [])
+        return single
+          ? { numDeletedRows: BigInt(Number(Boolean(deleted))) }
+          : [{ numDeletedRows: BigInt(Number(Boolean(deleted))) }]
+      }
+
+      // insert
+      if (!isOutbox && db.failNextInsertWithUniqueViolation) {
+        db.failNextInsertWithUniqueViolation = false
+        throw Object.assign(new Error('duplicate key value violates unique constraint'), {
+          code: '23505',
+          constraint: 'entity_translations_scope_uq',
+        })
+      }
+
+      if (isOutbox && conflictUpdate) {
+        const existing = db.outboxRows.find((row) => (
+          row.entity_type === patch.entity_type
+          && row.entity_id === patch.entity_id
+          && (row.organization_id ?? null) === (patch.organization_id ?? null)
+          && (row.tenant_id ?? null) === (patch.tenant_id ?? null)
+        ))
+        if (existing) {
+          for (const [column, value] of Object.entries(conflictUpdate)) {
+            (existing as Record<string, unknown>)[column] = db.resolveValue(value, true)
+          }
+          const projected = project(existing as unknown as Record<string, unknown>, returningColumns)
+          return single ? projected : [projected]
+        }
+      }
+
+      const inserted: Record<string, unknown> = { id: `${isOutbox ? 'outbox' : 'row'}-${db.nextId++}` }
+      for (const [column, value] of Object.entries(patch)) {
+        inserted[column] = db.resolveValue(value, isOutbox)
+      }
+      getTable().push(inserted)
+      if (returningColumns) {
+        const projected = project(inserted, returningColumns)
+        return single ? projected : [projected]
+      }
+      return undefined
+    }
+
+    const builder: any = {
       selectAll() { return builder },
       returningAll() { returnDeletedRow = true; return builder },
+      returning(selected: string[]) { returningColumns = selected; return builder },
       select(selected: string[]) { columns = selected; return builder },
       forUpdate() { db.lockedReads += 1; return builder },
+      skipLocked() { return builder },
+      orderBy() { return builder },
+      limit(count: number) { rowLimit = count; return builder },
       where(...args: unknown[]) {
-        if (args.length === 3) wheres.push({ column: String(args[0]), value: args[2] })
+        if (args.length === 3) {
+          wheres.push({ column: String(args[0]), operator: String(args[1]), value: args[2] })
+        }
         return builder
       },
       set(values: Record<string, unknown>) { patch = values; return builder },
       values(values: Record<string, unknown>) { patch = values; return builder },
+      onConflict(callback: (oc: any) => any) {
+        const oc = {
+          expression: () => oc,
+          columns: () => oc,
+          doUpdateSet: (values: Record<string, unknown>) => {
+            conflictUpdate = values
+            return oc
+          },
+        }
+        callback(oc)
+        return builder
+      },
       async executeTakeFirst() {
-        if (kind === 'select') {
-          const row = db.rows.find(matches)
-          if (!row) return undefined
-          if (!columns) return { ...row }
-          return Object.fromEntries(columns.map((column) => [column, (row as Record<string, unknown>)[column]]))
-        }
-        if (kind === 'update') {
-          const targets = db.rows.filter(matches)
-          for (const row of targets) {
-            for (const [column, value] of Object.entries(patch)) {
-              (row as Record<string, unknown>)[column] = resolveValue(value)
-            }
-          }
-          return { numUpdatedRows: BigInt(targets.length) }
-        }
-        if (kind === 'delete') {
-          const deleted = db.rows.find(matches)
-          db.rows = db.rows.filter((row) => !matches(row))
-          return returnDeletedRow ? deleted : { numDeletedRows: BigInt(Number(Boolean(deleted))) }
-        }
-        if (db.failNextInsertWithUniqueViolation) {
-          db.failNextInsertWithUniqueViolation = false
-          throw Object.assign(new Error('duplicate key value violates unique constraint'), {
-            code: '23505',
-            constraint: 'entity_translations_scope_uq',
-          })
-        }
-        const inserted: Record<string, unknown> = { id: `row-${db.nextId++}` }
-        for (const [column, value] of Object.entries(patch)) inserted[column] = resolveValue(value)
-        db.rows.push(inserted as Row)
-        return undefined
+        return run(true)
+      },
+      async executeTakeFirstOrThrow() {
+        const result = await run(true)
+        if (result === undefined) throw new Error('no result')
+        return result
       },
       async execute() {
-        return builder.executeTakeFirst()
+        return run(false)
       },
     }
     return builder
@@ -135,16 +300,31 @@ type SaveHandler = CommandHandler<typeof KEY & EditorInput & { translations: Tra
 type DeleteHandler = CommandHandler<typeof KEY & EditorInput, { deleted: boolean }>
 type LogEntry = Record<string, unknown>
 
-function loadHandlers(): { save: SaveHandler; remove: DeleteHandler } {
+function loadHandlers(): {
+  save: SaveHandler
+  remove: DeleteHandler
+  emit: jest.Mock
+  reconcileOutbox: typeof import('../../lib/reindex-outbox').reconcileTranslationReindexOutbox
+  dispatchOutbox: typeof import('../../lib/reindex-outbox').dispatchTranslationReindexIntent
+} {
   let save: SaveHandler | undefined
   let remove: DeleteHandler | undefined
+  let emit: jest.Mock | undefined
+  let reconcileOutbox: typeof import('../../lib/reindex-outbox').reconcileTranslationReindexOutbox | undefined
+  let dispatchOutbox: typeof import('../../lib/reindex-outbox').dispatchTranslationReindexIntent | undefined
   jest.isolateModules(() => {
     require('../translations')
+    emit = require('../../events').emitTranslationsEvent
+    const outboxModule = require('../../lib/reindex-outbox')
+    reconcileOutbox = outboxModule.reconcileTranslationReindexOutbox
+    dispatchOutbox = outboxModule.dispatchTranslationReindexIntent
     save = registerCommand.mock.calls.find(([handler]) => handler.id === 'translations.translation.save')?.[0]
     remove = registerCommand.mock.calls.find(([handler]) => handler.id === 'translations.translation.delete')?.[0]
   })
-  if (!save || !remove) throw new Error('translation commands were not registered')
-  return { save, remove }
+  if (!save || !remove || !emit || !reconcileOutbox || !dispatchOutbox) {
+    throw new Error('translation commands were not registered')
+  }
+  return { save, remove, emit, reconcileOutbox, dispatchOutbox }
 }
 
 function makeCtx(db: FakeDb): CommandRuntimeContext {
@@ -229,6 +409,7 @@ describe('translations undo refuses to overwrite later changes', () => {
       editorVersion: 'absent', editableFields: ['title'] }, makeCtx(db))).rejects.toMatchObject({
       status: 409, body: { code: 'translation_editor_conflict' },
     })
+    expect(db.outboxRows).toHaveLength(0)
   })
 
   it('preserves hidden fields when all visible fields are removed and refuses stale saves and deletes', async () => {
@@ -461,5 +642,292 @@ describe('translations undo refuses to overwrite later changes', () => {
     db.failNextInsertWithUniqueViolation = true
 
     await expect(undo(remove, ctx, deleteLog)).rejects.toEqual(conflict)
+  })
+})
+
+describe('translations undo emits reindex events and persists outbox recovery', () => {
+  const eventPayload = {
+    entityType: KEY.entityType,
+    entityId: KEY.entityId,
+    organizationId: KEY.organizationId,
+    tenantId: KEY.tenantId,
+  }
+  const eventOptions = { persistent: true, tenantId: KEY.tenantId, organizationId: KEY.organizationId }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.resetModules()
+  })
+
+  it('emits an updated event and clears the outbox when undoing an update restores previous translations', async () => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const updateLog = await runSave(save, ctx, { en: { name: 'Sneaker' } })
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await undo(save, ctx, updateLog)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, eventOptions)
+    expect(db.outboxRows).toHaveLength(0)
+  })
+
+  it('emits a deleted event and clears the outbox when undoing a create removes translations', async () => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    const createLog = await runSave(save, ctx, { en: { name: 'Shoe' } })
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await undo(save, ctx, createLog)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith('translations.translation.deleted', eventPayload, eventOptions)
+    expect(db.outboxRows).toHaveLength(0)
+  })
+
+  it('emits an updated event and clears the outbox when undoing a delete restores translations', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const deleteLog = await runDelete(remove, ctx)
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await undo(remove, ctx, deleteLog)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, eventOptions)
+    expect(db.outboxRows).toHaveLength(0)
+  })
+
+  it('does not write an outbox row or emit when a delete undo finds the same translations already restored', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const deleteLog = await runDelete(remove, ctx)
+    insertRow(db, { en: { name: 'Shoe' } })
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await undo(remove, ctx, deleteLog)
+
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
+    expect(db.outboxRows).toHaveLength(0)
+  })
+
+  it('does not write an outbox row or emit when a save undo is refused as a conflict', async () => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const updateLog = await runSave(save, ctx, { en: { name: 'Sneaker' } })
+    await runSave(save, ctx, { en: { name: 'Trainer' } })
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await expect(undo(save, ctx, updateLog)).rejects.toEqual(conflict)
+
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
+    expect(db.outboxRows).toHaveLength(0)
+  })
+
+  it.each([
+    ['save', 'translations.translation.updated'],
+    ['delete', 'translations.translation.updated'],
+  ] as const)('keeps outbox row with backoff on failed %s undo enqueue and drains it once the queue recovers', async (kind, eventId) => {
+    const { save, remove, emit, reconcileOutbox } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = kind === 'save'
+      ? await runSave(save, ctx, { en: { name: 'Sneaker' } })
+      : await runDelete(remove, ctx)
+    const enqueueError = new Error('queue unavailable')
+    emit.mockClear()
+    mockDropCache.mockClear()
+    emit.mockRejectedValueOnce(enqueueError)
+
+    await expect(undo(kind === 'save' ? save : remove, ctx, log)).resolves.toBeUndefined()
+
+    expect(db.rows[0].translations).toEqual({ en: { name: 'Shoe' } })
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(enqueueError, expect.objectContaining({
+      module: 'translations',
+      code: 'translations.reindex_event_enqueue_failed',
+      attributes: expect.objectContaining({ eventId, ...eventPayload }),
+    }))
+    expect(db.outboxRows).toHaveLength(1)
+    expect(db.outboxRows[0]).toMatchObject({
+      entity_type: KEY.entityType,
+      entity_id: KEY.entityId,
+      organization_id: KEY.organizationId,
+      tenant_id: KEY.tenantId,
+      event_id: eventId,
+      attempts: 1,
+      last_error: 'queue unavailable',
+    })
+
+    // Before backoff elapses, sweeper leaves the row untouched.
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const beforeDue = new Date(db.outboxRows[0].next_attempt_at.getTime() - 1000)
+    expect(await reconcileOutbox(em, { tenantId: KEY.tenantId, now: beforeDue })).toEqual({
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+    })
+    expect(db.outboxRows).toHaveLength(1)
+
+    // Once due and emit recovers, sweeper dispatches with trusted scope and removes the row.
+    emit.mockClear()
+    const atDue = new Date(db.outboxRows[0].next_attempt_at.getTime() + 1000)
+    expect(await reconcileOutbox(em, { tenantId: KEY.tenantId, now: atDue })).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+    })
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(eventId, eventPayload, eventOptions)
+    expect(db.outboxRows).toHaveLength(0)
+  })
+
+  it('preserves a newer mutation outbox row via CAS dispatch_token guard when an older dispatch completes', async () => {
+    const { save, emit, dispatchOutbox } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    emit.mockRejectedValueOnce(new Error('transient outage'))
+    await runSave(save, ctx, { en: { name: 'First' } })
+    expect(db.outboxRows).toHaveLength(1)
+    const staleIntent = {
+      id: db.outboxRows[0].id,
+      entityType: KEY.entityType,
+      entityId: KEY.entityId,
+      organizationId: KEY.organizationId,
+      tenantId: KEY.tenantId,
+      eventId: 'translations.translation.updated' as const,
+      dispatchToken: db.outboxRows[0].dispatch_token,
+      attempts: db.outboxRows[0].attempts,
+      updatedAt: db.outboxRows[0].updated_at,
+    }
+
+    // Newer mutation overwrites the coalesced outbox row and fails its enqueue too.
+    emit.mockRejectedValueOnce(new Error('still unavailable'))
+    await runSave(save, ctx, { en: { name: 'Second' } })
+    expect(db.outboxRows).toHaveLength(1)
+    const newerDispatchToken = db.outboxRows[0].dispatch_token
+    expect(newerDispatchToken).not.toBe(staleIntent.dispatchToken)
+
+    // Now the older dispatch succeeds, but its CAS delete must NOT remove the newer outbox row.
+    emit.mockResolvedValueOnce(undefined)
+    await expect(dispatchOutbox(db as never, staleIntent)).resolves.toBe(true)
+    expect(db.outboxRows).toHaveLength(1)
+    expect(db.outboxRows[0].dispatch_token).toBe(newerDispatchToken)
+  })
+
+  it('refuses unscoped reconcileTranslationReindexOutbox unless allowAllTenants is explicitly set', async () => {
+    const { reconcileOutbox } = loadHandlers()
+    const db = new FakeDb()
+    const em = { getKysely: () => db } as unknown as EntityManager
+    await expect(reconcileOutbox(em, {})).rejects.toThrow('requires tenantId or explicit allowAllTenants')
+    await expect(reconcileOutbox(em, { allowAllTenants: true })).resolves.toEqual({
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+    })
+  })
+
+  it('dead-letters rows that reach the maximum retry attempts cap so they do not starve fresh rows', async () => {
+    const { save, emit, reconcileOutbox } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    emit.mockRejectedValueOnce(new Error('permanent failure'))
+    await runSave(save, ctx, { en: { name: 'Poisoned' } })
+    expect(db.outboxRows).toHaveLength(1)
+    db.outboxRows[0].attempts = 19
+    db.outboxRows[0].next_attempt_at = new Date(Date.now() - 10_000)
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    mockReportError.mockClear()
+    emit.mockRejectedValueOnce(new Error('still failing'))
+    expect(await reconcileOutbox(em, { tenantId: KEY.tenantId })).toEqual({
+      processed: 1,
+      succeeded: 0,
+      failed: 1,
+    })
+    expect(db.outboxRows[0].attempts).toBe(20)
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      module: 'translations',
+      code: 'translations.reindex_outbox_dead_lettered',
+    }))
+
+    // Subsequent sweeps skip the dead-lettered row.
+    const farFuture = new Date(Date.now() + 3_600_000)
+    expect(await reconcileOutbox(em, { tenantId: KEY.tenantId, now: farFuture })).toEqual({
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+    })
+  })
+
+  it.each(['create', 'update'] as const)('has no side effects or outbox row on a rolled-back %s undo', async (kind) => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    const createLog = await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = kind === 'create' ? createLog : await runSave(save, ctx, { en: { name: 'Sneaker' } })
+    const current = structuredClone(db.rows)
+    const commitError = new Error('[internal] transaction did not commit')
+    db.nextCommitError = commitError
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await expect(undo(save, ctx, log)).rejects.toThrow(commitError)
+
+    expect(db.rows).toEqual(current)
+    expect(db.outboxRows).toHaveLength(0)
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
+  })
+
+  it('has no side effects or outbox row when a concurrent mutation wins the delete restore', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = await runDelete(remove, ctx)
+    db.failNextInsertWithUniqueViolation = true
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await expect(undo(remove, ctx, log)).rejects.toEqual(conflict)
+
+    expect(db.outboxRows).toHaveLength(0)
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
+  })
+
+  it('does not emit or write an outbox row when a delete undo is refused as a conflict', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const deleteLog = await runDelete(remove, ctx)
+    insertRow(db, { de: { name: 'Schuh' } })
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await expect(undo(remove, ctx, deleteLog)).rejects.toEqual(conflict)
+
+    expect(db.outboxRows).toHaveLength(0)
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
   })
 })
