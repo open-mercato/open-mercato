@@ -318,6 +318,15 @@ head; rebuild and repeat qualification after the base integration, then audit
 source-review applicability against the resulting head. The five original
 production surfaces have no changes in the fresh-base delta.
 
-- [ ] 7.1 Merge the verified current base and cherry-pick only the credited registration test repair; run its exact target.
+- [x] 7.1 Merge the verified current base and cherry-pick only the credited registration test repair; run its exact target. — base merge `f7ec1a14b5`, credited cherry-pick `a832be3256`; exact registration 10 passed, generator 37 passed under the CI 1 GiB heap cap.
 - [ ] 7.2 Rebuild one fenced managed environment and execute three distinct native rounds at the resulting code head.
 - [ ] 7.3 Reconcile source rounds, publish one final evidence outcome, clean owned resources and hand back the exact claim last.
+
+Own fresh-base validation passed: registration 10/10 (5.0 s), generator
+37/37 (15.3 s, peak RSS 767948 KiB), both at `a832be3256` with the
+unchanged 1024 MiB V8 heap cap. Nine original platform runtime/native-test/lockfile
+blobs are identical to the already qualified `9698b94aa7` head. The accepted
+Sales test retains `c4973b612349df88d809dfadf1b1687a5289ee54` as a cherry-pick
+source trailer; it preserves the complete ordered command assertion.
+The full new-head native run remains pending and is not inferred from that
+blob proof or the previous three-round reports.
