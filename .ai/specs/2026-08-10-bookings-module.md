@@ -2326,9 +2326,10 @@ on 17 December 2026, and compared with this repository's `yarn.lock`:
 Where a package offers two licences we take MIT, the licence of Open Mercato. No package of the
 tree has a copyleft or a commercial licence.
 
-**Bundle size.** The per-package numbers above are each package's own published bundle and overlap
-(`vis-data` and `vis-util` are counted inside others), so they do not add up. The honest single
-number is the library's own standalone build, which holds the whole tree once: **157.7 KB of
+**Bundle size.** The per-package numbers above are each package's whole published bundle. The
+library uses only part of `vis-data` and `vis-util`, so the numbers do not add up to what a build
+ships. The honest single number is the library's own standalone build, which holds the whole tree
+once: **157.7 KB of
 JavaScript and 3.6 KB of styles, gzipped — about 161 KB.** That build also contains the library's
 second component, the 2D graph, which this module does not use; how much of it a bundler drops is
 not known until the screen is built. These are measurements of the npm tarballs, not of an Open
@@ -2342,7 +2343,7 @@ of the application is unaffected in either case: no other chunk may contain any 
 **What it costs to keep.** `moment` is in maintenance mode and is a second date library next to
 `date-fns`. It stays inside the timeline chunk; the module's own date arithmetic goes through the
 `date-fns` adapter of section 8 and never through `moment`. `xss` is in the tree because the
-library sanitizes HTML passed as bar content; the module passes text, not HTML.
+library sanitizes HTML passed as bar content; the adapter passes plain text labels only.
 
 **How it is contained.**
 
@@ -2358,8 +2359,8 @@ library sanitizes HTML passed as bar content; the module passes text, not HTML.
   its package, so it gets none of the tree.
 
 **The alternative.** We compared the timeline libraries a resource axis could stand on (npm and
-the projects' repositories; the comparison is of October 2026, the versions re-read on
-17 December):
+the projects' repositories; the comparison is of October 2026, with the versions of `vis-timeline`
+and `react-big-schedule` re-read on 17 December):
 
 | | `vis-timeline` (requested) | `react-calendar-timeline` | `react-big-schedule` | `planby` | FullCalendar resource timeline |
 |---|---|---|---|---|---|
@@ -3062,7 +3063,8 @@ Beyond that, the module follows the repository's conventions for a new module:
 - its features in `acl.ts`, the same features in `defaultRoleFeatures` of `setup.ts`, and, for
   existing tenants, `yarn mercato auth sync-role-acls` in the enabling instructions; phase 4 adds
   `defaultCustomerRoleFeatures` only if the customer login option is used,
-- a row for this spec in the index of `.ai/specs/README.md`.
+- a `privacy.ts` that claims or exempts every table of the module,
+- a row for this spec in the index of `.ai/specs/README.md` (added with the update of 17 December).
 
 ### Enabling and disabling
 
@@ -4420,54 +4422,129 @@ after any step, and what is not built yet is simply not there.
 
 ### Phase 1: occupancy core
 
-1. **Read method in `planner`.** The optional method on the availability service: unavailability
-   windows for a list of subjects in a range, the subject's own rules before its schedule, one-off
-   rules expanded as stored, each window with its rule's zone. Unit and integration tests from
-   section 13. Nothing calls it yet.
+**How it reaches `main`.** Phase 1 is one change to this repository — one pull request, built from
+the steps below so that each can be read on its own. Two of its steps change modules other than
+`bookings`: step 1 (`planner`) and the directory service in step 5 (`staff`). Each is small,
+additive and has no caller until the module uses it, so each can also reach `main` as its own
+pull request before the bookings one. We propose to send them that way if the maintainers of those
+modules prefer to judge them separately, and otherwise to keep them as their own commits at the
+front of the one pull request (section 21). After the corrections of 17 December no step changes
+`notifications` or `customers`.
+
+**Three rules hold for every step,** instead of being steps of their own:
+
+- *Guards ship with the route.* A step that adds a hand-written write route wires the mutation
+  guard registry, the command interceptors and the "before" lifecycle events on that route in the
+  same step, through the shared write path (section 20). No route exists, even between two steps,
+  that writes without them.
+- *Translations ship with the screen.* A step that adds user-visible text adds its keys in every
+  locale the sync check requires.
+- *Tests ship with the behaviour.* A step adds the rows of section 13 that describe what it built;
+  the list after the steps says which.
+
+1. **Read method in `planner`.** `getUnavailabilityWindows`, optional on the availability service,
+   as section 5 proposes: the pure expansion function in `planner/lib/`, the lazy entity-manager
+   resolver in the registrar, the precedence that matches `staff`, one-off rules expanded as
+   stored, each window with its rule's zone and source. `getMergedAvailabilityWindows` is not
+   touched; a regression test covers its existing caller in `staff`. Nothing calls the new method
+   yet. *Needs the planner decisions of section 21.*
 2. **Module skeleton.** The package `packages/bookings` (`@open-mercato/bookings`, with its
    `package.json`, `AGENTS.md`, `README.md` and build setup) and the module in
-   `packages/bookings/src/modules/bookings`: entities of section 7 with their
-   constraints, the migration and the schema snapshot, `acl.ts`, `setup.ts` with
-   `defaultRoleFeatures`, `encryption.ts`, `events.ts`, the `om-ds/*` lint override, the row in
-   `.ai/specs/README.md`, the editable-entities guard and the record-locks audit extended to read
-   entities outside `packages/core` unless the modularization work already did, and the module's
-   entities added to the editable-entities guard map. The module enables
-   and shows nothing.
+   `packages/bookings/src/modules/bookings`: entities of section 7 with their constraints, the
+   migration and the schema snapshot, `acl.ts`, `setup.ts` with `defaultRoleFeatures`,
+   `encryption.ts`, `events.ts`, and `privacy.ts`, which claims every table of the snapshot or
+   exempts it with a reason — the platform's privacy coverage test allows no unclaimed table. The
+   module enables and shows nothing. Files outside the package, each needed for the build or for
+   CI, as the packages `availability` and `ledger` have them:
+
+   | File | What is added |
+   |---|---|
+   | `apps/mercato/package.json`, `apps/mercato/src/modules.ts`, `yarn.lock` | the workspace dependency and the module registration |
+   | `packages/create-app/template/src/modules.ts`, `scripts/template-sync.ts`, `packages/create-app/src/lib/template-modules-parity.test.ts` | the registration in the application template, commented out with its install hint, as for every optional business package, and its entries in the template sync map and the parity test |
+   | `Dockerfile`, `docker-compose.fullapp.dev.yml`, `starters/docker/compose.fullapp.dev.yml`, `docker/scripts/dev-entrypoint.sh` | the package manifest in both install stages, the prebuilt `dist`, the `dist` volumes and the package list of the dev entrypoint |
+   | `.github/ci-scope.json`, `.github/workflows/package-previews.yml` | the module under a CI area and the package in the preview list — CI configuration, so confirmed with the maintainers first (section 21) |
+   | `eslint.ds.config.mjs` | the `error`-severity `om-ds/*` override for the package's backend files |
+   | `scripts/lib/packed-kernel-modules.ts` | the package in the packed-module list |
+   | `packages/shared/src/lib/db/tableInventory.generated.ts` | regenerated by its script, never by hand; its `--check` runs in CI |
+   | `packages/core/src/__tests__/optimistic-lock-editable-entities.test.ts` | `bookings: [...]` with the module's user-editable entities |
+   | `packages/core/src/__tests__/record-locks-coverage.test.ts` | one `RECORD_LOCKS_DECISIONS` entry per entity listed above |
+   | `upgrade-notes/unreleased/` | a fragment with the enabling steps of section 14 for existing installations |
+
+   Nothing under `packages/enterprise` changes. Its inventories — data exit, record locks, the
+   tenant-boundary manifest, database usage — are built at run time from ORM metadata, the
+   modules' `privacy.ts` and the generated table inventory above, and record locks are enabled for
+   every resource by default. One enterprise test reads every package's schema snapshot: a column
+   whose name contains `password`, `secret`, `token`, `hash`, `private_key` or `credential` must be
+   on that test's own lists, and a table without `tenant_id` needs a parent rule there. So the
+   module gives such columns only names those lists already hold (for example `request_hash` for
+   the idempotency fingerprint) and keeps `tenant_id` on every table. A name outside those lists would need an
+   edit under `packages/enterprise`, which a contribution from outside the core team cannot make.
 3. **Pure engine.** Intervals, overlap and unavailability conflicts, the status matrix, working-day
    arithmetic, the coverage-gap count, the day-of-window rule. Pure functions with unit tests, no
    database.
-4. **Settings.** Validators, the save command, `GET/PUT /settings`, the settings screen; defaults
-   in memory until the first save; the zone change rule of 7.5.
-5. **Targets, categories, subjects.** Factory routes and `PUT /subjects`; the provider registry;
-   the two directory methods in `staff`, with their tests; the local contract type and the
-   import-boundary test; the `resources`, `staff` and `staff_teams` plugins, the last two resolved
-   softly; adding a new or an existing record; name refresh from the registries' events; the
-   customer link on targets; `search.ts` for targets and subjects (7.7).
+4. **Settings.** Validators, the save command, `GET/PUT /settings` with its guards, the settings
+   screen with its translations; defaults in memory until the first save; the zone change rule of
+   7.5.
+5. **Targets, categories, subjects.** Factory routes and `PUT /subjects` with its guards; the
+   provider registry; the `staffMemberDirectory` service in `staff` as section 6 proposes — the
+   base contract of its own specification, the four list and lookup methods, the registration, the
+   package export, the entry in `staff/AGENTS.md`, and their tests; the local contract type and
+   the import-boundary test; the `resources`, `staff` and `staff_teams` plugins, the last two
+   resolved softly; adding a new or an existing record; name refresh from the registries' events;
+   the customer link on targets; `search.ts` for targets and subjects (7.7); the list and form
+   screens with their translations. *The `staff` part needs the staff decision of section 21; the
+   `resources` plugin and everything else in this step do not.*
 6. **Reservation commands.** Create, update, save, place, unplace, move, resize, change status,
-   apply changes; the idempotency table; the target and subject locks, the conflict policy and the
-   "before" events inside the shared write path; the reported-conflicts table; undo.
+   apply changes; each hand-written route with its mutation guards, interceptors and the "before"
+   events, inside the shared write path; the idempotency table; the target and subject locks and
+   the conflict policy; the reported-conflicts table; undo.
    The availability service of section 20 with its built-in sources, the source register function,
    the factory and the source severities; the write asks it under the locks, after the flush, with
    the transaction's entity manager.
 7. **Reads.** The timeline read with row paging and the unplaced list's first page, the conflict
    read and the timeline read through the availability service, returning every source's intervals
    with kind and severity, the unplaced list, the occupancy service in the container; response enrichers applied by
-   hand on the hand-written reads.
-8. **Scan and notifications.** The paged organization-restricted recipient resolution in
-   `notifications`, with its tests; the planner rule subscriber; the system scheduler entry, the worker on `bookings-scan`, the
-   watermark of 7.5, coverage-gap and conflict notifications with their removal, browser events.
+   hand on the hand-written reads, and the query interceptors of those reads.
+8. **Scan and notifications.** No change to `notifications`: the module calls the existing
+   `createForFeature`, always restricted to the organization and always with the tenant and the
+   organization of the processed reservation or target in the call's context, never an ambient
+   scope (section 12). The planner rule subscriber; the system scheduler entry, the worker on
+   `bookings-scan`, the watermark of 7.5, coverage-gap and conflict notifications with their
+   removal, browser events.
 9. **Timeline screen.** The lazy `vis-timeline` component behind its one file, the board page,
-   the reservation form and card, the unplaced list, the import-boundary test.
+   the reservation form and card, the unplaced list, the import-boundary test, the bundle check
+   against the budget of section 24, translations. *Needs the dependency decision of section 21;
+   steps 1–8 and 11 do not.*
 10. **Unavailability form.** The form that writes to the planner endpoint and calls the conflict
     read after success.
-11. **Customer tab.** The declaration of `detail:customers.person:tabs` in `customers` and the
-    reservations tab injected into it.
-12. **Extension points.** `extension-points.ts` with every host of phase 1; mutation guards and
-    interceptors wired on every hand-written route; the "before" lifecycle events; the occupancy
-    source registry. Each spot and replaceable component gets its own hand-written test on the real
-    screen — the platform has no generic one — so this step is budgeted per host, not as one task.
-13. **Translations and integration tests.** Every locale of the sync check; every row of section 13
-    for phase 1.
+11. **Customer tab.** The reservations tab injected into `detail:customers.person:tabs`, a spot
+    `customers` already declares and renders. No file of `customers` changes.
+12. **Extension points.** `extension-points.ts` with every host of phase 1 and the occupancy source
+    registry. The guards, interceptors and "before" events are already on their routes from steps
+    4–7; this step declares the hosts and proves them. Each spot and replaceable component gets its
+    own hand-written test on the real screen — the platform has no generic one — so this step is
+    budgeted per host, not as one task.
+13. **Closing checks.** The translation sync check over every locale; the Playwright rows of
+    section 13 that need the whole module on screen; the evidence of section 24. This step adds no
+    behaviour, so nothing waits for it to become correct.
+
+Which rows of section 13 ship with which step:
+
+| Step | Rows of section 13 |
+|---|---|
+| 1 | read method in planner; read method, existing callers; read method and `staff`, cross-check |
+| 2 | sensitive storage and search (the storage part); optional modules (the module enables alone) |
+| 3 | interval bounds; day of a planner window; time zones; coverage gap, read — as unit tests |
+| 4 | settings; time zone change |
+| 5 | targets and subjects; subject categories; categories; subjects; providers; name refresh; search; customer link (the stored link); optional modules |
+| 6 | reservations; place / move / resize; status change; participants; conflicts, advisory mode; conflicts, reject mode; conflict policy; conflict with unavailability; locks on every occupancy write; compound Save; form save; undo; idempotency; occupancy sources; availability override; optimistic-lock contract; the mutation-guard part of extension points |
+| 7 | timeline read; "unplaced" list; occupancy service; security of reads and events; limits; API contracts |
+| 8 | reconciliation scan; scan, one at a time; planner subscriber; notifications; notifications, many users; notifications, sender scope; events |
+| 9 | board screen; forms (reservation) |
+| 10 | forms (unavailability) |
+| 11 | customer link (the tab) |
+| 12 | extension points |
+| 13 | permissions, on the finished screens; whatever of the rows above needs every screen present |
 
 ### Phase 2: hours and calendar views
 
