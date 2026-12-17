@@ -204,6 +204,83 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     expect(response.status).toBe(200)
     expect(body.company.temperature).toBeNull()
     expect(body.company.renewalQuarter).toBeNull()
+    expect(body.company.createdByName).toBeNull()
+  })
+
+  it.each([
+    {
+      label: 'resolves an active same-tenant creator display name',
+      createdByUserId: 'creator-active',
+      userRow: { id: 'creator-active', tenantId: 'tenant-1', deletedAt: null, name: 'Grace Hopper', email: 'grace@example.com' },
+      expectedName: 'Grace Hopper',
+    },
+    {
+      label: 'returns null for a soft-deleted creator',
+      createdByUserId: 'creator-deleted',
+      userRow: { id: 'creator-deleted', tenantId: 'tenant-1', deletedAt: new Date('2026-04-11T00:00:00.000Z'), name: 'Deleted User', email: 'deleted@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null without email fallback when creator name is empty',
+      createdByUserId: 'creator-email-only',
+      userRow: { id: 'creator-email-only', tenantId: 'tenant-1', deletedAt: null, name: null, email: 'emailonly@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null for a cross-tenant creator',
+      createdByUserId: 'creator-foreign',
+      userRow: { id: 'creator-foreign', tenantId: 'tenant-2', deletedAt: null, name: 'Other Tenant', email: 'other@example.com' },
+      expectedName: null,
+    },
+  ])('company.createdByName: $label', async ({ createdByUserId, userRow, expectedName }) => {
+    const createdAt = new Date('2026-04-10T08:00:00.000Z')
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({
+        id: '2408107d-0000-4000-8000-000000000003',
+        kind: 'company',
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        companyProfile: null,
+        displayName: 'Gamma Corp',
+        description: null,
+        ownerUserId: null,
+        createdByUserId,
+        primaryEmail: null,
+        primaryPhone: null,
+        status: null,
+        lifecycleStage: null,
+        source: null,
+        nextInteractionAt: null,
+        nextInteractionName: null,
+        nextInteractionRefId: null,
+        nextInteractionIcon: null,
+        nextInteractionColor: null,
+        isActive: true,
+        createdAt,
+        updatedAt: createdAt,
+      })
+      .mockResolvedValueOnce(null)
+
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === User) {
+        return userRow.tenantId === where.tenantId ? [userRow] : []
+      }
+      return []
+    })
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request('http://localhost/api/customers/companies/2408107d-0000-4000-8000-000000000003'),
+      { params: { id: '2408107d-0000-4000-8000-000000000003' } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.company.createdByUserId).toBe(createdByUserId)
+    expect(body.company.createdByName).toBe(expectedName)
   })
 })
 

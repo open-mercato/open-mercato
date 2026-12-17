@@ -13,6 +13,7 @@ import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core
 import { Cart, CartLine } from '../data/entities'
 import { absDecimal, decimalToString, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 import { resolvedPriceString, samePrice } from './exactPricing'
+import { applyUnitPriceOverrideSnapshot, pickOverrideTaxRate, readUnitPriceOverride, unitPriceOverrideTotalsInput } from './unitPriceOverride'
 
 // Step 5.1 — the whole-cart re-pricing engine behind the `cart.reprice` command (triggers
 // 2-4, §5.2) and the real `Cart.totals` aggregate (§3.2). Closes the gap NOTIFY.md has
@@ -148,6 +149,22 @@ function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedA
   line.pricedAt = pricedAt
 }
 
+/**
+ * Release 5, slice CA2b (§4.2) — an override line stores both unit sides, but its totals come
+ * from the override side alone, so the derived side never shifts them by a rounding step.
+ */
+function lineUnitPriceInputs(line: CartLine) {
+  const override = readUnitPriceOverride(line)
+  if (override) return unitPriceOverrideTotalsInput(override, line.taxRate ?? null)
+  return {
+    unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+    unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+    unitPriceNetExact: line.unitPriceNet ?? null,
+    unitPriceGrossExact: line.unitPriceGross ?? null,
+    taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+  }
+}
+
 async function computeLineTotals(
   salesCalculationService: SalesCalculationService,
   cart: Cart,
@@ -163,11 +180,7 @@ async function computeLineTotals(
       name: line.name,
       quantity: Number(line.quantity),
       currencyCode: cart.currencyCode,
-      unitPriceNet: line.unitPriceNet !== null ? Number(line.unitPriceNet) : null,
-      unitPriceGross: line.unitPriceGross !== null ? Number(line.unitPriceGross) : null,
-      unitPriceNetExact: line.unitPriceNet ?? null,
-      unitPriceGrossExact: line.unitPriceGross ?? null,
-      taxRate: line.taxRate !== null ? Number(line.taxRate) : null,
+      ...lineUnitPriceInputs(line),
       configuration: line.configuration ?? null,
     },
     context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
@@ -215,6 +228,9 @@ export function buildCartLineRepricePhases(
   // engine would silently overwrite "free" with whatever the underlying product's real
   // catalog price happens to be on the very next re-price trigger.
   //
+  // A `unitPriceOverride` line (slice CA2b) is NOT filtered here either: it still gets its
+  // tax rate and totals refreshed, inside the mapped closure below, never a catalog price.
+  //
   // `origin !== 'promotion'` is filtered EAGERLY here, at this function's own call time —
   // safe, since no phase ordered before this one in `cart.reprice`'s sequence ever creates a
   // gift line (`buildPromotionsEffectsPhase` always runs AFTER these phases). `flagState`
@@ -237,6 +253,17 @@ export function buildCartLineRepricePhases(
       buildBuyerContext(cart, quantity, now, currencyDecimalPlaces),
       scope,
     )
+    // Release 5, slice CA2b (§4.2, D-R5-19) — read at EXECUTION time like `flagState`: a line
+    // carrying a merchant `unitPriceOverride` keeps it on every re-price. Only its tax rate
+    // follows the catalog (the stored rate stays when no row resolves one); its totals are
+    // recomputed from the override.
+    const override = readUnitPriceOverride(line)
+    if (override) {
+      applyUnitPriceOverrideSnapshot(line, override, pickOverrideTaxRate(resolved.taxRatePercent, line.taxRate), now)
+      line.lineTotals = await computeLineTotals(salesCalculationService, cart, line, amountDecimalPlaces)
+      touched.push(line)
+      return
+    }
     if (!resolved.priceRow) return
 
     const oldNet = line.unitPriceNet ?? null
@@ -279,14 +306,10 @@ export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): 
     quantity: Number(line.quantity),
     quantityUnit: line.quantityUnit ?? null,
     currencyCode,
-    unitPriceNet: line.unitPriceNet !== null ? Number(line.unitPriceNet) : null,
-    unitPriceGross: line.unitPriceGross !== null ? Number(line.unitPriceGross) : null,
-    unitPriceNetExact: line.unitPriceNet ?? null,
-    unitPriceGrossExact: line.unitPriceGross ?? null,
+    ...lineUnitPriceInputs(line),
     discountAmount,
     discountAmountExact,
     discountAmountBasis: discountAmount !== null ? 'line' : null,
-    taxRate: line.taxRate !== null ? Number(line.taxRate) : null,
     configuration: line.configuration ?? null,
   }
 }

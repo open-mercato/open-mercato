@@ -9,7 +9,7 @@ export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
     superadmin: ['customer_groups.*'],
     admin: ['customer_groups.*'],
-    employee: ['customer_groups.groups.view', 'customer_groups.memberships.view', 'customer_groups.terms.view'],
+    employee: ['customer_groups.groups.view', 'customer_groups.memberships.view', 'customer_groups.terms.view', 'customer_groups.credit.view'],
   },
 
   async seedDefaults({ container, tenantId, organizationId }) {
