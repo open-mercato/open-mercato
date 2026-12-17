@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import IORedis from 'ioredis'
 
+import handle from '@open-mercato/events/modules/events/workers/events.worker'
 import { createEventBus } from '@open-mercato/events/index'
 import { createQueue } from '@open-mercato/queue/factory'
 import type { Queue } from '@open-mercato/queue/types'
@@ -15,9 +16,9 @@ const redisUrl = process.env.QUEUE_TEST_REDIS_URL
 const describeWithRedis = redisUrl ? describe : describe.skip
 const PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
 
-async function waitUntil(condition: () => boolean, describeExpected: string, timeoutMs = 15_000): Promise<void> {
+async function waitUntil(condition: () => boolean | Promise<boolean>, describeExpected: string, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
-  while (!condition()) {
+  while (!(await condition())) {
     if (Date.now() > deadline) throw new Error(`[internal] Timed out after ${timeoutMs}ms waiting for ${describeExpected}`)
     await new Promise((resolve) => { setTimeout(resolve, 20) })
   }
@@ -49,6 +50,7 @@ describeWithRedis('Event bus - REDIS_KEY_PREFIX isolation on a shared Redis', ()
   const runId = crypto.randomUUID().slice(0, 8)
   const prefixA = `itest-a-${runId}`
   const prefixB = `itest-b-${runId}`
+  const retryPrefix = `itest-retry-${runId}`
   const previousQueueRedisUrl = process.env.QUEUE_REDIS_URL
   const consumers: Array<Queue<{ event: string; payload: unknown }>> = []
   let client: IORedis
@@ -68,6 +70,7 @@ describeWithRedis('Event bus - REDIS_KEY_PREFIX isolation on a shared Redis', ()
     const leftovers = [
       ...(await scanKeys(client, `${prefixA}:*`)),
       ...(await scanKeys(client, `${prefixB}:*`)),
+      ...(await scanKeys(client, `${retryPrefix}:*`)),
     ]
     if (leftovers.length > 0) await client.del(...leftovers)
     await client.quit()
@@ -95,4 +98,34 @@ describeWithRedis('Event bus - REDIS_KEY_PREFIX isolation on a shared Redis', ()
     expect(receivedB).toEqual([])
     expect(await client.exists(`${prefixB}:bull:events:id`)).toBe(0)
   })
+
+  it('retains a single failed job after exhausting ambiguous deliveries', async () => {
+    await withPrefix(retryPrefix, async () => {
+      const consumer = createQueue<{ event: string; payload: unknown }>('events', 'async', {
+        connection: { url: redisUrl as string },
+      })
+      consumers.push(consumer)
+      const bus = createEventBus({
+        queueStrategy: 'async',
+        resolve: () => { throw new Error('[internal] Unexpected resolution') },
+      })
+      const success = jest.fn()
+      const failure = jest.fn(async () => { throw new Error('delivery failure') })
+      bus.on('user.created', success, { persistent: true })
+      bus.on('user.created', failure, { persistent: true })
+      await consumer.process((job, context) => handle(job, {
+        ...context,
+        resolve: <Value>(name: string): Value => {
+          if (name === 'eventBus') return bus as unknown as Value
+          throw new Error('[internal] Unexpected worker dependency')
+        },
+      }))
+      await bus.emit('user.created', {}, { persistent: true, deliverInline: false })
+      await waitUntil(async () => (await consumer.getJobCounts()).failed === 1, 'a dead-lettered job')
+      expect(await consumer.getFailedJobsSummary?.(2)).toMatchObject([{ attemptsMade: 3 }])
+      expect(await consumer.getJobCounts()).toMatchObject({ waiting: 0, delayed: 0, completed: 0 })
+      expect(success).toHaveBeenCalledTimes(3)
+      expect(failure).toHaveBeenCalledTimes(3)
+    })
+  }, 20_000)
 })

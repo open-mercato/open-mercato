@@ -62,6 +62,7 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   part_expired: 'This archive part expired and is no longer available.',
   storage_unavailable: 'The archive storage is unavailable. Try again later.',
   unknown_identifier_kind: 'No enabled module supports this identifier kind.',
+  unknown_subject_kind: 'No enabled module supports this subject kind.',
   subject_forbidden: 'You do not have permission to run GDPR subject exports for this scope.',
   erasure_forbidden: 'You do not have permission to run GDPR subject erasure for this scope.',
   erasure_policy_unavailable: 'The erasure approval policy is unavailable. Try again later.',
