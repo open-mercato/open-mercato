@@ -270,10 +270,11 @@ describe('Company create duplicate checks', () => {
 })
 
 describe('Company create identifier drafts', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready' })
     jest.mocked(createCrud).mockReset()
     renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await screen.findByRole('textbox', { name: 'Lookup' })
   })
 
   it('pins scope without rerendering the form on the first input in an injected lookup', async () => {

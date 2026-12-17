@@ -31,7 +31,6 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
-import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -69,6 +68,9 @@ type CompanyDetailOverview = CompanyOverview & {
   }
 }
 
+const CompanyHierarchySection = React.lazy(async () => ({
+  default: (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection,
+}))
 const CompanyIdentifiersSection = React.lazy(() => import('../../../../components/identifiers/CompanyIdentifiersSection'))
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
@@ -655,7 +657,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 )}
 
                 {activeTab === 'hierarchy' && (
-                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
+                  <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
+                    <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
+                  </React.Suspense>
                 )}
 
                 {activeTab === 'identifiers' && showIdentifiers && (
