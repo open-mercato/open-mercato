@@ -3,7 +3,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Cart } from '../data/entities'
-import { lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
+import { freshLockNeedsRouteContext, lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
 import { recordSessionBindingCaller } from './sessionBinding'
 import type {
   CartLockInput,
@@ -142,8 +142,9 @@ export class CartServiceImpl implements CartService {
   }
 
   /**
-   * §9.1 "Route context" (C2, I7): reads the cart's channel first and resolves a context only for
-   * a `storefront` cart. Without `ecommerce` the context stays unset (the command then answers
+   * §9.1 "Route context" (C2, I7): reads the cart first and resolves a context only for a fresh
+   * lock of a `storefront` cart that reaches the context check (never for `extendOnly`, this
+   * holder's live lock or a refused cart). Without `ecommerce` the context stays unset (the command then answers
    * `400` for a storefront cart); a `StorefrontResolutionError` keeps its own status and code;
    * any other error propagates.
    */
@@ -157,7 +158,7 @@ export class CartServiceImpl implements CartService {
       {},
       scope,
     )
-    if (!cart || cart.channel !== 'storefront') return undefined
+    if (!cart || !freshLockNeedsRouteContext(cart, input, new Date())) return undefined
     try {
       return await resolveCartRouteContext(request, this.container, { fresh: true })
     } catch (error) {

@@ -15,7 +15,7 @@ import type { PromotionsService } from '@open-mercato/promotions/modules/promoti
 import { E } from '#generated/entities.ids.generated'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { CartConvertedDocumentKind, CartLockPurpose } from '../data/entities'
-import { cartMarkConvertedLineMapSchema } from '../data/validators'
+import { cartConversionDocumentIdSchema, cartMarkConvertedLineMapSchema } from '../data/validators'
 import type { CartMarkConvertedLineMapEntry } from '../data/validators'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { warnMissingSessionBinding } from '../lib/sessionBinding'
@@ -103,11 +103,18 @@ function lockHolderWhere(holder: CartLockHolder) {
   return { status: 'locked' as const, checkoutSessionId: holder.checkoutSessionId, checkoutAttempt: holder.checkoutAttempt }
 }
 
-/** §9.1: `checkoutAttempt` is checkout's `submit_attempt`, a positive safe integer when present. */
+const MAX_CHECKOUT_ATTEMPT = 2_147_483_647
+
+/** §9.1: `checkoutAttempt` is checkout's `submit_attempt`, a positive integer that fits the `int` column when present. */
 export function assertCheckoutAttemptInput(checkoutAttempt: unknown): void {
   if (checkoutAttempt === undefined) return
-  if (typeof checkoutAttempt === 'number' && Number.isSafeInteger(checkoutAttempt) && checkoutAttempt > 0) return
-  throw new CrudHttpError(400, { error: '[internal] checkoutAttempt must be a positive safe integer' })
+  if (
+    typeof checkoutAttempt === 'number'
+    && Number.isInteger(checkoutAttempt)
+    && checkoutAttempt > 0
+    && checkoutAttempt <= MAX_CHECKOUT_ATTEMPT
+  ) return
+  throw new CrudHttpError(400, { error: '[internal] checkoutAttempt must be a positive integer of at most 2147483647' })
 }
 
 function isLockLive(cart: Pick<Cart, 'lockExpiresAt'>, now: Date): boolean {
@@ -209,6 +216,28 @@ function resolveFreshLockRouteContext(
   const sameBuyer = !cart.customerUserId || routeContext.customerUserId === cart.customerUserId
   if (!sameScope || !sameStore || !sameBuyer) throw notFound('[internal] cart not found')
   return routeContext
+}
+
+/**
+ * §9.1 "Order of checks": a fresh lock reaches the route-context check only for a storefront
+ * cart it can still take. An `extendOnly` call, this holder's live lock and every refusal the
+ * command answers first need no context, so the `cartService` facade resolves none for them.
+ */
+export function freshLockNeedsRouteContext(
+  cart: Cart,
+  input: { checkoutSessionId: string; checkoutAttempt?: number; extendOnly?: boolean },
+  now: Date,
+): boolean {
+  if (input.extendOnly || cart.channel !== 'storefront') return false
+  const holder = toLockHolder(input)
+  if (isLockHeldBy(cart, holder) && isLockLive(cart, now)) return false
+  try {
+    assertFreshLockable(cart, holder, now)
+  } catch (error) {
+    if (error instanceof CrudHttpError) return false
+    throw error
+  }
+  return true
 }
 
 function cartLockConflict(): CrudHttpError {
@@ -564,11 +593,28 @@ function lineMapInvalid(): CrudHttpError {
 
 type ConversionDocument = { kind: CartConvertedDocumentKind; id: string }
 
+function presentDocumentId(value: string | null | undefined): string | undefined {
+  return value === null || value === undefined ? undefined : value
+}
+
+/**
+ * A `null` document id counts as absent. With a `checkoutSessionId` the id is recorded in a
+ * `uuid` column, so it must be a UUID there (`400` otherwise, nothing written).
+ */
 function conversionDocumentOf(input: CartMarkConvertedInput): ConversionDocument | null {
-  if (input.salesOrderId !== undefined && input.salesQuoteId !== undefined) throw lineMapInvalid()
-  if (input.salesOrderId !== undefined) return { kind: 'order', id: input.salesOrderId }
-  if (input.salesQuoteId !== undefined) return { kind: 'quote', id: input.salesQuoteId }
-  return null
+  const salesOrderId = presentDocumentId(input.salesOrderId)
+  const salesQuoteId = presentDocumentId(input.salesQuoteId)
+  if (salesOrderId !== undefined && salesQuoteId !== undefined) throw lineMapInvalid()
+  const document: ConversionDocument | null =
+    salesOrderId !== undefined
+      ? { kind: 'order', id: salesOrderId }
+      : salesQuoteId !== undefined
+        ? { kind: 'quote', id: salesQuoteId }
+        : null
+  if (document && input.checkoutSessionId !== undefined && !cartConversionDocumentIdSchema.safeParse(document.id).success) {
+    throw new CrudHttpError(400, { error: '[internal] the conversion document id must be a UUID' })
+  }
+  return document
 }
 
 /**
@@ -580,8 +626,8 @@ export function validateConversionLineMap(
   lineMap: CartMarkConvertedInput['lineMap'],
   document: ConversionDocument | null,
   liveLineIds: Set<string>,
-): void {
-  if (lineMap === undefined) return
+): CartMarkConvertedLineMapEntry[] | undefined {
+  if (lineMap === undefined) return undefined
   const parsed = cartMarkConvertedLineMapSchema.safeParse(lineMap)
   if (!parsed.success || !document) throw lineMapInvalid()
   const expectedKey = document.kind === 'order' ? 'salesOrderLineId' : 'salesQuoteLineId'
@@ -593,6 +639,7 @@ export function validateConversionLineMap(
     seen.add(entry.cartLineId)
   }
   if (seen.size !== liveLineIds.size) throw lineMapInvalid()
+  return parsed.data
 }
 
 const conversionLogger = createLogger('cart').child({ component: 'conversion' })
@@ -650,10 +697,10 @@ function isConversionReplay(cart: Cart, input: CartMarkConvertedInput, document:
 }
 
 /** §9.1 "Purpose binding": a quote lock never converts into an order, nor an order lock into a quote. */
-function assertConversionMatchesPurpose(cart: Cart, input: CartMarkConvertedInput): void {
+function assertConversionMatchesPurpose(cart: Cart, document: ConversionDocument | null): void {
   const mismatch =
-    (cart.lockPurpose === 'quote' && input.salesOrderId !== undefined) ||
-    (cart.lockPurpose === 'order' && input.salesQuoteId !== undefined)
+    (cart.lockPurpose === 'quote' && document?.kind === 'order') ||
+    (cart.lockPurpose === 'order' && document?.kind === 'quote')
   if (!mismatch) return
   throw new CrudHttpError(409, { error: '[internal] cart_lock_purpose_mismatch', code: 'cart_lock_purpose_mismatch' })
 }
@@ -676,6 +723,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
     // lapsed lock never converts.
     let replay = false
     let codeIds: string[] = []
+    let lineMap: CartMarkConvertedLineMapEntry[] | undefined
     await withCartLineMutationLock(
       em,
       cart.id,
@@ -690,7 +738,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
           const holder = resolveReleasableHolder(cart, input)
           const requireLive = input.checkoutSessionId !== undefined
           if (requireLive && !isLockLive(cart, now)) throw notFound('[internal] cart not found')
-          assertConversionMatchesPurpose(cart, input)
+          assertConversionMatchesPurpose(cart, document)
           if (input.lineMap !== undefined) {
             const liveLines = (await findWithDecryption(
               em,
@@ -699,7 +747,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
               {},
               scope,
             )) as CartLine[]
-            validateConversionLineMap(input.lineMap, document, new Set(liveLines.map((line) => line.id)))
+            lineMap = validateConversionLineMap(input.lineMap, document, new Set(liveLines.map((line) => line.id)))
           }
           codeIds = await loadConversionCodeIds(em, scope, cart.id)
           const recordIdentity = input.checkoutSessionId !== undefined && document !== null
@@ -728,6 +776,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
       'cart.markConverted',
     )
     if (replay) return { cart: toCartSummary(cart), alreadyConverted: true }
+    await releaseConvertedCartCodes(ctx, cart, codeIds)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -743,11 +792,10 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
       tenantId: cart.tenantId,
       organizationId: cart.organizationId,
       checkoutSessionId: cart.checkoutSessionId ?? null,
-      salesOrderId: input.salesOrderId ?? null,
-      salesQuoteId: input.salesQuoteId ?? null,
-      lineMap: input.lineMap ?? null,
+      salesOrderId: document?.kind === 'order' ? document.id : null,
+      salesQuoteId: document?.kind === 'quote' ? document.id : null,
+      lineMap: lineMap ?? null,
     }, organizationEventScope(cart))
-    await releaseConvertedCartCodes(ctx, cart, codeIds)
 
     return { cart: toCartSummary(cart) }
   },

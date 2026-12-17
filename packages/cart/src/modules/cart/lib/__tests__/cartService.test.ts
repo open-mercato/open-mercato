@@ -180,6 +180,35 @@ describe('lock — request-based routeContext resolution (C2, I7)', () => {
     expect(dispatchedInput(commandBus).routeContext).toBe(routeContext)
   })
 
+  it('resolves no context for an extendOnly heartbeat, so an expired session never fails the extend', async () => {
+    seededCarts = [makeCart({ status: 'locked', checkoutSessionId: 'checkout-session-1', lockExpiresAt: new Date(Date.now() + 60_000) })]
+    const storeContextService = {
+      resolve: jest.fn(async () => {
+        throw new StorefrontResolutionError(401, 'customer_session_required')
+      }),
+    }
+    const { service, commandBus } = makeService({ storeContextService })
+    await service.lock(lockInput({ request: new Request('https://shop.example.com/checkout'), extendOnly: true }))
+    expect(storeContextService.resolve).not.toHaveBeenCalled()
+    expect(dispatchedInput(commandBus).routeContext).toBeUndefined()
+  })
+
+  it('resolves no context for a same-holder retry on its live lock', async () => {
+    seededCarts = [makeCart({ status: 'locked', checkoutSessionId: 'checkout-session-1', lockExpiresAt: new Date(Date.now() + 60_000) })]
+    const storeContextService = { resolve: jest.fn(async () => makeStoreContext()) }
+    const { service } = makeService({ storeContextService })
+    await service.lock(lockInput({ request: new Request('https://shop.example.com/checkout') }))
+    expect(storeContextService.resolve).not.toHaveBeenCalled()
+  })
+
+  it.each(['converted', 'merged', 'expired'])('resolves no context for a %s cart, so the command answers 409 cart_not_active first', async (status) => {
+    seededCarts = [makeCart({ status })]
+    const storeContextService = { resolve: jest.fn(async () => makeStoreContext()) }
+    const { service } = makeService({ storeContextService })
+    await service.lock(lockInput({ request: new Request('https://shop.example.com/checkout') }))
+    expect(storeContextService.resolve).not.toHaveBeenCalled()
+  })
+
   it('dispatches without a context for an unknown cart, so the command answers the uniform 404', async () => {
     seededCarts = []
     const storeContextService = { resolve: jest.fn(async () => makeStoreContext()) }

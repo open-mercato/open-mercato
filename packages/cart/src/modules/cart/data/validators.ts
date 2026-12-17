@@ -231,3 +231,5 @@ export const cartMarkConvertedLineMapEntrySchema = z.object({
 export type CartMarkConvertedLineMapEntry = z.infer<typeof cartMarkConvertedLineMapEntrySchema>
 
 export const cartMarkConvertedLineMapSchema = z.array(cartMarkConvertedLineMapEntrySchema)
+
+export const cartConversionDocumentIdSchema = z.string().uuid()

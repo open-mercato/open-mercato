@@ -11,14 +11,14 @@ No shipped caller uses the new inputs and methods yet. Checkout CH1b and CH4 sta
 
 ### Attempt fence on `lock`, `unlock` and `markConverted`
 
-- `checkoutAttempt` (new, optional, a positive safe integer; anything else is `400`) on `cart.lock`, `cart.unlock` and `cart.markConverted`. A lock now belongs to the pair `(checkoutSessionId, checkoutAttempt)`. An omitted attempt matches only a lock taken without one, so existing callers keep their behaviour.
+- `checkoutAttempt` (new, optional, a positive integer of at most 2147483647, the `int` column's range; anything else is `400`) on `cart.lock`, `cart.unlock` and `cart.markConverted`. A lock now belongs to the pair `(checkoutSessionId, checkoutAttempt)`. An omitted attempt matches only a lock taken without one, so existing callers keep their behaviour.
 - A call by another attempt of the same session gets the same answer as another session: `404` for `unlock` and `markConverted`, `409 cart_lock_lost` for `extendOnly`, `423 cart_locked` for a fresh lock. The lock it does not hold is never changed.
 - An omitted `checkoutSessionId` on a lock taken with an attempt is the uniform `404`. The deprecated omitted-session bridge still works on a lock taken without one.
 - `markConverted` copies the attempt to `converted_checkout_attempt`. `release-stale-locks` and `unlock` clear `checkout_attempt`.
 
 ### `cartService.lock({ request })` and the route context
 
-- `request` (new, optional) on `cartService.lock`. For a `storefront` cart without a `routeContext`, the service resolves one from it. When `ecommerce` is not installed, the context stays unset. A store resolution refusal keeps its own status and code.
+- `request` (new, optional) on `cartService.lock`. For a fresh lock of a `storefront` cart without a `routeContext`, the service resolves one from it. It resolves none for `extendOnly`, for a retry on this holder's live lock, or for a cart the lock refuses anyway, so those calls get the command's own answer. When `ecommerce` is not installed, the context stays unset. A store resolution refusal keeps its own status and code.
 - A fresh lock of a `storefront` cart without a route context is now `400 assortment_scope_required_for_storefront_channel`, and nothing is written. A context of another tenant, organization or store, or of another customer user on an identified cart, is the uniform `404`. Extends do not need a context.
 - A route context passed for a non-storefront cart is ignored, so a request host's assortment never re-prices a `pay_link`, `api`, `pos` or `agent` cart.
 
@@ -43,10 +43,10 @@ A fresh lock of a non-storefront cart that has a buyer (`customer_id` or `custom
 ### `markConverted`
 
 - `lineMap` (new, optional): every live line of the cart once, gift lines included, each with the `salesOrderLineId` or `salesQuoteLineId` that matches the outcome. Anything else, and `salesOrderId` together with `salesQuoteId`, is `400 cart_convert_line_map_invalid` with nothing written. Omitted, the map is not checked.
-- With a `checkoutSessionId` and a document id, the conversion records the document. Calling `markConverted` again with the same session, attempt and document returns `{ cart, alreadyConverted: true }` and writes, emits and releases nothing. Any other replay, and a replay of a conversion without a recorded document, is the uniform `404`.
+- With a `checkoutSessionId` and a document id, the conversion records the document; the id must then be a UUID (`400` otherwise, nothing written). A `null` document id counts as absent. Calling `markConverted` again with the same session, attempt and document returns `{ cart, alreadyConverted: true }` and writes, emits and releases nothing. Any other replay, and a replay of a conversion without a recorded document, is the uniform `404`.
 - `cart.cart.converted` gains `checkoutSessionId`, `salesOrderId`, `salesQuoteId` and `lineMap`, each `null` when absent.
-- After a conversion commits, the cart's code reservations are released through `promotionsService.releaseCode`, for the order and the quote outcome. A failed release is logged and reported and never fails the conversion.
+- After a conversion commits, and before its events, the cart's code reservations are released through `promotionsService.releaseCode`, for the order and the quote outcome. `cart.cart.converted` carries the validated `lineMap`, without keys the schema does not know. A failed release is logged and reported and never fails the conversion.
 
 ### Gift codes
 
-A gift line's promotion row now points at the gift line, and an entered gift code keeps its row on later re-prices. Before, the code was dropped on the second re-price and the gift line removed on the next one.
+A gift line's promotion row now points at the gift line, and an entered gift code keeps its row on later re-prices. Before, the code was dropped on the second re-price and the gift line removed on the next one. Clients see two changes: a gift row in `appliedPromotions` now has `scope: 'line'` and the gift line's `cartLineId` (it was `'order'` and `null`), and an automatic gift promotion's row stays across re-prices instead of being pruned on the second one.

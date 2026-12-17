@@ -818,7 +818,7 @@ describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CA
 
     const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
       checkoutSessionId: 'checkout-session-1',
-      salesOrderId: 'order-1',
+      salesOrderId: '00000000-0000-4000-8000-00000000a001',
     })
 
     expect(attempt.result!.cart.status).toBe('converted')
@@ -848,7 +848,7 @@ describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CA
     const snapshot = { ...row }
     const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
       checkoutSessionId: 'checkout-session-1',
-      salesOrderId: 'order-1',
+      salesOrderId: '00000000-0000-4000-8000-00000000a001',
     })
     expect(attempt.error?.status).toBe(404)
     expect(row).toEqual(snapshot)
@@ -857,8 +857,8 @@ describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CA
   })
 
   it.each([
-    ['an order on a quote lock', 'quote', { salesOrderId: 'order-1' }],
-    ['a quote on an order lock', 'order', { salesQuoteId: 'quote-1' }],
+    ['an order on a quote lock', 'quote', { salesOrderId: '00000000-0000-4000-8000-00000000a001' }],
+    ['a quote on an order lock', 'order', { salesQuoteId: '00000000-0000-4000-8000-00000000b001' }],
   ])('answers 409 cart_lock_purpose_mismatch for %s and writes nothing', async (_label, lockPurpose, outcome) => {
     const row = seedHeldLock({ lockPurpose })
     const snapshot = { ...row }
@@ -873,8 +873,8 @@ describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CA
   })
 
   it.each([
-    ['a quote on a quote lock', 'quote', { salesQuoteId: 'quote-1' }],
-    ['an order on a lock from before lock_purpose existed', null, { salesOrderId: 'order-1' }],
+    ['a quote on a quote lock', 'quote', { salesQuoteId: '00000000-0000-4000-8000-00000000b001' }],
+    ['an order on a lock from before lock_purpose existed', null, { salesOrderId: '00000000-0000-4000-8000-00000000a001' }],
   ])('converts %s', async (_label, lockPurpose, outcome) => {
     seedHeldLock({ lockPurpose })
     const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
@@ -1263,7 +1263,7 @@ describe('cart.lock purpose (TC-CART-LOCK-07, D-R5-CA3)', () => {
 })
 
 describe('attempt fence (TC-CART-LOCK-13 unit half, D-R5-CA14)', () => {
-  it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, '2'])(
+  it.each([0, -1, 1.5, Number.NaN, 2_147_483_648, Number.MAX_SAFE_INTEGER + 1, '2'])(
     'answers 400 for checkoutAttempt %p before any read, on lock, unlock and markConverted',
     async (checkoutAttempt) => {
       const lock = await attemptLock({ checkoutAttempt: checkoutAttempt as number })
@@ -1383,7 +1383,7 @@ describe('attempt fence (TC-CART-LOCK-13 unit half, D-R5-CA14)', () => {
     const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
       checkoutSessionId: 'checkout-session-1',
       checkoutAttempt: 2,
-      salesOrderId: 'order-1',
+      salesOrderId: '00000000-0000-4000-8000-00000000a001',
     })
     expect(attempt.result!.cart.status).toBe('converted')
     expect(row).toMatchObject({
@@ -1679,11 +1679,11 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
 
   it('converts with a full order line map and emits the full payload', async () => {
     const row = seedConvertibleCart()
-    const attempt = await convert({ salesOrderId: 'order-1', lineMap: orderMap })
+    const attempt = await convert({ salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: orderMap })
 
     expect(attempt.result).toEqual({ cart: expect.objectContaining({ status: 'converted' }) })
     expect(attempt.result!.alreadyConverted).toBeUndefined()
-    expect(row).toMatchObject({ convertedDocumentId: 'order-1', convertedDocumentKind: 'order', checkoutSessionId: SESSION })
+    expect(row).toMatchObject({ convertedDocumentId: '00000000-0000-4000-8000-00000000a001', convertedDocumentKind: 'order', checkoutSessionId: SESSION })
     expect(emitCartEventMock).toHaveBeenCalledWith(
       'cart.cart.converted',
       {
@@ -1691,7 +1691,7 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         checkoutSessionId: SESSION,
-        salesOrderId: 'order-1',
+        salesOrderId: '00000000-0000-4000-8000-00000000a001',
         salesQuoteId: null,
         lineMap: orderMap,
       },
@@ -1705,12 +1705,12 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
       { cartLineId: 'line-1', salesQuoteLineId: 'quote-line-1' },
       { cartLineId: 'gift-1', salesQuoteLineId: 'quote-line-2' },
     ]
-    const attempt = await convert({ salesQuoteId: 'quote-1', lineMap: quoteMap })
+    const attempt = await convert({ salesQuoteId: '00000000-0000-4000-8000-00000000b001', lineMap: quoteMap })
     expect(attempt.result!.cart.status).toBe('converted')
-    expect(row).toMatchObject({ convertedDocumentId: 'quote-1', convertedDocumentKind: 'quote' })
+    expect(row).toMatchObject({ convertedDocumentId: '00000000-0000-4000-8000-00000000b001', convertedDocumentKind: 'quote' })
     expect(emitCartEventMock).toHaveBeenCalledWith(
       'cart.cart.converted',
-      expect.objectContaining({ salesOrderId: null, salesQuoteId: 'quote-1', lineMap: quoteMap }),
+      expect.objectContaining({ salesOrderId: null, salesQuoteId: '00000000-0000-4000-8000-00000000b001', lineMap: quoteMap }),
       expect.anything(),
     )
   })
@@ -1728,6 +1728,52 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
     )
   })
 
+  it('emits the parsed line map, without keys the schema does not know', async () => {
+    seedConvertibleCart()
+    const withExtraKeys = orderMap.map((entry) => ({ ...entry, note: 'ignored' }))
+    await convert({ salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: withExtraKeys })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.cart.converted',
+      expect.objectContaining({ lineMap: orderMap }),
+      expect.anything(),
+    )
+  })
+
+  it.each([
+    ['an order', { salesOrderId: 'order-1' }],
+    ['a quote', { salesQuoteId: 'quote-1' }],
+  ])('answers 400 for %s id that is not a UUID with a session and writes nothing', async (_label, outcome) => {
+    const row = seedConvertibleCart(outcome.salesQuoteId ? { lockPurpose: 'quote' } : {})
+    const snapshot = { ...row }
+    const attempt = await convert(outcome)
+    expect(attempt.error?.status).toBe(400)
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalledWith('cart.cart.converted', expect.anything(), expect.anything())
+  })
+
+  it('keeps accepting a non-UUID document id without a session (Release 4 callers)', async () => {
+    const row = seedConvertibleCart()
+    await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', { salesOrderId: 'order-1' })
+    expect(row.status).toBe('converted')
+    expect(row.convertedDocumentId ?? null).toBeNull()
+  })
+
+  it('treats a null document id as absent', async () => {
+    const row = seedConvertibleCart({ lockPurpose: 'quote' })
+    const attempt = await convert({
+      salesOrderId: null as unknown as string,
+      salesQuoteId: '00000000-0000-4000-8000-00000000b001',
+    })
+    expect(attempt.result!.cart.status).toBe('converted')
+    expect(row).toMatchObject({ convertedDocumentId: '00000000-0000-4000-8000-00000000b001', convertedDocumentKind: 'quote' })
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.cart.converted',
+      expect.objectContaining({ salesOrderId: null, salesQuoteId: '00000000-0000-4000-8000-00000000b001' }),
+      expect.anything(),
+    )
+  })
+
   it('records no identity for a session without a document id', async () => {
     const row = seedConvertibleCart()
     await convert({})
@@ -1736,18 +1782,18 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
   })
 
   it.each([
-    ['a foreign line', { salesOrderId: 'order-1', lineMap: [...orderMap, { cartLineId: 'line-foreign', salesOrderLineId: 'order-line-3' }] }],
-    ['a deleted line', { salesOrderId: 'order-1', lineMap: [...orderMap, { cartLineId: 'line-gone', salesOrderLineId: 'order-line-3' }] }],
-    ['a missing gift line', { salesOrderId: 'order-1', lineMap: [orderMap[0]] }],
-    ['a missing customer line', { salesOrderId: 'order-1', lineMap: [orderMap[1]] }],
-    ['a line named twice', { salesOrderId: 'order-1', lineMap: [orderMap[0], orderMap[0], orderMap[1]] }],
-    ['both line ids on an entry', { salesOrderId: 'order-1', lineMap: [{ ...orderMap[0], salesQuoteLineId: 'quote-line-1' }, orderMap[1]] }],
-    ['the quote line id on an order', { salesOrderId: 'order-1', lineMap: [{ cartLineId: 'line-1', salesQuoteLineId: 'q-1' }, { cartLineId: 'gift-1', salesQuoteLineId: 'q-2' }] }],
-    ['no line id on an entry', { salesOrderId: 'order-1', lineMap: [{ cartLineId: 'line-1' }, orderMap[1]] }],
+    ['a foreign line', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [...orderMap, { cartLineId: 'line-foreign', salesOrderLineId: 'order-line-3' }] }],
+    ['a deleted line', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [...orderMap, { cartLineId: 'line-gone', salesOrderLineId: 'order-line-3' }] }],
+    ['a missing gift line', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [orderMap[0]] }],
+    ['a missing customer line', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [orderMap[1]] }],
+    ['a line named twice', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [orderMap[0], orderMap[0], orderMap[1]] }],
+    ['both line ids on an entry', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [{ ...orderMap[0], salesQuoteLineId: 'quote-line-1' }, orderMap[1]] }],
+    ['the quote line id on an order', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [{ cartLineId: 'line-1', salesQuoteLineId: 'q-1' }, { cartLineId: 'gift-1', salesQuoteLineId: 'q-2' }] }],
+    ['no line id on an entry', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [{ cartLineId: 'line-1' }, orderMap[1]] }],
     ['a map without a document id', { lineMap: orderMap }],
-    ['both document ids', { salesOrderId: 'order-1', salesQuoteId: 'quote-1', lineMap: orderMap }],
-    ['both document ids without a map', { salesOrderId: 'order-1', salesQuoteId: 'quote-1' }],
-    ['a malformed entry', { salesOrderId: 'order-1', lineMap: [{ cartLineId: '', salesOrderLineId: 'order-line-1' }] }],
+    ['both document ids', { salesOrderId: '00000000-0000-4000-8000-00000000a001', salesQuoteId: '00000000-0000-4000-8000-00000000b001', lineMap: orderMap }],
+    ['both document ids without a map', { salesOrderId: '00000000-0000-4000-8000-00000000a001', salesQuoteId: '00000000-0000-4000-8000-00000000b001' }],
+    ['a malformed entry', { salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: [{ cartLineId: '', salesOrderLineId: 'order-line-1' }] }],
   ])('answers 400 cart_convert_line_map_invalid for %s and writes nothing', async (_label, input) => {
     const row = seedConvertibleCart({ lockPurpose: null })
     const snapshot = { ...row }
@@ -1765,7 +1811,7 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
       resolvedAt: new Date('2026-03-01T00:00:00.000Z'),
       checkoutAttempt: null,
       convertedCheckoutAttempt: 2,
-      convertedDocumentId: 'order-1',
+      convertedDocumentId: '00000000-0000-4000-8000-00000000a001',
       convertedDocumentKind: 'order',
       ...overrides,
     })
@@ -1774,7 +1820,7 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
   it('replays the same session, attempt and document: alreadyConverted, nothing written or emitted', async () => {
     const row = seedConvertedCart()
     const snapshot = { ...row }
-    const attempt = await convert({ checkoutAttempt: 2, salesOrderId: 'order-1', lineMap: orderMap })
+    const attempt = await convert({ checkoutAttempt: 2, salesOrderId: '00000000-0000-4000-8000-00000000a001', lineMap: orderMap })
     expect(attempt.result).toEqual({ cart: expect.objectContaining({ status: 'converted' }), alreadyConverted: true })
     expect(row).toEqual(snapshot)
     expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
@@ -1783,19 +1829,19 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
 
   it('replays an unversioned conversion with the attempt omitted', async () => {
     seedConvertedCart({ convertedCheckoutAttempt: null })
-    const attempt = await convert({ salesOrderId: 'order-1' })
+    const attempt = await convert({ salesOrderId: '00000000-0000-4000-8000-00000000a001' })
     expect(attempt.result!.alreadyConverted).toBe(true)
   })
 
   it.each([
-    ['another session', { checkoutSessionId: 'other-session', checkoutAttempt: 2, salesOrderId: 'order-1' }, {}],
-    ['another attempt', { checkoutAttempt: 1, salesOrderId: 'order-1' }, {}],
-    ['an omitted attempt', { salesOrderId: 'order-1' }, {}],
-    ['another order id', { checkoutAttempt: 2, salesOrderId: 'order-2' }, {}],
-    ['a quote id', { checkoutAttempt: 2, salesQuoteId: 'order-1' }, {}],
+    ['another session', { checkoutSessionId: 'other-session', checkoutAttempt: 2, salesOrderId: '00000000-0000-4000-8000-00000000a001' }, {}],
+    ['another attempt', { checkoutAttempt: 1, salesOrderId: '00000000-0000-4000-8000-00000000a001' }, {}],
+    ['an omitted attempt', { salesOrderId: '00000000-0000-4000-8000-00000000a001' }, {}],
+    ['another order id', { checkoutAttempt: 2, salesOrderId: '00000000-0000-4000-8000-00000000a002' }, {}],
+    ['a quote id', { checkoutAttempt: 2, salesQuoteId: '00000000-0000-4000-8000-00000000a001' }, {}],
     ['no document id', { checkoutAttempt: 2 }, {}],
-    ['an omitted session', { checkoutSessionId: undefined, checkoutAttempt: 2, salesOrderId: 'order-1' }, {}],
-    ['a legacy conversion without identity', { checkoutAttempt: 2, salesOrderId: 'order-1' }, { convertedDocumentId: null, convertedDocumentKind: null }],
+    ['an omitted session', { checkoutSessionId: undefined, checkoutAttempt: 2, salesOrderId: '00000000-0000-4000-8000-00000000a001' }, {}],
+    ['a legacy conversion without identity', { checkoutAttempt: 2, salesOrderId: '00000000-0000-4000-8000-00000000a001' }, { convertedDocumentId: null, convertedDocumentKind: null }],
   ])('answers the uniform 404 to a replay with %s and changes nothing', async (_label, input, overrides) => {
     const row = seedConvertedCart(overrides)
     const snapshot = { ...row }
@@ -1834,8 +1880,8 @@ describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', ()
   })
 
   it.each([
-    ['the order outcome', 'order', { salesOrderId: 'order-1' }],
-    ['the quote outcome', 'quote', { salesQuoteId: 'quote-1' }],
+    ['the order outcome', 'order', { salesOrderId: '00000000-0000-4000-8000-00000000a001' }],
+    ['the quote outcome', 'quote', { salesQuoteId: '00000000-0000-4000-8000-00000000b001' }],
   ])('releases each distinct code once after %s, scoped to the cart tenant', async (_label, lockPurpose, outcome) => {
     seedWithCodes({ lockPurpose })
     const promotionsService = { releaseCode: jest.fn(async () => undefined) }
@@ -1846,7 +1892,18 @@ describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', ()
     const [[registration]] = (ctx.container.register as jest.Mock).mock.calls
     expect(registration.auth.resolve(ctx.container)).toEqual({ tenantId: TENANT_ID, orgId: ORG_ID })
     const converted = (emitCartEventMock.mock.invocationCallOrder[emitCartEventMock.mock.calls.findIndex(([id]) => id === 'cart.cart.converted')])
-    expect(converted).toBeLessThan(promotionsService.releaseCode.mock.invocationCallOrder[0])
+    expect(promotionsService.releaseCode.mock.invocationCallOrder[1]).toBeLessThan(converted)
+  })
+
+  it('releases the codes even when emitting the converted event fails', async () => {
+    seedWithCodes()
+    const failure = new Error('event bus unavailable')
+    emitCartEventMock.mockImplementationOnce(async () => {
+      throw failure
+    })
+    const promotionsService = { releaseCode: jest.fn(async () => undefined) }
+    await expect(convertWith(promotionsService, { salesOrderId: '00000000-0000-4000-8000-00000000a001' })).rejects.toBe(failure)
+    expect(promotionsService.releaseCode.mock.calls).toEqual([['code-1', CART_ID], ['code-2', CART_ID]])
   })
 
   it('reports a failed release, keeps releasing the rest and never fails the conversion', async () => {
@@ -1857,7 +1914,7 @@ describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', ()
         if (codeId === 'code-1') throw failure
       }),
     }
-    const { result } = await convertWith(promotionsService, { salesOrderId: 'order-1' })
+    const { result } = await convertWith(promotionsService, { salesOrderId: '00000000-0000-4000-8000-00000000a001' })
 
     expect(result.cart.status).toBe('converted')
     expect(row.status).toBe('converted')
@@ -1869,7 +1926,7 @@ describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', ()
     seedWithCodes()
     seededApplications = seededApplications.filter((application) => application.codeId === null)
     const promotionsService = { releaseCode: jest.fn(async () => undefined) }
-    await convertWith(promotionsService, { salesOrderId: 'order-1' })
+    await convertWith(promotionsService, { salesOrderId: '00000000-0000-4000-8000-00000000a001' })
     expect(promotionsService.releaseCode).not.toHaveBeenCalled()
   })
 
@@ -1877,13 +1934,13 @@ describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', ()
     seedWithCodes({
       status: 'converted',
       convertedCheckoutAttempt: null,
-      convertedDocumentId: 'order-1',
+      convertedDocumentId: '00000000-0000-4000-8000-00000000a001',
       convertedDocumentKind: 'order',
     })
     const promotionsService = { releaseCode: jest.fn(async () => undefined) }
-    const { result } = await convertWith(promotionsService, { salesOrderId: 'order-1' })
+    const { result } = await convertWith(promotionsService, { salesOrderId: '00000000-0000-4000-8000-00000000a001' })
     expect(result.alreadyConverted).toBe(true)
-    await expect(convertWith(promotionsService, { salesOrderId: 'order-2' })).rejects.toMatchObject({ status: 404 })
+    await expect(convertWith(promotionsService, { salesOrderId: '00000000-0000-4000-8000-00000000a002' })).rejects.toMatchObject({ status: 404 })
     expect(promotionsService.releaseCode).not.toHaveBeenCalled()
   })
 })
