@@ -87,6 +87,18 @@ const ATTACHMENT_PARENT_ENTITY_OVERRIDES: Record<string, AttachmentParentEntityR
   },
 }
 
+/**
+ * Feature gates for parent entities whose row-level owner resolver is not
+ * registered on this release line (`messages:message` has no dedicated
+ * `data/attachment-access.ts` here). A registered resolver still takes precedence.
+ */
+const ATTACHMENT_PARENT_ENTITY_RESOLVER_FALLBACKS: Record<string, AttachmentParentEntityRule> = {
+  'messages:message': {
+    view: ['messages.view'],
+    manage: ['messages.compose'],
+  },
+}
+
 type ParentScope = { tenantId: string; organizationId: string }
 
 export type AttachmentParentFeatureReader = ((
@@ -269,6 +281,13 @@ export async function evaluateAttachmentParentEntityAccess(input: {
     // govern access in `evaluateAttachmentAccess` when registered.
     if (input.hasDedicatedResolver ?? hasDedicatedOwnerResolver(normalizedEntityId)) {
       return { ok: true, via: 'resolver' }
+    }
+
+    const resolverFallback = ATTACHMENT_PARENT_ENTITY_RESOLVER_FALLBACKS[normalizedEntityId]
+    if (resolverFallback) {
+      return checkRuleFeatures(resolverFallback, input.action, input.subject)
+        ? { ok: true, via: 'entity_acl' }
+        : { ok: false, status: 403, reason: 'parent_entity_access_denied' }
     }
 
     if (input.em) {

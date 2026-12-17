@@ -191,27 +191,16 @@ export function ephemeralPostgresInitSql(): string {
   return EPHEMERAL_POSTGRES_INIT_SQL
 }
 
-<<<<<<< HEAD
-=======
 export function buildEphemeralInitializationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const isPreview = isPreviewDeploymentEnvironment(environment)
   return {
     ...environment,
-    OM_PASSWORD_MIN_LENGTH: '6',
-    OM_PASSWORD_REQUIRE_DIGIT: 'false',
-    OM_PASSWORD_REQUIRE_UPPERCASE: 'false',
-    OM_PASSWORD_REQUIRE_SPECIAL: 'false',
     // Keep seeded integration fixture accounts (admin@/employee@) active during
     // `yarn initialize` while leaving `yarn build` and `yarn start` with
     // SELF_SERVICE_ONBOARDING_ENABLED=true so onboarding E2E specs still run.
-    // Preview deployments preserve the caller's flag so fail-closed onboarding holds.
-    ...(isPreview ? {} : { SELF_SERVICE_ONBOARDING_ENABLED: 'false' }),
-    OM_MODULE_RESOURCE_USAGE_DIR: environment.OM_MODULE_RESOURCE_USAGE_DIR?.trim()
-      || path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-initialize-module-resource-usage'),
+    SELF_SERVICE_ONBOARDING_ENABLED: 'false',
   }
 }
 
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
@@ -3822,7 +3811,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
       console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
       await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
-        runYarnCommand(['initialize'], commandEnvironment, {
+        runYarnCommand(['initialize'], buildEphemeralInitializationEnvironment(commandEnvironment), {
           silent: !options.verbose,
         }, appDirectory))
 

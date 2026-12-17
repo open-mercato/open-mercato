@@ -1,12 +1,6 @@
-<<<<<<< HEAD
 import { hash } from 'bcryptjs'
 import { randomBytes } from 'node:crypto'
-=======
-import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
-import { randomBytes, randomUUID } from 'node:crypto'
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -27,15 +21,9 @@ import {
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-<<<<<<< HEAD
-import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
-=======
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { buildPasswordSchema, getPasswordPolicy, isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
-import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
-import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import type { TenantSetupScope } from '@open-mercato/shared/modules/setup'
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 
 const logger = createLogger('auth').child({ component: 'setup' })
 
@@ -284,12 +272,12 @@ export async function setupInitialTenant(
     }
   }
 
-<<<<<<< HEAD
   let tenantId: string | undefined
   let organizationId: string | undefined
   let reusedExistingUser = false
   let materializedEncryptionEntityIds: string[] = []
   const userSnapshots: Array<{ user: User; roles: string[]; created: boolean; generatedPassword?: string | null }> = []
+  const demoUserIds: string[] = []
 
   await em.transactional(async (tem) => {
     if (!existingUser) return
@@ -332,20 +320,8 @@ export async function setupInitialTenant(
   })
 
   if (!existingUser) {
-    const baseUsers: Array<{
-      email: string
-      roles: string[]
-      name?: string | null
-      passwordHash?: string | null
-      generatedPassword?: string | null
-    }> = [
-      { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser) },
-=======
-  const prepareNewTenantUsers = async () => {
-    const passwordHash = await resolvePasswordHash(primaryUser)
     const baseUsers: SetupUserSeed[] = [
       { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser), isDemo: options[BOOTSTRAP_DEMO_OWNER] === true },
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
     ]
     if (includeDerivedUsers) {
       const [, { email: adminEmail }, { email: employeeEmail }] = resolveDemoUserEmails()
@@ -389,33 +365,7 @@ export async function setupInitialTenant(
         isDemo: true,
       })
     }
-<<<<<<< HEAD
     const passwordHash = await resolvePasswordHash(primaryUser)
-=======
-    return { passwordHash, baseUsers }
-  }
-  const preparedNewTenantUsers = existingUser ? null : await prepareNewTenantUsers()
-
-  const newTenantId = existingUser ? null : randomUUID()
-  const pinnedTenantId = existingUser ? normalizeTenantId(existingUser.tenantId ?? null) ?? null : newTenantId
-  const kms = isTenantDataEncryptionEnabled() ? createKmsService() : null
-  const setupEncryption = kms ? new TenantDataEncryptionService(em, { kms }) : null
-  if (setupEncryption && kms && options.operatorSystemScopeProvisioning) {
-    await provisionSystemEncryptionScopes(em, kms, setupEncryption, defaultEncryptionMaps, options.operatorSystemScopeProvisioning.entityId)
-  }
-  if (setupEncryption && newTenantId) {
-    if (isEncryptionDebugEnabled()) logger.info('Provisioning tenant DEK', { tenantId: newTenantId })
-    await provisionNewScopeWriteDek(setupEncryption, newTenantId)
-  }
-
-  const runSetup = async (): Promise<SetupInitialTenantResult> => {
-    let tenantId: string | undefined
-    let organizationId: string | undefined
-    let reusedExistingUser = false
-    let materializedEncryptionEntityIds: string[] = []
-    const userSnapshots: Array<{ user: User; roles: string[]; created: boolean; generatedPassword?: string | null }> = []
-    const demoUserIds: string[] = []
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 
     await em.transactional(async (tem) => {
       const tenant = tem.create(Tenant, {
@@ -487,7 +437,6 @@ export async function setupInitialTenant(
       }
     })
 
-<<<<<<< HEAD
     await em.transactional(async (tem) => {
       if (!tenantId || !organizationId) return
       const roleTenantId = tenantId
@@ -501,181 +450,14 @@ export async function setupInitialTenant(
           String(tenantId),
           String(organizationId),
         )
-=======
-    if (!existingUser) {
-      if (!preparedNewTenantUsers) throw new Error('[internal] New tenant users were not prepared')
-      const { passwordHash, baseUsers } = preparedNewTenantUsers
-      await em.transactional(async (tem) => {
-        const tenant = tem.create(Tenant, {
-          ...(newTenantId ? { id: newTenantId } : {}),
-          name: options.orgName,
-          isActive: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        tem.persist(tenant)
-        await tem.flush()
-
-        const organization = tem.create(Organization, {
-          name: options.orgName,
-          slug: options.orgSlug ?? null,
-          tenant,
-          isActive: true,
-          depth: 0,
-          ancestorIds: [],
-          childIds: [],
-          descendantIds: [],
-          logoPreserveAspectRatio: false,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        tem.persist(organization)
-        await tem.flush()
-
-        tenantId = String(tenant.id)
-        organizationId = String(organization.id)
-        const roleTenantId = tenantId
-
-        await ensureRolesInContext(tem, roleNames, roleTenantId)
-        await tem.flush()
-
-        if (isTenantDataEncryptionEnabled()) {
-          // System-scoped maps are resolved from module code, never from a tenant row.
-          // Persisting one here would make the tenant-scoped encryption CLIs believe they
-          // own that entity and re-wrap its `system:<entityId>` ciphertext under the tenant
-          // DEK, which runtime decryption can no longer read.
-          materializedEncryptionEntityIds = await upsertSetupEncryptionMaps(
-            tem,
-            String(tenant.id),
-            String(organization.id),
-            defaultEncryptionMaps,
-          )
-        }
-      })
-
-      await em.transactional(async (tem) => {
-        if (!tenantId || !organizationId) return
-        const roleTenantId = tenantId
-        const encryptionService = isTenantDataEncryptionEnabled()
-          ? new TenantDataEncryptionService(tem as any, { kms: createKmsService() })
-          : null
-        if (encryptionService) {
-          await invalidateSetupEncryptionMaps(
-            encryptionService,
-            materializedEncryptionEntityIds,
-            String(tenantId),
-            String(organizationId),
-          )
-        }
-
-        const deactivateDemoOnProvision = shouldDeactivateDemoUsersOnSetup()
-        for (const base of baseUsers) {
-          const provisionDisabled = base.isDemo === true && deactivateDemoOnProvision
-          const resolvedPasswordHash = provisionDisabled ? null : (base.passwordHash ?? passwordHash)
-          let user = await findOneWithDecryption(tem, User, { email: base.email, tenantId, organizationId, deletedAt: null }, {}, { tenantId, organizationId })
-          const confirm = provisionDisabled ? false : (primaryUser.confirm ?? true)
-          const encryptedPayload = encryptionService
-            ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
-            : { email: base.email, emailHash: computeEmailHash(base.email) }
-          if (user) {
-            user.passwordHash = resolvedPasswordHash
-            user.organizationId = organizationId
-            user.tenantId = tenantId
-            if (isTenantDataEncryptionEnabled()) {
-              user.email = encryptedPayload.email as any
-              user.emailHash = (encryptedPayload as any).emailHash ?? computeEmailHash(base.email)
-            }
-            if (base.name) user.name = base.name
-            if (provisionDisabled) {
-              user.isConfirmed = false
-            } else if (confirm) {
-              user.isConfirmed = true
-            }
-            tem.persist(user)
-            userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
-          } else {
-            user = tem.create(User, {
-              email: (encryptedPayload as any).email ?? base.email,
-              emailHash: isTenantDataEncryptionEnabled() ? (encryptedPayload as any).emailHash ?? computeEmailHash(base.email) : undefined,
-              passwordHash: resolvedPasswordHash,
-              organizationId,
-              tenantId,
-              name: base.name ?? undefined,
-              isConfirmed: confirm,
-              createdAt: new Date(),
-            })
-            tem.persist(user)
-            userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
-          }
-          await tem.flush()
-          if (base.isDemo) demoUserIds.push(user.id)
-          const assignedRoles = await Promise.all(
-            base.roles.map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
-          )
-          await lockUserRoleWriterAuthorizationState(tem, {
-            userIds: [String(user.id)],
-            roleIds: assignedRoles.map((role) => String(role.id)),
-          })
-          for (const role of assignedRoles) {
-            const existingLink = await findOneWithDecryption(tem, UserRole, { user, role, deletedAt: null }, {}, { tenantId: tenantId ?? null, organizationId: null })
-            if (!existingLink) tem.persist(tem.create(UserRole, { user, role, createdAt: new Date() }))
-          }
-          await tem.flush()
-        }
-      })
-    }
-
-    if (!tenantId || !organizationId) {
-      throw new Error('SETUP_FAILED')
-    }
-
-    if (!reusedExistingUser) {
-      await rebuildHierarchyForTenant(em, tenantId)
-    }
-
-    await ensureDefaultRoleAcls(em, tenantId, resolvedModules, { includeSuperadminRole })
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, { tenantId, organizationId }, demoUserIds)
-
-    await runTenantCreatedHooks(em, { tenantId, organizationId }, resolvedModules, options.container)
-
-    // Custom roles are often created inside onTenantCreated hooks, so they did not
-    // exist yet when ensureDefaultRoleAcls ran above and were skipped there. Sync
-    // again now that the hooks have had a chance to create them — idempotent, same
-    // pattern as the `mercato auth sync-role-acls` CLI command.
-    await ensureCustomRoleAcls(em, tenantId, resolvedModules)
-
-    return {
-      tenantId,
-      organizationId,
-      users: userSnapshots,
-      reusedExistingUser,
-    }
-  }
-
-  return setupEncryption && pinnedTenantId
-    ? setupEncryption.runWithPinnedWriteDek(pinnedTenantId, runSetup)
-    : runSetup()
-}
-
-async function runTenantCreatedHooks(
-  em: EntityManager,
-  scope: TenantSetupScope,
-  modules: Module[],
-  container?: AppContainer,
-): Promise<void> {
-  const enabledModuleIds = new Set(modules.map((mod) => mod.id))
-  const runHooks = async (setupContainer?: AppContainer) => {
-    for (const mod of modules) {
-      const onTenantCreated = mod.setup?.onTenantCreated
-      if (onTenantCreated) {
-        await runDatabaseTenantSetup({ em, ...scope, container: setupContainer, enabledModuleIds }, onTenantCreated)
->>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
       }
 
+      const deactivateDemoOnProvision = shouldDeactivateDemoUsersOnSetup()
       for (const base of baseUsers) {
-        const resolvedPasswordHash = base.passwordHash ?? passwordHash
-        let user = await findOneWithDecryption(tem, User, { email: base.email }, {}, { tenantId: tenantId ?? null, organizationId: organizationId ?? null })
-        const confirm = primaryUser.confirm ?? true
+        const provisionDisabled = base.isDemo === true && deactivateDemoOnProvision
+        const resolvedPasswordHash = provisionDisabled ? null : (base.passwordHash ?? passwordHash)
+        let user = await findOneWithDecryption(tem, User, { email: base.email, tenantId, organizationId, deletedAt: null }, {}, { tenantId, organizationId })
+        const confirm = provisionDisabled ? false : (primaryUser.confirm ?? true)
         const encryptedPayload = encryptionService
           ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
           : { email: base.email, emailHash: computeEmailHash(base.email) }
@@ -688,9 +470,13 @@ async function runTenantCreatedHooks(
             user.emailHash = (encryptedPayload as any).emailHash ?? computeEmailHash(base.email)
           }
           if (base.name) user.name = base.name
-          if (confirm) user.isConfirmed = true
+          if (provisionDisabled) {
+            user.isConfirmed = false
+          } else if (confirm) {
+            user.isConfirmed = true
+          }
           tem.persist(user)
-          userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: base.generatedPassword ?? null })
+          userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
         } else {
           user = tem.create(User, {
             email: (encryptedPayload as any).email ?? base.email,
@@ -703,9 +489,10 @@ async function runTenantCreatedHooks(
             createdAt: new Date(),
           })
           tem.persist(user)
-          userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: base.generatedPassword ?? null })
+          userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
         }
         await tem.flush()
+        if (base.isDemo) demoUserIds.push(user.id)
         const assignedRoles = await Promise.all(
           base.roles.map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
         )
@@ -731,7 +518,7 @@ async function runTenantCreatedHooks(
   }
 
   await ensureDefaultRoleAcls(em, tenantId, resolvedModules, { includeSuperadminRole })
-  await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+  await deactivateDemoUsersIfSelfOnboardingEnabled(em, { tenantId, organizationId }, demoUserIds)
 
   // Call module onTenantCreated hooks
   for (const mod of resolvedModules) {
