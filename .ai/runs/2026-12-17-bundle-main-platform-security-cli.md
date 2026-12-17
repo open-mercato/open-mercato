@@ -241,3 +241,18 @@ command/SQL endpoint, or production contract change is permitted.
 - [ ] 5.4 Add inert/404 and no-write guard coverage; whitelist fixture scenarios and disposable fixture IDs.
 - [ ] 5.5 Prove real scoped commit plus post-commit encryption HTTP503/Retry-After; actor/mode/command/replay-source/org rejection without leakage; snapshots and undoable gating; exact fixture cleanup.
 - [ ] 5.6 Re-review the resulting fixture/test head in all three source passes, then rebuild and execute the three native rounds.
+
+### First native execution and assertion repair
+
+At `72c4991858`, the real managed app passed actor/org/command/mode and redo
+source rejection cases. The post-commit unavailable fault returned HTTP503 with
+Retry-After 7, and its committed Todo plus snapshots/undo metadata were read back
+over HTTP. The second fault returned HTTP503 without Retry-After, as intended
+by KMS decision D69: env-only keys have no remote recovery cooldown. The native
+test incorrectly expected a header for both faults; the fixture assertion now
+checks preserved 7 for unavailable and deliberate absence for env-only WRONG_KEY.
+No production behavior or gate was changed. Dedicated native staff/portal quota
+cases both passed (four unrelated default-profile cases intentionally skipped).
+This exploratory run is not three full QA passes. Before editing the test, the
+owned environment was stopped; SQL counts verified zero fixture Todos/action
+logs/active fixture roles, and the exact owned DB container and PIDs were gone.

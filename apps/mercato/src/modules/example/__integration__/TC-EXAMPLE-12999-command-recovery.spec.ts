@@ -4,6 +4,7 @@ import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 export const integrationMeta = {
+  description: 'Requires the direct-mode shared2/compound1/env-key recovery fixture profile',
   dependsOnModules: ['example', 'auth', 'directory', 'audit_logs'],
   requiredEnvVars: ['OM_ENABLE_TEST_COMMAND_RECOVERY_FIXTURE'],
 }
@@ -43,8 +44,11 @@ test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries
         operations.push(operationId)
         const failed = await fixture(request, actor, 'begin', operationId, { fault })
         expect(failed.status()).toBe(503)
-        expect(failed.headers()['retry-after']).toMatch(/^[1-9]\d*$/)
-        if (fault === 'unavailable') expect(failed.headers()['retry-after']).toBe('7')
+        if (fault === 'unavailable') {
+          expect(failed.headers()['retry-after']).toBe('7')
+        } else {
+          expect(failed.headers()['retry-after']).toBeUndefined()
+        }
         expect(await failed.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
         const read = await fixture(request, actor, 'read', operationId)
         expect(read.status()).toBe(200)
