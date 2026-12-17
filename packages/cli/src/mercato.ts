@@ -335,9 +335,17 @@ function detectDatabaseConnectionIssue(
   }
 }
 
-const TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS = new Set(['queue:worker', 'scheduler:start'])
+const TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS = new Set([
+  'queue:worker',
+  'scheduler:start',
+  'search:worker',
+  'workflows:start-worker',
+  'ai_assistant:mcp:serve',
+  'ai_assistant:mcp:serve-http',
+  'channel_discord:start-gateway',
+])
 
-export function requiresTenantEncryptionKeyAtStart(modName: string, cmdName: string): boolean {
+function requiresTenantEncryptionKeyAtStart(modName: string, cmdName: string): boolean {
   return TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS.has(`${modName}:${cmdName}`)
 }
 
@@ -3036,7 +3044,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
-              runtimeEnv[DEV_SERVER_CHILD_ENV] = '1'
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
               applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
