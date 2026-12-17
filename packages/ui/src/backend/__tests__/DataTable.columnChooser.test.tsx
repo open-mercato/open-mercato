@@ -121,9 +121,12 @@ describe('DataTable column chooser', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Hide all' }))
 
-      expect(screen.queryByRole('columnheader', { name: 'First' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('columnheader', { name: 'Second' })).not.toBeInTheDocument()
-      expect(screen.getByRole('columnheader', { name: /^Fixed/ })).toBeInTheDocument()
+      const headerLabels = Array.from(document.querySelectorAll('thead th')).map(
+        (cell) => cell.textContent?.trim() ?? '',
+      )
+      expect(headerLabels.some((label) => label.startsWith('First'))).toBe(false)
+      expect(headerLabels.some((label) => label.startsWith('Second'))).toBe(false)
+      expect(headerLabels.some((label) => label.startsWith('Fixed'))).toBe(true)
     } finally {
       view.unmount()
       queryClient.clear()
