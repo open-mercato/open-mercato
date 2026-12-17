@@ -1,6 +1,6 @@
 # CSV regional export supersession
 
-Status: in-progress
+Status: complete
 Engine: om-auto-create-pr (steps: 6, --loop: no)
 Claim-Run: 2f627d0c-e4eb-45b2-b1eb-45c8e7a27056
 Source: #11951 at 3dda0c1840fe73574b1b3968ff28a0e906664a88
@@ -51,7 +51,18 @@ PR: #12976
 
 ### Phase 2: Verification and publication
 
-- [ ] 2.1 Run scoped validation
-- [ ] 2.2 Complete three actual native live QA rounds
-- [ ] 2.3 Complete three review/autofix passes
-- [ ] 2.4 Publish completion and clean services/claims
+- [x] 2.1 Run scoped validation — 943a6d50ae; 133 units, strict types, changed-file lint, native build/generate/build/app gate
+- [x] 2.2 Complete three actual native live QA rounds — 943a6d50ae; [round 1](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7808190771), [round 2](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7808252476), [round 3](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7808257008)
+- [x] 2.3 Complete three review/autofix passes — [source 1](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7806996407), [source 2](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7807419388), [source 3](https://github.com/open-mercato/open-mercato/pull/12976#pullrequestreview-6392753859)
+- [x] 2.4 Publish completion and clean services/claims — native services stopped and tracker evidence published; final exact-SHA claim release follows publication, with verified release recorded in the parent final artifacts
+
+## Completion evidence and limits
+
+- Runtime/test head: `943a6d50aef090135122cf94fa34f96940a5291e`; final documentation checkpoint does not change runtime.
+- Native rounds each execute four real API/browser cases with fresh fixtures, English/Polish desktop and 390px screenshots, actual comma/semicolon downloads, quotes/CR/LF/Unicode, undoable filter and real self-only/denied/anonymous permissions. No static/unit/collection counts as live QA.
+- First browser preflight exposed a page-vs-popup request listener in the test. The BrowserContext fix retained all assertions and timeouts. One wrapper SIGTERM after success was excluded and replaced with a clean run.
+- Native Next type checking exhausted its default 8 GiB heap; the supported 12 GiB build setting passed without disabling any gate. Native owner-aware teardown removed the owned app/workers/database and restored test capture side effects.
+- Actual resolver/source/generated/package paths are inside this isolated worktree. No shared generated artifacts were reverted. No developer data, real secrets, production dependencies, CLI/reset behavior, lockfile, common pipeline config or DS governance changed.
+- Fresh main `9fc524a3b7bff2db8a359d0f629793d9a4190f1c` adds export-audit instrumentation. A read-only merge preview retains both it and this regional mode; no base merge was performed. Native execution is pinned to base50a0, so hosted CI must still verify the current combined main.
+- This run publishes source COMMENT evidence, not native approval. Human review/QA and desktop Excel execution remain explicit follow-up checks on the replacement. No CI-green or universal spreadsheet autodetection claim is made.
+- Tracker closure is credited supersession, preserving the original head branch. Ownership release is the final tracker operation after this checkpoint; the final parent report records the observed terminal comments/refs rather than treating this plan as proof of release.

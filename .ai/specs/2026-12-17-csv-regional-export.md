@@ -49,8 +49,10 @@ The existing client page owns only a small memoized export-menu configuration; t
 
 ## Final compliance report
 
-Pending implementation and three review/live-QA rounds. Default contracts preserved; no new dependencies or database effects. All new visible copy is localized in existing module locale files.
+Implemented and verified at `943a6d50aef090135122cf94fa34f96940a5291e`: 133 scoped unit tests, strict shared/API/UI/integration types, changed-file lint, native package/app compilation, three substantive source/autofix passes and three actual native headless API/browser rounds (each 4/4, zero skips or flaky). Screenshots and results are published on #12976. Default comma contracts, formula protection and header disambiguation remain; no new dependencies or database effects. All new visible copy is localized in the five existing module locales. No desktop Excel execution or native self-approval is claimed; human QA remains requested. Native execution used pinned main50a0; fresh main9fc524a3 export-audit instrumentation is retained by a clean read-only merge preview, with the combined main left to hosted CI. Services were stopped through native ownership-aware teardown.
 
 ## Changelog
 
 - 2026-12-17: Recorded source-grounded additive regional export contract and verification gates.
+
+- 2026-12-17: Completed implementation and three actual native QA rounds: [1](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7808190771), [2](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7808252476), [3](https://github.com/open-mercato/open-mercato/pull/12976#issuecomment-7808257008); final [source review](https://github.com/open-mercato/open-mercato/pull/12976#pullrequestreview-6392753859).
