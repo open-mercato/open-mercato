@@ -7,6 +7,7 @@ import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import RecordLockingWidget from '../widgets/injection/record-locking/widget.client'
 import recordLockWidget from '../widgets/injection/record-locking/widget'
+import customersPl from '@open-mercato/core/modules/customers/i18n/pl.json'
 import {
   clearRecordLockFormState,
   getRecordLockFormState,
@@ -116,6 +117,39 @@ describe('record-lock presence session freshness', () => {
     expect(dialog.getByText('Original Name')).toBeTruthy()
     expect(dialog.getByText('Incoming Name')).toBeTruthy()
     expect(dialog.getByText('My Name')).toBeTruthy()
+  })
+
+  test.each(['customers.deal', 'customers.person'])('renders Polish field labels for %s conflicts', async (resourceKind) => {
+    const crmContext = { ...context, resourceKind }
+    mockedApiCall.mockImplementation(async () => buildApiResult({
+      ok: true, acquired: true, lock: { ...lock, resourceKind }, latestActionLogId: 'log-1', currentUserId: 'user-1', heartbeatSeconds: 30,
+    }))
+    render(
+      <I18nProvider locale="pl" dict={customersPl}>
+        <RecordLockingWidget context={crmContext} data={{}} />
+      </I18nProvider>,
+    )
+    await waitFor(() => expect(getRecordLockFormState(context.formId)?.lock?.token).toBe('token-1'))
+    const field = resourceKind === 'customers.deal' ? 'snapshot.deal.title' : 'snapshot.profile.firstName'
+    const label = resourceKind === 'customers.deal' ? 'Tytuł' : customersPl['customers.people.createDialog.firstName']
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: {
+          contextId: context.formId,
+          error: {
+            code: 'record_lock_conflict',
+            conflict: {
+              id: 'a0000000-0000-4000-8000-000000000001', resourceKind, resourceId: context.resourceId,
+              changes: [{ field, displayValue: 'Original', incomingValue: 'Incoming', mineValue: 'Mine' }],
+            },
+          },
+        },
+      }))
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(label)).toBeTruthy()
+    expect(dialog.getByText('Original')).toBeTruthy()
+    expect(dialog.getByText('Mine')).toBeTruthy()
   })
 
   test('retains the unresolved dialog when the same screen remounts its widget', async () => {
