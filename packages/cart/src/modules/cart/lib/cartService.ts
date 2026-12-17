@@ -1,8 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { Cart } from '../data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Cart, CartLine } from '../data/entities'
+import type { CartStatus } from '../data/entities'
+import { toCartSummary } from '../commands/cart'
+import type { CartSummary } from '../commands/cart'
+import { toCartLineSnapshot } from '../commands/lines'
+import type { CartLineSnapshot } from '../commands/lines'
 import { freshLockNeedsRouteContext, lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
 import { recordSessionBindingCaller } from './sessionBinding'
 import type {
@@ -17,6 +23,7 @@ import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './r
 import type { ResolvedCartRouteContext } from './routeContext'
 import { isStorefrontResolutionError } from './storefrontResolutionError'
 import { getCartCheckoutView, resolveCheckoutCartRefByToken } from './checkoutView'
+import { hashCartToken } from './token'
 import type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput } from './checkoutView'
 
 import { getCartSalesSnapshot } from './toSalesSnapshots'
@@ -45,6 +52,71 @@ export type CartServiceContainer = {
  * `lock` resolves one from it (`{ fresh: true }`); for any other channel it is ignored.
  */
 export type CartServiceLockInput = CartLockInput & { request?: Request | null }
+
+export type CartServiceGetForOrganizationsInput = {
+  tenantId: string
+  organizationIds: string[] | null
+  cartId: string
+}
+
+export type CartServiceResolveBasketByTokenInput = {
+  token: string
+  tenantId: string
+  organizationId: string
+  storeId: string | null
+}
+
+export type CartServiceResolvedBasketIdentity = {
+  id: string
+  tenantId: string
+  organizationId: string
+  storeId: string | null
+  status: CartStatus
+  customerId: string | null
+  customerUserId: string | null
+}
+
+export type CartServiceGetProposalCartLinesInput = {
+  tenantId: string
+  organizationId: string
+  proposalCartId: string
+}
+
+export type CartServiceProposalCartLine = {
+  productId: string
+  variantId: string | null
+  quantity: string
+  configuration: Record<string, unknown> | null
+}
+
+export type CartServiceGetProposalCartPricedLinesInput = {
+  tenantId: string
+  organizationId: string
+  proposalCartId: string
+}
+
+export type CartServiceProposalCartPricedLine = Pick<
+  CartLineSnapshot,
+  | 'id'
+  | 'productId'
+  | 'variantId'
+  | 'sku'
+  | 'name'
+  | 'quantity'
+  | 'unitPriceNet'
+  | 'unitPriceGross'
+  | 'taxRate'
+  | 'priceKindId'
+  | 'priceRowId'
+  | 'lineTotals'
+>
+
+export type CartServiceProposalCartPricedDetail = {
+  currencyCode: string
+  status: CartStatus
+  expiresAt: Date
+  lines: CartServiceProposalCartPricedLine[]
+} | null
 
 export type CartService = {
   /** §9.1: a fresh lock, or (same holder, live lock, or `extendOnly`) an extend of it; `extended` tells which. */
@@ -78,6 +150,28 @@ export type CartService = {
    * is the uniform `404`.
    */
   getSalesSnapshot?(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot>
+  /**
+   * §3.1a (rev 10.1): a `kind = 'basket'` cart of the tenant within `organizationIds` (`null` =
+   * every organization of the tenant, `[]` = none), or `null`.
+   */
+  getForOrganizations?(input: CartServiceGetForOrganizationsInput): Promise<CartSummary | null>
+  /**
+   * §3.1a / §8.3: the identity of the basket a token names within the given tenant, organization
+   * and store; `null` for an unknown token, a proposal cart, another scope or a scope that
+   * contradicts the caller's authenticated principal (a staff session of another tenant or
+   * organization included). The caller applies the §8.4 binding.
+   */
+  resolveBasketByToken?(input: CartServiceResolveBasketByTokenInput): Promise<CartServiceResolvedBasketIdentity | null>
+  /**
+   * §3.1a (rev 10.1): the live lines of a `kind = 'proposal'` cart in line order, in
+   * `cart.proposal.create`'s line-input shape; `[]` for an unknown, out-of-scope or basket id.
+   */
+  getProposalCartLines?(input: CartServiceGetProposalCartLinesInput): Promise<CartServiceProposalCartLine[]>
+  /**
+   * §3.1a (rev 10.1): a `kind = 'proposal'` cart's live lines with their stored pricing columns,
+   * never re-priced; `null` once the proposal cart is gone or for a basket id.
+   */
+  getProposalCartPricedLines?(input: CartServiceGetProposalCartPricedLinesInput): Promise<CartServiceProposalCartPricedDetail>
 }
 
 type CartServiceAuthContext = CommandRuntimeContext['auth']
@@ -114,6 +208,39 @@ function resolveCartServiceCommandBus(container: CartServiceContainer): CommandB
   return container.resolve<CommandBus>('commandBus')
 }
 
+const uuidSchema = z.string().uuid()
+
+function isUuid(value: unknown): value is string {
+  return uuidSchema.safeParse(value).success
+}
+
+type ProposalCartScope = { tenantId: string; organizationId: string; proposalCartId: string }
+
+function isProposalCartScope(input: ProposalCartScope): boolean {
+  return isUuid(input.tenantId) && isUuid(input.organizationId) && isUuid(input.proposalCartId)
+}
+
+async function findProposalCart(em: EntityManager, input: ProposalCartScope): Promise<Cart | null> {
+  if (!isProposalCartScope(input)) return null
+  return findOneWithDecryption(
+    em,
+    Cart,
+    { id: input.proposalCartId, tenantId: input.tenantId, organizationId: input.organizationId, kind: 'proposal' as const },
+    {},
+    { tenantId: input.tenantId, organizationId: input.organizationId },
+  )
+}
+
+async function findProposalCartLines(em: EntityManager, input: ProposalCartScope): Promise<CartLine[]> {
+  return findWithDecryption(
+    em,
+    CartLine,
+    { cartId: input.proposalCartId, tenantId: input.tenantId, organizationId: input.organizationId, deletedAt: null },
+    { orderBy: { lineNumber: 'ASC' } },
+    { tenantId: input.tenantId, organizationId: input.organizationId },
+  )
+}
+
 export class CartServiceImpl implements CartService {
   constructor(private readonly container: CartServiceContainer) {}
 
@@ -139,6 +266,98 @@ export class CartServiceImpl implements CartService {
 
   async getSalesSnapshot(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot> {
     return getCartSalesSnapshot(this.container.resolve<EntityManager>('em').fork(), input)
+  }
+
+  async getForOrganizations(input: CartServiceGetForOrganizationsInput): Promise<CartSummary | null> {
+    if (!isUuid(input.tenantId) || !isUuid(input.cartId)) return null
+    const organizationIds = Array.isArray(input.organizationIds) ? input.organizationIds.filter(isUuid) : null
+    if (Array.isArray(organizationIds) && organizationIds.length === 0) return null
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const where = {
+      id: input.cartId,
+      tenantId: input.tenantId,
+      kind: 'basket' as const,
+      ...(Array.isArray(organizationIds) ? { organizationId: { $in: organizationIds } } : {}),
+    }
+    const cart = await findOneWithDecryption(em, Cart, where, {}, { tenantId: input.tenantId })
+    return cart ? toCartSummary(cart) : null
+  }
+
+  async resolveBasketByToken(input: CartServiceResolveBasketByTokenInput): Promise<CartServiceResolvedBasketIdentity | null> {
+    if (!isUuid(input.tenantId) || !isUuid(input.organizationId)) return null
+    if (input.storeId != null && !isUuid(input.storeId)) return null
+    const auth = resolveCartServiceAuth(this.container)
+    if (auth?.tenantId && auth.tenantId !== input.tenantId) return null
+    if (auth?.orgId && auth.orgId !== input.organizationId) return null
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const cart = await findOneWithDecryption(
+      em,
+      Cart,
+      {
+        tokenHash: hashCartToken(input.token),
+        kind: 'basket' as const,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        storeId: input.storeId ?? null,
+      },
+      {},
+      scope,
+    )
+    if (!cart) return null
+    return {
+      id: cart.id,
+      tenantId: cart.tenantId,
+      organizationId: cart.organizationId,
+      storeId: cart.storeId ?? null,
+      status: cart.status,
+      customerId: cart.customerId ?? null,
+      customerUserId: cart.customerUserId ?? null,
+    }
+  }
+
+  async getProposalCartLines(input: CartServiceGetProposalCartLinesInput): Promise<CartServiceProposalCartLine[]> {
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const proposal = await findProposalCart(em, input)
+    if (!proposal) return []
+    const lines = await findProposalCartLines(em, input)
+    return lines.map((line) => ({
+      productId: line.productId,
+      variantId: line.variantId ?? null,
+      quantity: line.quantity,
+      configuration: line.configuration ?? null,
+    }))
+  }
+
+  async getProposalCartPricedLines(
+    input: CartServiceGetProposalCartPricedLinesInput,
+  ): Promise<CartServiceProposalCartPricedDetail> {
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const proposal = await findProposalCart(em, input)
+    if (!proposal) return null
+    const lines = await findProposalCartLines(em, input)
+    return {
+      currencyCode: proposal.currencyCode,
+      status: proposal.status,
+      expiresAt: proposal.expiresAt,
+      lines: lines.map((line) => {
+        const snapshot = toCartLineSnapshot(line)
+        return {
+          id: snapshot.id,
+          productId: snapshot.productId,
+          variantId: snapshot.variantId,
+          sku: snapshot.sku,
+          name: snapshot.name,
+          quantity: snapshot.quantity,
+          unitPriceNet: snapshot.unitPriceNet,
+          unitPriceGross: snapshot.unitPriceGross,
+          taxRate: snapshot.taxRate,
+          priceKindId: snapshot.priceKindId,
+          priceRowId: snapshot.priceRowId,
+          lineTotals: snapshot.lineTotals,
+        }
+      }),
+    }
   }
 
   /**
