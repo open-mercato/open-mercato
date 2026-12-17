@@ -1100,6 +1100,16 @@ export function CycleCountWizardDialog({
                 ),
               )
             }
+            if (errorBody?.error === 'lot_required') {
+              throw new Error(
+                t('wms.backend.inventory.receive.errors.lotRequired', 'Lot number is required for this variant.'),
+              )
+            }
+            if (errorBody?.error === 'serial_required') {
+              throw new Error(
+                t('wms.backend.inventory.receive.errors.serialRequired', 'Serial number is required for this variant.'),
+              )
+            }
             await raiseCrudError(
               call.response,
               t('wms.backend.inventory.cycleCount.errors.submit', 'Failed to post cycle count.'),
@@ -1113,9 +1123,11 @@ export function CycleCountWizardDialog({
       })
       setReferenceId(buildInventoryMutationReferenceId())
 
-      const postedDelta =
-        postResult.adjustmentDelta != null ? parseInventoryQuantity(postResult.adjustmentDelta) : variance
-      const deltaLabel = formatSignedQuantity(postedDelta)
+      const recordedDelta =
+        typeof postResult.adjustmentDelta === 'string' && postResult.adjustmentDelta.trim()
+          ? Number(postResult.adjustmentDelta)
+          : Number.NaN
+      const deltaLabel = formatSignedQuantity(Number.isFinite(recordedDelta) ? recordedDelta : variance)
       flash(
         t('wms.backend.inventory.cycleCount.flash.success', 'Cycle count posted ({delta})', {
           delta: deltaLabel,

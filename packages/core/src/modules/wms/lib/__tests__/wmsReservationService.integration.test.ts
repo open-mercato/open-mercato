@@ -188,6 +188,9 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       password: DATABASE_PASSWORD,
     }) as TestOrm
     await orm.schema.create()
+    await orm.em.execute(
+      'create table catalog_product_variants (id uuid primary key, product_id uuid, organization_id uuid not null, tenant_id uuid not null, deleted_at timestamptz)',
+    )
   }, 120_000)
 
   afterAll(async () => {
