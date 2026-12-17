@@ -84,11 +84,13 @@ describe('agent_orchestrator encryption maps', () => {
     expect(fieldsOf('agent_orchestrator:process_definition')).toEqual(['input_defaults'])
     // The execution read model absorbed what the deleted run ledger carried, so
     // its map must have absorbed the ledger's columns too — `input` and
-    // `failure_reason` alongside the projection's own `subject_title`.
+    // `failure_reason` alongside the projection's own `subject_title` and the
+    // free-form `subject_facets` display extras.
     expect(fieldsOf('agent_orchestrator:process_instance')).toEqual([
       'input',
       'failure_reason',
       'subject_title',
+      'subject_facets',
     ])
     // Every retired entity id is gone: an `entityId` left behind on a renamed
     // entity persists its columns in PLAINTEXT while existing rows become
@@ -126,6 +128,20 @@ describe('agent_orchestrator encryption maps', () => {
     expect(fieldsOf('agent_orchestrator:agent_proposal')).toEqual(
       expect.arrayContaining(['payload', 'disposition_reason']),
     )
+    expect(fieldsOf('agent_orchestrator:agent_run_review')).toEqual(
+      expect.arrayContaining(['note']),
+    )
+  })
+
+  it('encrypts frozen eval-set manifests and the suite-run mock summary', () => {
+    const byEntityId = new Map(defaultEncryptionMaps.map((map) => [map.entityId, map]))
+    const fieldsOf = (entityId: string) =>
+      (byEntityId.get(entityId)?.fields ?? []).map((field) =>
+        typeof field === 'string' ? field : field.field,
+      )
+
+    expect(fieldsOf('agent_orchestrator:agent_eval_set_snapshot')).toEqual(['manifest'])
+    expect(fieldsOf('agent_orchestrator:agent_eval_suite_run')).toEqual(['summary', 'mock_summary'])
   })
 
   describe('real TenantDataEncryptionService round-trip for newly covered PII fields', () => {
@@ -245,6 +261,22 @@ describe('agent_orchestrator encryption maps', () => {
         ORG_ID,
       )
       expect(decProposal.disposition_reason).toBe(proposal.disposition_reason)
+
+      const review = { note: 'Reviewed with customer Alice regarding ticket #991' }
+      const encReview = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_run_review',
+        review,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(String(encReview.note)).not.toContain('Alice')
+      const decReview = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_run_review',
+        encReview,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(decReview.note).toBe(review.note)
     })
   })
 })

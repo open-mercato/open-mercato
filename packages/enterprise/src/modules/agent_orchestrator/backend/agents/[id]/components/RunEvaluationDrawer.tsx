@@ -22,6 +22,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { shortCaseId } from '../../../../components/subjectRef'
 
 type ApprovedCase = {
@@ -103,6 +104,7 @@ function readString(record: Record<string, unknown>, ...keys: string[]): string 
  */
 export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, onStarted }: RunEvaluationDrawerProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const [cases, setCases] = React.useState<ApprovedCase[]>([])
   const [isLoading, setIsLoading] = React.useState(false)
   const [selection, setSelection] = React.useState<string>(ALL_CASES)
@@ -124,6 +126,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
     setJudgeMayGate(false)
     setSnapshot(SNAPSHOT_NONE)
     setKnownHashes([])
+    setCases([])
     let cancelled = false
     setIsLoading(true)
     void apiCall<{ items?: Array<Record<string, unknown>> }>(
@@ -153,7 +156,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
       setIsLoading(false)
     })
     return () => { cancelled = true }
-  }, [open, agentId])
+  }, [open, agentId, scopeVersion])
 
   const submit = React.useCallback(async () => {
     if (!canSubmitEvalRun({ caseCount: cases.length, snapshot })) {

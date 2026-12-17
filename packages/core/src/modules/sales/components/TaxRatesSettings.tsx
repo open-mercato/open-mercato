@@ -11,14 +11,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow, apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -69,6 +70,7 @@ const DEFAULT_FORM_VALUES: TaxRateFormValues = {
 
 export function TaxRatesSettings() {
   const t = useT()
+  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [entries, setEntries] = React.useState<TaxRateRow[]>([])
@@ -151,12 +153,31 @@ export function TaxRatesSettings() {
   const loadEntries = React.useCallback(async () => {
     setLoading(true)
     try {
-      const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-        '/api/sales/tax-rates?pageSize=200',
-        undefined,
-        { errorMessage: translations.errors.load, fallback: { items: [] } },
+      const collected = await collectPaginatedPages<Record<string, unknown>>(
+        async (page) => {
+          const payload = await readApiResultOrThrow<{
+            items?: Array<Record<string, unknown>>
+            pageSize?: number
+            totalPages?: number
+            totalIsCapped?: boolean
+          }>(
+            `/api/sales/tax-rates?page=${page}&pageSize=100`,
+            undefined,
+            { errorMessage: translations.errors.load, fallback: { items: [] } },
+          )
+          return {
+            items: Array.isArray(payload.items) ? payload.items : [],
+            pageSize: typeof payload.pageSize === 'number' ? payload.pageSize : null,
+            totalPages: typeof payload.totalPages === 'number' ? payload.totalPages : null,
+            totalIsCapped: payload.totalIsCapped === true,
+          }
+        },
+        { pageSize: 100, maxPages: 50 },
       )
-      const items = Array.isArray(payload.items) ? payload.items : []
+      if (!collected.complete) {
+        throw new Error(translations.errors.load)
+      }
+      const items = collected.items
       setEntries(
         items.map((item) => {
           const rawRate = typeof item.rate === 'number' ? item.rate : Number(item.rate ?? Number.NaN)
@@ -297,9 +318,9 @@ export function TaxRatesSettings() {
     {
       header: translations.table.updatedAt,
       accessorKey: 'updatedAt',
-      cell: ({ row }) => (row.original.updatedAt ? formatDateTime(row.original.updatedAt) : '—'),
+      cell: ({ row }) => (formatDisplayDateTime(row.original.updatedAt, locale) ?? '—'),
     },
-  ], [translations.table])
+  ], [locale, translations.table])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     { id: 'scope', fields: fields.map(({ id }) => id) },

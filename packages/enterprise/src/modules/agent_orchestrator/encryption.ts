@@ -67,8 +67,16 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     // Aggregate counters today, but it is the natural home for per-assertion
     // excerpts and sits alongside encrypted siblings — kept encrypted so adding
     // one later cannot silently expose it.
+    // `mock_summary` names the mocked tools, mock ids and the argument keys of
+    // unmatched tool calls, which can echo case input.
     entityId: 'agent_orchestrator:agent_eval_suite_run',
-    fields: [{ field: 'summary' }],
+    fields: [{ field: 'summary' }, { field: 'mock_summary' }],
+  },
+  {
+    // A frozen eval-set manifest is a full copy of the agent's approved cases:
+    // the same input/expected PII `agent_eval_case` encrypts.
+    entityId: 'agent_orchestrator:agent_eval_set_snapshot',
+    fields: [{ field: 'manifest' }],
   },
   {
     // Tool-call request/response summaries are redacted but still echo tool
@@ -96,15 +104,18 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     // The execution read model carries the resolved start input, the failure
     // reason (which may echo part of a malformed input back on validation
     // failure), and the free-text person-readable subject title (e.g.
-    // "High-value case — settlement adjudication"). The filter-driving subject
-    // facets (subject_type/value/fraud) stay deliberate plaintext typed columns
-    // because they must be SQL-queryable. Same unchecked-string hazard as the
-    // definition entry above.
+    // "High-value case — settlement adjudication"). `subject_facets` holds the
+    // free-form display extras (subject party, owner label), so it is encrypted
+    // too and the KPI raw-SQL read decrypts it per row. The filter-driving
+    // subject columns (subject_type/value/fraud) stay deliberate plaintext typed
+    // columns because they must be SQL-queryable. Same unchecked-string hazard
+    // as the definition entry above.
     entityId: 'agent_orchestrator:process_instance',
     fields: [
       { field: 'input' },
       { field: 'failure_reason' },
       { field: 'subject_title' },
+      { field: 'subject_facets' },
     ],
   },
   {
@@ -114,6 +125,14 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'agent_orchestrator:agent_run_artifact',
     fields: [
       { field: 'caption' },
+    ],
+  },
+  {
+    // Human review acknowledgements carry optional free-text reviewer notes
+    // about a trace run, which may reference customer/case details.
+    entityId: 'agent_orchestrator:agent_run_review',
+    fields: [
+      { field: 'note' },
     ],
   },
 ]

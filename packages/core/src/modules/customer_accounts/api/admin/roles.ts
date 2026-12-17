@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -135,7 +136,7 @@ export async function POST(req: Request) {
     slug: role.slug,
     tenantId,
     organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope({ tenantId, organizationId })).catch(() => undefined)
 
   return NextResponse.json({
     ok: true,

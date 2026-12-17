@@ -8,6 +8,7 @@ import * as runServiceMod from '../lib/runService'
 import * as runHooksMod from '../lib/runHooks'
 import * as auditMod from '../lib/subjectAudit'
 import * as downloadAuditMod from '../lib/downloadAudit'
+import * as registryMod from '../lib/subjectRegistry'
 
 jest.mock('../lib/apiContext', () => {
   const actual = jest.requireActual('../lib/apiContext')
@@ -46,6 +47,14 @@ jest.mock('../lib/downloadAudit', () => ({
   recordPartDownload: jest.fn(async () => {}),
 }))
 
+jest.mock('../lib/subjectRegistry', () => {
+  const actual = jest.requireActual('../lib/subjectRegistry')
+  return {
+    ...actual,
+    buildSubjectPrivacyRegistry: jest.fn(),
+  }
+})
+
 const resolveRequestMock = apiContextMod.resolveDataExitRequest as jest.Mock
 const authorizeSubjectScopeMock = apiContextMod.authorizeSubjectScope as jest.Mock
 const runGuardsMock = apiContextMod.runDataExitGuards as jest.Mock
@@ -54,6 +63,7 @@ const hasScopeFeaturesMock = apiContextMod.hasScopeFeatures as jest.Mock
 const createRunRecordMock = runStoreMod.createRunRecord as jest.Mock
 const createStorageMock = runServiceMod.createContainerPartStorage as jest.Mock
 const recordSubjectAuditMock = auditMod.recordSubjectDsrAction as jest.Mock
+const buildRegistryMock = registryMod.buildSubjectPrivacyRegistry as jest.Mock
 
 describe('subject runs RBAC and export_plain exemption', () => {
   const tenantId = '00000000-0000-4000-8000-000000000001'
@@ -62,6 +72,24 @@ describe('subject runs RBAC and export_plain exemption', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    const actualRegistry = jest.requireActual('../lib/subjectRegistry').buildSubjectPrivacyRegistry([
+      {
+        id: 'customers',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'customers.people',
+              subjectKinds: ['customers:person'],
+              tables: ['customer_entities'],
+              handler: 'customersPrivacyHandler',
+              eraseMode: 'delete',
+              identifierKinds: ['email', 'person_id'],
+            },
+          ],
+        },
+      },
+    ])
+    buildRegistryMock.mockReturnValue(actualRegistry)
     void runHooksMod
     void downloadAuditMod
   })
