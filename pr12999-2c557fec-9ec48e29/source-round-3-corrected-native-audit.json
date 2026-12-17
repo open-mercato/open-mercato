@@ -1,0 +1,191 @@
+{
+  "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "rounds": [
+    {
+      "round": 1,
+      "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+      "phases": {
+        "recovery": {
+          "passed": [
+            "post-commit encryption returns HTTP503/Retry-After, preserves snapshots, and gates undoable payloads",
+            "real same-org other actor and wrong organization cannot read or reconcile; command and mode mismatches conflict",
+            "redo recovery rejects a different replay source and preserves the original committed row"
+          ],
+          "intentionalOtherProfileSkipped": [],
+          "budgetsMs": [
+            20000,
+            20000,
+            20000
+          ],
+          "reuseAttachments": [],
+          "rawSha256": "5bf41fcecb916e2c71359ff1a517a7920db0de2db77928dd50ea3a8351745791"
+        },
+        "quota": {
+          "passed": [
+            "staff login enforces the shared fallback quota across identifiers",
+            "portal login enforces the shared fallback quota across identifiers"
+          ],
+          "intentionalOtherProfileSkipped": [
+            "login rate limit \u2014 returns 429 after exceeding compound limit",
+            "login rate limit \u2014 different emails get independent limits",
+            "password reset rate limit \u2014 returns 429 after exceeding compound limit",
+            "login \u2014 successful login resets compound counter"
+          ],
+          "budgetsMs": [
+            20000,
+            20000
+          ],
+          "reuseAttachments": [
+            {
+              "pid": 1190118,
+              "reused": true
+            },
+            {
+              "pid": 1190118,
+              "reused": true
+            }
+          ],
+          "rawSha256": "49512e6607c1d4c0f689a94c31c6d6dc8ab5a2148b2ff911a93bc8268c420b8b"
+        }
+      },
+      "runtime": {
+        "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+        "round": 1,
+        "ownerPid": 1190118,
+        "baseUrl": "http://127.0.0.1:42853",
+        "bind": "LISTEN 0      511                                 127.0.0.1:42853      0.0.0.0:*    users:((\"next-server (v1\",pid=1203685,fd=21))",
+        "vite": "8.2.6",
+        "rolldown": "1.2.19",
+        "chunks": 1,
+        "result": "PASS"
+      }
+    },
+    {
+      "round": 2,
+      "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+      "phases": {
+        "recovery": {
+          "passed": [
+            "post-commit encryption returns HTTP503/Retry-After, preserves snapshots, and gates undoable payloads",
+            "real same-org other actor and wrong organization cannot read or reconcile; command and mode mismatches conflict",
+            "redo recovery rejects a different replay source and preserves the original committed row"
+          ],
+          "intentionalOtherProfileSkipped": [],
+          "budgetsMs": [
+            20000,
+            20000,
+            20000
+          ],
+          "reuseAttachments": [],
+          "rawSha256": "60861b15cd46f936edd8a1877fa77415f57c97576a0cbf054b1cca8c1d68c775"
+        },
+        "quota": {
+          "passed": [
+            "staff login enforces the shared fallback quota across identifiers",
+            "portal login enforces the shared fallback quota across identifiers"
+          ],
+          "intentionalOtherProfileSkipped": [
+            "login rate limit \u2014 returns 429 after exceeding compound limit",
+            "login rate limit \u2014 different emails get independent limits",
+            "password reset rate limit \u2014 returns 429 after exceeding compound limit",
+            "login \u2014 successful login resets compound counter"
+          ],
+          "budgetsMs": [
+            20000,
+            20000
+          ],
+          "reuseAttachments": [
+            {
+              "pid": 1190118,
+              "reused": true
+            },
+            {
+              "pid": 1190118,
+              "reused": true
+            }
+          ],
+          "rawSha256": "5e75792e74baa20cadf4930ec0aa712948445fbf7d20cc3dc0db4be7d318da36"
+        }
+      },
+      "runtime": {
+        "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+        "round": 2,
+        "ownerPid": 1190118,
+        "baseUrl": "http://127.0.0.1:42853",
+        "bind": "LISTEN 0      511                                 127.0.0.1:42853      0.0.0.0:*    users:((\"next-server (v1\",pid=1203685,fd=21))",
+        "vite": "8.2.6",
+        "rolldown": "1.2.19",
+        "chunks": 1,
+        "result": "PASS"
+      }
+    },
+    {
+      "round": 3,
+      "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+      "phases": {
+        "recovery": {
+          "passed": [
+            "post-commit encryption returns HTTP503/Retry-After, preserves snapshots, and gates undoable payloads",
+            "real same-org other actor and wrong organization cannot read or reconcile; command and mode mismatches conflict",
+            "redo recovery rejects a different replay source and preserves the original committed row"
+          ],
+          "intentionalOtherProfileSkipped": [],
+          "budgetsMs": [
+            20000,
+            20000,
+            20000
+          ],
+          "reuseAttachments": [],
+          "rawSha256": "4336f0dfc223a1e8301571ce58b069b8e079bb54dd525b04485aa7186154aedc"
+        },
+        "quota": {
+          "passed": [
+            "staff login enforces the shared fallback quota across identifiers",
+            "portal login enforces the shared fallback quota across identifiers"
+          ],
+          "intentionalOtherProfileSkipped": [
+            "login rate limit \u2014 returns 429 after exceeding compound limit",
+            "login rate limit \u2014 different emails get independent limits",
+            "password reset rate limit \u2014 returns 429 after exceeding compound limit",
+            "login \u2014 successful login resets compound counter"
+          ],
+          "budgetsMs": [
+            20000,
+            20000
+          ],
+          "reuseAttachments": [
+            {
+              "pid": 1190118,
+              "reused": true
+            },
+            {
+              "pid": 1190118,
+              "reused": true
+            }
+          ],
+          "rawSha256": "b6f2a58c3efde95163cf28a654c6991aa2c1fa0044f35f56bf78a98c3d74ab87"
+        }
+      },
+      "runtime": {
+        "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+        "round": 3,
+        "ownerPid": 1190118,
+        "baseUrl": "http://127.0.0.1:42853",
+        "bind": "LISTEN 0      511                                 127.0.0.1:42853      0.0.0.0:*    users:((\"next-server (v1\",pid=1203685,fd=21))",
+        "vite": "8.2.6",
+        "rolldown": "1.2.19",
+        "chunks": 1,
+        "result": "PASS"
+      }
+    }
+  ],
+  "nativePassed": 15,
+  "intentionalOtherProfileSkipped": 12,
+  "rawResultHashesAndOneAttemptPerCaseVerified": true,
+  "allNineRecoveryDefault20sVerified": true,
+  "allSixCliSameOwnerReuseAttachmentsVerified": true,
+  "sourceLevelAutofix": "R1couplingandinline180sresolved9ec; independentroot18guardPASS",
+  "cleanup": "FinalretainedauditSQL/privatecache/ownedDBabsenceproofpending, initialcommand_id0queryinvalidencryptedfield NOTaccepted",
+  "publicEvidenceParity": "pending publication; rootaudit originalrawlocalonly",
+  "limits": "Preparer-executed native tests; no root runtime execution/nativeapproval/fullCI claim"
+}
