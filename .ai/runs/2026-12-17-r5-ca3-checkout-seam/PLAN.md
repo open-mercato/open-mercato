@@ -25,8 +25,8 @@
 | 1 | 1.6 | getCheckoutView and resolveCheckoutCartByToken on cartService | inline | done | 581d7cd73f |
 | 1 | 1.7 | Real-PostgreSQL checkpoint: LOCK-13 fence half, CONC-09 different attempts, TRUST-06 | inline | done | cac130b5eb |
 | 2 | 2.1 | Sales snapshot: shared order-discount draft builder, toSalesSnapshots, appliedCodes, getSalesSnapshot | inline | done | 7080b1d004 |
-| 2 | 2.2 | Conversion: lineMap validation, conversion identity, replay with alreadyConverted, converted payload | inline | done | |
-| 2 | 2.3 | Code release on conversion | inline | todo | |
+| 2 | 2.2 | Conversion: lineMap validation, conversion identity, replay with alreadyConverted, converted payload | inline | done | f4f2433a7b |
+| 2 | 2.3 | Code release on conversion | inline | done | |
 | 2 | 2.4 | Real-PostgreSQL conversion side: LOCK-06, LOCK-11, rest of LOCK-13 | inline | todo | |
 | 2 | 2.5 | Upgrade fragment | inline | todo | |
 

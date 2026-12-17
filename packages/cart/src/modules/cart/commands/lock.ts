@@ -1,15 +1,19 @@
+import { asValue } from 'awilix'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { PromotionsService } from '@open-mercato/promotions/modules/promotions/lib/types'
 import { E } from '#generated/entities.ids.generated'
-import { Cart, CartLine } from '../data/entities'
+import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { CartConvertedDocumentKind, CartLockPurpose } from '../data/entities'
 import { cartMarkConvertedLineMapSchema } from '../data/validators'
 import type { CartMarkConvertedLineMapEntry } from '../data/validators'
@@ -591,6 +595,45 @@ export function validateConversionLineMap(
   if (seen.size !== liveLineIds.size) throw lineMapInvalid()
 }
 
+const conversionLogger = createLogger('cart').child({ component: 'conversion' })
+
+async function loadConversionCodeIds(em: EntityManager, scope: CartLockScope, cartId: string): Promise<string[]> {
+  const applications = (await findWithDecryption(
+    em,
+    CartPromotionApplication,
+    { cartId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    {},
+    scope,
+  )) as CartPromotionApplication[]
+  return Array.from(new Set(applications.map((application) => application.codeId).filter((codeId): codeId is string => !!codeId)))
+}
+
+/**
+ * §9.1 "Codes on conversion" (V9): after the conversion commits, the cart's code reservations are
+ * released by `cartId`, for both outcomes. Best effort: a failure is logged and reported and never
+ * fails the conversion.
+ */
+async function releaseConvertedCartCodes(ctx: CommandRuntimeContext, cart: Cart, codeIds: string[]): Promise<void> {
+  if (codeIds.length === 0) return
+  let promotionsService: PromotionsService
+  try {
+    ctx.container.register({ auth: asValue({ tenantId: cart.tenantId, orgId: cart.organizationId }) })
+    promotionsService = ctx.container.resolve<PromotionsService>('promotionsService')
+  } catch (error) {
+    conversionLogger.error('cart conversion could not resolve promotionsService to release its codes', { err: error, cartId: cart.id })
+    getTelemetryRuntime()?.reportError(error, { module: 'cart', code: 'cart.conversion_code_release_failed' })
+    return
+  }
+  for (const codeId of codeIds) {
+    try {
+      await promotionsService.releaseCode(codeId, cart.id)
+    } catch (error) {
+      conversionLogger.error('cart conversion could not release a code reservation', { err: error, cartId: cart.id, codeId })
+      getTelemetryRuntime()?.reportError(error, { module: 'cart', code: 'cart.conversion_code_release_failed' })
+    }
+  }
+}
+
 /**
  * §9.1 "Conversion replay" (D-R5-CA12): the same session, attempt (`converted_checkout_attempt`,
  * both null when unversioned) and document kind and id as the recorded conversion.
@@ -632,6 +675,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
     // replays its recorded conversion (D-R5-CA12). §9.1 lapsed-lock table: a holding session's
     // lapsed lock never converts.
     let replay = false
+    let codeIds: string[] = []
     await withCartLineMutationLock(
       em,
       cart.id,
@@ -657,6 +701,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
             )) as CartLine[]
             validateConversionLineMap(input.lineMap, document, new Set(liveLines.map((line) => line.id)))
           }
+          codeIds = await loadConversionCodeIds(em, scope, cart.id)
           const recordIdentity = input.checkoutSessionId !== undefined && document !== null
           const affected = await em.nativeUpdate(
             Cart,
@@ -702,6 +747,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
       salesQuoteId: input.salesQuoteId ?? null,
       lineMap: input.lineMap ?? null,
     }, organizationEventScope(cart))
+    await releaseConvertedCartCodes(ctx, cart, codeIds)
 
     return { cart: toCartSummary(cart) }
   },

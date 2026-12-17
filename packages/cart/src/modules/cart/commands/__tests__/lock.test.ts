@@ -2,6 +2,12 @@ jest.mock('../../events', () => ({
   emitCartEvent: jest.fn(async () => undefined),
 }))
 
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/logger')
   return {
@@ -1798,5 +1804,86 @@ describe('cart.markConverted line map, conversion identity and replay (K8, D-R5-
     expect(row).toEqual(snapshot)
     expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
     expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', () => {
+  const SESSION = 'checkout-session-1'
+
+  function seedWithCodes(overrides: FakeRow = {}): FakeRow {
+    const row = seedHeldLock(overrides)
+    seededCartLines = [makeLineFixture({ id: 'line-1' })]
+    seededApplications = [
+      { id: 'app-1', cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, promotionId: 'promo-1', codeId: 'code-1', scope: 'line', cartLineId: 'line-1' },
+      { id: 'app-2', cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, promotionId: 'promo-1', codeId: 'code-1', scope: 'line', cartLineId: 'line-1' },
+      { id: 'app-3', cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, promotionId: 'promo-2', codeId: 'code-2', scope: 'order', cartLineId: null },
+      { id: 'app-4', cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, promotionId: 'promo-3', codeId: null, scope: 'order', cartLineId: null },
+    ]
+    return row
+  }
+
+  async function convertWith(promotionsService: unknown, input: Partial<CartMarkConvertedInput>) {
+    const handler = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+    const ctx = makeCtx({ em: makeEm(), promotionsService })
+    const result = await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: SESSION, ...input }, ctx)
+    return { result, ctx }
+  }
+
+  beforeEach(() => {
+    mockReportError.mockClear()
+  })
+
+  it.each([
+    ['the order outcome', 'order', { salesOrderId: 'order-1' }],
+    ['the quote outcome', 'quote', { salesQuoteId: 'quote-1' }],
+  ])('releases each distinct code once after %s, scoped to the cart tenant', async (_label, lockPurpose, outcome) => {
+    seedWithCodes({ lockPurpose })
+    const promotionsService = { releaseCode: jest.fn(async () => undefined) }
+    const { result, ctx } = await convertWith(promotionsService, outcome)
+
+    expect(result.cart.status).toBe('converted')
+    expect(promotionsService.releaseCode.mock.calls).toEqual([['code-1', CART_ID], ['code-2', CART_ID]])
+    const [[registration]] = (ctx.container.register as jest.Mock).mock.calls
+    expect(registration.auth.resolve(ctx.container)).toEqual({ tenantId: TENANT_ID, orgId: ORG_ID })
+    const converted = (emitCartEventMock.mock.invocationCallOrder[emitCartEventMock.mock.calls.findIndex(([id]) => id === 'cart.cart.converted')])
+    expect(converted).toBeLessThan(promotionsService.releaseCode.mock.invocationCallOrder[0])
+  })
+
+  it('reports a failed release, keeps releasing the rest and never fails the conversion', async () => {
+    const row = seedWithCodes()
+    const failure = new Error('promotions unavailable')
+    const promotionsService = {
+      releaseCode: jest.fn(async (codeId: string) => {
+        if (codeId === 'code-1') throw failure
+      }),
+    }
+    const { result } = await convertWith(promotionsService, { salesOrderId: 'order-1' })
+
+    expect(result.cart.status).toBe('converted')
+    expect(row.status).toBe('converted')
+    expect(promotionsService.releaseCode).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'cart', code: 'cart.conversion_code_release_failed' })
+  })
+
+  it('releases nothing when the cart has no code', async () => {
+    seedWithCodes()
+    seededApplications = seededApplications.filter((application) => application.codeId === null)
+    const promotionsService = { releaseCode: jest.fn(async () => undefined) }
+    await convertWith(promotionsService, { salesOrderId: 'order-1' })
+    expect(promotionsService.releaseCode).not.toHaveBeenCalled()
+  })
+
+  it('releases nothing on a replay or a refused conversion', async () => {
+    seedWithCodes({
+      status: 'converted',
+      convertedCheckoutAttempt: null,
+      convertedDocumentId: 'order-1',
+      convertedDocumentKind: 'order',
+    })
+    const promotionsService = { releaseCode: jest.fn(async () => undefined) }
+    const { result } = await convertWith(promotionsService, { salesOrderId: 'order-1' })
+    expect(result.alreadyConverted).toBe(true)
+    await expect(convertWith(promotionsService, { salesOrderId: 'order-2' })).rejects.toMatchObject({ status: 404 })
+    expect(promotionsService.releaseCode).not.toHaveBeenCalled()
   })
 })
