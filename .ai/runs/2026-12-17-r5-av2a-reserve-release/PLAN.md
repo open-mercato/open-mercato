@@ -22,8 +22,8 @@
 | 1 | 1.5 | wms: reserveLinesForCheckout gate and emitSideEffects on wmsReservationService | inline | done | 274ef58fde |
 | 2 | 2.1 | availability: reserve/release input schemas, event ids and i18n keys | inline | done | a8956efee8 |
 | 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | done | 2be4d65327 |
-| 2 | 2.3 | wms: real-Postgres gate race and concurrent double release | dispatch:capable | done | c1f68a204e |
-| 2 | 2.4 | availability: real-Postgres reserve/release suites (concurrency, product pool, pool exhaustion) | dispatch:capable | todo | — |
+| 2 | 2.3 | wms: real-Postgres gate race and concurrent double release | dispatch:capable | done | 3713999431 |
+| 2 | 2.4 | availability: real-Postgres reserve/release suites (concurrency, product pool, pool exhaustion) | dispatch:capable | done | pending |
 | 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
 
 Steps 1.1–2.2 and 2.5 are inline: they carry one design (lock order, hold-first transaction, deferral) that an executor would have to re-derive. The two real-Postgres steps are large, self-contained test ports with a complete brief, so they go to executors one at a time.

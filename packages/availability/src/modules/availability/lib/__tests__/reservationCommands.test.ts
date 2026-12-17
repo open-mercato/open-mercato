@@ -248,6 +248,18 @@ describe('reserveAvailability', () => {
     expect(result.lines[0].outcome).toBe('not_tracked')
   })
 
+  it('treats a line whose policy is not stock-managed as not_tracked', async () => {
+    const { em, holds } = createEm()
+    const wms = createWms()
+    useHoldStore(holds)
+    const { container } = createContainer({ em, wms, policies: [policy({ isStockManaged: false })] })
+
+    const result = await reserveAvailability(container, reserveInput())
+
+    expect(wms.reserveLinesForCheckout).not.toHaveBeenCalled()
+    expect(result.lines[0]).toMatchObject({ outcome: 'not_tracked', heldQuantity: 0, available: null })
+  })
+
   it('returns preorder for a line whose release date is in the future and does not gate it', async () => {
     const { em, holds } = createEm()
     const wms = createWms()
