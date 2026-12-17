@@ -3,6 +3,10 @@ import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/priv
 export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [{
     id: 'wms.staff_attribution',
+    retentionPolicy: {
+      mode: 'controller_managed',
+      reason: 'Warehouse records retain actor attribution for stock reconciliation and fulfillment accountability.',
+    },
     subjectKinds: ['auth:user'],
     identifierKinds: ['user_id'],
     tables: ['wms_inventory_movements', 'wms_putaway_tasks', 'wms_sales_order_warehouse_assignments'],

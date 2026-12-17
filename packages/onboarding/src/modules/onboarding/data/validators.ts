@@ -11,6 +11,7 @@ export const onboardingStartSchema = z.object({
   password: passwordSchema,
   confirmPassword: passwordSchema,
   termsAccepted: z.literal(true),
+  marketingLabelText: z.string().min(1).max(8192).optional(),
   marketingConsent: z.boolean().optional().default(false),
   locale: z.string().min(2).max(10).optional(),
 }).superRefine((value, ctx) => {

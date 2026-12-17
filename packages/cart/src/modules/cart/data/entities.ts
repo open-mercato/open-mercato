@@ -6,6 +6,7 @@ import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 export type CartChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 export type CartKind = 'basket' | 'proposal'
 export type CartLockPurpose = 'order' | 'quote'
+export type CartConvertedDocumentKind = 'order' | 'quote'
 
 export type CartStatus = 'active' | 'locked' | 'converted' | 'abandoned' | 'expired' | 'merged'
 export type CartTaxMode = 'gross' | 'net'
@@ -80,6 +81,10 @@ export class Cart {
     | 'lockExpiresAt'
     | 'checkoutSessionId'
     | 'lockPurpose'
+    | 'checkoutAttempt'
+    | 'convertedCheckoutAttempt'
+    | 'convertedDocumentId'
+    | 'convertedDocumentKind'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -222,6 +227,22 @@ export class Cart {
   // columns on unlock and timeout; `cart.markConverted` checks the outcome against it.
   @Property({ name: 'lock_purpose', type: 'text', nullable: true })
   lockPurpose?: CartLockPurpose | null
+
+  // §4.1/§9.1 (rev 10.2 — D-R5-CA14): the lock holder's checkout attempt, matched with
+  // `checkout_session_id` as one pair; null on an unversioned lock.
+  @Property({ name: 'checkout_attempt', type: 'integer', nullable: true })
+  checkoutAttempt?: number | null
+
+  // §4.1/§9.1 (D-R5-CA12, D-R5-CA14): the conversion identity a replay is matched against.
+  // `carts_converted_document_check` keeps the document pair both null or both set.
+  @Property({ name: 'converted_checkout_attempt', type: 'integer', nullable: true })
+  convertedCheckoutAttempt?: number | null
+
+  @Property({ name: 'converted_document_id', type: 'uuid', nullable: true })
+  convertedDocumentId?: string | null
+
+  @Property({ name: 'converted_document_kind', type: 'text', nullable: true })
+  convertedDocumentKind?: CartConvertedDocumentKind | null
 
   // (rev 9 — Q6/D-R4-20, C8) Set when a cart leaves `active` for any terminal-for-purge
   // reason; purge-expired-carts counts the 90-day retention window from here, not expires_at.

@@ -234,7 +234,11 @@ export function createDataExitSubjectService(deps: {
         throw new DataExitSubjectError('forbidden', 'Missing permission to resolve data subjects.')
       }
 
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
       try {
         const result = await resolveSubjects(
           { container: deps.container, registry },
@@ -293,7 +297,11 @@ export function createDataExitSubjectService(deps: {
         }
       }
 
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
       const subjects = canonicalSubjects(input.subjects)
       try {
         assertKnownSubjectKinds(registry, subjects)
@@ -458,7 +466,11 @@ export function createDataExitSubjectService(deps: {
         }
       }
 
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
       try {
         assertKnownSubjectKinds(registry, subjects)
       } catch (error) {
@@ -558,7 +570,11 @@ export function createDataExitSubjectService(deps: {
       }
 
       // Revalidate the export estimate against live state before creating the run.
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
       try {
         assertKnownSubjectKinds(registry, subjects)
       } catch (error) {

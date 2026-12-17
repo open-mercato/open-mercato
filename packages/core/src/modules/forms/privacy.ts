@@ -1,9 +1,22 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'forms:retention-purge',
+      queue: 'forms-retention-purge',
+      name: 'Forms operational retention purge',
+      description:
+        'Erases expired form submissions past their form retention window and prunes aged form access-audit rows on an installation-wide daily schedule.',
+      targetPayload: {},
+      tables: ['forms_form_submission', 'forms_form_access_audit'],
+      envVars: ['OM_FORMS_FORMS_FORM_ACCESS_AUDIT_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [
     {
       id: 'forms.submissions',
+      retentionPolicy: { mode: 'operational', scheduleKeys: ['forms:retention-purge'] },
       subjectKinds: ['customer_accounts:user', 'auth:user', 'customers:person'],
       identifierKinds: ['portal_user_id', 'user_id', 'person_id', 'email'],
       tables: [

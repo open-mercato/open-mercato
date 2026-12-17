@@ -3,7 +3,7 @@ title: Data exit
 description: Export all data of one organization or a whole tenant as standalone ZIP archives — from the backend or the CLI, with dry-run estimates, progress, cancel and resume, and time-limited downloads.
 ---
 
-Data exit is an Enterprise module, `data_exit`. It exports everything a tenant or one organization stores — every module's records and the stored attachment files — into a set of standalone ZIP archives you can keep, audit or import elsewhere.
+Data exit is an Enterprise module, `data_exit`. It exports scoped module records and eligible stored files into standalone ZIP archives. Available records and fields depend on the export profile, module declarations, and storage coverage.
 
 It is enabled by default whenever Enterprise modules are turned on. Enable Enterprise, regenerate module registries, apply migrations, and restart the app and workers:
 
@@ -54,6 +54,14 @@ The run detail page shows overall progress with an ETA, the per-module status, a
 - **Resume** continues a failed, cancelled or abandoned run from its last checkpoint instead of starting over.
 - Only one export runs per tenant at a time; starting a second one returns `run_limit`.
 
+## GDPR tenant and organization return
+
+Choose **GDPR tenant return** on the new export screen to export the tenant or selected organization using module-owned field policies. This profile requires readable output and the `data_exit.export_plain` permission. A whole-tenant export also requires `data_exit.export_tenant`. Leave the module selection on **All modules** to cover the full scope and run a dry run before starting the export.
+
+From the CLI, pass `--profile gdpr_return` to estimate and export, and use `--mode plain` for the export. See [Tenant offboarding](../deployment/gdpr/tenant-offboarding) for the full CLI workflow and storage and custody guidance.
+
+Check `manifest.json` before using the archive. It lists policy exemptions, omitted fields, tenant-shared rows excluded from an organization return, and unresolved sources. Missing projections or unavailable required files can leave a run incomplete. Resolve them with the relevant module owners before treating the archive as complete.
+
 ## GDPR subject export, anonymization, and permanent deletion
 
 To export (GDPR Art. 15 / Art. 20), irreversibly anonymize, or permanently hard-delete (GDPR Art. 17) all personal data held for a person — with masked candidate confirmation, three-stage dry-run impact preview (`dependent` -> `root` -> `post_erase`), typed confirmation, optional two-person approval, and a PII-minimized SHA-256 Erasure Certificate — open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`). See [GDPR subject export & erasure](./gdpr-subject-export) for the full workflow, CLI parity, and module `privacy.ts` contract. To manage customer portal removal requests, staff intake, two-step confirmation, and response closure, see [Privacy request inbox](./privacy-request-inbox).
@@ -62,8 +70,8 @@ To export (GDPR Art. 15 / Art. 20), irreversibly anonymize, or permanently hard-
 
 ```sh
 # Tenant / organization scope exports (standard or GDPR tenant return profile)
-mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard] [--modules a,b] [--no-files] [--part-size 1GB]
-mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
+mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]
+mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
 mercato data_exit status <runId>
 mercato data_exit resume <runId>
 
@@ -112,7 +120,7 @@ Every download is recorded in the audit log as `data_exit.part.download`.
 
 ## Add your module to the export
 
-Every table that has a `tenant_id` column is exported automatically, one JSON Lines file per table. Add a `data-exit.ts` file to your module only when you need to change that:
+Maintain a module-root `data-exit.ts` alongside `privacy.ts` in every module. The standard profile discovers tenant-scoped tables and normally writes JSON Lines per table. The `gdpr_return` profile also requires owner-defined projections. See [Module privacy and Data Exit](../framework/modules/privacy-and-data-exit) for tableless modules, extensions, and the coverage checklist.
 
 ```ts title="src/modules/<module>/data-exit.ts"
 import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
@@ -124,6 +132,11 @@ export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
     'my_module:connection': ['api_secret'],
   },
+  gdprReturn: {
+    entities: {
+      'my_module:connection': { allowFields: ['id', 'display_name'] },
+    },
+  },
 }
 
 export default dataExit
@@ -134,4 +147,4 @@ export default dataExit
 - `denyFields` removes columns that hold secrets.
 - `strategies` replace the default table export for the listed entities with your own `estimate` and `export` functions, for example to write nested documents.
 
-Run `yarn generate` after adding the file.
+Use `gdprReturn.entities` to allowlist fields the controller should receive. Resolve all `missing_projection` entries before accepting the archive as complete. Run `yarn generate` after changing the declaration.
