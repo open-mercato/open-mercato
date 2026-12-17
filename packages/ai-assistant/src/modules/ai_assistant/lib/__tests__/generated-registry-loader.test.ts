@@ -543,6 +543,16 @@ describe('compileAndImportGenerated', () => {
 
         delete process.env.JEST_WORKER_ID
         const [generatedPath, modulesDir, libDir] = process.argv.slice(1)
+        const strictPath = join(generatedPath, '..', 'strict.generated.ts')
+        const discover = () => compileAndImportGenerated(strictPath, {
+          bundleLocalModules: true,
+          failOnEntryError: true,
+        })
+        writeFileSync(strictPath, 'import * as broken from "../../src/modules/broken_compile/ai-tools";\\nexport { broken }')
+        await assert.rejects(discover, /broken_compile/)
+        writeFileSync(strictPath, 'import * as broken from "../../src/modules/broken_runtime_throw/ai-tools";\\nexport { broken }')
+        await assert.rejects(discover, /window is not defined/)
+
         const load = () => compileAndImportGenerated(generatedPath, { bundleLocalModules: true })
 
         const first = await load()

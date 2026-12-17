@@ -97,6 +97,7 @@ export type CompileGeneratedOptions = {
    * Ignored under Jest, which requires the CJS artifact path.
    */
   bundleLocalModules?: boolean
+  failOnEntryError?: boolean
 }
 
 export async function compileAndImportGenerated(
@@ -113,7 +114,7 @@ export async function compileAndImportGenerated(
   }
 
   const jsPath = bundle
-    ? await compileBundledRegistry(tsPath, appRoot)
+    ? await compileBundledRegistry(tsPath, appRoot, options.failOnEntryError)
     : tsPath.replace(/\.ts$/, useJestCjsArtifact ? '.jest.cjs' : '.mjs')
   if (!bundle) {
     const runtime = useJestCjsArtifact ? 'cjs' : 'esm'
@@ -302,12 +303,16 @@ async function bundleSingleLocalModule(
   }
 }
 
-async function compileBundledRegistry(tsPath: string, appRoot: string): Promise<string> {
+async function compileBundledRegistry(
+  tsPath: string,
+  appRoot: string,
+  failOnEntryError = false,
+): Promise<string> {
   const esbuild = await import('esbuild')
   const generatedDir = path.dirname(tsPath)
   const registryFile = path.basename(tsPath)
   const tsSource = fs.readFileSync(tsPath, 'utf-8')
-  const matches = [...tsSource.matchAll(NAMESPACE_IMPORT_LINE)]
+  const matches = failOnEntryError ? [] : [...tsSource.matchAll(NAMESPACE_IMPORT_LINE)]
 
   if (matches.length === 0) {
     const result = await esbuild.build({
