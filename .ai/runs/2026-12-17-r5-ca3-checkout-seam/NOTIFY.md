@@ -9,3 +9,7 @@
 
 ## 2026-12-17T10:02:40Z — checkpoint 1
 - Steps 1.1–1.7 done; cart unit 771 pass, cart typecheck pass, checkout unit 769 pass, cart real-PG 80 pass.
+
+## 2026-12-17T10:13:10Z — decision: gift-code row fix (Step 2.3b)
+- TC-CART-LOCK-06 on real PostgreSQL found a pre-existing defect in lib/promotionContext.ts: a new gift line was created without an id (the PK is DB-generated), so its CartPromotionApplication row had cart_line_id null; on the next re-price the kept gift produced no application entry and the code-bearing rows were deleted, so the gift code was lost and the following re-price (e.g. cart.lock) removed the gift line.
+- Fixed in-card (promotionContext.ts is already a CA3 file): the gift line gets its id at create time, and a kept gift line whose promotion already has a row keeps that row pointed at the line (code linkage carried over). Matches spec §6 (an entered code row survives until removed or lapsed) and rev 10.7 (gift row names its line). Unit tests fail without the fix.

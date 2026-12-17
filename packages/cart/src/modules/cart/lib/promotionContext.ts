@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { TransactionContext } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -429,6 +430,7 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       })
 
       const giftLine = em.create(CartLine, {
+        id: randomUUID(),
         organizationId: cart.organizationId,
         tenantId: cart.tenantId,
         cartId: cart.id,
@@ -476,11 +478,17 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       adjustments.push(buildOrderDiscountDraft(promotionId, effect, cart.locale))
       pushApplication(promotionId, { cartLineId: null, effect, amountNet: effect.amountNet, amountGross: effect.amountGross })
     }
-    for (const { promotionId, effect } of newFreeItemEffects) {
-      const createdLine = createdGiftLineByKey.get(giftLineKey(promotionId, effect.productId, effect.variantId ?? null))
+    // A kept gift line keeps the row its promotion already has (pointed at the line), so an
+    // entered gift code survives every later re-price; a kept gift without a row gets none.
+    const promotionsWithApplications = new Set(existingApplications.map((application) => application.promotionId))
+    for (const { promotionId, effect } of freeItemEffects) {
+      const key = giftLineKey(promotionId, effect.productId, effect.variantId ?? null)
+      const createdLine = createdGiftLineByKey.get(key)
+      const keptLine = promotionsWithApplications.has(promotionId) ? existingGiftByKey.get(key) : undefined
       // A rejected gift (visibility/missing product) never got a line — no application row.
-      if (!createdLine) continue
-      pushApplication(promotionId, { cartLineId: createdLine.id, effect, amountNet: null, amountGross: null })
+      const giftLine = createdLine ?? keptLine
+      if (!giftLine) continue
+      pushApplication(promotionId, { cartLineId: giftLine.id, effect, amountNet: null, amountGross: null })
     }
 
     // ---- Sync `CartPromotionApplication` rows to the current evaluation (mutations only:
