@@ -45,3 +45,12 @@ Not run locally. Running it needs a live app and database, and the wave-5 rules 
 ## Design-system pass
 
 Skipped: no UI file changed.
+
+## After the review fixes (3d93749884)
+
+| Command | Result |
+|---------|--------|
+| `yarn workspace @open-mercato/cart test` | pass (845 tests) |
+| `yarn workspace @open-mercato/cart typecheck` | pass |
+| `yarn workspace @open-mercato/cart test:pg-integration` | pass (84 tests) |
+| `yarn workspace @open-mercato/checkout test` | pass (769 tests) |

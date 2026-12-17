@@ -31,7 +31,7 @@
 | 2 | 2.4 | Real-PostgreSQL conversion side: LOCK-06, LOCK-11, rest of LOCK-13 | inline | done | 6903c3dae0 |
 | 2 | 2.5 | Upgrade fragment | inline | done | 9d18e28d4d |
 | 2 | 2.5b | Gate fix: mirror the cart migration snapshot into core's moved-module compat copy | inline | done | d4aed49156 |
-| 2 | 2.6-review-fix | Review fixes: attempt cap, document id check, release before events, parsed line map, facade context skip, upgrade note | inline | done | |
+| 2 | 2.6-review-fix | Review fixes: attempt cap, document id check, release before events, parsed line map, facade context skip, upgrade note | inline | done | 3d93749884 |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session, and every Step edits the same three files (`commands/lock.ts`, `lib/cartService.ts`, `lock.test.ts`).
 
