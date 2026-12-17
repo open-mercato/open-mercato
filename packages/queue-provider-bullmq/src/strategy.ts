@@ -7,11 +7,25 @@ import type {
   ProcessResult,
   EnqueueOptions,
   QueueJobScope,
+  PruneFailedOptions,
+  PruneFailedResult,
   FailedJobSummary,
   QueueProcessingStats,
   InFlightJobSummary,
   RecentJob,
 } from '@open-mercato/queue-provider-kit/types'
+import {
+  DEFAULT_FAILED_JOB_PRUNE_MAX_SCAN,
+  DEFAULT_FAILED_JOB_PRUNE_TIME_BUDGET_MS,
+  DEFAULT_FAILED_JOB_RETENTION_HOURS,
+  FAILED_JOB_RETENTION_COUNT,
+  FAILED_JOB_SWEEP_INTERVAL_MS,
+  buildRemoveOnFailOption,
+  normalizePositiveBound,
+  resolveFailedJobRetentionHours,
+  resolvePruneFailedRetentionHours,
+} from '@open-mercato/queue-provider-kit/failed-retention'
+import { computeRetentionCutoffHours } from '@open-mercato/shared/lib/retention/windows'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { getRedisUrlOrThrow, parseRedisUrl, REDIS_WIRE_PROTOCOL } from '@open-mercato/shared/lib/redis/connection'
 import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connection'
@@ -79,7 +93,7 @@ interface BullQueueInterface<T> {
     opts?: {
       jobId?: string
       removeOnComplete?: boolean | { count: number }
-      removeOnFail?: number
+      removeOnFail?: number | { age: number; count: number }
       delay?: number
       attempts?: number
       backoff?: { type: string; delay: number }
@@ -98,13 +112,29 @@ interface BullQueueInterface<T> {
   ) => Promise<Array<BullJobIntrospectionFields<T>>>
   /** Resolves a single job by id, or `undefined` when it does not exist. */
   getJob?: (id: string) => Promise<BullJobIntrospectionFields<T> | undefined>
-  /** The queue's ioredis client; used only for the unprefixed-backlog startup check. */
+  /** The queue's ioredis client (BullMQ v5: `queue.client`, BullMQ v6: `queue.backend.client`). */
   client?: Promise<UnprefixedBacklogClient>
+  backend?: { client?: Promise<UnprefixedBacklogClient> }
+}
+
+async function resolveBullQueueClient<T>(
+  queue: Pick<BullQueueInterface<T>, 'client' | 'backend'>,
+): Promise<UnprefixedBacklogClient | undefined> {
+  if (queue.client) return queue.client
+  if (queue.backend?.client) return queue.backend.client
+  return undefined
 }
 
 type UnprefixedBacklogClient = {
   llen: (key: string) => Promise<number>
   zcard: (key: string) => Promise<number>
+  scan?: (
+    cursor: string,
+    matchToken: 'MATCH',
+    pattern: string,
+    countToken: 'COUNT',
+    count: number,
+  ) => Promise<[string, string[]]>
 }
 
 /**
@@ -152,8 +182,14 @@ type BullProcessingJob<T> = {
   moveToDelayed: (timestamp: number, token?: string) => Promise<void>
 }
 
+interface BullRedisConnectionInterface {
+  client?: Promise<UnprefixedBacklogClient>
+  close: () => Promise<void>
+}
+
 interface BullMQModule {
   Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown; prefix?: string }) => BullQueueInterface<T>
+  RedisConnection?: new (opts: ConnectionOptions) => BullRedisConnectionInterface
   DelayedError: new () => Error
   Worker: new <T>(
     name: string,
@@ -174,6 +210,15 @@ type BullMQOtelModule = { BullMQOtel: new (options: { tracerName: string }) => o
 
 /** How many completed jobs BullMQ keeps per queue (payload-scrubbed) to sample processing times from. */
 export const COMPLETED_RETENTION_COUNT = 100
+
+const FAILED_JOB_PRUNE_PAGE_SIZE = 200
+const DEFAULT_REDIS_SCAN_MAX_STEPS = 500
+
+export {
+  DEFAULT_FAILED_JOB_RETENTION_HOURS,
+  FAILED_JOB_RETENTION_COUNT,
+  FAILED_JOB_SWEEP_INTERVAL_MS,
+}
 
 const REMOVABLE_JOB_STATES = ['waiting', 'delayed', 'prioritized', 'paused', 'waiting-children']
 
@@ -290,6 +335,74 @@ export function resolveBullMQResourceIdentity(name: string, options?: AsyncQueue
 }
 
 /**
+ * Discovers BullMQ queue names in Redis that currently have a `:failed` set under this
+ * deployment's BullMQ key prefix (`REDIS_KEY_PREFIX:bull` or `bull`), using bounded `SCAN`.
+ * Allows standalone `prune-failed --all` to reach quiet or retired queues without starting handlers.
+ */
+export async function discoverAsyncQueuesWithFailedJobs(options?: {
+  connection?: AsyncQueueOptions['connection']
+  maxScanSteps?: number
+}): Promise<string[]> {
+  const connection = resolveBullMQConnection(options?.connection)
+  const keyPrefixOptions = bullMQOptions({})
+  const prefix = keyPrefixOptions.prefix ?? 'bull'
+  const maxScanSteps = normalizePositiveBound(options?.maxScanSteps, DEFAULT_REDIS_SCAN_MAX_STEPS)
+
+  let bullmq: BullMQModule
+  try {
+    bullmq = await import('bullmq') as unknown as BullMQModule
+  } catch {
+    throw new Error(
+      'BullMQ is required for async queue strategy. Install it with: npm install bullmq'
+    )
+  }
+
+  // Prefer BullMQ's RedisConnection so discovery never creates a synthetic queue `:meta` key in Redis.
+  // Fall back to Queue only when a test double mocks BullMQ without exporting RedisConnection.
+  const closable: { close: () => Promise<void> } = bullmq.RedisConnection
+    ? new bullmq.RedisConnection(connection)
+    : new bullmq.Queue<unknown>('__om_prune_discovery__', {
+      connection,
+      ...keyPrefixOptions,
+    })
+  try {
+    const client = bullmq.RedisConnection
+      ? await (closable as BullRedisConnectionInterface).client
+      : await resolveBullQueueClient(closable as BullQueueInterface<unknown>)
+    if (!client || typeof client.scan !== 'function') return []
+
+    const pattern = `${prefix}:*:failed`
+    const keyLead = `${prefix}:`
+    const keyTail = ':failed'
+    const discovered = new Set<string>()
+    let cursor = '0'
+
+    for (let step = 0; step < maxScanSteps; step += 1) {
+      const [nextCursor, keys] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 200)
+      if (Array.isArray(keys)) {
+        for (const key of keys) {
+          if (typeof key !== 'string' || !key.startsWith(keyLead) || !key.endsWith(keyTail)) continue
+          const queueName = key.slice(keyLead.length, -keyTail.length)
+          if (queueName.length > 0 && !queueName.includes(':')) {
+            discovered.add(queueName)
+          }
+        }
+      }
+      cursor = nextCursor
+      if (cursor === '0') break
+    }
+
+    return [...discovered].sort((left, right) => left.localeCompare(right))
+  } finally {
+    try {
+      await closable.close()
+    } catch {
+      /* swallow shutdown errors */
+    }
+  }
+}
+
+/**
  * Creates a BullMQ-based async queue.
  *
  * This strategy provides:
@@ -346,6 +459,9 @@ export function createAsyncQueue<T = unknown>(
   let bullWorker: BullWorkerInterface | null = null
   let bullmqModule: BullMQModule | null = null
   let abandonedSweepTimer: ReturnType<typeof setInterval> | null = null
+  let failedRetentionSweepTimer: ReturnType<typeof setInterval> | null = null
+  let failedSweepInFlight = false
+  let pendingFailedSweep: Promise<void> | null = null
   let closing = false
 
   // In-flight `onJobAbandoned` calls. Detached from the caller that started them (the 'failed'
@@ -474,6 +590,290 @@ export function createAsyncQueue<T = unknown>(
       reportQueueError(sweepError as Error, 'queue.abandon_sweep_failed')
     }
   }
+
+  function isUnacknowledgedAbandonedJob(job: BullJobIntrospectionFields<StoredQueueJob<T>>): boolean {
+    const reason = job.failedReason ?? ''
+    if (!isAbandonedJobReason(reason)) return false
+    const ack = job.data?.metadata?.[ABANDON_REPORT_ACK_KEY]
+    return typeof ack !== 'string' || ack.trim().length === 0
+  }
+
+  async function pruneFailedJobsList(
+    jobs: ReadonlyArray<BullJobIntrospectionFields<StoredQueueJob<T>>>,
+    state: {
+      cutoffMs: number
+      dryRun: boolean
+      isBackgroundSweep: boolean
+      startedAt: number
+      maxScan: number
+      timeBudgetMs: number
+      seenIds: Set<string>
+      scanned: number
+      eligible: number
+      removed: number
+      skippedUnacknowledgedAbandoned: number
+      truncated: boolean
+    },
+  ): Promise<{ newJobsInBatch: number; keptInBatch: number }> {
+    let newJobsInBatch = 0
+    let keptInBatch = 0
+
+    for (const job of jobs) {
+      if (state.isBackgroundSweep && closing) {
+        state.truncated = true
+        break
+      }
+      if (state.scanned >= state.maxScan || Date.now() - state.startedAt >= state.timeBudgetMs) {
+        state.truncated = true
+        break
+      }
+      const dedupeKey = job.id ?? job.data?.id
+      if (dedupeKey !== undefined) {
+        if (state.seenIds.has(dedupeKey)) {
+          keptInBatch += 1
+          continue
+        }
+        state.seenIds.add(dedupeKey)
+      }
+      newJobsInBatch += 1
+      state.scanned += 1
+
+      if (typeof job.finishedOn !== 'number' || !Number.isFinite(job.finishedOn)) {
+        keptInBatch += 1
+        continue
+      }
+      if (job.finishedOn >= state.cutoffMs) {
+        keptInBatch += 1
+        continue
+      }
+      if (isUnacknowledgedAbandonedJob(job)) {
+        state.skippedUnacknowledgedAbandoned += 1
+        keptInBatch += 1
+        continue
+      }
+
+      state.eligible += 1
+      if (state.dryRun) {
+        keptInBatch += 1
+        continue
+      }
+
+      try {
+        if (typeof job.getState === 'function') {
+          const actualState = await job.getState()
+          if (actualState !== 'failed') {
+            state.eligible -= 1
+            keptInBatch += 1
+            continue
+          }
+        }
+        await job.remove()
+        state.removed += 1
+      } catch (removeError) {
+        logger.debug('Skipped removing failed job during retention sweep', {
+          jobId: job.id,
+          err: removeError as Error,
+        })
+        keptInBatch += 1
+      }
+    }
+
+    return { newJobsInBatch, keptInBatch }
+  }
+
+  async function pruneFailedInternal(
+    options: PruneFailedOptions | undefined,
+    isBackgroundSweep: boolean,
+  ): Promise<PruneFailedResult> {
+    const retentionHours = resolvePruneFailedRetentionHours(options?.retentionHours)
+    const dryRun = options?.dryRun === true
+    if (retentionHours === null) {
+      return {
+        queue: name,
+        strategy: 'async',
+        retentionHours: null,
+        cutoff: null,
+        dryRun,
+        scanned: 0,
+        eligible: 0,
+        removed: 0,
+        skippedUnacknowledgedAbandoned: 0,
+        truncated: false,
+      }
+    }
+
+    const now = options?.now ?? new Date()
+    const cutoffDate = computeRetentionCutoffHours(retentionHours, now)
+    const cutoffMs = cutoffDate.getTime()
+    const maxScan = normalizePositiveBound(options?.maxScan, DEFAULT_FAILED_JOB_PRUNE_MAX_SCAN)
+    const timeBudgetMs = normalizePositiveBound(options?.timeBudgetMs, DEFAULT_FAILED_JOB_PRUNE_TIME_BUDGET_MS)
+
+    const queue = await getQueue()
+    if (typeof queue.getJobs !== 'function') {
+      return {
+        queue: name,
+        strategy: 'async',
+        retentionHours,
+        cutoff: cutoffDate.toISOString(),
+        dryRun,
+        scanned: 0,
+        eligible: 0,
+        removed: 0,
+        skippedUnacknowledgedAbandoned: 0,
+        truncated: false,
+      }
+    }
+
+    const state = {
+      cutoffMs,
+      dryRun,
+      isBackgroundSweep,
+      startedAt: Date.now(),
+      maxScan,
+      timeBudgetMs,
+      seenIds: new Set<string>(),
+      scanned: 0,
+      eligible: 0,
+      removed: 0,
+      skippedUnacknowledgedAbandoned: 0,
+      truncated: false,
+    }
+
+    let offset = 0
+    while (true) {
+      if (isBackgroundSweep && closing) {
+        state.truncated = true
+        break
+      }
+      if (state.scanned >= maxScan || Date.now() - state.startedAt >= timeBudgetMs) {
+        state.truncated = true
+        break
+      }
+      const pageSize = Math.min(FAILED_JOB_PRUNE_PAGE_SIZE, Math.max(1, maxScan - state.scanned))
+      const batch = await queue.getJobs(['failed'], offset, offset + pageSize - 1, true)
+      if (isBackgroundSweep && closing) {
+        state.truncated = true
+        break
+      }
+      if (!Array.isArray(batch) || batch.length === 0) break
+
+      const { newJobsInBatch, keptInBatch } = await pruneFailedJobsList(batch, state)
+      if (state.truncated) break
+      if (batch.length < pageSize || newJobsInBatch === 0) break
+      offset += keptInBatch
+    }
+
+    if (state.removed > 0) {
+      logger.info('Pruned expired failed jobs', {
+        retentionHours,
+        cutoff: cutoffDate.toISOString(),
+        removed: state.removed,
+        skippedUnacknowledgedAbandoned: state.skippedUnacknowledgedAbandoned,
+        truncated: state.truncated,
+      })
+    }
+
+    return {
+      queue: name,
+      strategy: 'async',
+      retentionHours,
+      cutoff: cutoffDate.toISOString(),
+      dryRun,
+      scanned: state.scanned,
+      eligible: state.eligible,
+      removed: state.removed,
+      skippedUnacknowledgedAbandoned: state.skippedUnacknowledgedAbandoned,
+      truncated: state.truncated,
+    }
+  }
+
+  async function pruneFailed(options?: PruneFailedOptions): Promise<PruneFailedResult> {
+    return pruneFailedInternal(options, false)
+  }
+
+  function trackBackgroundSweep(task: Promise<void>): Promise<void> {
+    pendingFailedSweep = task
+    void task.finally(() => {
+      if (pendingFailedSweep === task) pendingFailedSweep = null
+    })
+    return task
+  }
+
+  async function sweepExpiredFailedJobs(): Promise<void> {
+    if (closing || failedSweepInFlight) return
+    if (resolveFailedJobRetentionHours() === null) return
+    failedSweepInFlight = true
+    const run = (async () => {
+      try {
+        await pruneFailedInternal(undefined, true)
+      } catch (sweepError) {
+        logger.error('Failed-job retention sweep failed', { err: sweepError as Error })
+        reportQueueError(sweepError as Error, 'queue.failed_retention_sweep_failed')
+      } finally {
+        failedSweepInFlight = false
+      }
+    })()
+    await trackBackgroundSweep(run)
+  }
+
+  async function runStartupSweepWithAbandonment(): Promise<void> {
+    if (!onJobAbandoned || closing) return
+    let failedJobs: Array<BullJobIntrospectionFields<StoredQueueJob<T>>> | null = null
+    try {
+      const queue = await getQueue()
+      if (typeof queue.getJobs !== 'function') return
+      failedJobs = await queue.getJobs(['failed'], 0, -1)
+      if (closing) return
+      for (const failedJob of failedJobs) {
+        if (closing) return
+        const reason = failedJob.failedReason ?? ''
+        if (!isAbandonedJobReason(reason)) continue
+        await reportAbandonedJob(failedJob, reason)
+      }
+    } catch (sweepError) {
+      logger.error('Abandoned-job sweep failed', { err: sweepError as Error })
+      reportQueueError(sweepError as Error, 'queue.abandon_sweep_failed')
+      return
+    }
+
+    if (closing || !failedJobs || failedJobs.length === 0) return
+    const retentionHours = resolveFailedJobRetentionHours()
+    if (retentionHours === null) return
+
+    failedSweepInFlight = true
+    try {
+      const cutoffDate = computeRetentionCutoffHours(retentionHours)
+      const state = {
+        cutoffMs: cutoffDate.getTime(),
+        dryRun: false,
+        isBackgroundSweep: true,
+        startedAt: Date.now(),
+        maxScan: DEFAULT_FAILED_JOB_PRUNE_MAX_SCAN,
+        timeBudgetMs: DEFAULT_FAILED_JOB_PRUNE_TIME_BUDGET_MS,
+        seenIds: new Set<string>(),
+        scanned: 0,
+        eligible: 0,
+        removed: 0,
+        skippedUnacknowledgedAbandoned: 0,
+        truncated: false,
+      }
+      await pruneFailedJobsList(failedJobs, state)
+      if (state.removed > 0) {
+        logger.info('Pruned expired failed jobs', {
+          retentionHours,
+          cutoff: cutoffDate.toISOString(),
+          removed: state.removed,
+          skippedUnacknowledgedAbandoned: state.skippedUnacknowledgedAbandoned,
+          truncated: state.truncated,
+        })
+      }
+    } catch (sweepError) {
+      logger.error('Failed-job retention sweep failed', { err: sweepError as Error })
+      reportQueueError(sweepError as Error, 'queue.failed_retention_sweep_failed')
+    } finally {
+      failedSweepInFlight = false
+    }
+  }
   // Resolved once: a BullMQOtel instance (delegate async tracing to BullMQ) or
   // undefined (use our own metadata._trace carrier instead). Memoized as the
   // in-flight promise so concurrent first-time callers share one resolution.
@@ -571,7 +971,7 @@ export function createAsyncQueue<T = unknown>(
       // immediately reduces each retained job's payload to ownership + type (see
       // `scrubCompletedJob`), so no handler payload outlives its run.
       removeOnComplete: { count: COMPLETED_RETENTION_COUNT },
-      removeOnFail: 1000,
+      removeOnFail: buildRemoveOnFailOption(resolveFailedJobRetentionHours()),
       attempts,
       backoff: { type: 'exponential', delay: 1000 },
       // `keepLastIfActive` is what turns BullMQ's deduplication from "drop the duplicate" into the
@@ -673,7 +1073,7 @@ export function createAsyncQueue<T = unknown>(
         .then(async (queue) => warnOnUnprefixedBacklog(
           name,
           keyPrefixOptions.prefix,
-          queue.client ? await queue.client : undefined,
+          await resolveBullQueueClient(queue),
           (message, fields) => logger.warn(message, fields),
         ))
         .catch((error: unknown) => {
@@ -768,14 +1168,21 @@ export function createAsyncQueue<T = unknown>(
 
     if (onJobAbandoned) {
       // Sweep immediately so reports lost to a previous process's crash are re-delivered as soon as
-      // a worker is back, then keep re-sweeping for anything the fast path loses while running.
-      // The timer is unref'd so it never holds the process open.
-      void sweepAbandonedJobs()
+      // a worker is back, then prune expired failed jobs from the same read before arming the
+      // periodic timers. Both timers are unref'd so they never hold the process open.
+      void trackBackgroundSweep(runStartupSweepWithAbandonment())
       abandonedSweepTimer = setInterval(() => {
         void sweepAbandonedJobs()
       }, resolveSweepIntervalMs())
       ;(abandonedSweepTimer as unknown as { unref?: () => void }).unref?.()
+    } else {
+      void sweepExpiredFailedJobs()
     }
+
+    failedRetentionSweepTimer = setInterval(() => {
+      void sweepExpiredFailedJobs()
+    }, FAILED_JOB_SWEEP_INTERVAL_MS)
+    ;(failedRetentionSweepTimer as unknown as { unref?: () => void }).unref?.()
 
     logger.info('Worker started', { concurrency })
 
@@ -818,6 +1225,10 @@ export function createAsyncQueue<T = unknown>(
       clearInterval(abandonedSweepTimer)
       abandonedSweepTimer = null
     }
+    if (failedRetentionSweepTimer) {
+      clearInterval(failedRetentionSweepTimer)
+      failedRetentionSweepTimer = null
+    }
     if (bullWorker) {
       await bullWorker.close()
       bullWorker = null
@@ -842,6 +1253,15 @@ export function createAsyncQueue<T = unknown>(
       // Bounded for the same reason as the abandoned reports above.
       await Promise.race([
         Promise.allSettled([...pendingScrubs]),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000)
+          ;(timer as unknown as { unref?: () => void }).unref?.()
+        }),
+      ])
+    }
+    if (pendingFailedSweep) {
+      await Promise.race([
+        pendingFailedSweep.catch(() => undefined),
         new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 2000)
           ;(timer as unknown as { unref?: () => void }).unref?.()
@@ -1092,6 +1512,7 @@ export function createAsyncQueue<T = unknown>(
     process,
     clear,
     removeQueuedJobsByScope,
+    pruneFailed,
     close,
     getJobCounts,
     getFailedJobsSummary,

@@ -609,31 +609,41 @@ describe('--help never triggers side effects (issue #5581)', () => {
       consoleErrorSpy.mockRestore()
     })
 
-    it('prints usage instead of destroying data when greenfield --yes --help is passed', async () => {
+    it('states that greenfield requires --yes and never resets on --help', async () => {
       const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
       const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
-      const dbGreenfield = jest.fn()
+      registerCliModules([])
 
-      registerCliModules([
-        {
-          id: 'db',
-          cli: [{
-            command: 'greenfield',
-            help: 'Destroys all data.',
-            run: dbGreenfield,
-          }],
-        } as any,
-      ])
-
-      // --yes is the flag that skips greenfield's confirmation prompt, so pairing it with
-      // --help is the scenario that must never reach `run`, regardless of flag order.
       const exitCode = await run(['node', 'mercato', 'db', 'greenfield', '--yes', '--help'])
 
       expect(exitCode).toBe(0)
-      expect(dbGreenfield).not.toHaveBeenCalled()
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('requires --yes (-y) to proceed'))
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Database reset target'))
 
       consoleLogSpy.mockRestore()
       consoleErrorSpy.mockRestore()
+    })
+
+    it('forwards both greenfield approval flags and requires one to be present', async () => {
+      jest.spyOn(console, 'log').mockImplementation()
+      registerCliModules([])
+      const resolver = {}
+      const dbGreenfield = jest.fn().mockResolvedValue(undefined)
+      jest.doMock('../lib/resolver', () => ({ createResolver: () => resolver }))
+      jest.doMock('../lib/db', () => ({ dbGreenfield }))
+      try {
+        await expect(run(['node', 'mercato', 'db', 'greenfield'])).resolves.toBe(0)
+        await expect(run(['node', 'mercato', 'db', 'greenfield', '--yes'])).resolves.toBe(0)
+        await expect(run(['node', 'mercato', 'db', 'greenfield', '-y'])).resolves.toBe(0)
+        expect(dbGreenfield.mock.calls).toEqual([
+          [resolver, { yes: false }],
+          [resolver, { yes: true }],
+          [resolver, { yes: true }],
+        ])
+      } finally {
+        jest.dontMock('../lib/resolver')
+        jest.dontMock('../lib/db')
+      }
     })
 
     it('forwards --help to commands that declare handlesHelp', async () => {
@@ -789,6 +799,7 @@ describe('--help never triggers side effects (issue #5581)', () => {
       const printed = consoleLogSpy.mock.calls.map((call) => String(call[0])).join('\n')
       expect(printed).toContain('Usage: mercato init')
       expect(printed).toContain('--skip-if-initialized')
+      expect(printed).toContain('non-terminal approval is deprecated during 0.12.x')
 
       consoleLogSpy.mockRestore()
       consoleErrorSpy.mockRestore()
@@ -1850,6 +1861,28 @@ describe('init command failure output', () => {
       expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
       expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users']))
       expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it.each(['true', '1', 'false'])('protects managed bootstrap output with OM_INTEGRATION_TEST=%s', async (integrationMode) => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+    process.env.NODE_ENV = 'production'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Ephemeral-Owner-937!'
+    process.env.OM_INTEGRATION_TEST = integrationMode
+    process.env.OM_INIT_SUMMARY_COLUMNS = '120'
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Ephemeral-Owner-937!']))
+      const output = consoleLogSpy.mock.calls.map((args) => args.join(' ')).join('\n')
+      expect(output).not.toContain('Ephemeral-Owner-937!')
+      expect(output).toContain(integrationMode === 'false' ? 'Password:  as provided' : '[redacted]')
     } finally {
       process.env = previousEnv
     }

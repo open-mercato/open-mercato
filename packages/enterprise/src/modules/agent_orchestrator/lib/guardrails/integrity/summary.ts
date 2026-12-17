@@ -54,6 +54,14 @@ function evidenceRecord(evidence: unknown): Record<string, unknown> | null {
   return evidence as Record<string, unknown>
 }
 
+/** The pre-repair raw-output artifact key a check row's evidence points at, if any. */
+export function readRawOutputKey(evidence: unknown): string | null {
+  const rawOutput = evidenceRecord(evidence)?.rawOutput
+  if (!rawOutput || typeof rawOutput !== 'object') return null
+  const key = (rawOutput as Record<string, unknown>).key
+  return typeof key === 'string' && key.length > 0 ? key : null
+}
+
 function countOf(value: number | null | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
 }

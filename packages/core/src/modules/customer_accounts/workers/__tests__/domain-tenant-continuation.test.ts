@@ -8,16 +8,24 @@ const mappings = [
   { id: 'domain-a', tenantId: 'tenant-a', organizationId: 'org-a' },
   { id: 'domain-b', tenantId: 'tenant-b', organizationId: 'org-b' },
 ]
-const maintenance = { findPendingVerification: jest.fn(async () => mappings), findPendingTls: jest.fn(async () => mappings), verify: jest.fn(), healthCheck: jest.fn() }
+const maintenance = {
+  findExpiredMappingScopes: jest.fn<Promise<Array<{ tenantId: string; organizationId: string }>>, []>(async () => []),
+  findPendingVerification: jest.fn(async () => mappings),
+  findPendingTls: jest.fn(async () => mappings),
+  pruneExpiredMappings: jest.fn(),
+  verify: jest.fn(),
+  healthCheck: jest.fn(),
+}
 const tenantVerify = jest.fn(async () => ({ domainMapping: { status: 'verified' } }))
 const tenantHealth = jest.fn(async () => ({ status: 'active' }))
+const tenantPrune = jest.fn(async () => undefined)
 const ctx = { resolve: () => maintenance } as unknown as JobContext & { resolve: <T = unknown>(name: string) => T }
 const job = { payload: {} } as QueuedJob
 
 beforeEach(() => {
   jest.clearAllMocks()
   __testing__.reset()
-  jest.mocked(runCustomerMaintenanceTenant).mockImplementation(async (_scope, _fallback, callback) => callback({ resolve: () => ({ verify: tenantVerify, healthCheck: tenantHealth }) } as never))
+  jest.mocked(runCustomerMaintenanceTenant).mockReset().mockImplementation(async (_scope, _fallback, callback) => callback({ resolve: () => ({ verify: tenantVerify, healthCheck: tenantHealth, pruneExpiredMappings: tenantPrune }) } as never))
 })
 
 it('keeps verification and follow-up TLS work inside each discovered tenant continuation', async () => {
@@ -41,4 +49,13 @@ it('runs each TLS retry through the bounded tenant container', async () => {
   expect(jest.mocked(runCustomerMaintenanceTenant).mock.calls.map(([scope]) => scope)).toEqual(mappings)
   expect(tenantHealth).toHaveBeenCalledTimes(2)
   expect(maintenance.healthCheck).not.toHaveBeenCalled()
+})
+
+it('prunes expired mappings only in their persisted tenant and organization', async () => {
+  const scopes = mappings.map(({ tenantId, organizationId }) => ({ tenantId, organizationId }))
+  maintenance.findExpiredMappingScopes.mockResolvedValueOnce(scopes)
+  await verify(job, ctx)
+  expect(tenantPrune.mock.calls).toEqual(scopes.map((scope) => [scope]))
+  expect(maintenance.pruneExpiredMappings).not.toHaveBeenCalled()
+  expect(tenantVerify).toHaveBeenCalledTimes(2)
 })

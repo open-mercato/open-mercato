@@ -137,6 +137,8 @@ const personDetailsSchema = {
   timezone: z.string().trim().max(120).optional(),
   linkedInUrl: clearableUrlSchema,
   twitterUrl: clearableUrlSchema,
+  doNotContact: z.boolean().optional(),
+  doNotEmail: z.boolean().optional(),
   companyEntityId: uuid().nullable().optional(),
 }
 
@@ -496,6 +498,8 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
   createOnly: z.boolean().optional(),
+  expectedOperation: z.enum(['create', 'update']).optional(),
+  expectedEntryId: uuid().nullable().optional(),
 }).superRefine(validateDictionaryBehavior).refine(
   (entry) => !entry.createOnly || entry.kind === 'activity_type',
   { path: ['createOnly'], message: 'Create-only is only supported for activity types' },

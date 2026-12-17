@@ -8,7 +8,7 @@ For a new module, start with:
 npx create-mercato-module init visits
 ```
 
-This creates `src/modules/visits`, registers `{ id: 'visits', from: '@app' }`, and runs generation. Implement the feature using `om-module-scaffold` and the relevant contracts; the starter is not a completed business feature. For an existing module, skip `init` and keep its current source.
+This creates `src/modules/visits`, registers `{ id: 'visits', from: '@app' }`, and runs generation. Implement the feature using `om-module-scaffold` and the relevant contracts; the starter is not a completed business feature. Create both `privacy.ts` and `data-exit.ts` for every module, even when the starter has no tables. Follow `.ai/guides/privacy.md` and run the privacy coverage test before and after publication. For an existing module, skip `init` and keep its current source.
 
 Preview a package before remote publication:
 
