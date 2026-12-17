@@ -78,7 +78,7 @@ Remediate all five follow-up security findings reported against PR #12644 (`BUG-
 
 ### Phase 4: Enforce project write access in staff.timesheets.tasks.status_change
 
-- [ ] 4.1 Enforce assertTaskProjectWriteAccess in statusChangeTaskCommand
+- [x] 4.1 Enforce assertTaskProjectWriteAccess in statusChangeTaskCommand — c9621d612e
 
 ### Phase 5: Harden promptInjection bare_imperative and fix retention false positive
 
