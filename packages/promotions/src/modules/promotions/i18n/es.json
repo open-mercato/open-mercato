@@ -249,6 +249,7 @@
   "promotions.list.empty.description": "Crea tu primera promoción para empezar a configurar reglas y beneficios.",
   "promotions.list.empty.title": "Aún no hay promociones",
   "promotions.list.errors.loadFailed": "No se pudieron cargar las promociones",
+  "promotions.list.filters.commaTagUnsupported": "Las etiquetas que contienen comas no se pueden usar como filtros.",
   "promotions.list.filters.cumulative": "Acumulable",
   "promotions.list.filters.cumulative.all": "Todas",
   "promotions.list.filters.cumulative.no": "No acumulable",

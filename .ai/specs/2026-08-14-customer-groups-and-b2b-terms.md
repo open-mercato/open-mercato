@@ -676,6 +676,8 @@ The user documentation states plainly that without an integration calling `settl
 7. A reinstatement reserves under `reinstate:{reserveKey}` (the released reservation's key), never under the released key itself (rule 3). A second pass finds that entry and writes nothing; if the entry exists but is not yet linked to the order, the pass links it.
 8. `adjust` keys are `adjust:client:{key}` when the client sends `idempotencyKey`, else `adjust:auto:{uuid}`; a replay of a client key returns the original entry.
 
+A redo of an undone adjustment posts a new entry under a fresh `adjust:auto:{uuid}` key. Re-sending the original client key would return the original entry and change nothing (2026-12-17, CG3b).
+
 **Commands, audit and undo (G20).** `adjust` is a command (`customer_groups.credit.adjust`) with an audit entry; its undo appends the inverse entry with `related_entry_id` set to the original and the key `undo:{entryId}`, never a delete. The command writes the ledger entry through `customerCreditServiceFactory` on the command's transactional `em`, so the entry and the audit log commit together. Limit and hold changes are the command `customer_groups.credit_account.update` with an audit entry and an undo (D-R5-CG6, §5.4). `reserve`, `release`, `settle` and the order link are service operations, not undoable from the audit UI; reversal is always the counter-entry above. They write no action-log entry: the ledger row itself, with `created_by_actor_type`, `created_by_user_id`, `source_type`, `source_id` and `idempotency_key`, is their audit trail (D-R5-CG2).
 
 **Order lifecycle (D-R5-CG1, D-R5-CG7, D-R5-CG8).** Persistent subscribers keep the credit hold in step with the order:
@@ -1367,6 +1369,14 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-17 (Release 5 re-landing step CG3b implemented, #12952)
+
+- CG3b implemented: the command `customer_groups.credit.adjust` and `POST …/credit-accounts/:id/adjust` (§9). The body is `{ amount: MoneyInput, note, idempotencyKey? }`. The amount is signed, in the account's currency and at its precision; otherwise the route answers `400 invalid_amount`. The command writes through `customerCreditServiceFactory` on its transactional `em` (`atomicWrite`, `atomicReplay`). The entry, the audit log and the undo's inverse entry therefore commit together, and `credit.adjusted` is emitted after the commit.
+- The answer is `200 { entry }`, with `amount` and `balanceAfter` as `MoneyInput`; a replay returns the original entry. Service errors map to the §9.2 statuses inside the command, so the audit-log undo and redo routes answer them too. Messages come from `customer_groups.errors.<code>`; the `invalid_amount` text now covers a negative limit and a zero adjustment.
+- §6.5: a redo of an undone adjustment posts a new entry under a fresh `adjust:auto:{uuid}` key (line after rule 8).
+- After a committed adjust, undo or redo, the credit-account CRUD cache entry of the account is invalidated.
+- The integration spec is TC-CGRP-033.
+
 ### 2026-12-17 (Release 5 re-landing step CG7 implemented, #12974)
 
 - CG7 implemented: the three staff and four portal purchase-approval routes (§9), the four approval features (§9.1) with `employee` → `approvals.view`, `portal_admin` → both portal features and `buyer` → `portal.approvals.view`, the decide and list schemas, the error map and the approval i18n. No upgrade action (RL-3 does not apply); the existing-tenant steps are in the CG7 upgrade-notes fragment.
@@ -1574,3 +1584,5 @@ Also recorded the `PricingContext` ownership split with [Pricing Engine](./2026-
 - Initial specification.
 - Grounded in a survey of `customer_group_id` consumers: `catalog/lib/pricing.ts` (lines 65–66 matching, 83–84 scoring), `catalog/api/prices/route.ts`, `catalog/commands/prices.ts`, `catalog/commands/variants.ts`, `catalog/ai-tools/prices-offers-pack.ts`, `catalog/data/entities.ts`, `sales/data/entities.ts` (`SalesTaxRate`) — none of which is backed by an owning table.
 - Existing B2B surface reused rather than replaced: `CustomerCompanyProfile`, `CustomerCompanyBilling.payment_terms`, `CustomerEntityRole`, `CustomerPersonCompanyRole`.
+
+- 2026-12-17: Independent review requires current `customer_groups.credit.adjust` authority for adjustment undo/redo as well as POST; replay authorization uses the stored account tenant/organization. TC-CGRP-033 now denies audit-privileged actors lacking the financial feature without changing balances.

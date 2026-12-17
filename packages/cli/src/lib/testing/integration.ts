@@ -258,6 +258,7 @@ type EphemeralEnvironmentState = {
   formsEncryptionMasterKey?: string
   ownerPid?: number
   logPath?: string
+  superadminPassword?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -338,7 +339,8 @@ const PUBLISHED_PREVIEW_JWT_SECRETS = new Set([
   DEFAULT_EPHEMERAL_JWT_SECRET,
   'ci-ephemeral-test-jwt-secret-32-chars-min',
 ])
-const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
+const PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
+const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = `${randomBytes(34).toString('hex')}Aa1!`
 const PREVIEW_GENERATED_SECRETS = new Map<string, string>()
 
 export function isPreviewDeploymentEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -369,7 +371,7 @@ export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = proc
   const inherited = env.OM_INIT_SUPERADMIN_PASSWORD?.trim()
   const isPreview = isPreviewDeploymentEnvironment(env)
   if (isPreview) {
-    if (!inherited || inherited.toLowerCase() === DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
+    if (!inherited || inherited.toLowerCase() === PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
       throw new Error(
         '[preview] Refusing to start without a unique per-environment OM_INIT_SUPERADMIN_PASSWORD (published defaults are forbidden).',
       )
@@ -389,10 +391,15 @@ export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = proc
       return inherited
     } catch {
       console.warn(
-        '[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using the ephemeral default instead.',
+        '[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using a generated ephemeral credential instead.',
       )
     }
   }
+  resolveInitSuperadminCredentials([], {
+    ...env,
+    NODE_ENV: 'production',
+    OM_INIT_SUPERADMIN_PASSWORD: DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD,
+  })
   return DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD
 }
 
@@ -404,7 +411,7 @@ export function resolveEphemeralDerivedPassword(
   if (!isPreviewDeploymentEnvironment(env)) {
     return inherited && inherited.length > 0 ? inherited : 'secret'
   }
-  if (!inherited || inherited.toLowerCase() === DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
+  if (!inherited || inherited.toLowerCase() === PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
     throw new Error(
       `[preview] Refusing to start without a unique per-environment ${envKey} (published defaults are forbidden).`,
     )
@@ -2117,6 +2124,7 @@ export async function writeEphemeralEnvironmentState(input: {
   formsEncryptionMasterKey?: string
   ownerPid?: number
   logPath?: string
+  superadminPassword?: string
 }): Promise<void> {
   const providedTenantKey = input.tenantEncryptionKey?.trim()
   const providedFormsKey = input.formsEncryptionMasterKey?.trim()
@@ -2134,6 +2142,7 @@ export async function writeEphemeralEnvironmentState(input: {
     crudApiCache: input.crudApiCache ?? process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
+    superadminPassword: input.superadminPassword ?? resolveEphemeralSuperadminPassword(),
     tenantEncryptionKey: providedTenantKey || generatedKeys!.tenantEncryptionKey,
     formsEncryptionMasterKey: providedFormsKey || generatedKeys!.formsEncryptionMasterKey,
     ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
@@ -2144,10 +2153,17 @@ export async function writeEphemeralEnvironmentState(input: {
       : {}),
   }
   await mkdir(path.dirname(EPHEMERAL_ENV_FILE_PATH), { recursive: true })
-  await writeFile(EPHEMERAL_ENV_FILE_PATH, `${JSON.stringify(content, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  })
+  const temporaryStatePath = `${EPHEMERAL_ENV_FILE_PATH}.${randomBytes(16).toString('hex')}.tmp`
+  try {
+    await writeFile(temporaryStatePath, `${JSON.stringify(content, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    })
+    await rename(temporaryStatePath, EPHEMERAL_ENV_FILE_PATH)
+  } finally {
+    await rm(temporaryStatePath, { force: true })
+  }
 }
 
 export async function clearEphemeralEnvironmentState(): Promise<void> {
@@ -2227,6 +2243,9 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     crudApiCache: record.crudApiCache ?? 'true',
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
+    superadminPassword: typeof record.superadminPassword === 'string' && record.superadminPassword.length > 0
+      ? record.superadminPassword
+      : undefined,
     ...(tenantEncryptionKey !== undefined ? { tenantEncryptionKey } : {}),
     ...(formsEncryptionMasterKey !== undefined ? { formsEncryptionMasterKey } : {}),
     ...(ownerPid !== undefined ? { ownerPid } : {}),
@@ -3041,6 +3060,7 @@ function buildReusableEnvironment(
   databaseUrl: string,
   queueBaseDir: string,
   captureScreenshots: boolean,
+  superadminPassword: string,
   encryptionKeys: EphemeralEncryptionKeys,
 ): NodeJS.ProcessEnv {
   const isPreview = isPreviewDeploymentEnvironment()
@@ -3079,7 +3099,7 @@ function buildReusableEnvironment(
       // unique per-environment passwords and fail closed when unset.
       OM_INIT_ADMIN_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD'),
       OM_INIT_EMPLOYEE_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_EMPLOYEE_PASSWORD'),
-      OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
+      OM_INIT_SUPERADMIN_PASSWORD: superadminPassword,
       OM_INTEGRATION_TEST: isPreview ? 'false' : 'true',
       RATE_LIMIT_ENABLED: isPreview
         ? (process.env.RATE_LIMIT_ENABLED ?? 'true')
@@ -3204,6 +3224,10 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     return null
   }
 
+  if (!state.superadminPassword) {
+    return null
+  }
+
   const unavailable = await isEnvironmentUnavailable(state.baseUrl)
   if (unavailable) {
     log(`[${options.logPrefix}] Found stale ephemeral state. Clearing ${EPHEMERAL_ENV_FILE_PATH}.`)
@@ -3254,6 +3278,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.databaseUrl,
       state.queueBaseDir,
       state.captureScreenshots,
+      state.superadminPassword,
       storedEncryptionKeys,
     ),
     ownedByCurrentProcess: false,
@@ -5330,6 +5355,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         formsEncryptionMasterKey: commandEnvironment.FORMS_ENCRYPTION_MASTER_KEY,
         ownerPid: process.pid,
         logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
+        superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
       })
       return {
         baseUrl: applicationBaseUrl,
