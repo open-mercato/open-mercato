@@ -375,6 +375,7 @@
 
 <header class="doc-head">
   <h1>Deployment Access — Open Mercato Enterprise interactive prototype</h1>
+  <p><strong>Design simulation only — human acceptance pending.</strong> Provider pilots and protected runtime admission are not delivered or verified here. Journey buttons illustrate a future enabled deployment; automatic handoff remains off until its implementation acceptance gate passes.</p>
   <p class="muted" style="max-width:74ch;margin:0">
     Interactive flows derived from <code class="t-mono">.ai/specs/enterprise/2026-11-24-cloudflare-zero-trust-access.md</code>
     and <code class="t-mono">.ai/specs/enterprise/2026-12-02-vercel-deployment-access-provider.md</code> using Open Mercato’s
@@ -964,7 +965,7 @@
 <section class="screen" id="s5">
   <div class="screen-meta">
     <h2>5. Open Mercato two-factor authentication challenge (MFA)</h2>
-    <p>Phase 2 routes Enterprise SSO callbacks through Open Mercato’s canonical Security MFA challenge before issuing staff session cookies, preserving SSO provenance and re-checking live authority on completion.</p>
+    <p>The existing SSO callback already uses canonical Security admission and can issue a short-lived pending cookie. Phase 2 must withhold usable staff access and refresh credentials, preserve SSO provenance and re-check live authority before completion. All outcomes here are simulated.</p>
     <div class="screen-refs">
       <span class="ref">security/components/MfaChallengePanel.tsx</span>
       <span class="ref">security/components/TotpChallengeVerify.tsx</span>
@@ -982,6 +983,8 @@
         <div class="segmented" role="tablist" aria-label="MFA challenge state">
           <button type="button" role="tab" aria-selected="true" data-mfa-tab="ready">TOTP Ready</button>
           <button type="button" role="tab" aria-selected="false" data-mfa-tab="error">Invalid Code</button>
+          <button type="button" role="tab" aria-selected="false" data-mfa-tab="unavailable">Admission unavailable</button>
+          <button type="button" role="tab" aria-selected="false" data-mfa-tab="revoked">Authority revoked</button>
         </div>
       </div>
     </div>
@@ -1001,8 +1004,8 @@
           <div class="alert alert-error da-hidden" id="s5-error-alert" role="alert">
             <svg><use href="#ic-warn"/></svg>
             <div>
-              <div class="alert-title">Invalid verification code</div>
-              <div>The 6-digit code was rejected or has expired. Enter a fresh code or return to staff sign-in to retry.</div>
+              <div class="alert-title" id="s5-error-title">Invalid verification code</div>
+              <div id="s5-error-description">The 6-digit code was rejected or has expired. Enter a fresh code or return to staff sign-in to retry.</div>
             </div>
           </div>
 
@@ -1051,7 +1054,7 @@
   </div>
 
   <div class="notes">
-    <div class="note"><b>1</b><span>Cloudflare perimeter MFA and Open Mercato application MFA are enforced independently. Staff session cookies are minted only after Open Mercato’s challenge succeeds and live authority checks pass again.</span></div>
+    <div class="note"><b>1</b><span>Cloudflare perimeter MFA and Open Mercato application MFA are enforced independently. A pending auth cookie may precede the factor; usable staff access and refresh credentials must remain withheld until the applicable policy and live authority checks pass. This static prototype does not issue or verify credentials.</span></div>
     <div class="note"><b>2</b><span>Clicking <strong>More options</strong> reveals the existing Security module challenge providers (TOTP, Passkey, Email OTP, 2FA recovery code).</span></div>
   </div>
 </section>
@@ -1526,8 +1529,8 @@
                   <dl class="sso-kv-grid">
                     <div><dt>Surface host</dt><dd class="t-mono" id="s8-bind-host">staff.northwind.example</dd></div>
                     <div><dt>Perimeter adapter</dt><dd class="t-mono" id="s8-bind-adapter">cloudflare-access</dd></div>
-                    <div><dt>Auto staff handoff</dt><dd id="s8-bind-auto">Enabled (Phase 2 pilot verified)</dd></div>
-                    <div><dt>Application MFA</dt><dd>Enforced before session issuance</dd></div>
+                    <div><dt>Auto staff handoff</dt><dd id="s8-bind-auto">Off — awaiting Phase 2 pilot</dd></div>
+                    <div><dt>Application MFA</dt><dd>Required before usable staff credentials</dd></div>
                   </dl>
                 </div>
               </div>
@@ -1868,7 +1871,18 @@
   function setMfaTab(tab) {
     var err = document.getElementById('s5-error-alert');
     var input = document.getElementById('s5-totp');
-    if (err) err.classList.toggle('da-hidden', tab !== 'error');
+    var blocked = tab === 'unavailable' || tab === 'revoked';
+    var title = document.getElementById('s5-error-title');
+    var description = document.getElementById('s5-error-description');
+    var verify = document.getElementById('s5-verify-btn');
+    if (err) err.classList.toggle('da-hidden', tab === 'ready');
+    if (title) title.textContent = tab === 'unavailable' ? 'Security admission unavailable' : tab === 'revoked' ? 'SSO authority changed' : 'Invalid verification code';
+    if (description) description.textContent = tab === 'unavailable'
+      ? 'Simulated denial: no usable staff credentials are released. Matching IdP assurance cannot bypass an unavailable admission service. Return to staff sign-in and retry after recovery.'
+      : tab === 'revoked'
+        ? 'Simulated denial: the pending attempt and provisional session are revoked. A valid factor cannot restore changed SSO authority; start a fresh protected sign-in.'
+        : 'The 6-digit code was rejected or has expired. Enter a fresh code or return to staff sign-in to retry.';
+    if (verify) verify.disabled = blocked;
     if (input) input.classList.toggle('input-invalid', tab === 'error');
     document.querySelectorAll('[data-mfa-tab]').forEach(function (b) {
       if (b.getAttribute('role') === 'tab') {
@@ -1939,7 +1953,7 @@
       clientId: 'om_cf_oidc_northwind_staff_v1',
       bindingDesc: 'The Enterprise deployment profile binds this configuration to staff.northwind.example and controls whether automatic Cloudflare-to-SSO sign-in starts. Direct generic initiation outside the protected host is rejected.',
       adapter: 'cloudflare-access',
-      auto: 'Enabled (Phase 2 pilot verified)'
+      auto: 'Off — awaiting Phase 2 pilot'
     },
     auth0: {
       url: 'https://staff.northwind.example/backend/sso/config/sso-auth0-01',
@@ -1995,9 +2009,9 @@
     }
   }
   var testBtn = document.getElementById('s8-test-btn');
-  if (testBtn) testBtn.addEventListener('click', function () { showSsoFlash('Discovery successful — issuer is reachable (OIDC JWKS & authorization_endpoint verified).'); });
+  if (testBtn) testBtn.addEventListener('click', function () { showSsoFlash('Simulated discovery result — no provider contacted.'); });
   var saveBtn = document.getElementById('s8-save-btn');
-  if (saveBtn) saveBtn.addEventListener('click', function () { showSsoFlash('SSO configuration saved.'); });
+  if (saveBtn) saveBtn.addEventListener('click', function () { showSsoFlash('Simulated save — no configuration persisted.'); });
   var flashClose = document.getElementById('s8-flash-close');
   if (flashClose) flashClose.addEventListener('click', function () { document.getElementById('s8-flash').classList.add('da-hidden'); });
 
@@ -2010,7 +2024,7 @@
       statusBadge.className = isActive ? 'badge badge-success' : 'badge badge-neutral';
       statusBadge.innerHTML = isActive ? '<span class="dot"></span>Active' : '<span class="dot"></span>Inactive';
       toggleActiveBtn.textContent = isActive ? 'Deactivate' : 'Activate';
-      showSsoFlash(isActive ? 'SSO configuration activated.' : 'SSO configuration deactivated.');
+      showSsoFlash(isActive ? 'Simulated activation — no configuration changed.' : 'Simulated deactivation — no configuration changed.');
     });
   }
   var deleteBtn = document.getElementById('s8-delete-btn');
