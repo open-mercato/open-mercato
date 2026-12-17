@@ -1,5 +1,5 @@
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
-import { asFunction, asValue } from 'awilix'
+import { Lifetime, asValue } from 'awilix'
 import type { Kysely } from 'kysely'
 import type { FullTextSearchDriver } from './fulltext/types'
 import { SearchService } from './service'
@@ -333,11 +333,11 @@ export function registerScopedSearchModule(
   container: SearchContainer,
   options?: SearchModuleOptions,
 ): void {
-  const buildForCradle = (cradle: Record<string, unknown>) => {
+  const buildForScope = (scopedContainer: SearchContainer) => {
     let captured: Record<string, unknown> = {}
     const proxyContainer: SearchContainer = {
       resolve<T = unknown>(name: string): T {
-        return cradle[name] as T
+        return scopedContainer.resolve<T>(name)
       },
       register(registrations: Record<string, unknown>) {
         captured = registrations
@@ -347,7 +347,7 @@ export function registerScopedSearchModule(
     const unwrap = (reg: unknown) => {
       if (reg && typeof reg === 'object') {
         if (typeof (reg as { resolve?: unknown }).resolve === 'function') {
-          return (reg as { resolve: () => unknown }).resolve()
+          return (reg as { resolve: (c: SearchContainer) => unknown }).resolve(scopedContainer)
         }
         if ('value' in reg) return (reg as { value: unknown }).value
         if ('_value' in reg) return (reg as { _value: unknown })._value
@@ -361,9 +361,24 @@ export function registerScopedSearchModule(
     }
   }
   container.register({
-    _scopedSearchModule: asFunction((cradle: Record<string, unknown>) => buildForCradle(cradle)).scoped(),
-    searchService: asFunction((cradle: { _scopedSearchModule: ReturnType<typeof buildForCradle> }) => cradle._scopedSearchModule.searchService).scoped(),
-    searchStrategies: asFunction((cradle: { _scopedSearchModule: ReturnType<typeof buildForCradle> }) => cradle._scopedSearchModule.searchStrategies).scoped(),
-    searchIndexer: asFunction((cradle: { _scopedSearchModule: ReturnType<typeof buildForCradle> }) => cradle._scopedSearchModule.searchIndexer).scoped(),
+    _scopedSearchModule: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) => buildForScope(scopedContainer),
+    },
+    searchService: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) =>
+        scopedContainer.resolve<ReturnType<typeof buildForScope>>('_scopedSearchModule').searchService,
+    },
+    searchStrategies: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) =>
+        scopedContainer.resolve<ReturnType<typeof buildForScope>>('_scopedSearchModule').searchStrategies,
+    },
+    searchIndexer: {
+      lifetime: Lifetime.SCOPED,
+      resolve: (scopedContainer: SearchContainer) =>
+        scopedContainer.resolve<ReturnType<typeof buildForScope>>('_scopedSearchModule').searchIndexer,
+    },
   })
 }
