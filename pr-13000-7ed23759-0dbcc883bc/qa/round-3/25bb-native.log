@@ -1,0 +1,28 @@
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running test:integration (TC-AGENT-12059-proposal-deal-facts-scope|TC-CRM-12791-label-write-selection|TC-WMS-CATALOG-DELETE-001-stocked-variant|TC-CGRP-8406-order-credit-delete-restore) --screenshots
+[integration] Running Playwright suite...
+[integration] Checking whether an existing ephemeral environment can be reused...
+[integration] Reusing existing ephemeral environment at http://127.0.0.1:34601.
+[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using the ephemeral default instead.
+[integration] Ensuring Playwright Chromium is installed...
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+
+Running 7 tests using 1 worker
+
+  ✓  1 [integration] › packages/core/src/modules/customers/__integration__/TC-CRM-12791-label-write-selection.spec.ts:11:1 › TC-CRM-12791: rejected body and cookie selections never mutate labels in the fallback organization (1.3s)
+  ✓  2 [integration] › packages/core/src/modules/wms/__integration__/TC-WMS-CATALOG-DELETE-001-stocked-variant.spec.ts:130:3 › TC-WMS-CATALOG-DELETE-001: a catalog variant or product with warehouse stock cannot be deleted › variant DELETE answers 409 while stock or a reservation remains and succeeds once both are cleared (800ms)
+  ✓  3 [integration] › packages/core/src/modules/wms/__integration__/TC-WMS-CATALOG-DELETE-001-stocked-variant.spec.ts:146:3 › TC-WMS-CATALOG-DELETE-001: a catalog variant or product with warehouse stock cannot be deleted › product DELETE answers 409 while one of its variants holds stock and succeeds once it is cleared (745ms)
+  ✓  4 [integration] › packages/core/src/modules/wms/__integration__/TC-WMS-CATALOG-DELETE-001-stocked-variant.spec.ts:161:3 › TC-WMS-CATALOG-DELETE-001: a catalog variant or product with warehouse stock cannot be deleted › deleting a stocked product from the products list shows the refusal and keeps the row (2.9s)
+  ✓  5 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-8406-order-credit-delete-restore.spec.ts:97:3 › TC-CGRP-8406: actual order delete/undo 1 cycle(s) release and restore only unsettled credit through persistent workers (823ms)
+  ✓  6 [integration] › packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-8406-order-credit-delete-restore.spec.ts:97:3 › TC-CGRP-8406: actual order delete/undo 2 cycle(s) release and restore only unsettled credit through persistent workers (823ms)
+  ✓  7 [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:64:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › same-org viewer with deals.view sees title + tooltip; denied and cross-org viewers see short ref only (9.3s)
+
+  7 passed (3.9m)
+[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.
+[integration] Screenshot capture is enabled (override with --screenshots / --no-screenshots)
+⏱️ Done in 233855ms
