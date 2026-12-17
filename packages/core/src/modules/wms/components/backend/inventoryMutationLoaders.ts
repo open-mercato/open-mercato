@@ -130,7 +130,6 @@ async function resolveCatalogProductIdForVariant(catalogVariantId: string): Prom
   const params = buildQuery({ page: 1, pageSize: 1, id: catalogVariantId })
   const call = await apiCall<PagedResponse<{ id?: string | null; product_id?: string | null }>>(
     `/api/catalog/variants?${params}`,
-    { headers: OPTIONAL_LOOKUP_HEADERS },
   )
   if (!call.ok) return null
   const productId = call.result?.items?.[0]?.product_id
