@@ -1,0 +1,5 @@
+Test Suites: 1 passed, 1 total
+Tests:       37 passed, 37 total
+Snapshots:   0 total
+Time:        15.294 s, estimated 20 s
+Ran all test suites within paths "packages/cli/src/lib/generators/__tests__/module-facts.example-fact-coverage.test.ts".
