@@ -10,6 +10,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@open-mercato/ui/primi
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import type { DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import {
   formatCost,
   formatDurationMs,
@@ -42,11 +44,11 @@ const KIND_STYLE: Record<string, KindStyle> = {
   system: { icon: Settings2, chip: 'bg-muted text-muted-foreground', bar: 'bg-muted-foreground' },
 }
 
-function formatPreciseTime(iso: string | null, locale: string): string | null {
+export function formatPreciseTime(iso: string | null, locale: string, settings?: DisplaySettings): string | null {
   if (!iso) return null
   const parsed = new Date(iso)
   if (Number.isNaN(parsed.getTime())) return null
-  return parsed.toLocaleString(locale, {
+  const baseOptions: Intl.DateTimeFormatOptions = {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -54,7 +56,21 @@ function formatPreciseTime(iso: string | null, locale: string): string | null {
     minute: '2-digit',
     second: '2-digit',
     fractionalSecondDigits: 3,
-  })
+  }
+  const formatLocale = settings?.locale ?? locale
+  const timeZone = settings?.timeZone ?? undefined
+  try {
+    return parsed.toLocaleString(formatLocale, {
+      ...baseOptions,
+      ...(timeZone ? { timeZone } : {}),
+    })
+  } catch {
+    try {
+      return parsed.toLocaleString(locale || 'en', baseOptions)
+    } catch {
+      return parsed.toISOString()
+    }
+  }
 }
 
 function kindStyle(kind: string): KindStyle {
@@ -185,6 +201,7 @@ function RunDetails({
 }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const tokensIn = formatNumber(run.inputTokens, locale)
   const tokensOut = formatNumber(run.outputTokens, locale)
   const formattedReasoning = reasoningTokens != null ? formatNumber(reasoningTokens, locale) : null
@@ -219,8 +236,8 @@ function RunDetails({
       <DetailSection title={t('agent_orchestrator.traces.explorer.section.timing', 'Timing')}>
         <DetailList
           items={[
-            { label: t('agent_orchestrator.traces.explorer.started', 'Started'), value: formatPreciseTime(run.createdAt, locale) },
-            { label: t('agent_orchestrator.traces.explorer.ended', 'Ended'), value: formatPreciseTime(run.completedAt, locale) },
+            { label: t('agent_orchestrator.traces.explorer.started', 'Started'), value: formatPreciseTime(run.createdAt, locale, dateLocaleSettings) },
+            { label: t('agent_orchestrator.traces.explorer.ended', 'Ended'), value: formatPreciseTime(run.completedAt, locale, dateLocaleSettings) },
             { label: t('agent_orchestrator.traces.explorer.duration', 'Duration'), value: formatDurationMs(run.latencyMs) },
           ]}
         />
@@ -277,6 +294,7 @@ function LlmParameters({ row }: { row: LlmStepRow }) {
 function SpanDetails({ span, llmRow, toolCall }: { span: SpanView; llmRow: LlmStepRow | null; toolCall: ToolCallView | null }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const synthetic = span.id.startsWith('tool-call:')
   const hasAttributes = span.attributes != null && typeof span.attributes === 'object' && Object.keys(span.attributes as Record<string, unknown>).length > 0
   return (
@@ -333,8 +351,8 @@ function SpanDetails({ span, llmRow, toolCall }: { span: SpanView; llmRow: LlmSt
       <DetailSection title={t('agent_orchestrator.traces.explorer.section.timing', 'Timing')}>
         <DetailList
           items={[
-            { label: t('agent_orchestrator.traces.explorer.started', 'Started'), value: formatPreciseTime(span.startedAt, locale) },
-            { label: t('agent_orchestrator.traces.explorer.ended', 'Ended'), value: formatPreciseTime(span.endedAt, locale) },
+            { label: t('agent_orchestrator.traces.explorer.started', 'Started'), value: formatPreciseTime(span.startedAt, locale, dateLocaleSettings) },
+            { label: t('agent_orchestrator.traces.explorer.ended', 'Ended'), value: formatPreciseTime(span.endedAt, locale, dateLocaleSettings) },
             { label: t('agent_orchestrator.traces.explorer.duration', 'Duration'), value: formatDurationMs(span.durationMs) },
           ]}
         />

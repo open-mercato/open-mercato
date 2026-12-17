@@ -202,6 +202,8 @@ export interface AiToolDefinition<TInput = unknown, TOutput = unknown>
    * and must be explicitly whitelisted via the agent's `allowedTools`.
    */
   isMutation?: boolean
+  /** Agent approval callbacks receive submitted arguments by default. Opt into Zod output for both preview and execution. */
+  approvalInput?: 'submitted' | 'parsed'
   /**
    * True when the tool acts on multiple records in a single call. Routes the
    * `prepareMutation` wrapper into the batch code path (Step 5.6) — the tool

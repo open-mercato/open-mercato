@@ -1543,6 +1543,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       component: ({ value, error, values, setValue }) => values?.documentKind === 'order' ? (
         <SalesOrderDraftLines
           currencyCode={typeof values.currencyCode === 'string' ? values.currencyCode : defaultCurrency}
+          customerId={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
+          channelId={typeof values.channelId === 'string' ? values.channelId : null}
           organizationId={organizationId ?? null}
           tenantId={tenantId ?? null}
           lines={Array.isArray(value) ? value as SalesOrderLineDraft[] : []}
