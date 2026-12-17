@@ -17,7 +17,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec text: checkout view rules, checkout token read, D-CA3-3 drafts sentence, §8.3 exception, §16a DI row, changelog | inline | todo | |
+| 1 | 1.1 | Spec text: checkout view rules, checkout token read, D-CA3-3 drafts sentence, §8.3 exception, §16a DI row, changelog | inline | done | |
 | 1 | 1.2 | Schema: checkout_attempt, converted_checkout_attempt, converted_document_id/kind with check; migration and snapshot | inline | todo | |
 | 1 | 1.3 | Attempt fence on lock, extendOnly, unlock, markConverted and the stale-lock sweep | inline | todo | |
 | 1 | 1.4 | lock({ request }) route context, storefront 400, I7 store/customer assertion, context dropped for non-storefront carts | inline | todo | |
