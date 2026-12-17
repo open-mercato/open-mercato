@@ -80,6 +80,11 @@ const expectedPayload = {
   organizationId: ORG,
 }
 
+const expectedScope = {
+  tenantId: TENANT,
+  organizationId: ORG,
+}
+
 describe('WMS inventory lot events', () => {
   let emitWmsEvent: jest.Mock
 
@@ -100,7 +105,7 @@ describe('WMS inventory lot events', () => {
     await handler.execute({ id: 'lot-1' }, buildCtx(record))
 
     expect(record.deletedAt).toBeInstanceOf(Date)
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.deleted', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.deleted', expectedPayload, expectedScope)
   })
 
   it('routes every lot event to the availability cache invalidation subscriber', () => {
@@ -122,7 +127,7 @@ describe('WMS inventory lot events', () => {
     } as any)
 
     expect(record.deletedAt).toBeInstanceOf(Date)
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.deleted', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.deleted', expectedPayload, expectedScope)
   })
 
   it('emits wms.inventory_lot.created when a lot delete is undone', async () => {
@@ -138,7 +143,7 @@ describe('WMS inventory lot events', () => {
     } as any)
 
     expect(record.deletedAt).toBeNull()
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.created', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.created', expectedPayload, expectedScope)
   })
 
   it('emits wms.inventory_lot.updated when a lot update is undone, so a restored hold status is picked up', async () => {
@@ -154,6 +159,6 @@ describe('WMS inventory lot events', () => {
     } as any)
 
     expect(record.status).toBe('available')
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.updated', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.updated', expectedPayload, expectedScope)
   })
 })

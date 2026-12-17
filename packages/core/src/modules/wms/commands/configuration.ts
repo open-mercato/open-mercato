@@ -2396,7 +2396,7 @@ function emitInventoryLotEvent(
     lotId: lot.id,
     tenantId: lot.tenantId,
     organizationId: lot.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(lot)).catch(() => undefined)
 }
 
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {
