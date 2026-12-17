@@ -3,7 +3,8 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Lock } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -57,6 +58,8 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 export default function DataExitRunPage({ params }: { params?: { id?: string } }) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const runId = params?.id ?? ''
   const [detail, setDetail] = React.useState<DataExitRunDetail | null>(null)
   const [options, setOptions] = React.useState<DataExitOptions | null>(null)
@@ -267,10 +270,10 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Fact label={t('data_exit.detail.modules', 'Modules')}>
                 {run.moduleIds?.length ? run.moduleIds.join(', ') : t('data_exit.form.modulesAll', 'All modules')}
               </Fact>
-              <Fact label={t('data_exit.detail.scheduledFor', 'Scheduled for')}>{formatDateTime(run.scheduledFor)}</Fact>
-              <Fact label={t('data_exit.detail.startedAt', 'Started')}>{formatDateTime(run.startedAt)}</Fact>
-              <Fact label={t('data_exit.detail.finishedAt', 'Finished')}>{formatDateTime(run.finishedAt)}</Fact>
-              <Fact label={t('data_exit.detail.expiresAt', 'Archives deleted')}>{formatDateTime(run.retentionExpiresAt)}</Fact>
+              <Fact label={t('data_exit.detail.scheduledFor', 'Scheduled for')}>{formatDateTime(run.scheduledFor, locale, dateLocaleSettings)}</Fact>
+              <Fact label={t('data_exit.detail.startedAt', 'Started')}>{formatDateTime(run.startedAt, locale, dateLocaleSettings)}</Fact>
+              <Fact label={t('data_exit.detail.finishedAt', 'Finished')}>{formatDateTime(run.finishedAt, locale, dateLocaleSettings)}</Fact>
+              <Fact label={t('data_exit.detail.expiresAt', 'Archives deleted')}>{formatDateTime(run.retentionExpiresAt, locale, dateLocaleSettings)}</Fact>
               {run.kind === 'subject' && run.subjectSummary ? (
                 <>
                   <Fact label={t('data_exit.detail.subjects', 'Data subjects')}>
@@ -416,7 +419,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                         <TableCell className="font-mono text-xs text-muted-foreground" title={part.sha256}>
                           {part.sha256.slice(0, 16)}…
                         </TableCell>
-                        <TableCell>{formatDateTime(part.sealedAt)}</TableCell>
+                        <TableCell>{formatDateTime(part.sealedAt, locale, dateLocaleSettings)}</TableCell>
                         <TableCell className="text-right">
                           {part.available && canDownload ? (
                             <Button asChild size="sm" variant="outline">

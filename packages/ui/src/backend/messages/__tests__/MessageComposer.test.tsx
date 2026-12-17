@@ -639,8 +639,10 @@ describe('MessageComposer draft flow', () => {
     expect(payload.attachmentIds).toEqual(['attachment-1'])
   })
 
-  it('sends a text-only reply without opening or listing attachments when view access is absent', async () => {
-    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['messages.compose'] })
+  it.each(['pending', 'ready'] as const)('sends a text-only reply without listing attachments when policy is %s', async (state) => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue(
+      state === 'pending' ? { state } : { state, features: ['messages.compose'] },
+    )
     const onSuccess = jest.fn()
     jest.mocked(apiCall).mockImplementation(async (url) => {
       if (String(url).startsWith('/api/attachments')) {
