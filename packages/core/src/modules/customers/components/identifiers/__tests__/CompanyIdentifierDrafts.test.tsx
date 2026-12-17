@@ -95,6 +95,26 @@ describe('Company create duplicate checks', () => {
     expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [changed] }))
   })
 
+  it.each(['debounced', 'pending'])('discards the %s preview if another tab changes the request organization', async (stage) => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
+    const pending = Promise.withResolvers<typeof duplicate>()
+    jest.mocked(apiCall).mockReturnValueOnce(pending.promise)
+    document.cookie = 'om_selected_org=company-org'
+    try {
+      await renderDraftForm()
+      if (stage === 'pending') await act(() => jest.advanceTimersByTimeAsync(350))
+      document.cookie = 'om_selected_org=other-org'
+      await act(() => jest.advanceTimersByTimeAsync(350))
+      await act(async () => pending.resolve(duplicate))
+      expect(apiCall).toHaveBeenCalledTimes(stage === 'pending' ? 1 : 0)
+      expect(screen.queryByText(match.displayName)).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent(en['customers.identifiers.errors.scopeChanged'])
+      expect(createCrud).not.toHaveBeenCalled()
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+    }
+  })
+
   it('rejects a pending submission when the organization changes after a successful preview', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
     jest.mocked(apiCall).mockResolvedValue({ ...created, status: 200, result: { matches: [], truncated: false } })

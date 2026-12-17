@@ -16,7 +16,7 @@ const previewSchema = z.object({
   truncated: z.boolean(),
 })
 
-type Preview = 'loading' | 'failed' | 'invalid' | 'organization' | z.infer<typeof previewSchema>
+type Preview = 'loading' | 'failed' | 'invalid' | 'organization' | 'scopeChanged' | z.infer<typeof previewSchema>
 
 async function fetchPreview(body: string, isDraft: boolean, signal: AbortSignal): Promise<Preview> {
   try {
@@ -57,13 +57,21 @@ export function CompanyIdentifierPreview({ input, previews }: {
     const unregister = previews?.register(check)
     const timer = window.setTimeout(check.run, 350)
 
+    function rejectScopeChange() {
+      check.ready = true
+      setState({ request, preview: 'scopeChanged' })
+      return true
+    }
+
     async function load() {
       window.clearTimeout(timer)
+      if (previews && !previews.isScopeCurrent()) return rejectScopeChange()
       setState({ request, preview: 'loading' })
       timeout = window.setTimeout(() => controller.abort(), 5000)
       const preview = await fetchPreview(request.body, request.isDraft, controller.signal)
       window.clearTimeout(timeout)
       if (!active) return false
+      if (previews && !previews.isScopeCurrent()) return rejectScopeChange()
       check.ready = true
       setState({ request, preview })
       return typeof preview !== 'string' && (preview.matches.length > 0 || preview.truncated)
@@ -96,13 +104,13 @@ function PreviewContent({ preview, retry }: { preview: Preview | null; retry: ()
   if (typeof preview === 'string') {
     return (
       <Alert
-        status={preview === 'invalid' ? 'error' : 'warning'} style="lighter" size="sm"
+        status={preview === 'invalid' || preview === 'scopeChanged' ? 'error' : 'warning'} style="lighter" size="sm"
         action={preview === 'failed' ? (
           <Button type="button" variant="outline" size="sm" onClick={retry}>{t('customers.companies.detail.error.retry')}</Button>
         ) : undefined}
       >
         <AlertDescription>
-          {t(preview === 'organization' ? 'customers.identifiers.errors.organization' : `customers.identifiers.preview.${preview}`)}
+          {t(preview === 'organization' || preview === 'scopeChanged' ? `customers.identifiers.errors.${preview}` : `customers.identifiers.preview.${preview}`)}
         </AlertDescription>
       </Alert>
     )

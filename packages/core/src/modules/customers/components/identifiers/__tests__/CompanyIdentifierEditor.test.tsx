@@ -58,14 +58,17 @@ describe('Company identifier fields', () => {
     const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
     const version = getCurrentOrganizationScopeVersion()
     const { result } = renderHook(() => useIdentifierPreviews())
+    const pendingSubmit = result.current.assertCurrent
     try {
       document.cookie = 'om_selected_org=company-org'
       document.cookie = 'om_selected_tenant=company-tenant'
       act(() => emitOrganizationScopeChanged(initial, initial))
       expect(getCurrentOrganizationScopeVersion()).toBe(version)
       expect(() => result.current.assertCurrent(t)).not.toThrow()
+      expect(() => pendingSubmit(t)).not.toThrow()
       document.cookie = 'om_selected_org=another-org'
       expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
+      expect(() => pendingSubmit(t)).toThrow('customers.identifiers.errors.scopeChanged')
     } finally {
       document.cookie = 'om_selected_org=; max-age=0'
       document.cookie = 'om_selected_tenant=; max-age=0'

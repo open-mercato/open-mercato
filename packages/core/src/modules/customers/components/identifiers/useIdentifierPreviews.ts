@@ -14,6 +14,17 @@ export function useIdentifierPreviews(enabled = true) {
   const scopeVersion = useOrganizationScopeVersion()
   const selection = useOrganizationScopeDetail()
   const requestScope = React.useMemo(() => readRequestOrganizationScope() ?? selection, [selection])
+  const acceptedScope = React.useRef({ selection, requestScope })
+  React.useLayoutEffect(() => {
+    acceptedScope.current = { selection, requestScope }
+  }, [selection, requestScope])
+  const isScopeCurrent = React.useCallback(() => {
+    const current = readRequestOrganizationScope() ?? acceptedScope.current.selection
+    const expected = acceptedScope.current.requestScope
+    return scopeVersion === getCurrentOrganizationScopeVersion()
+      && expected.organizationId === current.organizationId
+      && expected.tenantId === current.tenantId
+  }, [scopeVersion])
   const latest = React.useRef(0)
   const [revision, setRevision] = React.useState(0)
   const previews = React.useMemo(() => {
@@ -68,16 +79,11 @@ export function useIdentifierPreviews(enabled = true) {
       }
     }
 
-    return { enabled, register, cancelSubmission, onSubmitCapture, recordEdit }
-  }, [enabled])
+    return { enabled, register, cancelSubmission, onSubmitCapture, recordEdit, isScopeCurrent }
+  }, [enabled, isScopeCurrent])
 
   function assertCurrent(t: TranslateFn) {
-    const current = readRequestOrganizationScope() ?? selection
-    if (scopeVersion !== getCurrentOrganizationScopeVersion()
-      || requestScope.organizationId !== current.organizationId
-      || requestScope.tenantId !== current.tenantId) {
-      throw createCrudFormError(t('customers.identifiers.errors.scopeChanged'))
-    }
+    if (!isScopeCurrent()) throw createCrudFormError(t('customers.identifiers.errors.scopeChanged'))
     if (revision !== latest.current) throw createCrudFormError(t('customers.identifiers.errors.draftChanged'))
   }
 

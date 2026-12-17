@@ -25,7 +25,7 @@ import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato/ui/backend/crud/CollapsibleZoneLayout'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
@@ -129,6 +129,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
+  const scopeVersion = useOrganizationScopeVersion()
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
   const companyFormOptions = React.useMemo(
     () => ({
@@ -660,7 +661,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 {activeTab === 'identifiers' && showIdentifiers && (
                   <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
                     <CompanyIdentifiersSection
-                      key={`${organizationId}:${companyId}`}
+                      key={`${scopeVersion}:${companyId}`}
                       companyId={companyId}
                       canManage={manageIdentifiers}
                       companyBusy={isDirty || isSaving}
