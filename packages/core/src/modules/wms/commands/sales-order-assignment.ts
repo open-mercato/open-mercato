@@ -58,6 +58,16 @@ function ensureAssignmentScope(ctx: CommandRuntimeContext, scope: ReturnType<typ
   if (scope.organizationId) ensureOrganizationScope(ctx, scope.organizationId)
 }
 
+/**
+ * `assigned_by` is a uuid column. An API-key caller has `sub = "api_key:<id>"`,
+ * so record the key id for it, as the inventory import does for `performedBy`.
+ */
+function resolveAssignedBy(ctx: CommandRuntimeContext): string | null {
+  const auth = ctx.auth
+  if (!auth) return null
+  return auth.isApiKey && auth.keyId ? auth.keyId : auth.sub ?? null
+}
+
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
@@ -166,7 +176,7 @@ const assignWarehouseHandler: CommandHandler<
     if (existing) {
       existing.warehouse = warehouse
       existing.notes = input.notes ?? null
-      existing.assignedBy = ctx.auth?.sub ?? null
+      existing.assignedBy = resolveAssignedBy(ctx)
       existing.updatedAt = new Date()
       await em.flush()
       await invalidateAssignmentEnricherCache(ctx, scope.tenantId)
@@ -178,7 +188,7 @@ const assignWarehouseHandler: CommandHandler<
       warehouse,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
-      assignedBy: ctx.auth?.sub ?? null,
+      assignedBy: resolveAssignedBy(ctx),
       notes: input.notes ?? null,
     })
     em.persist(assignment)
