@@ -4,7 +4,9 @@ jest.mock('../../lib/companyHierarchy', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (_key: string, fallback?: string) => _key === 'customers.deals.reopen.notFound'
+      ? '[translated] Missing deal'
+      : fallback ?? _key,
   }),
 }))
 
@@ -502,11 +504,12 @@ describe('customers commands undo custom fields', () => {
   })
 
   it.each([
-    { scenario: 'authorized scope', denied: false, foreignTenant: false, foreignOrganization: false, canReopen: true },
-    { scenario: 'foreign tenant', denied: true, foreignTenant: true, foreignOrganization: false, canReopen: true },
-    { scenario: 'foreign organization', denied: true, foreignTenant: false, foreignOrganization: true, canReopen: true },
-    { scenario: 'missing reopen permission', denied: true, foreignTenant: false, foreignOrganization: false, canReopen: false },
-  ])('deals.update undo restores custom fields ($scenario)', async ({ denied, foreignTenant, foreignOrganization, canReopen }) => {
+    { scenario: 'authorized scope', denied: false, foreignTenant: false, foreignOrganization: false, canReopen: true, missingAfterLock: false },
+    { scenario: 'foreign tenant', denied: true, foreignTenant: true, foreignOrganization: false, canReopen: true, missingAfterLock: false },
+    { scenario: 'foreign organization', denied: true, foreignTenant: false, foreignOrganization: true, canReopen: true, missingAfterLock: false },
+    { scenario: 'missing reopen permission', denied: true, foreignTenant: false, foreignOrganization: false, canReopen: false, missingAfterLock: false },
+    { scenario: 'deleted before lock', denied: false, foreignTenant: false, foreignOrganization: false, canReopen: true, missingAfterLock: true },
+  ])('deals.update undo restores custom fields ($scenario)', async ({ denied, foreignTenant, foreignOrganization, canReopen, missingAfterLock }) => {
     const handler = commandRegistry.get('customers.deals.update') as CommandHandler
     expect(handler).toBeDefined()
     const tenantId = TEST_TENANT_ID
@@ -577,8 +580,11 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
-      findOne: jest.fn(async (ctor, where: any) => {
-        if (ctor === CustomerDeal && where.id === existingDeal.id) return existingDeal
+      findOne: jest.fn(async (ctor, where: any, options?: { lockMode?: LockMode }) => {
+        if (ctor === CustomerDeal && where.id === existingDeal.id) {
+          if (missingAfterLock && options?.lockMode === LockMode.PESSIMISTIC_WRITE) return null
+          return existingDeal
+        }
         if (ctor === CustomerEntity) {
           if (where.id === personEntity.id) return personEntity
           if (where.id === companyEntity.id) return companyEntity
@@ -673,9 +679,11 @@ describe('customers commands undo custom fields', () => {
     }
 
     const undo = () => handler.undo!({ input: undefined, logEntry, ctx })
-    if (denied) {
+    if (denied || missingAfterLock) {
       const unchangedDeal = { ...existingDeal }
-      await expect(undo()).rejects.toMatchObject({ status: 403 })
+      await expect(undo()).rejects.toMatchObject(missingAfterLock
+        ? { status: 404, body: { error: '[translated] Missing deal' } }
+        : { status: 403 })
       expect(existingDeal).toEqual(unchangedDeal)
       expect(em.create).not.toHaveBeenCalled()
       expect(em.persist).not.toHaveBeenCalled()
@@ -685,7 +693,7 @@ describe('customers commands undo custom fields', () => {
       expect(setCustomFields).not.toHaveBeenCalled()
       expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
       expect(emitEvent).not.toHaveBeenCalled()
-      if (foreignTenant || foreignOrganization) {
+      if (foreignTenant || foreignOrganization || missingAfterLock) {
         expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
       } else {
         expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(

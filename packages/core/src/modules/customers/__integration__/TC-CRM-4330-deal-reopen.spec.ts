@@ -21,6 +21,7 @@ import {
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'audit_logs', 'directory'] }
@@ -341,6 +342,51 @@ test('closure undo requires scoped reopen access, including wildcard grants', as
     const authorizedToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
     await undoOk(request, authorizedToken, operation.undoToken, 'authorized closure undo')
     expect((await readDeal(request, token, dealId)).status).toBe('open')
+  } finally {
+    await deleteEntityIfExists(request, token, dealsPath, dealId)
+    await deleteUserIfExists(request, token, userId)
+    await deleteRoleIfExists(request, token, roleId)
+  }
+})
+
+
+test('generic status updates and reopening publish scoped request costs', async ({ request }, testInfo) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId } = getTokenContext(token)
+  const marker = randomUUID()
+  const email = `deal-cost-${marker}@example.test`
+  const password = `Qa1!-${randomUUID()}`
+  let dealId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+
+  try {
+    dealId = await createDealFixture(request, token, { title: `Deal request cost ${marker}`, status: 'open' })
+    roleId = await createRoleFixture(request, token, { name: `deal-cost-${marker}`, tenantId })
+    await setRoleAclFeatures(request, token, {
+      roleId,
+      features: ['customers.deals.view', 'customers.deals.manage', 'sales.reopen'],
+      organizations: [organizationId],
+    })
+    userId = await createUserFixture(request, token, { email, password, organizationId, roles: [roleId] })
+    const editorToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    for (const [status, label] of [['lost', 'status-update'], ['open', 'reopen']]) {
+      const before = await readDeal(request, token, dealId)
+      const response = await apiRequest(request, 'PUT', dealsPath, {
+        token: editorToken,
+        data: { id: dealId, status },
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: before.updatedAt },
+        retryTransport: false,
+      })
+      expect(response.status(), `Generic deal ${label}`).toBe(200)
+      const cost = readRequestCost(response)
+      expect(cost, `Generic deal ${label} request-cost header`).not.toBeNull()
+      expect(cost?.statements).toBeGreaterThan(0)
+      await testInfo.attach(`deal-generic-${label}-request-cost`, {
+        body: JSON.stringify(cost), contentType: 'application/json',
+      })
+      expect((await readDeal(request, token, dealId)).status).toBe(status)
+    }
   } finally {
     await deleteEntityIfExists(request, token, dealsPath, dealId)
     await deleteUserIfExists(request, token, userId)

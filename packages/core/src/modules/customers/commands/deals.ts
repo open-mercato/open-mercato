@@ -1299,7 +1299,10 @@ const updateDealCommand = {
           id: before.deal.id,
           ...scope,
         }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
-        if (!current) throw notFound('Deal not found')
+        if (!current) {
+          const { translate } = await resolveTranslations()
+          throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
+        }
         deal = current
         if (isDealClosedForReopen(deal) && !isDealClosedForReopen(before.deal)) {
           await ensureReopenAccess(ctx, em, deal)
