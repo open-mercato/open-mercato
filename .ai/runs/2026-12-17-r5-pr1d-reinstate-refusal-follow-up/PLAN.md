@@ -20,6 +20,7 @@
 | 2 | 2.2 | One reinstate-blocked notification group per order | inline | done | c665658205 |
 | 2 | 2.3 | Real-Postgres cases for the live-status fence | inline | done | fdf65113bd |
 | 3 | 3.1 | promotion_usages order_id index with migration, snapshot and upgrade note | inline | done | 15d0e4377a |
+| 3 | 3.2 | Mirror the promotions snapshot into the core compat copy | inline | done | af637b5e6a |
 
 `Exec` is `inline` throughout: five small Steps that share one reading of the PR1c code, the spec and the owner decisions.
 
@@ -76,6 +77,9 @@ Paths relative to `packages/promotions/src/modules/promotions/` unless stated.
 
 #### Step 3.1 — promotion_usages order_id index with migration, snapshot and upgrade note
 - `@Index` on `PromotionUsage`; `yarn db:generate`, keep only the index migration; snapshot; new fragment.
+
+#### Step 3.2 — Mirror the promotions snapshot into the core compat copy
+- Added at the final gate: `packages/core/src/__tests__/moved-ecommerce-modules-compat.test.ts` requires `packages/core/src/compat/migration-snapshots/promotions/.snapshot-open-mercato.json` to stay byte-identical to the promotions snapshot (precedent #12745). New migrations get no compat shim (precedent: cart, customer_groups, checkout, availability).
 
 ## Risks
 
