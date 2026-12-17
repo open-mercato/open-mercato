@@ -65,7 +65,6 @@ test.describe('TC-AGENT-12059: proposal facts deal lookup enforces CRM permissio
     browser,
     request,
   }, testInfo) => {
-    test.slow()
     expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()
 
     const superadminToken = await getAuthToken(request, 'superadmin')
