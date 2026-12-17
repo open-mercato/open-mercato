@@ -1,6 +1,6 @@
 {
   "changeClass": "knowledge-contract",
-  "baseRef": "2299f452cc8c6461b365ee71e7ced4d321a9c5a0",
+  "baseRef": "9fc524a3b7bff2db8a359d0f629793d9a4190f1c",
   "affectedCaseIds": [
     "OMH-030",
     "OMH-221",
@@ -29,7 +29,7 @@
     },
     {
       "path": "packages/create-app/README.md",
-      "sha256": "eea4a74b128e12d7cf24b4b25d360d6666f730f501bd337a523017223d79ea59"
+      "sha256": "58d09901da630bba5c2da06f455b1b5581a573c51fb5c59659e043dd91769f68"
     },
     {
       "path": "packages/create-app/agentic/guides/backend-ui.md",
@@ -45,7 +45,7 @@
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/cases.json",
-      "sha256": "b2d0fe28b1ad0d7662dbd500d40438e323a5e38ba92e38d33c99ac405a1a33b6"
+      "sha256": "8fa6964d109e2e757e10df9783ef7faf96f21b334c195db5501a4075cb6e6ab7"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/cases.schema.json",
@@ -53,7 +53,7 @@
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/source-link-inventory.json",
-      "sha256": "c5e43940448488a9cd0a76d59340f819f49956c4a50dbbf9760abb1691f3889a"
+      "sha256": "98c288c7704ca1103f45a677721cb07bf93ef26e209ddb18010089fd8f4f1ad7"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/validators.json",
@@ -69,11 +69,11 @@
     },
     {
       "path": "packages/create-app/scripts/source-links/source-link-inventory.json",
-      "sha256": "228b811c7a78acb5b05c8747148eb8d579d7cebac661ae221cf161271d5f03c8"
+      "sha256": "1c8d7d0121b12f128a470efe42f216da228a6ac6b29c9432af5e71460a62feed"
     },
     {
       "path": "packages/create-app/scripts/source-links/source-link-topics.json",
-      "sha256": "d8ec3299f1bf9b3e0cb5b84877f33dac146e285e538416de345eae24311217a3"
+      "sha256": "b486f081e467b031b0786df971edf8ff51ee648586455b3e28b5a778fd0a4764"
     }
   ],
   "generatedFiles": [],
@@ -89,9 +89,9 @@
   "sourceLinkInventory": {
     "path": "packages/create-app/scripts/source-links/source-link-inventory.json",
     "baselineRef": "f7c941570003f3abe920b1765995cbef98dcad0b",
-    "expectedOwnerCount": 35,
-    "expectedTopicCount": 183,
-    "resolvedLinkCount": 159,
+    "expectedOwnerCount": 36,
+    "expectedTopicCount": 184,
+    "resolvedLinkCount": 160,
     "baselineAssetCount": 8,
     "baselineDispositionCount": 136,
     "baselinePath": "packages/create-app/scripts/source-links/source-link-baseline.json",
