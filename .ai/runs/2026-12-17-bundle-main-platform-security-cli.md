@@ -238,7 +238,7 @@ add a small sibling testing helper only if the existing command registry require
 No default activation, schema, migration, production dependency, arbitrary
 command/SQL endpoint, or production contract change is permitted.
 
-- [ ] 5.4 Add inert/404 and no-write guard coverage; whitelist fixture scenarios and disposable fixture IDs.
+- [x] 5.4 Add inert/404 and no-write guard coverage; whitelist fixture scenarios and disposable fixture IDs. — `ed0122c8eb`, seven guard tests passed.
 - [ ] 5.5 Prove real scoped commit plus post-commit encryption HTTP503/Retry-After; actor/mode/command/replay-source/org rejection without leakage; snapshots and undoable gating; exact fixture cleanup.
 - [ ] 5.6 Re-review the resulting fixture/test head in all three source passes, then rebuild and execute the three native rounds.
 
@@ -279,6 +279,23 @@ branch, re-run the exact affected gate and instruction budget, then rebuild the
 final managed app and execute three native rounds. No hosted-green, native
 approval, packed-preset/certified-lane or human-QA claim follows from that gate.
 
-- [ ] 6.1 Integrate accepted harness branch and revalidate the exact eight-file gate.
+- [x] 6.1 Integrate accepted harness branch and revalidate the exact eight-file gate. — merge `446ed630b0`; 245 passed, zero failed/skipped; instruction-budget check passed.
 - [ ] 6.2 Record final head, rebuild the owned native environment, and verify three distinct complete rounds.
 - [ ] 6.3 Reconcile three source-engine reports at that head, publish evidence, and perform owned cleanup/claim handback.
+
+The original generator LRU fix remains intact at `b3ea8f975959f5f510784e77d59e56bf3e185431`,
+authored by Bernard van der Esch <b.vanderesch@gmail.com> on
+2026-12-17T16:15:21+01:00, cherry-picked from
+`342dde328f7219355f749515d8502c47ac673965`. Own integrated-head Node24
+Jest execution of `module-facts.example-fact-coverage.test.ts` with the actual
+CI `NODE_OPTIONS=--max-old-space-size=1024` passed 37 tests in 19.7 seconds;
+peak process RSS was 786216 KiB. No heap cap or assertion changed.
+A nonfatal duplicate fixture package-name warning was observed.
+
+Fresh hosted results at `530fd637a7` remain incomplete: the main test job
+failed during native dependency installation (`node-gyp` extraction input),
+and timezone shard 1 failed a sales command-registration expectation for
+`sales.documents.retire_creation_key`. Logs were read; the latter was referred
+to root as outside this task's source scope. Pending jobs are not substituted
+by these local checks. The final native qualification and source-engine
+rounds will use the next published head, without claiming hosted-green.
