@@ -930,7 +930,7 @@ export function CycleCountWizardDialog({
         payload.metadata = { notes: notes || undefined, setup: setupMetadata }
       }
 
-      await runMutation({
+      const posted = await runMutation({
         operation: async () => {
           const call = await apiCall<{
             ok?: boolean
@@ -974,7 +974,11 @@ export function CycleCountWizardDialog({
         isCurrent: () => balanceIsCurrent,
       })
 
-      const deltaLabel = formatSignedQuantity(variance)
+      const recordedDelta =
+        typeof posted.adjustmentDelta === 'string' && posted.adjustmentDelta.trim()
+          ? Number(posted.adjustmentDelta)
+          : Number.NaN
+      const deltaLabel = formatSignedQuantity(Number.isFinite(recordedDelta) ? recordedDelta : variance)
       flash(
         t('wms.backend.inventory.cycleCount.flash.success', 'Cycle count posted ({delta})', {
           delta: deltaLabel,

@@ -17,7 +17,10 @@ const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
 const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
-const mockT = (_key: string, fallback: string) => fallback ?? _key
+const mockT = (key: string, fallback: string, vars?: Record<string, string | number>) =>
+  (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) =>
+    vars && name in vars ? String(vars[name]) : match,
+  )
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockT,
 }))
@@ -262,5 +265,43 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     } finally {
       loadOnHand.mockResolvedValue('0')
     }
+  })
+})
+
+describe('CycleCountWizardDialog success flash (issue #11692)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(fetchCycleCountOnHand as jest.Mock).mockResolvedValue('0')
+  })
+
+  async function commitAndReadSuccessFlash(): Promise<string> {
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+    await waitFor(() =>
+      expect((flash as jest.Mock).mock.calls.some(([, kind]) => kind === 'success')).toBe(true),
+    )
+    return String((flash as jest.Mock).mock.calls.find(([, kind]) => kind === 'success')?.[0])
+  }
+
+  it('shows the adjustment the server recorded when it differs from the loaded variance', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '-4', movementId: 'movement-1' },
+      response: { ok: true, status: 200 },
+    })
+    await advanceToReviewStep()
+
+    expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-4)')
+  })
+
+  it('falls back to the loaded variance when the response has no adjustment', async () => {
+    ;(fetchCycleCountOnHand as jest.Mock).mockResolvedValue('2')
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true },
+      response: { ok: true, status: 200 },
+    })
+    await advanceToReviewStep()
+
+    expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-2)')
   })
 })
