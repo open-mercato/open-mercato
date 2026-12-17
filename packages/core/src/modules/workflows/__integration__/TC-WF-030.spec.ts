@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/catalogFixtures'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
-import { cancelWorkflowInstanceIfExists, pollWorkflowInstance, findInstanceUserTask, startWorkflowInstanceFixture, type UserTaskDetail } from '@open-mercato/core/modules/core/__integration__/helpers/workflowsFixtures'
+import { buildClaimableUserTaskDefinitionPayload, createWorkflowDefinitionFixture, deleteWorkflowDefinitionIfExists, cancelWorkflowInstanceIfExists, pollWorkflowInstance, findInstanceUserTask, startWorkflowInstanceFixture, type UserTaskDetail } from '@open-mercato/core/modules/core/__integration__/helpers/workflowsFixtures'
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createApiKeyFixture } from '@open-mercato/core/helpers/integration/apiKeysFixtures'
+import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectId } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 
 /**
@@ -82,6 +84,58 @@ test.describe('TC-WF-030: Checkout demo regression', () => {
       await deleteCatalogProductIfExists(request, adminToken, productId)
       await deleteEntityIfExists(request, adminToken, '/api/customers/companies', customerId)
       for (const actor of actors.reverse()) await actor.cleanup()
+    }
+  })
+
+  test('an API-key starter keeps audit identity and leaves a role-claimable human task', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const humanId = getTokenScope(token).userId
+    const base = buildClaimableUserTaskDefinitionPayload(Date.now(), '-api-key')
+    const definition = { ...base, definition: { ...base.definition, steps: base.definition.steps.map((step) =>
+      step.stepId === 'review' ? { ...step, userTaskConfig: {
+        ...step.userTaskConfig, assignedTo: '{{workflow.initiatedBy}}', assignedToRoles: ['admin'],
+      } } : step,
+    ) } }
+    let definitionId: string | null = null
+    let instanceId: string | null = null
+    let keyId: string | null = null
+    try {
+      definitionId = await createWorkflowDefinitionFixture(request, token, definition)
+      const key = await createApiKeyFixture(request, token, `QA workflow machine ${Date.now()}`, ['admin'])
+      keyId = key.id
+      expect(key.secret.length).toBeGreaterThan(0)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const response = await isolated.post('/api/workflows/instances', {
+          headers: { authorization: `ApiKey ${key.secret}` },
+          data: { workflowId: definition.workflowId, metadata: { initiatedBy: humanId } },
+        })
+        expect(response.status()).toBe(201)
+        const body = await readJsonSafe<{ data?: { instance?: { id: string; metadata?: { initiatedBy?: string } } } }>(response)
+        instanceId = expectId(body?.data?.instance?.id, 'Machine workflow instance created')
+        expect(body?.data?.instance?.metadata?.initiatedBy).toBe(`api_key:${key.id}`)
+      })
+      const pending = await findInstanceUserTask(request, token, expectId(instanceId, 'Instance id'), { statuses: ['PENDING'] })
+      const taskId = expectId(pending?.id, 'Role-queue task created')
+      const taskPath = `/api/workflows/tasks/${taskId}`
+      const readTask = async () => {
+        const response = await apiRequest(request, 'GET', taskPath, { token })
+        expect(response.status()).toBe(200)
+        return (await readJsonSafe<{ data?: UserTaskDetail & { assignedToRoles?: string[]; claimedBy?: string } }>(response))?.data
+      }
+      expect(await readTask()).toMatchObject({ assignedTo: null, assignedToRoles: ['admin'], status: 'PENDING' })
+      const claim = await apiRequest(request, 'POST', `${taskPath}/claim`, { token })
+      expect(claim.status()).toBe(200)
+      expect(await readTask()).toMatchObject({ claimedBy: humanId, status: 'IN_PROGRESS' })
+    } finally {
+      try {
+        await cancelWorkflowInstanceIfExists(request, token, instanceId)
+        await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+      } finally {
+        if (keyId) {
+          const response = await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(keyId)}`, { token })
+          expect(response.ok()).toBe(true)
+        }
+      }
     }
   })
 

@@ -636,7 +636,7 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
 
   describe('executeStep - USER_TASK step', () => {
-    test.each([undefined, {}, { initiatedBy: '' }, { initiatedBy: '  ' }, { initiatedBy: 'trigger:event-id' }, { initiatedBy: '  trigger:event-id  ' }])('missing initiator metadata cannot use editable context (%p)', (metadata) => {
+    test.each([undefined, {}, { initiatedBy: '' }, { initiatedBy: '  ' }, { initiatedBy: 'trigger:event-id' }, { initiatedBy: '  trigger:event-id  ' }, { initiatedBy: 'api_key:test-key' }, { initiatedBy: '  api_key:test-key  ' }])('missing initiator metadata cannot use editable context (%p)', (metadata) => {
       const instance = { ...mockInstance, metadata } as WorkflowInstance
       expect(interpolateVariables('{{workflow.initiatedBy}}', {
         initiatedBy: 'other-user', workflow: { initiatedBy: 'other-user' },
