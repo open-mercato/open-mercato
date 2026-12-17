@@ -135,7 +135,7 @@ describe('Tpay settlement status reconciliation', () => {
     expect(emit.mock.calls[0]).toEqual([
       'payment_gateways.payment.captured',
       expect.objectContaining({ transactionId: stored.id, previousStatus: 'pending', ...scope }),
-      expect.anything(),
+      undefined,
     ])
     expect(em.flush).toHaveBeenCalledTimes(1)
 
