@@ -1,7 +1,21 @@
+jest.mock('../../events', () => {
+  const actual = jest.requireActual('../../events')
+  return { ...actual, emitCartEvent: jest.fn((...args: unknown[]) => actual.emitCartEvent(...args)) }
+})
+
+import { asValue, createContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import { resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
+import { emitCartEvent } from '../../events'
 import { CartServiceImpl } from '../../lib/cartService'
 import type { CartServiceContainer } from '../../lib/cartService'
 import { releaseStaleCartLocks } from '../../lib/sweepers'
+import type { CartCreateCommandInput, CartCreateResult } from '../cart'
+import type { CartLinesAddInput } from '../lines'
+import type { CartPromotionsApplyInput } from '../promotions'
 import type {
   CartLockInput,
   CartLockResult,
@@ -22,10 +36,15 @@ import {
 } from './support/cartCommandRaceHarness'
 
 const describeWithPostgres = cartRacesRunAgainstPostgres ? describe : describe.skip
+const emitCartEventMock = emitCartEvent as jest.MockedFunction<typeof emitCartEvent>
+const PAY_LINK_REASON = 'checkout.pay_link:link-lock-06'
 
 /**
- * Cart spec §9.1 attempt fence (rev 10.2 — D-R5-CA14), slice CA3, on real PostgreSQL with the
- * real `cart.lock`, `cart.unlock` and `cart.markConverted` commands and the real sweep.
+ * Cart spec §9.1, slice CA3, on real PostgreSQL with the real `cart.lock`, `cart.unlock`,
+ * `cart.markConverted` and `cart.promotions.apply` commands and the real sweep:
+ * `TC-CART-LOCK-13` (attempt fence, D-R5-CA14), `TC-CART-CONC-09` (different attempts of one
+ * session), `TC-CART-LOCK-11` (conversion replay after a restart, D-R5-CA12) and
+ * `TC-CART-LOCK-06` (the sales snapshot reproduces `Cart.totals`, D-R5-CA6, D-R5-CA18).
  */
 describeWithPostgres('checkout seam attempt fence (real commands, PostgreSQL)', () => {
   let harness: CartRaceHarness | undefined
@@ -38,6 +57,10 @@ describeWithPostgres('checkout seam attempt fence (real commands, PostgreSQL)', 
   beforeAll(async () => {
     harness = await startCartRaceHarness('cart-checkout-seam')
   }, 120_000)
+
+  beforeEach(() => {
+    emitCartEventMock.mockClear()
+  })
 
   afterEach(async () => {
     expect(await h().releaseAll()).toEqual([])
@@ -195,6 +218,175 @@ describeWithPostgres('checkout seam attempt fence (real commands, PostgreSQL)', 
       expect(refusal.body).toMatchObject({ code: 'cart_locked', checkoutSessionId: fixture.session })
       const winningAttempt = first.ok ? 1 : 2
       expect(await lockRow(fixture.cart.cartId)).toMatchObject({ status: 'locked', checkoutAttempt: winningAttempt })
+    })
+  })
+  function convertedEvents(cartId: string): unknown[][] {
+    return emitCartEventMock.mock.calls.filter(
+      ([id, payload]) => id === 'cart.cart.converted' && (payload as { cartId?: string }).cartId === cartId,
+    )
+  }
+
+  /** A new command bus and request container: the command process after a restart. */
+  function restartedService(): CartServiceImpl {
+    const container = createContainer()
+    container.register({
+      em: asValue(h().orm.em.fork()),
+      commandBus: asValue(new CommandBus()),
+      dataEngine: asValue({
+        markOrmEntityChange: (): void => undefined,
+        flushOrmEntityChanges: async (): Promise<void> => undefined,
+      }),
+    })
+    return new CartServiceImpl(container)
+  }
+
+  async function orderLineMap(cartId: string) {
+    const lines = await h().readActiveLines(cartId)
+    return lines.map((line, index) => ({ cartLineId: line.id, salesOrderLineId: `order-line-${index + 1}` }))
+  }
+
+  describe('TC-CART-LOCK-13 cross-attempt fence (conversion half)', () => {
+    it("attempt 1 cannot read attempt 2's snapshot; attempt 2 converts once and replays, attempt 1's replay is 404", async () => {
+      const fixture = await fixtureLockedByAttemptTwo()
+      const before = await lockRow(fixture.cart.cartId)
+      const stale = { cartId: fixture.cart.cartId, ...fixture.scope, checkoutSessionId: fixture.session, checkoutAttempt: 1 }
+
+      await expect(service().getSalesSnapshot(stale)).rejects.toMatchObject({ status: 404 })
+      expect(await lockRow(fixture.cart.cartId)).toEqual(before)
+
+      const snapshot = await service().getSalesSnapshot({ ...stale, checkoutAttempt: 2 })
+      expect(snapshot.lines).toHaveLength(1)
+
+      const salesOrderId = crypto.randomUUID()
+      const lineMap = await orderLineMap(fixture.cart.cartId)
+      const holder = { checkoutSessionId: fixture.session, checkoutAttempt: 2, salesOrderId, lineMap }
+      const converted = await convert(fixture, holder)
+      expect(converted.alreadyConverted).toBeUndefined()
+
+      const replay = await restartedService().markConverted({ cartId: fixture.cart.cartId, ...fixture.scope, ...holder })
+      expect(replay).toEqual({ cart: expect.objectContaining({ status: 'converted' }), alreadyConverted: true })
+      const staleReplay = expectHttpRejection(
+        await track(restartedService().markConverted({ cartId: fixture.cart.cartId, ...fixture.scope, ...holder, checkoutAttempt: 1 })).settled,
+      )
+      expect(staleReplay.status).toBe(404)
+      expect(convertedEvents(fixture.cart.cartId)).toHaveLength(1)
+    })
+  })
+
+  describe('TC-CART-LOCK-11 conversion replay after a restart', () => {
+    it('replays the same session and order with alreadyConverted, writing and emitting nothing; anything else is 404', async () => {
+      const fixture = await seedFixture()
+      await lock(fixture, { checkoutAttempt: 1 })
+      const salesOrderId = crypto.randomUUID()
+      const lineMap = await orderLineMap(fixture.cart.cartId)
+      const holder = { checkoutSessionId: fixture.session, checkoutAttempt: 1, salesOrderId, lineMap }
+      await convert(fixture, holder)
+      const converted = await h().readCart(fixture.cart.cartId)
+      expect(converted).toMatchObject({ status: 'converted', convertedDocumentId: salesOrderId, convertedDocumentKind: 'order', convertedCheckoutAttempt: 1 })
+      expect(convertedEvents(fixture.cart.cartId)).toHaveLength(1)
+      expect(convertedEvents(fixture.cart.cartId)[0][1]).toMatchObject({
+        checkoutSessionId: fixture.session,
+        salesOrderId,
+        salesQuoteId: null,
+        lineMap,
+      })
+
+      const replay = await restartedService().markConverted({ cartId: fixture.cart.cartId, ...fixture.scope, ...holder })
+      expect(replay.alreadyConverted).toBe(true)
+      const afterReplay = await h().readCart(fixture.cart.cartId)
+      expect(afterReplay.updatedAt.getTime()).toBe(converted.updatedAt.getTime())
+      expect(convertedEvents(fixture.cart.cartId)).toHaveLength(1)
+
+      const refusals = [
+        { ...holder, salesOrderId: crypto.randomUUID() },
+        { checkoutSessionId: fixture.session, checkoutAttempt: 1, salesQuoteId: salesOrderId },
+        { ...holder, checkoutSessionId: `session-other-${fixture.cart.cartId}` },
+      ]
+      for (const refusal of refusals) {
+        const outcome = await track(restartedService().markConverted({ cartId: fixture.cart.cartId, ...fixture.scope, ...refusal })).settled
+        expect(expectHttpRejection(outcome).status).toBe(404)
+      }
+      expect((await h().readCart(fixture.cart.cartId)).updatedAt.getTime()).toBe(converted.updatedAt.getTime())
+    })
+
+    it('a legacy conversion without a recorded identity answers a later replay with 404', async () => {
+      const fixture = await seedFixture()
+      await lock(fixture)
+      await convert(fixture)
+      const row = await h().readCart(fixture.cart.cartId)
+      expect(row.convertedDocumentId ?? null).toBeNull()
+      const outcome = await track(
+        restartedService().markConverted({ cartId: fixture.cart.cartId, ...fixture.scope, checkoutSessionId: fixture.session, salesOrderId: crypto.randomUUID() }),
+      ).settled
+      expect(expectHttpRejection(outcome).status).toBe(404)
+    })
+  })
+
+  describe('TC-CART-LOCK-06 the sales snapshot reproduces Cart.totals', () => {
+    function runSystem<TInput, TResult>(commandId: string, input: TInput, scope: TenantScope): Promise<TResult> {
+      const trusted = h().systemContext(scope, PAY_LINK_REASON)
+      return h().runInContext<TInput, TResult>(commandId, input, trusted.ctx, trusted.metadata)
+    }
+
+    it('an order-scope percentage code on a taxed line, an override line and a gift code: totals equal per key at 4 dp', async () => {
+      const scope = h().newTenant()
+      const taxed = await h().seedPricedProduct(scope)
+      const overridden = await h().seedPricedProduct(scope)
+      const giftProduct = await h().seedPricedProduct(scope)
+      const gift = await h().seedGiftCodePromotion(scope, giftProduct)
+      const orderCode = await h().seedOrderPercentCodePromotion(scope, 15)
+
+      const created = await runSystem<CartCreateCommandInput, CartCreateResult>('cart.create', {
+        channel: 'pay_link', storeId: null, salesChannelId: null, currencyCode: 'USD', locale: 'en-US', taxMode: 'net',
+        customerId: null, customerUserId: null, email: null,
+      } as CartCreateCommandInput, scope)
+      const cartId = created.cartId
+      const addLine = (productId: string, quantity: string, extra: Partial<CartLinesAddInput> = {}) =>
+        runSystem<CartLinesAddInput, unknown>('cart.lines.add', { ...scope, cartId, productId, quantity, addedByActorType: 'system', ...extra }, scope)
+      await addLine(taxed.productId, '3')
+      await addLine(overridden.productId, '1', {
+        unitPriceOverride: { amount: restoreMoney({ amount: '25.00', currencyCode: 'USD', currencyDecimalPlaces: 2 }), basis: 'gross' },
+      })
+      for (const codeString of [gift.codeString, orderCode.codeString]) {
+        await runSystem<CartPromotionsApplyInput, unknown>('cart.promotions.apply', { cartId, ...scope, codeString }, scope)
+      }
+
+      const session = `session-lock-06-${cartId}`
+      await runSystem<CartLockInput, CartLockResult>('cart.lock', { cartId, ...scope, checkoutSessionId: session, checkoutAttempt: 1 }, scope)
+      const cart = await h().readCart(cartId)
+      expect(cart.status).toBe('locked')
+
+      const snapshot = await service().getSalesSnapshot({ cartId, ...scope, checkoutSessionId: session, checkoutAttempt: 1 })
+      expect(snapshot.lines).toHaveLength(3)
+      expect(snapshot.adjustments).toHaveLength(1)
+      expect(snapshot.adjustments[0]).toMatchObject({ scope: 'order', kind: 'discount', promotionId: orderCode.promotionId, metadata: { taxRate: expect.any(Number) } })
+      expect(snapshot.appliedCodes).toHaveLength(2)
+      expect(snapshot.appliedCodes).toEqual(expect.arrayContaining([
+        { codeId: gift.codeId, codeString: gift.codeString, promotionId: gift.promotionId },
+        { codeId: orderCode.codeId, codeString: orderCode.codeString, promotionId: orderCode.promotionId },
+      ]))
+      const overrideLine = (await h().readActiveLines(cartId)).find((line) => line.productId === overridden.productId)!
+      expect(snapshot.lines.find((line) => line.cartLineId === overrideLine.id)!.snapshot).toMatchObject({ unitPriceGross: null, unitPriceNet: null, unitPriceGrossExact: '25' })
+
+      const recomputed = await new DefaultSalesCalculationService(null).calculateDocumentTotals({
+        documentKind: 'order',
+        lines: snapshot.lines.map((line) => line.snapshot),
+        adjustments: snapshot.adjustments,
+        context: {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          currencyCode: snapshot.currencyCode,
+          amountDecimalPlaces: resolveAmountDecimalPlaces(null),
+        },
+      })
+      const stored = cart.totals as Record<string, unknown>
+      const recomputedTotals = recomputed.totals as unknown as Record<string, unknown>
+      const amountKeys = Object.keys(stored).filter((key) => typeof stored[key] === 'number')
+      expect(amountKeys).toEqual(expect.arrayContaining(['subtotalNetAmount', 'taxTotalAmount', 'grandTotalGrossAmount', 'discountTotalAmount']))
+      for (const key of amountKeys) {
+        expect([key, Number(recomputedTotals[key]).toFixed(4)]).toEqual([key, Number(stored[key]).toFixed(4)])
+      }
+      expect(Number(stored.discountTotalAmount)).not.toBe(0)
     })
   })
 })

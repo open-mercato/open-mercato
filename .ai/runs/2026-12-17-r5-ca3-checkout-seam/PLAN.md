@@ -27,8 +27,8 @@
 | 2 | 2.1 | Sales snapshot: shared order-discount draft builder, toSalesSnapshots, appliedCodes, getSalesSnapshot | inline | done | 7080b1d004 |
 | 2 | 2.2 | Conversion: lineMap validation, conversion identity, replay with alreadyConverted, converted payload | inline | done | f4f2433a7b |
 | 2 | 2.3 | Code release on conversion | inline | done | 00b255e800 |
-| 2 | 2.3b | Fix found by LOCK-06: a gift-code application row names its gift line and survives a later re-price | inline | done | |
-| 2 | 2.4 | Real-PostgreSQL conversion side: LOCK-06, LOCK-11, rest of LOCK-13 | inline | todo | |
+| 2 | 2.3b | Fix found by LOCK-06: a gift-code application row names its gift line and survives a later re-price | inline | done | c5927f719d |
+| 2 | 2.4 | Real-PostgreSQL conversion side: LOCK-06, LOCK-11, rest of LOCK-13 | inline | done | |
 | 2 | 2.5 | Upgrade fragment | inline | todo | |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session, and every Step edits the same three files (`commands/lock.ts`, `lib/cartService.ts`, `lock.test.ts`).
