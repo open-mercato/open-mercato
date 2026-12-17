@@ -77,17 +77,25 @@ export default function CurrencyFetchingConfig() {
     }
   }, [])
 
-  const recordConfigVersions = useCallback((items: FetchConfig[]) => {
+  const reconcileConfigs = useCallback((items: FetchConfig[]) => {
+    const preserve = new Set<string>()
     for (const item of items) {
-      if (configPutInFlightRef.current.has(item.id) || pendingConfigPatchRef.current.has(item.id)) {
-        continue
-      }
       const existing = latestUpdatedAtRef.current.get(item.id)
-      if (existing && item.updatedAt && item.updatedAt < existing) {
+      if (
+        configPutInFlightRef.current.has(item.id) ||
+        pendingConfigPatchRef.current.has(item.id) ||
+        (existing && (!item.updatedAt || item.updatedAt < existing))
+      ) {
+        preserve.add(item.id)
         continue
       }
       latestUpdatedAtRef.current.set(item.id, item.updatedAt)
     }
+    setConfigs((current) => {
+      if (!preserve.size) return items
+      const byId = new Map(current.map((config) => [config.id, config]))
+      return items.map((item) => preserve.has(item.id) ? byId.get(item.id) ?? item : item)
+    })
   }, [])
 
   // Available providers that should be configured
@@ -141,15 +149,14 @@ export default function CurrencyFetchingConfig() {
       const { result } = await apiCall('/api/currencies/fetch-configs')
       if (result?.configs) {
         const refreshed = result.configs as FetchConfig[]
-        recordConfigVersions(refreshed)
-        setConfigs(refreshed)
+        reconcileConfigs(refreshed)
       }
     } catch (err: any) {
       logger.error('Failed to initialize providers', { err })
     } finally {
       setInitializing(false)
     }
-  }, [createProviderConfig, recordConfigVersions])
+  }, [createProviderConfig, reconcileConfigs])
 
   const loadConfigs = useCallback(async () => {
     try {
@@ -157,8 +164,7 @@ export default function CurrencyFetchingConfig() {
 
       if (result?.configs) {
         const existingConfigs = result.configs as FetchConfig[]
-        recordConfigVersions(existingConfigs)
-        setConfigs(existingConfigs)
+        reconcileConfigs(existingConfigs)
 
         // Check if we need to initialize any missing providers
         const existingProviders = existingConfigs.map((c) => c.provider)
@@ -176,7 +182,7 @@ export default function CurrencyFetchingConfig() {
     } finally {
       setLoading(false)
     }
-  }, [availableProviders, initializeMissingProviders, recordConfigVersions, t])
+  }, [availableProviders, initializeMissingProviders, reconcileConfigs, t])
 
   const applyConfigPatch = useCallback(async (
     configId: string,

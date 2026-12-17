@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import CurrencyFetchingConfig from '../CurrencyFetchingConfig'
 
@@ -222,6 +222,52 @@ describe('CurrencyFetchingConfig', () => {
 
       await waitFor(() => expect(runMutationMock).toHaveBeenCalled())
       expect(runMutationMock.mock.calls.at(-1)?.[0]?.context?.resourceKind).toBe('currencies.fetch_config')
+    })
+
+    it.each(['time', 'toggle'])('keeps a saved %s when a pre-save reload arrives late', async (edit) => {
+      const initial = { result: { configs: [enabledNbp, disabledNbpAverage, disabledRaiffeisen] } }
+      const saved = {
+        ...enabledNbp,
+        ...(edit === 'time' ? { syncTime: '11:00' } : { isEnabled: false }),
+        updatedAt: '2024-01-02',
+      }
+      let finishReload!: () => void
+      const reload = new Promise<typeof initial>((resolve) => {
+        finishReload = () => resolve(initial)
+      })
+      apiCallMock
+        .mockReset()
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce({ result: { byProvider: {} } })
+        .mockReturnValueOnce(reload)
+        .mockResolvedValueOnce({ ok: true, result: { config: saved } })
+        .mockResolvedValueOnce({ ok: true, result: {} })
+
+      renderWithProviders(<CurrencyFetchingConfig />)
+      fireEvent.click(await screen.findByRole('button', { name: 'currencies.fetch.fetch_now' }))
+      await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(3))
+      const providerSwitch = () => screen.getAllByRole('switch')[0]
+      const hour = () => screen.getByRole('spinbutton', { name: 'Hour' })
+      await act(async () => {
+        if (edit === 'time') fireEvent.change(hour(), { target: { value: '11' } })
+        else fireEvent.click(providerSwitch())
+      })
+      expect(apiCallMock).toHaveBeenCalledTimes(4)
+      await act(async () => finishReload())
+
+      expect(providerSwitch()).toHaveAttribute('aria-checked', String(saved.isEnabled))
+      if (edit === 'time') {
+        expect(hour()).toHaveValue('11')
+        fireEvent.change(hour(), { target: { value: '12' } })
+      } else {
+        fireEvent.click(providerSwitch())
+      }
+      await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(5))
+      expect(JSON.parse(apiCallMock.mock.calls[4][1].body)).toEqual({
+        id: saved.id,
+        ...(edit === 'time' ? { syncTime: '12:00' } : { isEnabled: true }),
+      })
+      expect(scopedHeadersSpy).toHaveBeenLastCalledWith({ 'If-Unmodified-Since': saved.updatedAt })
     })
 
     it('serializes rapid two-digit time edits against the returned version without clobbering the draft', async () => {
