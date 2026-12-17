@@ -1,0 +1,6 @@
+
+Test Suites: 3 passed, 3 total
+Tests:       52 passed, 52 total
+Snapshots:   0 total
+Time:        1.353 s, estimated 2 s
+Ran all test suites within paths "packages/enterprise/src/modules/privacy/__tests__/api-routes.test.ts", "packages/enterprise/src/modules/privacy/__tests__/request-service.test.ts", "packages/enterprise/src/modules/privacy/__tests__/ui-components.test.tsx".

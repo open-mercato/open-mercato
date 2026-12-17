@@ -1,0 +1,91 @@
+{
+  "pr": 12983,
+  "round": 1,
+  "head": "c726356cb492bdc81bf066e2f945c01018149a26",
+  "base": "d511691ab8dc06d9d8aa9442a3becb0ba359f75c",
+  "command": "timeout 300 sh .ai/scripts/test-env-privacy-round.sh (yarn mercato test:integration TC-PRIVACY-003)",
+  "runner": "Node24.22.3; repository-managed CLI; full injected fixture environment; headless Chromium; disposable PostgreSQL",
+  "stats": {
+    "startTime": "2026-12-17T17:05:46.791Z",
+    "duration": 19267.918,
+    "expected": 4,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "errors": [],
+  "tests": [
+    {
+      "title": "TC-PRIVACY-003: one version permits one verification or closure",
+      "status": "passed",
+      "durationMs": 775,
+      "attempts": 1
+    },
+    {
+      "title": "TC-PRIVACY-003: verification and closure cannot commit across dispatch confirmation",
+      "status": "passed",
+      "durationMs": 1236,
+      "attempts": 1
+    },
+    {
+      "title": "TC-PRIVACY-003: staff scope and scoped subject verification use PostgreSQL data",
+      "status": "passed",
+      "durationMs": 1677,
+      "attempts": 1
+    },
+    {
+      "title": "TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC",
+      "status": "passed",
+      "durationMs": 6326,
+      "attempts": 1
+    }
+  ],
+  "requestCosts": {
+    "privacy-list-request-cost": {
+      "statements": 21,
+      "containers": 2,
+      "schemaProbes": 0,
+      "byTable": {
+        "encryption_maps": 4,
+        "custom_field_defs": 2,
+        "organizations": 2,
+        "privacy_requests": 2,
+        "role_acls": 2,
+        "user_acls": 2,
+        "user_roles": 2,
+        "users": 2,
+        "enforcement_deadline": 1,
+        "sessions": 1,
+        "tenants": 1
+      }
+    },
+    "privacy-all-organizations-list-request-cost": {
+      "statements": 29,
+      "containers": 2,
+      "schemaProbes": 0,
+      "byTable": {
+        "encryption_maps": 12,
+        "custom_field_defs": 2,
+        "organizations": 2,
+        "privacy_requests": 2,
+        "role_acls": 2,
+        "user_acls": 2,
+        "user_roles": 2,
+        "users": 2,
+        "enforcement_deadline": 1,
+        "sessions": 1,
+        "tenants": 1
+      }
+    }
+  },
+  "screenshots": [
+    "privacy-all-organizations-no-intake.png",
+    "privacy-selected-inbox.png",
+    "test-finished-1.png"
+  ],
+  "scope": "TC-PRIVACY-003 privacy only; not full eight-feature bundle, independent native approval or human QA",
+  "notes": [
+    "Selected-inbox screenshot can capture dialog close transition; saved receipt and persisted selected organization are independently asserted. All-organizations screenshots show read-only intake policy.",
+    "No skips, flaky cases, retries or test errors in this run."
+  ]
+}

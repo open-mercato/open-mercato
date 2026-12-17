@@ -1,0 +1,57 @@
+FAIL packages/enterprise/src/modules/privacy/__tests__/api-routes.test.ts
+  ● privacy API routes security and contracts › preserves explicit and selected intake scope: {"scopeInput":{"organizationId":null},"selectedOrganizationId":null,"expectedOrganizationId":null,"isSuperAdmin":true,"features":["privacy.requests.intake"]}
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 403
+
+      311 |       body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+      312 |     }))
+    > 313 |     expect(response.status).toBe(201)
+          |                             ^
+      314 |     expect(createStaffRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId: expectedOrganizationId }))
+      315 |   })
+      316 |
+
+      at src/modules/privacy/__tests__/api-routes.test.ts:313:29
+
+  ● privacy API routes security and contracts › preserves explicit and selected intake scope: {"scopeInput":{"organizationId":null,"tenantScopeWide":false},"selectedOrganizationId":null,"expectedOrganizationId":null,"isSuperAdmin":true,"features":["privacy.requests.intake"]}
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 403
+
+      311 |       body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+      312 |     }))
+    > 313 |     expect(response.status).toBe(201)
+          |                             ^
+      314 |     expect(createStaffRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId: expectedOrganizationId }))
+      315 |   })
+      316 |
+
+      at src/modules/privacy/__tests__/api-routes.test.ts:313:29
+
+  ● privacy API routes security and contracts › preserves explicit and selected intake scope: {"scopeInput":{"organizationId":null},"selectedOrganizationId":"00000000-0000-4000-8000-000000000002","expectedOrganizationId":null,"isSuperAdmin":false,"features":["privacy.requests.intake","data_exit.export_tenant"]}
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 403
+
+      311 |       body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+      312 |     }))
+    > 313 |     expect(response.status).toBe(201)
+          |                             ^
+      314 |     expect(createStaffRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId: expectedOrganizationId }))
+      315 |   })
+      316 |
+
+      at src/modules/privacy/__tests__/api-routes.test.ts:313:29
+
+Test Suites: 1 failed, 1 total
+Tests:       3 failed, 18 passed, 21 total
+Snapshots:   0 total
+Time:        4.089 s
+Ran all test suites within paths "packages/enterprise/src/modules/privacy/__tests__/api-routes.test.ts".

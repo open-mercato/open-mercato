@@ -1,0 +1,254 @@
+{
+  "config": {
+    "argv": [
+      "/home/pkarw/.local/share/mise/installs/node/24.22.3/bin/node",
+      "./node_modules/.bin/playwright",
+      "test",
+      "--config",
+      ".ai/qa/tests/playwright.config.ts",
+      "TC-PRIVACY-003"
+    ],
+    "configFile": "./.ai/qa/tests/playwright.config.ts",
+    "rootDir": ".",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "./.ai/qa/test-results/artifacts",
+        "repeatEach": 1,
+        "retries": 1,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "integration",
+        "name": "integration",
+        "testDir": ".",
+        "testIgnore": [
+          "./apps/mercato/.mercato/**",
+          "./.claude/**",
+          "./.codex/**",
+          "./.ai/tmp/**",
+          "./.ai/cezar/**",
+          "./packages/create-app/template/**"
+        ],
+        "testMatch": [
+          "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts"
+        ],
+        "timeout": 20000
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "./.ai/qa/test-results/results.json"
+        }
+      ],
+      [
+        "html",
+        {
+          "outputFolder": "./.ai/qa/test-results/html",
+          "open": "never"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "missing",
+    "updateSourceMethod": "patch",
+    "version": "1.61.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+      "file": "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "TC-PRIVACY-003: one version permits one verification or closure",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "integration",
+              "projectName": "integration",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 775,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-17T17:05:55.928Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "24d04acdb5e4e253a8fa-73be7cbcb7a3e8fb6da0",
+          "file": "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+          "line": 48,
+          "column": 1
+        },
+        {
+          "title": "TC-PRIVACY-003: verification and closure cannot commit across dispatch confirmation",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "integration",
+              "projectName": "integration",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1236,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-17T17:05:56.718Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "24d04acdb5e4e253a8fa-97d52636ebf03ef0e294",
+          "file": "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+          "line": 81,
+          "column": 1
+        },
+        {
+          "title": "TC-PRIVACY-003: staff scope and scoped subject verification use PostgreSQL data",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "integration",
+              "projectName": "integration",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1677,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-17T17:05:57.961Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "24d04acdb5e4e253a8fa-49ca8997789cc82e0978",
+          "file": "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+          "line": 129,
+          "column": 1
+        },
+        {
+          "title": "TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "integration",
+              "projectName": "integration",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 6326,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-17T17:05:59.643Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "privacy-list-request-cost",
+                      "contentType": "application/json",
+                      "body": "eyJzdGF0ZW1lbnRzIjoyMSwiY29udGFpbmVycyI6Miwic2NoZW1hUHJvYmVzIjowLCJieVRhYmxlIjp7ImVuY3J5cHRpb25fbWFwcyI6NCwiY3VzdG9tX2ZpZWxkX2RlZnMiOjIsIm9yZ2FuaXphdGlvbnMiOjIsInByaXZhY3lfcmVxdWVzdHMiOjIsInJvbGVfYWNscyI6MiwidXNlcl9hY2xzIjoyLCJ1c2VyX3JvbGVzIjoyLCJ1c2VycyI6MiwiZW5mb3JjZW1lbnRfZGVhZGxpbmUiOjEsInNlc3Npb25zIjoxLCJ0ZW5hbnRzIjoxfX0="
+                    },
+                    {
+                      "name": "privacy-all-organizations-list-request-cost",
+                      "contentType": "application/json",
+                      "body": "eyJzdGF0ZW1lbnRzIjoyOSwiY29udGFpbmVycyI6Miwic2NoZW1hUHJvYmVzIjowLCJieVRhYmxlIjp7ImVuY3J5cHRpb25fbWFwcyI6MTIsImN1c3RvbV9maWVsZF9kZWZzIjoyLCJvcmdhbml6YXRpb25zIjoyLCJwcml2YWN5X3JlcXVlc3RzIjoyLCJyb2xlX2FjbHMiOjIsInVzZXJfYWNscyI6MiwidXNlcl9yb2xlcyI6MiwidXNlcnMiOjIsImVuZm9yY2VtZW50X2RlYWRsaW5lIjoxLCJzZXNzaW9ucyI6MSwidGVuYW50cyI6MX19"
+                    },
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "./.ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration/test-finished-1.png"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "24d04acdb5e4e253a8fa-d51a1f9dcf698076e139",
+          "file": "packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts",
+          "line": 210,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-17T17:05:46.791Z",
+    "duration": 19267.918,
+    "expected": 4,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

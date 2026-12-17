@@ -1,0 +1,82 @@
+Owned native app/source paths: {"root":".","app":"./apps/mercato","output":"./apps/mercato/.mercato/generated","privacy":"./packages/enterprise/src/modules/privacy"}
+◇ injected env (131) from apps/mercato/.env // tip: ⌘ custom filepath { path: '/custom/path/.env' }
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running test:integration TC-PRIVACY-003
+[integration] Running Playwright suite...
+[integration] Checking whether an existing ephemeral environment can be reused...
+[integration] Reusing existing ephemeral environment at http://127.0.0.1:5001.
+[integration] Ensuring Playwright Chromium is installed...
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+
+Running 4 tests using 1 worker
+
+  ✓  1 [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:48:1 › TC-PRIVACY-003: one version permits one verification or closure (1.1s)
+  ✓  2 [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:81:1 › TC-PRIVACY-003: verification and closure cannot commit across dispatch confirmation (1.6s)
+  ✓  3 [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:129:1 › TC-PRIVACY-003: staff scope and scoped subject verification use PostgreSQL data (2.3s)
+  ✘  4 [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:210:1 › TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC (6.8s)
+  ✘  5 [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:210:1 › TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC (retry #1) (8.3s)
+
+
+  1) [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:210:1 › TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC 
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 403
+
+      330 |         data: { requestedRight: 'access_export', controllerReference: randomUUID(), ...scopeInput },
+      331 |       })
+    > 332 |       expect(explicitTenantIntake.status()).toBe(201)
+          |                                             ^
+      333 |       const tenantCase = await explicitTenantIntake.json() as PrivacyCase
+      334 |       ids.push(tenantCase.id)
+      335 |       const tenantCaseScope = await withClient((client) => client.query<{ organization_id: string | null; tenant_id: string }>(
+        at ./packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:332:45
+
+    attachment #3: screenshot (image/png) ──────────────────────────────────────────────────────────
+    .ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: .ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 403
+
+      330 |         data: { requestedRight: 'access_export', controllerReference: randomUUID(), ...scopeInput },
+      331 |       })
+    > 332 |       expect(explicitTenantIntake.status()).toBe(201)
+          |                                             ^
+      333 |       const tenantCase = await explicitTenantIntake.json() as PrivacyCase
+      334 |       ids.push(tenantCase.id)
+      335 |       const tenantCaseScope = await withClient((client) => client.query<{ organization_id: string | null; tenant_id: string }>(
+        at ./packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:332:45
+
+    attachment #3: screenshot (image/png) ──────────────────────────────────────────────────────────
+    .ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: .ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration-retry1/error-context.md
+
+    attachment #5: trace (application/zip) ─────────────────────────────────────────────────────────
+    .ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration-retry1/trace.zip
+    Usage:
+
+        yarn playwright show-trace .ai/qa/test-results/artifacts/packages-enterprise-src-mo-97757-nd-counts-through-real-RBAC-integration-retry1/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  1 failed
+    [integration] › packages/enterprise/src/modules/privacy/__integration__/TC-PRIVACY-003.spec.ts:210:1 › TC-PRIVACY-003: selected organization controls intake, list rows and counts through real RBAC 
+  3 passed (33.0s)
+[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.
+[integration] Screenshot capture is enabled (override with --screenshots / --no-screenshots)
+💥 Failed: Command failed: yarn run test:integration TC-PRIVACY-003 (exit 1).
