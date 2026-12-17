@@ -10,6 +10,8 @@ import {
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMinimalRoleUser, createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards', 'sales'] }
+
 const widgetGrants = ['dashboards.view', 'sales.widgets.new-orders', 'sales.widgets.new-quotes']
 const widgetCases = [
   { document: 'orders', visibleWidget: 'sales.dashboard.newOrders', hiddenWidget: 'sales.dashboard.newQuotes', deniedDocument: 'quotes' },

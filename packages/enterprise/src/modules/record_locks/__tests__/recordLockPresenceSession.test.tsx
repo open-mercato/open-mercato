@@ -518,6 +518,8 @@ describe('record-lock graceful degradation on 404 record_not_found', () => {
     expect(beforeSave).toEqual({ ok: true })
     expect(getRecordLockFormState(unmappedContext.formId)?.conflict ?? null).toBeNull()
 
-    await expect(recordLockWidget.eventHandlers!.onAfterSave!({}, unmappedContext)).resolves.toBeUndefined()
+    await act(async () => {
+      await expect(recordLockWidget.eventHandlers!.onAfterSave!({}, unmappedContext)).resolves.toBeUndefined()
+    })
   })
 })
