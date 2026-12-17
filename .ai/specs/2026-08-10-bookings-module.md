@@ -2290,52 +2290,99 @@ A reservation with several participants is one bar in each participant's row; dr
 them moves the whole reservation. Day scale now, hourly later — with no data change, because we
 store dates as instants anyway.
 
-### `vis-timeline` as a conscious decision
+### `vis-timeline`: the dependency request
 
-Drawing is based on `vis-timeline`. It is a new production dependency, and we choose it
-consciously, because it gives everything from the list above out of the box, including the hourly
-scale that phase 2 needs. The choice is verified, not theoretical: we have already built the full
+This subsection is written so a maintainer can answer yes or no. Adding a production dependency is
+an "Ask First" item of the root `AGENTS.md`, and the review that merged this document excluded "the
+dependency/architecture choices still gated in §21/§26" from its approval (pkarw, review of #8063).
+Only steps 9–13 of the plan wait for the answer (section 22).
+
+**The request.** Accept `vis-timeline` and the packages it needs as production dependencies of
+`packages/bookings` — of that package only — loaded lazily on the timeline screen and imported in
+one file.
+
+**Why this library.** It gives everything from the list above out of the box, including the hourly
+scale phase 2 needs. The choice is verified, not theoretical: we have already built the full
 timeline on it — subject rows across days, dragging and resizing bars, zooming — in a client
 project on Open Mercato.
 
-We compared it with the timeline libraries a resource axis could stand on, as of October 2026
-(npm and the projects' repositories):
+**The whole tree.** `vis-timeline` declares everything it needs as peer dependencies, so the
+module's `package.json` lists each of them itself; nothing arrives unnoticed. As published on npm
+on 17 December 2026, and compared with this repository's `yarn.lock`:
 
-| | `vis-timeline` (chosen) | `react-calendar-timeline` | `react-big-schedule` | `planby` | FullCalendar resource timeline |
+| Package | Version | Licence | Already in `yarn.lock` | Minified and gzipped |
+|---|---|---|---|---|
+| `vis-timeline` | 8.6.0 | Apache-2.0 or MIT | no | 121.3 KB, plus 3.6 KB of styles |
+| `vis-data` | 8.0.6 | Apache-2.0 or MIT | no | 38.2 KB |
+| `vis-util` | 6.0.3 | Apache-2.0 or MIT | no | 42.6 KB |
+| `moment` | 2.31.0 | MIT | yes — a declared dependency of `react-big-calendar`; Open Mercato's own code does not import it | 19.4 KB without locales |
+| `xss` | 1.0.17 | MIT | no; it brings `cssfilter` (new) and `commander` 2 (already present) | 7.6 KB |
+| `@egjs/hammerjs` | 2.0.17 | MIT | no; it brings `@types/hammerjs` (types only) | 7.6 KB |
+| `propagating-hammerjs` | 3.0.0 | MIT | no | 2.2 KB |
+| `keycharm` | 0.4.0 | Apache-2.0 or MIT | no | 1.6 KB |
+| `component-emitter` | 2.0.0 | MIT | no | 0.7 KB |
+| `uuid` | 11.1.1 in the repository | MIT | yes — inside the range the library accepts | already shipped |
+
+Where a package offers two licences we take MIT, the licence of Open Mercato. No package of the
+tree has a copyleft or a commercial licence.
+
+**Bundle size.** The per-package numbers above are each package's own published bundle and overlap
+(`vis-data` and `vis-util` are counted inside others), so they do not add up. The honest single
+number is the library's own standalone build, which holds the whole tree once: **157.7 KB of
+JavaScript and 3.6 KB of styles, gzipped — about 161 KB.** That build also contains the library's
+second component, the 2D graph, which this module does not use; how much of it a bundler drops is
+not known until the screen is built. These are measurements of the npm tarballs, not of an Open
+Mercato build.
+
+That is above the 150 KB this document budgeted for the timeline chunk before it was measured
+(section 24). So the request comes with a corrected budget: **at most 170 KB gzipped for the lazy
+timeline chunk, the whole tree included**, checked by the bundle check on the real build. The rest
+of the application is unaffected in either case: no other chunk may contain any of these packages.
+
+**What it costs to keep.** `moment` is in maintenance mode and is a second date library next to
+`date-fns`. It stays inside the timeline chunk; the module's own date arithmetic goes through the
+`date-fns` adapter of section 8 and never through `moment`. `xss` is in the tree because the
+library sanitizes HTML passed as bar content; the module passes text, not HTML.
+
+**How it is contained.**
+
+- *Loaded lazily* — the library code is downloaded only when the timeline screen is opened. Core
+  guards its own heavy libraries with a test (`lazy-heavy-libraries` in `@open-mercato/ui`) and a
+  client-boundary script; the module adds its own import-boundary test of the same kind, failing
+  when any package of the tree is imported outside the timeline file, and passes the
+  client-boundary script.
+- *Closed in one file* — the timeline component gets rows, bars, days and labels through
+  properties and does not know what draws it. Swapping the library is replacing one file, not
+  rewriting the view.
+- *Not in other applications* — an application that does not enable the module does not install
+  its package, so it gets none of the tree.
+
+**The alternative.** We compared the timeline libraries a resource axis could stand on (npm and
+the projects' repositories; the comparison is of October 2026, the versions re-read on
+17 December):
+
+| | `vis-timeline` (requested) | `react-calendar-timeline` | `react-big-schedule` | `planby` | FullCalendar resource timeline |
 |---|---|---|---|---|---|
-| Licence | Apache-2.0 or MIT — we take MIT, as Open Mercato | MIT | MIT | custom; redistribution forbidden | Premium: paid commercial or non-commercial |
-| Last release | 8.5.4, August 2026 | 0.30 only as beta; last stable 0.28, 2022 | 9.0.3, October 2026 | 2.1.0, August 2026 | 6.1.22, October 2026 |
+| Licence | Apache-2.0 or MIT | MIT | MIT | custom; redistribution forbidden | Premium: paid commercial or non-commercial |
+| Latest release | 8.6.0 | 0.30 only as beta; last stable 0.28, 2022 | 10.2.1 | 2.1.0 | 6.1.22 |
 | React and design system | imperative library behind one adapter file, styled with our tokens | React components | React components | React, Emotion styles | own renderer, React wrapper |
 | Dragging and resizing bars | both | move; resize per item | both, through `react-dnd` | some features only in the paid edition | both |
 | Time zones | through `moment` | through `dayjs` | through `dayjs` | through `date-fns` 2 | built in |
-| New dependencies, not yet in Open Mercato | `moment`, `vis-data`, `vis-util`, `@egjs/hammerjs`, `propagating-hammerjs`, `keycharm`, `xss`, `component-emitter` (`uuid` is already in the tree) | `dayjs`, `interactjs` and three small ones | `dayjs`, `react-dnd` with its backend, `rrule` | `@emotion/*`, `date-fns` 2 next to Open Mercato's 4 | the premium packages |
+| New packages | the tree above | `dayjs`, `interactjs` and three small ones | `dayjs`, `rrule`, `react-dnd` with its HTML5 backend | `@emotion/*`, `date-fns` 2 next to Open Mercato's 4 | the premium packages |
 | Performance with thousands of bars | measured in the client project | not measured | not measured | not measured | not measured |
 
 `planby` and FullCalendar Premium are ruled out by their licences, and `react-calendar-timeline`
-has had no stable release for years. `react-big-schedule` is the one real alternative; it is a
-React component, but it is untried here and brings its own date library too. `vis-timeline` brings
-the most new packages, `moment` among them — in maintenance mode and a second date library next to
-`date-fns` — and that is its weak point; it is contained by lazy loading and the one adapter file
-below. We checked the alternative: adding a row layout,
-dragging of existing bars and zooming next to the calendar library from `ui` is a timeline engine
-written from scratch — more code than the whole component on `vis-timeline`.
+has had no stable release for years. The one real alternative is **`react-big-schedule`**: MIT, a
+React component, actively released, with a smaller tree. Against it: it is untried here, its
+performance with thousands of bars is not measured, it brings a second date library too (`dayjs`),
+and its size in a build has not been measured. Building the timeline on the calendar library `ui`
+already has is not an alternative: a row layout, dragging of existing bars and zooming next to it
+is a timeline engine written from scratch — more code than the whole component on `vis-timeline`.
 
-Two safeguards:
-
-**Loaded lazily** — the library code is downloaded only when the timeline screen is opened, so it
-does not weigh on the rest of the application. Core guards its own heavy libraries with a test
-(`lazy-heavy-libraries` in `@open-mercato/ui`) and a client-boundary script; the module adds its
-own import-boundary test of the same kind, failing when the library is imported outside the
-timeline screen, and passes the client-boundary script.
-
-The library is not alone. `vis-timeline` 8 depends on `moment` — in maintenance mode, and a second
-date library next to `date-fns` — and on `xss`, `@egjs/hammerjs`, `propagating-hammerjs`,
-`vis-data`, `vis-util`, `uuid`, `keycharm` and `component-emitter`. All of them ride in the timeline
-chunk only, and all count against the chunk budget of section 24; the bundle check measures the
-chunk with them. The request to the maintainers names the whole tree, not only the library.
-
-**Closed in one file** — the component gets its data through properties and does not know what
-draws it. Swapping the library is replacing one file, not rewriting the view.
+**If the answer is no.** The adapter file is the only thing that changes. We would build the same
+component on `react-big-schedule` and bring its measurements — bundle size and a load test with
+thousands of bars — to the maintainers before step 9 starts. Steps 1–8, and the customer tab and
+the extension points of the forms and tables, do not depend on the answer.
 
 ### On duplicating logic
 
@@ -4525,8 +4572,8 @@ No page root is a client file.
 
 ### Guardrails and budgets
 
-- `vis-timeline` is imported only by the one timeline file and only through a dynamic import; the
-  module's import-boundary test fails otherwise.
+- `vis-timeline` and every package of its tree (section 11) are imported only by the one timeline
+  file and only through a dynamic import; the module's import-boundary test fails otherwise.
 - No new provider at the application root; the timeline state lives in the page.
 - The timeline read is one request per view (section 12), so the page does not fan out requests;
   refetches after events are debounced (section 11).
@@ -4536,7 +4583,7 @@ No page root is a client file.
 | new page-root client files | 0 |
 | `vis-timeline` and its styles in any chunk but the timeline route | 0 |
 | requests on opening the timeline | 1 — the timeline read carries the calendar state and the first page of the unplaced list |
-| timeline route chunk added by the library, including `moment` and the rest of the `vis-timeline` tree | at most 150 KB gzipped, measured in the bundle check; if the measured tree exceeds it, the budget and the library are raised with the maintainers together |
+| timeline route chunk added by the library, including `moment` and the rest of the `vis-timeline` tree | at most 170 KB gzipped, measured in the bundle check. The library's standalone build measures about 161 KB (section 11); the earlier figure of 150 KB was set before any measurement. If the built chunk exceeds 170 KB, the budget and the library are raised with the maintainers together |
 
 ### Evidence before merge
 
