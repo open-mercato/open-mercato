@@ -11331,6 +11331,7 @@ __metadata:
     "@mikro-orm/decorators": "npm:^7.1.14"
     "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
     "@types/jest": "npm:^30.0.0"
@@ -12995,6 +12996,7 @@ __metadata:
   resolution: "@open-mercato/sync-akeneo@workspace:packages/sync-akeneo"
   dependencies:
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
     "@open-mercato/core": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"

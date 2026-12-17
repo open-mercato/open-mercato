@@ -17,11 +17,14 @@ import { Slider } from '@open-mercato/ui/primitives/slider'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { simulateCache } from '../../../lib/pricing/costCalculator'
 import type { PriceRule } from '../../../lib/pricing/types'
 import { formatCost, formatDateTime } from '../../../components/types'
@@ -138,6 +141,7 @@ function CacheSimulator({ version, locale }: { version: PriceVersionView; locale
 export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion, onChanged }: Props) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [versions, setVersions] = React.useState<PriceVersionView[] | null>(null)
   const [loadFailed, setLoadFailed] = React.useState(false)
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
@@ -168,12 +172,17 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
     if (!item) return
     try {
       await runMutation({
-        operation: () => deleteCrud('agent_orchestrator/pricing/overrides', version.id),
+        operation: () =>
+          withScopedApiRequestHeaders(buildOptimisticLockHeader(version.updatedAt), () =>
+            deleteCrud('agent_orchestrator/pricing/overrides', version.id),
+          ),
         context: { contextId: 'agent_orchestrator.pricing.detail', retryLastMutation, versionId: version.id },
         mutationPayload: { id: version.id },
       })
-    } catch {
-      flash(t('agent_orchestrator.pricing.flash.retireError'), 'error')
+    } catch (error) {
+      if (!surfaceRecordConflict(error, t, { onRefresh: () => void loadHistory(item) })) {
+        flash(t('agent_orchestrator.pricing.flash.retireError'), 'error')
+      }
       return
     }
     flash(t('agent_orchestrator.pricing.flash.retired'), 'success')
@@ -190,7 +199,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
           {item ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Tag variant={SOURCE_TAG_VARIANT[item.source] ?? 'neutral'}>{t(`agent_orchestrator.pricing.source.${item.source}`)}</Tag>
-              <span>{t('agent_orchestrator.pricing.effectiveSince', 'In force since {date}', { date: formatDateTime(item.effectiveFrom, locale) ?? '—' })}</span>
+              <span>{t('agent_orchestrator.pricing.effectiveSince', 'In force since {date}', { date: formatDateTime(item.effectiveFrom, locale, dateLocaleSettings) ?? '—' })}</span>
               {item.contextWindow ? (
                 <span>{t('agent_orchestrator.pricing.contextWindow', 'Context {tokens}', { tokens: formatTokens(item.contextWindow, locale) })}</span>
               ) : null}
@@ -224,7 +233,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
                           <Tag variant={SOURCE_TAG_VARIANT[version.source] ?? 'neutral'}>{t(`agent_orchestrator.pricing.source.${version.source}`)}</Tag>
                           {inForce ? <Tag variant="success">{t('agent_orchestrator.pricing.inForce')}</Tag> : null}
                           {version.retiredAt ? <Tag variant="neutral">{t('agent_orchestrator.pricing.retired')}</Tag> : null}
-                          <span className="text-xs text-muted-foreground">{formatDateTime(version.effectiveFrom, locale)}</span>
+                          <span className="text-xs text-muted-foreground">{formatDateTime(version.effectiveFrom, locale, dateLocaleSettings)}</span>
                         </div>
                         <span className="tabular-nums text-muted-foreground">
                           {t('agent_orchestrator.pricing.inOut', 'in {input} · out {output}', {
