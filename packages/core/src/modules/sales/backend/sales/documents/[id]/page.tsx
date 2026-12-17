@@ -3846,7 +3846,7 @@ function ScopedSalesDocumentDetail({
   )
 
   const handleConvert = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || isCancelledOrderStatus(record.status)) return
     setConverting(true)
     try {
       const orderId = await runMutation({

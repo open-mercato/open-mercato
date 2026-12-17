@@ -361,4 +361,57 @@ describe('currency write lock — exchange-rate creation vs. currency rename, tw
     expect(redoer.em.rollback).toHaveBeenCalledTimes(1)
     expect(redoer.em.commit).not.toHaveBeenCalled()
   })
+
+  it('acquires the advisory lock before row-locking the exchange rate on update, undo, and delete-undo', async () => {
+    const db = buildDatabase()
+    const rateId = seedInactiveUsdEurRate(db)
+    const now = new Date('2026-01-01T00:00:00Z')
+    const renamer = db.contender()
+    const undoer = db.contender()
+    const releaseRename = deferred()
+    renamer.holdCommitUntil(releaseRename.promise)
+
+    const renaming = renameTarget(renamer, 'GBP')
+    await renamer.locked
+
+    const deleteUndo = commandRegistry.get('currencies.exchange_rates.delete')!.undo!({
+      input: {},
+      ctx: undoer.ctx,
+      logEntry: {
+        id: '55555555-5555-4555-8555-555555555555',
+        resourceId: rateId,
+        commandPayload: {
+          undo: {
+            before: {
+              id: rateId,
+              organizationId: ORG,
+              tenantId: TENANT,
+              fromCurrencyCode: 'USD',
+              toCurrencyCode: 'EUR',
+              rate: '1.25',
+              date: now.toISOString(),
+              source: 'race-test',
+              type: null,
+              externalReference: null,
+              metadata: null,
+              isActive: true,
+              createdAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+            },
+          },
+        },
+      } as never,
+    })
+    await settle()
+
+    // Advisory lock runs BEFORE lockExchangeRate (`findOne`), so no row lock is
+    // held while waiting on the rename transaction (prevents 40P01 deadlocks).
+    expect(undoer.em.execute).toHaveBeenCalledTimes(1)
+    expect(undoer.em.findOne).not.toHaveBeenCalled()
+
+    releaseRename.resolve()
+    await expect(renaming).resolves.toMatchObject({ currencyId: TARGET_ID })
+    await expectRefused(deleteUndo, 400, 'does not exist or is inactive')
+    expect(db.rates.get(rateId)).toMatchObject({ isActive: false })
+  })
 })

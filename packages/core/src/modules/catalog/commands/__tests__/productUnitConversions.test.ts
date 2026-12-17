@@ -344,6 +344,11 @@ describe('catalog.product-unit-conversions', () => {
         existing: { unitCode: 'kg', isActive: true },
         input: { unitCode: 'g', isActive: false },
       },
+      {
+        title: 'rejects moving an active default sales unit conversion off that unit even without deactivating it',
+        existing: { unitCode: 'kg', isActive: true },
+        input: { unitCode: 'g' },
+      },
     ])('$title', async ({ existing, input }) => {
       const { updateCmd } = loadCommands()
       const em = createMockEm()

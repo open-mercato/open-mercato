@@ -19,7 +19,10 @@ async function resolveCanceledStatusId(request: APIRequestContext, token: string
   const response = await apiRequest(request, 'GET', '/api/sales/order-statuses?pageSize=100', { token })
   expect(response.status()).toBe(200)
   const items = (await readJsonSafe<{ items?: Array<{ id?: string; value?: string }> }>(response))?.items ?? []
-  return expectId(items.find((item) => item.value === 'canceled')?.id, 'canceled status entry')
+  return expectId(
+    items.find((item) => item.value === 'canceled' || item.value === 'cancelled')?.id,
+    'canceled status entry',
+  )
 }
 
 async function cancelQuote(request: APIRequestContext, token: string, quoteId: string, statusEntryId: string): Promise<void> {
@@ -40,7 +43,6 @@ async function openConvertAction(page: Page, quoteId: string): Promise<Locator> 
 
 test.describe('TC-SALES-056: converting a canceled quote', () => {
   test('the detail page disables Convert to order for a canceled quote only', async ({ page, request }) => {
-    test.slow()
     const token = await getAuthToken(request, 'admin')
     let canceledQuoteId: string | null = null
     let openQuoteId: string | null = null

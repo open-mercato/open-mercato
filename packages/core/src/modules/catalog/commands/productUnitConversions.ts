@@ -214,10 +214,21 @@ async function ensureDefaultSalesUnitIsNotRemoved(
   if (nextIsActive) return;
   const product =
     typeof record.product === "string"
-      ? await findOneWithDecryption(em, CatalogProduct, {
-          id: record.product,
-          deletedAt: null,
-        })
+      ? await findOneWithDecryption(
+          em,
+          CatalogProduct,
+          {
+            id: record.product,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            deletedAt: null,
+          },
+          {},
+          {
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+          },
+        )
       : record.product;
   if (!product) return;
   const defaultSalesUnitKey = toUnitLookupKey(product.defaultSalesUnit);
@@ -434,6 +445,7 @@ const updateProductUnitConversionCommand: CommandHandler<
       resolvedUnitCode !== undefined &&
       toUnitLookupKey(resolvedUnitCode) !== toUnitLookupKey(record.unitCode)
     ) {
+      await ensureDefaultSalesUnitIsNotRemoved(em, record, record.unitCode, false);
       await ensureDefaultSalesUnitIsNotRemoved(
         em,
         record,

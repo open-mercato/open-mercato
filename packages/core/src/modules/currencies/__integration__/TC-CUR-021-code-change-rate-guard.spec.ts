@@ -214,7 +214,6 @@ test.describe('TC-CUR-021: currency code change while active exchange rates use 
   });
 
   test('edit form shows the translated refusal and keeps the code', async ({ page, request }) => {
-    test.setTimeout(60_000);
     const fixtures: Fixtures = { currencyIds: [], rateIds: [] };
     let token: string | null = null;
     try {

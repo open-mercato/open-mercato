@@ -103,8 +103,19 @@ async function raceAgainstConcurrentEdit(
     await client.query('begin')
     await client.query('select id from sales_credit_memos where id = $1 for update', [creditMemoId])
     const pending = sendWrite(request, token, method, creditMemoId, expectedVersion)
-    pending.catch(() => undefined)
-    await waitForLockWaiters(client, 1)
+    const earlySettlement = pending.then(
+      async (response) => {
+        const body = await readJsonSafe(response)
+        throw new Error(
+          `expected ${method} ${CREDIT_MEMOS} to wait on row lock, but it returned early with HTTP ${response.status()}: ${JSON.stringify(body)}`,
+        )
+      },
+      (err) => {
+        throw new Error(`expected ${method} ${CREDIT_MEMOS} to wait on row lock, but it failed early: ${String(err)}`)
+      },
+    )
+    earlySettlement.catch(() => undefined)
+    await Promise.race([waitForLockWaiters(client, 1), earlySettlement])
     await client.query(
       `update sales_credit_memos set reason = 'concurrent edit', updated_at = updated_at + interval '1 second' where id = $1`,
       [creditMemoId],

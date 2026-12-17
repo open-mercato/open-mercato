@@ -111,6 +111,15 @@ test.describe('TC-CAT-UOM-003: default sales unit guard on conversion update', (
       })
       expect(moveAndActivate.status(), `Moving an active conversion onto the default unit should succeed: ${moveAndActivate.status()}`).toBe(200)
 
+      const moveOffDefaultWithoutDeactivating = await apiRequest(request, 'PUT', CONVERSIONS_PATH, {
+        token,
+        data: { id: inactiveId, unitCode: 'dozen' },
+      })
+      expect(moveOffDefaultWithoutDeactivating.status()).toBe(409)
+      expect((await readJsonSafe<{ error?: string }>(moveOffDefaultWithoutDeactivating))?.error).toBe(
+        'uom.default_sales_unit_conversion_required',
+      )
+
       const moveOffDefault = await apiRequest(request, 'PUT', CONVERSIONS_PATH, {
         token,
         data: { id: inactiveId, unitCode: 'dozen', isActive: false },

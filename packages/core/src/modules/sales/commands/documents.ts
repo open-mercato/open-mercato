@@ -12616,13 +12616,10 @@ const deleteCreditMemoCommand: CommandHandler<
       em,
       [
         async () => {
-          const locked = await findOneWithDecryption(
-            em,
-            SalesCreditMemo,
-            { id, ...scope, deletedAt: null },
-            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-            scope,
-          );
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
           if (!locked) {
             const { translate } = await resolveTranslations();
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
