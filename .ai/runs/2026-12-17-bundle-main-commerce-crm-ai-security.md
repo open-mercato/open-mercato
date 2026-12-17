@@ -76,7 +76,7 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 
 ### Phase 4: Customer Groups order credit lifecycle (#12924 / Closes #8406)
 
-- [ ] 4.1 Port #12924 changes, resolve i18n conflicts/sorting, and verify coupling/concurrency tests
+- [x] 4.1 Port #12924 changes, resolve i18n conflicts/sorting, and verify coupling/concurrency tests — dbdc574ac8
 
 ### Phase 5: Bundle validation, PR lifecycle, review & QA rounds
 
