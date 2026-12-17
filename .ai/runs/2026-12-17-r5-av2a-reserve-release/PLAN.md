@@ -15,16 +15,16 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec amendments: warehouse-first lock order, deferral rules, deleted-lot rule, RL-2 suite selection | inline | done | 0a4777ed81 |
-| 1 | 1.2 | wms: isLotEligible refuses a soft-deleted lot | inline | done | 59b21cbfc4 |
-| 1 | 1.3 | wms: move the low-stock check into lib/lowStockCheck.ts | inline | done | b32b4c0ba0 |
-| 1 | 1.4 | shared: selected availability provider helper in registry.ts | inline | done | c3c2ad21ec |
-| 1 | 1.5 | wms: reserveLinesForCheckout gate and emitSideEffects on wmsReservationService | inline | done | 274ef58fde |
-| 2 | 2.1 | availability: reserve/release input schemas, event ids and i18n keys | inline | done | a8956efee8 |
-| 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | done | 2be4d65327 |
+| 1 | 1.1 | Spec amendments: warehouse-first lock order, deferral rules, deleted-lot rule, RL-2 suite selection | inline | done | 02367cf165 |
+| 1 | 1.2 | wms: isLotEligible refuses a soft-deleted lot | inline | done | b57804ad44 |
+| 1 | 1.3 | wms: move the low-stock check into lib/lowStockCheck.ts | inline | done | bf1341c50d |
+| 1 | 1.4 | shared: selected availability provider helper in registry.ts | inline | done | abfb6c70ed |
+| 1 | 1.5 | wms: reserveLinesForCheckout gate and emitSideEffects on wmsReservationService | inline | done | 1a0db233d9 |
+| 2 | 2.1 | availability: reserve/release input schemas, event ids and i18n keys | inline | done | 6c313e67bd |
+| 2 | 2.2 | availability: availability.reserve and availability.release commands | inline | done | 7d9c013833 |
 | 2 | 2.3 | wms: real-Postgres gate race and concurrent double release | dispatch:capable | done | 3713999431 |
-| 2 | 2.4 | availability: real-Postgres reserve/release suites (concurrency, product pool, pool exhaustion) | dispatch:capable | done | pending |
-| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
+| 2 | 2.4 | availability: real-Postgres reserve/release suites (concurrency, product pool, pool exhaustion) | dispatch:capable | done | 15603ffd40 |
+| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | this commit |
 
 Steps 1.1–2.2 and 2.5 are inline: they carry one design (lock order, hold-first transaction, deferral) that an executor would have to re-derive. The two real-Postgres steps are large, self-contained test ports with a complete brief, so they go to executors one at a time.
 
