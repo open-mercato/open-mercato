@@ -261,8 +261,14 @@ test('TC-CRM-IDENTIFIERS-UI refreshes VAT and the parent edit version after prim
   await page.goto(`${detail(id)}?tab=identifiers`)
   await add(page).click()
   const dialog = page.getByRole('dialog', { name: 'Add identifier', exact: true })
-  await dialog.getByRole('combobox', { name: /^Type/ }).click()
+  const type = dialog.getByRole('combobox', { name: /^Type/ })
+  await type.click()
   await page.getByRole('option', { name: /US employer identification number/ }).click()
+  const selectedType = type.getByText('US employer identification number (EIN)', { exact: true })
+  await expect(selectedType).toBeVisible()
+  expect(await selectedType.evaluate((label) => (
+    label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight
+  ))).toBe(true)
   const digits = String(randomInt(100000000, 999999999))
   const raw = `${digits.slice(0, 2)}-${digits.slice(2)}`
   await fillControlledInput(valueField(dialog), raw)

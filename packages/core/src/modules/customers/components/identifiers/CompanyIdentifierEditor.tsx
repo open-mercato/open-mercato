@@ -108,8 +108,8 @@ export function CompanyIdentifierEditor({
   }
 
   return (
-    <div className="space-y-field-stack">
-      <div className="grid gap-x-gutter gap-y-field-stack md:grid-cols-2">
+    <div className="@container space-y-field-stack">
+      <div className="grid gap-x-gutter gap-y-field-stack @2xl:grid-cols-3">
         <Select value={draft.category} onValueChange={changeCategory} disabled={disabled}>
           <FormField label={t('customers.identifiers.editor.category')} required error={error('category')}>
             <SelectTrigger autoFocus={autoFocus} data-crud-focus-target=""><SelectValue /></SelectTrigger>
@@ -120,8 +120,10 @@ export function CompanyIdentifierEditor({
           </SelectContent>
         </Select>
         <Select value={customType ? CUSTOM_TYPE : draft.type} onValueChange={changeType} disabled={disabled}>
-          <FormField label={t('customers.identifiers.editor.type')} required error={customType ? undefined : error('type')}>
-            <SelectTrigger><SelectValue placeholder={t('customers.identifiers.editor.chooseType')} /></SelectTrigger>
+          <FormField label={t('customers.identifiers.editor.type')} required error={customType ? undefined : error('type')} className="min-w-0 @2xl:col-span-2">
+            <SelectTrigger title={descriptor && !customType ? t(descriptor.labelKey, descriptor.type) : undefined}>
+              <SelectValue placeholder={t('customers.identifiers.editor.chooseType')} />
+            </SelectTrigger>
           </FormField>
           <SelectContent>
             {descriptors.filter(({ category }) => category === draft.category).map(({ type, labelKey }) => (
@@ -136,7 +138,7 @@ export function CompanyIdentifierEditor({
         {customType && (
           <FormField
             label={t('customers.identifiers.editor.typeCode')} description={t('customers.identifiers.editor.typeHint')}
-            required error={error('type')} disabled={disabled} className="md:col-span-2"
+            required error={error('type')} disabled={disabled} className="col-span-full"
           >
             <Input
               value={draft.type} autoComplete="off" spellCheck={false}
@@ -151,7 +153,7 @@ export function CompanyIdentifierEditor({
           country={draft.country} allowed={descriptor?.countries} optional={Boolean(legacy && generic)}
           disabled={disabled} error={error('country')} onChange={(country) => onChange({ ...draft, country })}
         />
-        <FormField label={t('customers.identifiers.editor.value')} required error={error('value')} disabled={disabled}>
+        <FormField label={t('customers.identifiers.editor.value')} required error={error('value')} disabled={disabled} className="min-w-0 @2xl:col-span-2">
           <Input
             value={draft.value} autoComplete="off" spellCheck={false} onBlur={() => setValueTouched(true)}
             onChange={(event) => onChange({ ...draft, value: event.target.value })}
