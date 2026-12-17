@@ -87,3 +87,15 @@ This continuation does not merge the PR, reopen #11951, change defaults/dependen
 - Hosted run50104672094 started for the merged head; a documentation checkpoint gets its own exact-head hosted checks. All unfinished workflows remain pending. No local whole-suite/types/build substitutes are run while usable hosted checks are pending. Full affected API/UI type validation is delegated to hosted CI; only shared strict types ran locally.
 - Historical native rounds remain exactly `943a6d50ae`; no current-head native QA, desktop Excel, independent native approval or human-QA waiver is claimed. This continuation changed no parser/fixture inputs and starts no native app/services. The current parser from3330 has source/targeted checks; its native execution on the new combined head remains unproven.
 - This is the completed implementation/documentation checkpoint, with publication and exact ownership cleanup performed immediately afterward and verified in parent Assets `csv-ci-followup-final.md/json`. Those artifacts, not this pre-publication checkpoint, establish actual review links, final CI state and claim release. CI follow-up remains bounded to40minutes; real red checks remain findings and pending checks never count as green. Independent approval/human spreadsheet QA remain external merge gates. No PR/base merge or source-branch deletion is authorized or performed.
+
+
+## Phase 4: Demonstrated generator CI blockers (33ef1919)
+
+Authorized scope: integrate fresh actual main, port only reviewed CLI cache commit `b3ea8f975959f5f510784e77d59e56bf3e185431` via credited cherry-pick, then correct the newly registered Sales creation-key command in the exact ordered test inventory if demonstrated red. Existing CSV runtime, fixtures, parser, 133/147 unit evidence, three reviews and historical native QA at943a remain attributed and unchanged. No full-suite/build/install/native QA, heap-cap changes, workflow edits, waiver or PR/base merge.
+
+- [ ] 4.1 Merge validated latest actual main into this uniquely owned CSV branch normally, preserving upstream13002.
+- [ ] 4.2 Carry the reviewed bounded AST cache patch with exact author/date and both source trailers; prove the scoped37 tests under Node24 and a1024MiB heap in this source-fenced worktree.
+- [ ] 4.3 Prove the exact Sales registration test red before adding only `sales.documents.retire_creation_key` in actual registration order, then green afterward; publish its standalone test-only commit to root for coordination.
+- [ ] 4.4 Review current-head diff/checks, prove CSV functional blobs unchanged, publish exact evidence and limits, stop own processes and release only this run's lease last.
+
+Conditional harness repair requires demonstrated same failures, root coordination and only accepted credited commits5d7322/934fb7/23b9. No substitute edits or new certification claims. Current-head CI and root independent acceptance remain external gates.
