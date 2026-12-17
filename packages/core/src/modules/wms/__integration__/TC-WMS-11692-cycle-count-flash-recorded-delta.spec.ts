@@ -168,6 +168,17 @@ test.describe('TC-WMS-11692: Cycle count success flash shows the recorded adjust
       await postStockChange(concurrentDelta)
 
       await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
+      await expect(
+        page.getByText('Stock changed after review. Review the updated variance before posting.'),
+      ).toBeVisible({ timeout: 10_000 })
+
+      await expect(async () => {
+        await cycleDialog.getByRole('button', { name: 'Review variances' }).click()
+        await expect(step3Heading).toBeVisible({ timeout: 2_000 })
+      }).toPass({ timeout: 20_000 })
+      await expect(cycleDialog.getByText('-8', { exact: true })).toBeVisible()
+
+      await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
       await expect(page.getByText('Cycle count posted (-8)').first()).toBeVisible({ timeout: 10_000 })
       await expect(page.getByText('Cycle count posted (-3)')).toHaveCount(0)
 
