@@ -246,6 +246,8 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Bis {until}",
   "customer_groups.nav.group": "Kundengruppen",
+  "customer_groups.notifications.creditReinstatementRefused.body": "Prüfen Sie das Kreditkonto und den aktiven Auftrag. Der freigegebene Kredit konnte nicht erneut reserviert werden.",
+  "customer_groups.notifications.creditReinstatementRefused.title": "Auftragskredit konnte nicht wiederhergestellt werden",
   "customer_groups.widgets.groupPicker.label": "Kundengruppe",
   "customer_groups.widgets.groupPicker.placeholder": "Kundengruppen durchsuchen …",
   "customer_groups.widgets.groupPicker.priority": "Priorität {priority}",

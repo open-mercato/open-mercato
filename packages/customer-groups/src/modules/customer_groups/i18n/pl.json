@@ -246,6 +246,8 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Do {until}",
   "customer_groups.nav.group": "Grupy klientów",
+  "customer_groups.notifications.creditReinstatementRefused.body": "Sprawdź konto kredytowe i aktywne zamówienie. Nie udało się ponownie zarezerwować zwolnionego kredytu.",
+  "customer_groups.notifications.creditReinstatementRefused.title": "Nie udało się przywrócić rezerwacji kredytu dla zamówienia",
   "customer_groups.widgets.groupPicker.label": "Grupa klientów",
   "customer_groups.widgets.groupPicker.placeholder": "Szukaj grup klientów…",
   "customer_groups.widgets.groupPicker.priority": "Priorytet {priority}",
