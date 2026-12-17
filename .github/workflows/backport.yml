@@ -2,8 +2,10 @@ name: Backport
 
 # Cherry-picks a merged PR onto another line (CONTRIBUTING.md § Releasing): label it
 # `backport release/vX.Y.x` (a fix on main → a release line) or `backport main` (a hotfix that
-# landed on a release line first), before or after the merge. Each label opens one PR; a conflict
-# opens a draft with the conflict committed and instructions on the original PR.
+# landed on a release line first), before or after the merge. Each label opens one ready-for-review
+# PR. A conflicting cherry-pick is still opened, with the conflict markers committed and instructions
+# on the original PR: the action opens it as a draft, the next step marks it ready and labels it
+# `needs-human-qa`, so it is never mistaken for a clean backport (CI also fails on the markers).
 #
 # `pull_request`, not `pull_request_target`: fork PRs get no secrets, so a merged fork
 # contribution is skipped here and ported by hand.
@@ -45,6 +47,7 @@ jobs:
 
       # Pinned by SHA: this action receives a write token.
       - name: Open backport PRs
+        id: backport
         uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8 # v5.0.0
         with:
           # A PR opened with GITHUB_TOKEN runs no CI, so the backport opens it as the release app.
@@ -54,9 +57,26 @@ jobs:
           # their titles, so a backport keeps both. Priority, risk and QA labels carry over so
           # the backport PR enters the pipeline like the original did; `qa-approved` does not —
           # it vouched for the change in main's code, not the line's. `needs-human-qa` is not
-          # copied on purpose: backports are checked by release-line QA before each release, and
-          # the reviewer adds `needs-human-qa` by hand when a cherry-pick conflict was hand-resolved.
+          # copied on purpose: backports are checked by release-line QA before each release; a
+          # conflicting backport gets it from the next step instead.
           copy_labels_pattern: '^(bug|feature|security|refactor|dependencies|documentation|enterprise|skip-changelog|priority-(low|medium|high|extreme)|risk-(low|medium|high)|needs-qa|skip-qa)$'
           pull_title: '${pull_title}'
           add_labels: 'backport,review'
           experimental: '{"conflict_resolution": "draft_commit_conflicts"}'
+
+      # draft_commit_conflicts opens a conflicting backport as a draft; open every backport as a
+      # normal PR, and flag the formerly-draft ones so their committed conflict is resolved by hand.
+      - name: Mark backport PRs ready for review
+        if: steps.backport.outputs.created_pull_numbers != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          CREATED_PULL_NUMBERS: ${{ steps.backport.outputs.created_pull_numbers }}
+        run: |
+          for number in $CREATED_PULL_NUMBERS; do
+            if [ "$(gh pr view "$number" --json isDraft --jq .isDraft)" != "true" ]; then
+              continue
+            fi
+            gh pr ready "$number"
+            gh pr edit "$number" --add-label needs-human-qa
+          done
