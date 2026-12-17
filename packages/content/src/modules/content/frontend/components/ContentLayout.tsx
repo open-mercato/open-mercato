@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { ContentAccountMenu } from './ContentAccountMenu'
+import { ContentAccountMenu, ContentProfileLabel } from './ContentAccountMenu'
 
 type BreadcrumbItem = {
   label: string
@@ -69,12 +69,7 @@ export function ContentLayout({
               <Link href="/">{homeLabel}</Link>
             </Button>
             {isAuthenticated ? (
-              <ContentAccountMenu labels={{
-                account: labels?.account ?? 'Account',
-                profile: labels?.profile ?? 'Profile',
-                settings: labels?.settings ?? 'Settings',
-                logout: labels?.logout ?? 'Logout',
-              }} />
+              <ContentAccountMenu labels={labels} />
             ) : (
               <Button asChild size="sm">
                 <Link href="/login">{loginLabel}</Link>
@@ -154,7 +149,7 @@ export function ContentLayout({
               {homeLabel}
             </Link>
             <Link className="transition-colors duration-150 hover:text-foreground" href={isAuthenticated ? '/backend/profile' : '/login'}>
-              {isAuthenticated ? (labels?.profile ?? 'Profile') : loginLabel}
+              {isAuthenticated ? (labels?.profile ?? <ContentProfileLabel />) : loginLabel}
             </Link>
             <Link className="transition-colors duration-150 hover:text-foreground" href="/terms">
               {termsLabel}

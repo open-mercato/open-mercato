@@ -104,6 +104,23 @@ function comparableDefinitionConfig(config: Record<string, unknown>) {
     : config
 }
 
+async function systemEntityError(entityId: string) {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('entities.userEntities.edit.errors.systemEntityRegistration', 'System entities cannot be registered as custom entities'),
+    code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE,
+    entityId,
+  }, { status: 400 })
+}
+
+async function validationError(error: z.ZodError) {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+    details: error.flatten(),
+  }, { status: 400 })
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -111,7 +128,7 @@ export async function POST(req: Request) {
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
 
   const parsed = batchSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
+  if (!parsed.success) return validationError(parsed.error)
   const { entityId } = parsed.data
 
   const container = await createRequestContainer()
@@ -137,10 +154,7 @@ export async function POST(req: Request) {
   } catch {}
 
   if (parsed.data.entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
-    return NextResponse.json(
-      { error: 'System entities cannot be registered as custom entities', code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, entityId },
-      { status: 400 },
-    )
+    return systemEntityError(entityId)
   }
 
   const guard = await beginEntitiesMutationGuard({
@@ -156,14 +170,11 @@ export async function POST(req: Request) {
   const guarded = guard.modifiedPayload
     ? batchSchema.safeParse({ ...parsed.data, ...guard.modifiedPayload, entityId })
     : parsed
-  if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
+  if (!guarded.success) return validationError(guarded.error)
   const { definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false, entityMetadata } = guarded.data
 
   if (entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
-    return NextResponse.json(
-      { error: 'System entities cannot be registered as custom entities', code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, entityId },
-      { status: 400 },
-    )
+    return systemEntityError(entityId)
   }
 
   if (isAddressCustomFieldHost(entityId) && definitions.some(
@@ -224,7 +235,7 @@ export async function POST(req: Request) {
       })
       if (!guardedMetadata.success) {
         await em.rollback()
-        return NextResponse.json({ error: 'Validation failed', details: guardedMetadata.error.flatten() }, { status: 400 })
+        return validationError(guardedMetadata.error)
       }
       const savedEntity = await persistCustomEntityMetadata(
         em, container, metadataScope, entity, guardedMetadata.data, guardedMetadata.data.accessRestricted !== undefined,

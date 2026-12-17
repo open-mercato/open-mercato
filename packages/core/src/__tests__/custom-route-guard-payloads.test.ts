@@ -33,7 +33,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: a
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFind(...args), findWithDecryption: async () => [] }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({ resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant', selectedId: 'org', allowedIds: ['org'], filterIds: ['org'] }) }))
-jest.mock('@open-mercato/shared/lib/data/engine', () => ({ isOrmBackedSystemEntityId: () => false }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
+jest.mock('@open-mercato/shared/lib/data/engine', () => ({
+  isOrmBackedSystemEntityId: (_em: unknown, entityId: string) => entityId === 'test:system',
+  SYSTEM_ENTITY_RECORDS_BLOCKED_CODE: 'SYSTEM_ENTITY_RECORDS_BLOCKED',
+}))
 jest.mock('@open-mercato/shared/lib/query/engine', () => ({ ENTITY_ID_PATTERN: /^[a-z0-9_]+:[a-z0-9_]+$/ }))
 jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({ recordIndexerLog: (...args: unknown[]) => mockLog(...args) }))
 jest.mock('@open-mercato/core/modules/customers/events', () => ({ emitCustomersEvent: (...args: unknown[]) => mockEmit(...args) }))
@@ -137,8 +143,33 @@ it('rejects purge retargeting before logs, events or success callbacks', async (
 
 it('rejects invalid purge targets without emitting', async () => {
   mockRewrite = { entityType: '' }
-  expect((await purge(request({ entityType: 'customers:person' }))).status).toBe(400)
+  const response = await purge(request({ entityType: 'customers:person' }))
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'query_index.errors.missingEntityType' })
   expect(mockEmit).not.toHaveBeenCalled()
+})
+
+it('translates invalid batch rewrites and preserves field errors', async () => {
+  mockRewrite = { definitions: null }
+  const response = await batch(request({ entityId: 'test:entity', definitions: [] }))
+  expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({
+    error: 'entities.userEntities.edit.errors.validationFailed',
+    details: { fieldErrors: { definitions: expect.any(Array) } },
+  })
+  expect(mockEm.begin).not.toHaveBeenCalled()
+})
+
+it('translates guard-added system metadata errors without changing the code or target', async () => {
+  mockRewrite = { entityMetadata: { label: 'System' } }
+  const response = await batch(request({ entityId: 'test:system', definitions: [] }))
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({
+    error: 'entities.userEntities.edit.errors.systemEntityRegistration',
+    code: 'SYSTEM_ENTITY_RECORDS_BLOCKED',
+    entityId: 'test:system',
+  })
+  expect(mockEm.begin).not.toHaveBeenCalled()
 })
 
 it('persists transformed batch metadata and retains the entity and scope', async () => {
