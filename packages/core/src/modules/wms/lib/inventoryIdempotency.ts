@@ -36,6 +36,27 @@ export function buildMovementIdempotencyKey(input: {
   ].join('|')
 }
 
+export function buildCycleCountIdempotencyKey(input: {
+  referenceId: string
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string | null
+  serialNumber?: string | null
+  countedQuantity: number
+}): string {
+  return [
+    'cycle_count',
+    normalizeSegment(input.referenceId).toLowerCase(),
+    normalizeSegment(input.warehouseId).toLowerCase(),
+    normalizeSegment(input.locationId).toLowerCase(),
+    normalizeSegment(input.catalogVariantId).toLowerCase(),
+    normalizeSegment(input.lotId).toLowerCase(),
+    normalizeSegment(input.serialNumber),
+    normalizeQuantity(input.countedQuantity),
+  ].join('|')
+}
+
 /**
  * Builds the reservation idempotency key.
  *
@@ -61,17 +82,22 @@ export function buildReservationIdempotencyKey(input: {
   catalogVariantId: string
   warehouseId: string
   quantity: number
+  priorReservationCount?: number
   lotId?: string | null
   serialNumber?: string | null
 }): string {
-  const key = [
+  const segments = [
     'reservation',
     normalizeSegment(input.sourceType),
     normalizeSegment(input.sourceId),
     normalizeSegment(input.catalogVariantId),
     normalizeSegment(input.warehouseId),
     normalizeQuantity(input.quantity),
-  ].join('|')
+  ]
+  if (typeof input.priorReservationCount === 'number') {
+    segments.push(String(input.priorReservationCount))
+  }
+  const key = segments.join('|')
   const lotId = normalizeSegment(input.lotId).toLowerCase()
   const serialNumber = normalizeSegment(input.serialNumber)
   if (!lotId && !serialNumber) return key

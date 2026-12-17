@@ -18,6 +18,7 @@ jest.mock('../../events', () => ({
 
 import {
   createCustomerPurchaseApprovalService,
+  DefaultCustomerPurchaseApprovalService,
   emitPendingApprovalEvents,
   isCustomerPurchaseApprovalServiceError,
   type ApprovalActor,
@@ -271,6 +272,77 @@ describeWithPostgres('customerPurchaseApprovalService on PostgreSQL', () => {
   beforeEach(() => {
     mockEmitCustomerGroupsEvent.mockClear()
   })
+
+  it('refuses a stale expected version when the other slot commits after the initial read', async () => {
+    const buyer = await seedBuyer()
+    const service = serviceFor(freshEm(), 'both')
+    const { approval } = await service.requestApproval(requestInput(buyer))
+    await freshEm().execute(
+      "update customer_purchase_approvals set updated_at = '2026-01-01T00:00:00.123456Z' where id = ?",
+      [approval.id],
+    )
+    const snapshot = await service.getApproval({ scope: SCOPE, approvalId: approval.id })
+    let releaseDecision = () => {}
+    let signalRead = () => {}
+    const paused = new Promise<void>((resolve) => { signalRead = resolve })
+    const resume = new Promise<void>((resolve) => { releaseDecision = resolve })
+    class PausedDecisionService extends DefaultCustomerPurchaseApprovalService {
+      protected async encryptNote(scope: CommerceScope, column: string, note: string | null) {
+        signalRead()
+        await resume
+        return super.encryptNote(scope, column, note)
+      }
+    }
+    const delayed = new PausedDecisionService(freshEm(), { customerGroupsService: groupsWithPolicy('both') })
+    const outcome = delayed.decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: staff(),
+      expectedUpdatedAt: snapshot!.updatedAt,
+    }).then(() => null, (error: unknown) => error)
+    try {
+      await paused
+      await serviceFor(freshEm(), 'both').decideApproval({
+        scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: buyer.approver,
+      })
+    } finally {
+      releaseDecision()
+    }
+    expect(await outcome).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(await rawRow(approval.id)).toMatchObject({ status: 'pending', buyer_decision: 'approved', merchant_decision: 'pending' })
+  }, CASE_TIMEOUT_MS)
+
+  it.each(['off', 'another.entity'])('keeps stale tokens additive when locking is disabled by %s', async (setting) => {
+    const previousSetting = process.env.OM_OPTIMISTIC_LOCK
+    process.env.OM_OPTIMISTIC_LOCK = setting
+    try {
+      const buyer = await seedBuyer()
+      const service = serviceFor(freshEm(), 'merchant')
+      const { approval } = await service.requestApproval(requestInput(buyer))
+      const decided = await service.decideApproval({
+        scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: staff(),
+        expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      })
+      expect(decided.status).toBe('approved')
+    } finally {
+      if (previousSetting === undefined) delete process.env.OM_OPTIMISTIC_LOCK
+      else process.env.OM_OPTIMISTIC_LOCK = previousSetting
+    }
+  }, CASE_TIMEOUT_MS)
+
+  it('matches serialized millisecond versions against PostgreSQL microsecond timestamps', async () => {
+    const buyer = await seedBuyer()
+    const service = serviceFor(freshEm(), 'merchant')
+    const { approval } = await service.requestApproval(requestInput(buyer))
+    await freshEm().execute(
+      "update customer_purchase_approvals set updated_at = '2026-01-01T00:00:00.123456Z' where id = ?",
+      [approval.id],
+    )
+    const snapshot = await service.getApproval({ scope: SCOPE, approvalId: approval.id })
+    const decided = await service.decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: staff(),
+      expectedUpdatedAt: snapshot!.updatedAt,
+    })
+    expect(decided.status).toBe('approved')
+  }, CASE_TIMEOUT_MS)
 
   it(`(a) ${PARALLEL} parallel decisions on one slot: one wins, the rest name the winner, one terminal event`, async () => {
     const buyer = await seedBuyer()
