@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createPromotionFixture, deletePromotionIfExists } from './helpers'
 
 export const integrationMeta = { dependsOnModules: ['auth', 'directory'] }
@@ -33,7 +33,7 @@ test('typed promotion tags filter real list rows and removing the chip restores 
     await page.getByRole('button', { name: 'Apply', exact: true }).first().click()
     const response = await responsePromise
     expect(response.status()).toBe(200)
-    const filtered = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
+    const filtered = await readJsonSafe<{ items: Array<{ id: string }> }>(await response.text())
     expect(filtered?.items.map((item) => item.id)).toEqual([ids[0]])
     await expect(page.getByText(`${marker} other`, { exact: true })).not.toBeVisible()
     await page.getByRole('button', { name: `Tags: ${tag} ×`, exact: true }).click()
