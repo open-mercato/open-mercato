@@ -246,6 +246,7 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Until {until}",
   "customer_groups.nav.group": "Customer Groups",
+  "customer_groups.optionalRequires.customer_accounts": "Portal purchase-approval routes for customer users",
   "customer_groups.optionalRequires.scheduler": "Hourly expiry of pending purchase approvals",
   "customer_groups.widgets.groupPicker.label": "Customer group",
   "customer_groups.widgets.groupPicker.placeholder": "Search customer groups…",
