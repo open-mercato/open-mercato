@@ -105,6 +105,12 @@ describe('wms inventory policy helpers', () => {
     expect(isLotEligible({ status: 'available', expiresAt: new Date('2026-06-01T00:00:00.000Z') }, now)).toBe(false)
   })
 
+  it('refuses a soft-deleted lot like the read path does', () => {
+    const now = new Date('2026-06-15T00:00:00.000Z')
+    expect(isLotEligible({ status: 'available', expiresAt: null, deletedAt: new Date('2026-06-10T00:00:00.000Z') }, now)).toBe(false)
+    expect(isLotEligible({ status: 'available', expiresAt: null, deletedAt: null }, now)).toBe(true)
+  })
+
   it('treats staging and dock location types as non-reservable', () => {
     expect(isReservableLocationType('bin')).toBe(true)
     expect(isReservableLocationType('slot')).toBe(true)

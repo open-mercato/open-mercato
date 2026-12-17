@@ -27,7 +27,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { emitCrudSideEffects, flushCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { LockMode } from '@mikro-orm/core'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
@@ -36,6 +40,7 @@ import {
   InventoryLot,
   InventoryMovement,
   InventoryReservation,
+  ProductInventoryProfile,
   Warehouse,
   type InventoryReservationSourceType,
   type InventoryStrategy,
@@ -52,10 +57,22 @@ import {
   type InventoryStrategyBucket,
 } from './inventoryPolicy'
 import { buildReservationIdempotencyKey } from './inventoryIdempotency'
+import { buildSqlInClause } from './sqlInClause'
+import { computeSellableQuantities } from './availabilityCalculation'
 import {
+  resolvePrimaryWarehouseId,
+  sortWarehouseAvailabilityForReservation,
+  type WarehouseAvailability,
+} from './primaryWarehousePolicy'
+import {
+  emitLowStockEventSafely,
   ensureOrganizationScope,
   ensureTenantScope,
   getAvailableQuantity,
+  inventoryBalanceCrudEvents,
+  inventoryBalanceCrudIndexer,
+  inventoryReservationCrudEvents,
+  inventoryReservationCrudIndexer,
   isUniqueConstraintError,
   loadEffectiveProfileForVariant,
   lockCatalogVariantForStockWrite,
@@ -119,6 +136,69 @@ export type ReleaseInTransactionOptions = {
    * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
    */
   rejectSourceTypes?: InventoryReservationSourceType[]
+}
+
+export type ReserveInTransactionOptions = {
+  /** The checkout hold this row belongs to; it becomes part of the row's idempotency key (RL-36). */
+  holdId?: string
+}
+
+export type WmsSideEffects = {
+  reservations?: Array<{ entity: InventoryReservation; action: 'created' | 'updated' }>
+  balances?: Array<{ entity: InventoryBalance; action: 'updated' }>
+  /** Released rows; each one emits `wms.inventory.released` with the released quantity. */
+  released?: Array<{ reservationId: string; warehouseId: string; catalogVariantId: string; quantity: string }>
+}
+
+export type ReserveLinesForCheckoutLineInput = {
+  key: string
+  catalogProductId: string
+  catalogVariantId: string
+  quantity: number
+  /** `up_to_sellable` holds `min(quantity, sellable)` (a backorder line); `exact` holds `quantity` or fails the call. */
+  mode: 'exact' | 'up_to_sellable'
+}
+
+export type ReserveLinesForCheckoutLineResult = {
+  key: string
+  sellable: number
+  heldQuantity: number
+  reservationIds: string[]
+}
+
+export type ReserveLinesForCheckoutShortfallLine = {
+  key: string
+  requested: number
+  sellable: number
+}
+
+export type ReserveLinesForCheckoutInput = {
+  scope: Scope
+  lines: ReserveLinesForCheckoutLineInput[]
+  sourceType: 'checkout' | 'order'
+  sourceId: string
+  /** The hold the rows belong to: each hold gets its own `wms` rows, never another hold's (RL-36). */
+  holdId: string
+  expiresAt: Date | null
+  warehouseIds?: string[] | null
+}
+
+export type ReserveLinesForCheckoutResult =
+  | { ok: true; lines: ReserveLinesForCheckoutLineResult[]; sideEffects: WmsSideEffects }
+  | { ok: false; lines: ReserveLinesForCheckoutShortfallLine[] }
+
+const QUANTITY_EPSILON = 0.000001
+
+const logger = createLogger('wms').child({ component: 'wms-reservation-service' })
+
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+function roundQuantity(value: number): number {
+  return Number(value.toFixed(4))
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -513,6 +593,189 @@ function requireSufficientAvailability(remaining: number) {
   }
 }
 
+/**
+ * Every wms writer locks the warehouse row before its balances (`requireScopedWarehouse`,
+ * `requireWarehouse`, warehouse archiving). The gate reads its candidate warehouses without a
+ * lock, then locks them ordered by id, so it never holds a balance while waiting for a warehouse.
+ */
+async function lockCandidateWarehouses(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  variantIds: string[],
+  warehouseIds?: string[] | null,
+): Promise<string[]> {
+  if (variantIds.length === 0) return []
+  const variantClause = buildSqlInClause('catalog_variant_id', variantIds)
+  const warehouseClause = warehouseIds && warehouseIds.length > 0 ? buildSqlInClause('warehouse_id', warehouseIds) : null
+  const rows = await em.execute<Array<{ warehouse_id: string }>>(
+    `select distinct warehouse_id from wms_inventory_balances
+     where tenant_id = ? and organization_id = ? and ${variantClause.sql}${warehouseClause ? ` and ${warehouseClause.sql}` : ''}
+       and deleted_at is null`,
+    [scope.tenantId, scope.organizationId, ...variantClause.params, ...(warehouseClause?.params ?? [])],
+  )
+  const candidateIds = Array.from(new Set(rows.map((row) => row.warehouse_id))).sort(compareIds)
+  if (candidateIds.length === 0) return []
+  const warehouses = await findWithDecryption(
+    em,
+    Warehouse,
+    { id: { $in: candidateIds }, ...scopePredicate(scope), deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } },
+    scope,
+  )
+  for (const warehouse of warehouses) {
+    ensureTenantScope(ctx, warehouse.tenantId)
+    ensureOrganizationScope(ctx, warehouse.organizationId)
+  }
+  return warehouses.map((warehouse) => warehouse.id)
+}
+
+/**
+ * Locks the balance rows through the ORM in the order every wms writer uses (D-R5-AV7): variant id,
+ * then `(created_at, id)`. Staging/dock balances stay locked but are not returned, so the gate never
+ * counts quantity that `reserveInTransaction` would refuse to allocate.
+ */
+async function lockCandidateBalances(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  variantIds: string[],
+  warehouseIds: string[],
+): Promise<InventoryBalance[]> {
+  if (variantIds.length === 0 || warehouseIds.length === 0) return []
+  const balances = await findWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      ...scopePredicate(scope),
+      catalogVariantId: { $in: variantIds },
+      warehouse: { $in: warehouseIds },
+      deletedAt: null,
+    },
+    {
+      populate: ['lot', 'location'],
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      orderBy: { catalogVariantId: 'asc', createdAt: 'asc', id: 'asc' },
+    },
+    scope,
+  )
+  const reservable: InventoryBalance[] = []
+  for (const balance of balances) {
+    ensureTenantScope(ctx, balance.tenantId)
+    ensureOrganizationScope(ctx, balance.organizationId)
+    if (!isBalanceLocationReservable(balance)) continue
+    reservable.push(balance)
+  }
+  return reservable
+}
+
+type SafetyStockProfileRow = {
+  catalog_product_id: string
+  catalog_variant_id: string | null
+  safety_stock: string | number | null
+  reorder_point: string | number | null
+}
+
+function toProfileRow(row: ProductInventoryProfile): SafetyStockProfileRow {
+  return {
+    catalog_product_id: row.catalogProductId,
+    catalog_variant_id: row.catalogVariantId ?? null,
+    safety_stock: row.safetyStock,
+    reorder_point: row.reorderPoint,
+  }
+}
+
+async function loadVariantSafetyStockRows(
+  em: EntityManager,
+  scope: Scope,
+  variantIds: string[],
+): Promise<SafetyStockProfileRow[]> {
+  if (variantIds.length === 0) return []
+  const rows = await findWithDecryption(
+    em,
+    ProductInventoryProfile,
+    { ...scopePredicate(scope), catalogVariantId: { $in: variantIds }, deletedAt: null },
+    undefined,
+    scope,
+  )
+  return rows.map(toProfileRow)
+}
+
+async function loadProductPoolRows(
+  em: EntityManager,
+  scope: Scope,
+  productIds: string[],
+): Promise<SafetyStockProfileRow[]> {
+  if (productIds.length === 0) return []
+  const rows = await findWithDecryption(
+    em,
+    ProductInventoryProfile,
+    { ...scopePredicate(scope), catalogProductId: { $in: productIds }, catalogVariantId: null, deletedAt: null },
+    undefined,
+    scope,
+  )
+  return rows.map(toProfileRow)
+}
+
+async function loadActiveVariantIdsByProduct(
+  em: EntityManager,
+  scope: Scope,
+  productIds: string[],
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>()
+  if (productIds.length === 0) return result
+  const productClause = buildSqlInClause('product_id', productIds)
+  const rows = await em.execute<Array<{ id: string; product_id: string }>>(
+    `select id, product_id from catalog_product_variants
+     where organization_id = ? and tenant_id = ? and ${productClause.sql} and is_active = true and deleted_at is null`,
+    [scope.organizationId, scope.tenantId, ...productClause.params],
+  )
+  for (const row of rows) {
+    const list = result.get(row.product_id) ?? []
+    list.push(row.id)
+    result.set(row.product_id, list)
+  }
+  return result
+}
+
+/** The gate's input to the §4.2 sellable computation: the locked rows, eligible lots only, summed per variant. */
+function aggregateAvailableByVariant(balances: InventoryBalance[], now: Date): Map<string, number> {
+  const result = new Map<string, number>()
+  for (const balance of balances) {
+    if (!balanceHasEligibleLot(balance, now)) continue
+    result.set(balance.catalogVariantId, (result.get(balance.catalogVariantId) ?? 0) + getAvailableQuantity(balance))
+  }
+  return result
+}
+
+/** Raw available quantity per warehouse of one variant, used only to order the warehouses (A7). */
+function warehouseAvailabilityForVariant(
+  balances: InventoryBalance[],
+  now: Date,
+  catalogVariantId: string,
+): WarehouseAvailability[] {
+  const byWarehouse = new Map<string, number>()
+  for (const balance of balances) {
+    if (balance.catalogVariantId !== catalogVariantId) continue
+    if (!balanceHasEligibleLot(balance, now)) continue
+    const warehouseId = typeof balance.warehouse === 'string' ? balance.warehouse : balance.warehouse.id
+    byWarehouse.set(warehouseId, (byWarehouse.get(warehouseId) ?? 0) + getAvailableQuantity(balance))
+  }
+  return Array.from(byWarehouse.entries())
+    .sort(([left], [right]) => compareIds(left, right))
+    .map(([warehouseId, available]) => ({ warehouseId, available }))
+    .filter((bucket) => bucket.available > QUANTITY_EPSILON)
+}
+
+function reportSideEffectFailure(err: unknown, attributes: Record<string, string>): void {
+  logger.warn('reservation side effect failed after commit', { ...attributes, err })
+  getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.reservation_side_effects_failed', attributes })
+}
+
+function warehouseIdOf(reservation: InventoryReservation): string {
+  return typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id
+}
+
 const RESERVATION_DEMAND_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
 function reservationDemandLockKey(
@@ -555,8 +818,9 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
+    options: ReserveInTransactionOptions = {},
   ): Promise<ReserveInTransactionResult> {
-    const result = await this.reserveIfNeededInTransaction(trx, ctx, input)
+    const result = await this.reserveIfNeededInTransaction(trx, ctx, input, options)
     if (!result) throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
     return result
   }
@@ -572,6 +836,7 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
+    options: ReserveInTransactionOptions = {},
   ): Promise<ReserveInTransactionResult | null> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
@@ -580,8 +845,10 @@ export class WmsReservationService {
       const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
       const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
       const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
-      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
-      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const reservationIdempotencyKey = buildReservationIdempotencyKey({ ...input, holdId: options.holdId })
+      const legacyKey = targetLotId || targetSerialNumber
+        ? buildReservationIdempotencyKey({ ...untargetedInput, holdId: options.holdId })
+        : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
         const metadata = extractReservationMetadata(existing)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -872,5 +1139,238 @@ export class WmsReservationService {
         alreadyReleased: false,
       }
     })
+  }
+
+  /**
+   * The checkout gate (§4.1, §4.1b). Locks the candidate warehouses, then every balance of the
+   * call's variants (plus every active variant of a pooled product), re-derives sellable from the
+   * locked rows, and either refuses the call (`ok: false`, nothing written) or allocates each line
+   * across warehouses, primary first, through `reserveInTransaction` on the same transaction.
+   * `exact` lines take a product pool first; `up_to_sellable` lines take what they leave (§4.1).
+   * Each line's `reservationIds` are ordered by warehouse id.
+   * Side effects are returned, never emitted: the caller runs `emitSideEffects` after its commit.
+   */
+  async reserveLinesForCheckout(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: ReserveLinesForCheckoutInput,
+  ): Promise<ReserveLinesForCheckoutResult> {
+    const scope = resolveAuthorizedScope(ctx, input.scope)
+    return runInTransaction(trx, async (innerTrx) => {
+      const { lines, sourceType, sourceId, holdId, expiresAt, warehouseIds } = input
+      if (lines.length === 0) {
+        return { ok: true as const, lines: [], sideEffects: {} }
+      }
+      const lineVariantIds = Array.from(new Set(lines.map((line) => line.catalogVariantId)))
+      const productIds = Array.from(new Set(lines.map((line) => line.catalogProductId))).sort(compareIds)
+      const now = new Date()
+
+      const poolRows = await loadProductPoolRows(innerTrx, scope, productIds)
+      const pooledProductIds = Array.from(new Set(poolRows.map((row) => row.catalog_product_id))).sort(compareIds)
+      const activeVariantsByProduct = await loadActiveVariantIdsByProduct(innerTrx, scope, pooledProductIds)
+      const rollups = pooledProductIds.map((productId) => ({
+        productId,
+        variantIds: Array.from(
+          new Set([
+            ...(activeVariantsByProduct.get(productId) ?? []),
+            ...lines.filter((line) => line.catalogProductId === productId).map((line) => line.catalogVariantId),
+          ]),
+        ).sort(compareIds),
+      }))
+      const lockVariantIds = Array.from(
+        new Set([...lineVariantIds, ...rollups.flatMap((rollup) => rollup.variantIds)]),
+      ).sort(compareIds)
+
+      const lockedWarehouseIds = await lockCandidateWarehouses(innerTrx, ctx, scope, lockVariantIds, warehouseIds)
+      const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, lockedWarehouseIds)
+      const variantProfileRows = await loadVariantSafetyStockRows(innerTrx, scope, lockVariantIds)
+      const sellable = computeSellableQuantities(
+        { balances: aggregateAvailableByVariant(lockedBalances, now), profiles: [...variantProfileRows, ...poolRows] },
+        { variantIds: lineVariantIds, productRollups: rollups },
+      )
+      const remainingProductBudget = new Map(sellable.perProductRollup)
+
+      const shortfalls: ReserveLinesForCheckoutShortfallLine[] = []
+      const toHold: Array<{ line: ReserveLinesForCheckoutLineInput; heldQuantity: number; sellableForLine: number }> = []
+      const budgetOrder = [
+        ...lines.filter((line) => line.mode === 'exact'),
+        ...lines.filter((line) => line.mode === 'up_to_sellable'),
+      ]
+      for (const line of budgetOrder) {
+        const variantSellable = sellable.perVariant.get(line.catalogVariantId) ?? 0
+        const productBudget = remainingProductBudget.get(line.catalogProductId)
+        const sellableForLine = roundQuantity(
+          productBudget === undefined ? variantSellable : Math.min(variantSellable, productBudget),
+        )
+        if (line.mode === 'exact' && line.quantity > sellableForLine + QUANTITY_EPSILON) {
+          shortfalls.push({ key: line.key, requested: line.quantity, sellable: sellableForLine })
+          continue
+        }
+        const heldQuantity = line.mode === 'exact' ? line.quantity : roundQuantity(Math.min(line.quantity, sellableForLine))
+        toHold.push({ line, heldQuantity, sellableForLine })
+        if (productBudget !== undefined) {
+          remainingProductBudget.set(line.catalogProductId, Math.max(0, productBudget - heldQuantity))
+        }
+      }
+      if (shortfalls.length > 0) {
+        return { ok: false as const, lines: shortfalls }
+      }
+
+      const primaryWarehouseId = await resolvePrimaryWarehouseId(innerTrx, scope)
+      const resultLines: ReserveLinesForCheckoutLineResult[] = []
+      const reservations: NonNullable<WmsSideEffects['reservations']> = []
+      const balances: NonNullable<WmsSideEffects['balances']> = []
+
+      for (const { line, heldQuantity, sellableForLine } of toHold) {
+        if (heldQuantity <= QUANTITY_EPSILON) {
+          resultLines.push({ key: line.key, sellable: sellableForLine, heldQuantity: 0, reservationIds: [] })
+          continue
+        }
+        const warehouseBuckets = sortWarehouseAvailabilityForReservation(
+          warehouseAvailabilityForVariant(lockedBalances, now, line.catalogVariantId),
+          primaryWarehouseId,
+        )
+        let remaining = heldQuantity
+        const heldRows: Array<{ warehouseId: string; reservationId: string }> = []
+        for (const bucket of warehouseBuckets) {
+          if (remaining <= QUANTITY_EPSILON) break
+          const take = roundQuantity(Math.min(bucket.available, remaining))
+          if (take <= 0) continue
+          const bucketResult = await this.reserveInTransaction(innerTrx, ctx, {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            warehouseId: bucket.warehouseId,
+            catalogVariantId: line.catalogVariantId,
+            quantity: take,
+            sourceType,
+            sourceId,
+            expiresAt: expiresAt ?? undefined,
+          }, { holdId })
+          heldRows.push({ warehouseId: bucket.warehouseId, reservationId: bucketResult.reservationId })
+          if (!bucketResult.idempotentReplay) {
+            reservations.push({ entity: bucketResult.reservationEntity, action: 'created' })
+            for (const balance of bucketResult.touchedBalances) balances.push({ entity: balance, action: 'updated' })
+          }
+          remaining = roundQuantity(remaining - take)
+        }
+        if (remaining > QUANTITY_EPSILON) {
+          throw new CrudHttpError(409, { error: 'insufficient_stock' })
+        }
+        const reservationIds = heldRows
+          .sort((left, right) => compareIds(left.warehouseId, right.warehouseId))
+          .map((row) => row.reservationId)
+        resultLines.push({ key: line.key, sellable: sellableForLine, heldQuantity, reservationIds })
+      }
+
+      return { ok: true as const, lines: resultLines, sideEffects: { reservations, balances } }
+    })
+  }
+
+  /**
+   * Post-commit work of a service write (A19, D-R5-AV8): the CRUD side effects of every touched
+   * reservation and balance (the balance one invalidates the availability cache),
+   * `wms.inventory.reserved` per created row, `wms.inventory.released` per released row, and one
+   * low-stock check per touched variant. It runs after the owning transaction committed, so a
+   * failure is reported and never thrown.
+   */
+  async emitSideEffects(ctx: CommandRuntimeContext, sideEffects: WmsSideEffects): Promise<void> {
+    const reservations = sideEffects.reservations ?? []
+    const balances = sideEffects.balances ?? []
+    const released = sideEffects.released ?? []
+    let dataEngine: DataEngine | null = null
+    try {
+      dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    } catch {
+      dataEngine = null
+    }
+    if (dataEngine) {
+      for (const { entity, action } of reservations) {
+        try {
+          await emitCrudSideEffects({
+            dataEngine,
+            action,
+            entity,
+            identifiers: { id: entity.id, organizationId: entity.organizationId, tenantId: entity.tenantId },
+            indexer: inventoryReservationCrudIndexer,
+            events: inventoryReservationCrudEvents,
+          })
+        } catch (err) {
+          reportSideEffectFailure(err, { reservationId: entity.id, step: 'reservation_crud' })
+        }
+      }
+      for (const { entity, action } of balances) {
+        try {
+          await emitCrudSideEffects({
+            dataEngine,
+            action,
+            entity,
+            identifiers: { id: entity.id, organizationId: entity.organizationId, tenantId: entity.tenantId },
+            indexer: inventoryBalanceCrudIndexer,
+            events: inventoryBalanceCrudEvents,
+          })
+        } catch (err) {
+          reportSideEffectFailure(err, { balanceId: entity.id, step: 'balance_crud' })
+        }
+      }
+      try {
+        await flushCrudSideEffects(dataEngine)
+      } catch (err) {
+        reportSideEffectFailure(err, { step: 'crud_flush' })
+      }
+    }
+
+    const lowStockTargets = new Map<string, { scope: Scope; catalogVariantId: string }>()
+    const touchVariant = (scope: Scope, catalogVariantId: string) => {
+      lowStockTargets.set(`${scope.tenantId}:${scope.organizationId}:${catalogVariantId}`, { scope, catalogVariantId })
+    }
+
+    for (const { entity, action } of reservations) {
+      if (action !== 'created') continue
+      const scope: Scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
+      try {
+        await emitWmsEvent('wms.inventory.reserved', {
+          id: entity.id,
+          reservationId: entity.id,
+          warehouseId: warehouseIdOf(entity),
+          catalogVariantId: entity.catalogVariantId,
+          quantity: entity.quantity,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        }, organizationEventScope(scope))
+      } catch (err) {
+        reportSideEffectFailure(err, { reservationId: entity.id, step: 'reserved_event' })
+      }
+      touchVariant(scope, entity.catalogVariantId)
+    }
+
+    for (const row of released) {
+      const entity = reservations.find((candidate) => candidate.entity.id === row.reservationId)?.entity
+      try {
+        const scope: Scope = entity
+          ? { tenantId: entity.tenantId, organizationId: entity.organizationId }
+          : resolveScope(ctx, { tenantId: ctx.tenantId ?? null })
+        await emitWmsEvent('wms.inventory.released', {
+          id: row.reservationId,
+          reservationId: row.reservationId,
+          warehouseId: row.warehouseId,
+          catalogVariantId: row.catalogVariantId,
+          quantity: row.quantity,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        }, organizationEventScope(scope))
+        touchVariant(scope, row.catalogVariantId)
+      } catch (err) {
+        reportSideEffectFailure(err, { reservationId: row.reservationId, step: 'released_event' })
+      }
+    }
+
+    for (const { scope, catalogVariantId } of lowStockTargets.values()) {
+      try {
+        const em = (ctx.container.resolve('em') as EntityManager).fork()
+        await emitLowStockEventSafely(em, ctx, scope, catalogVariantId)
+      } catch (err) {
+        reportSideEffectFailure(err, { catalogVariantId, step: 'low_stock' })
+      }
+    }
   }
 }
