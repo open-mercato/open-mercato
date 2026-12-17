@@ -1,0 +1,45 @@
+AGENTS.md: 29965 bytes / 31232 limit (1267 bytes free; agent budget 32768; ~7492 est. tokens).
+  chain packages/ai-assistant: 133112 bytes across 2 file(s) (~33278 est. tokens) — OVER by 100344 bytes -235 vs baseline
+    → an agent started here loses the last 100344 bytes of the chain (tail of packages/ai-assistant/AGENTS.md).
+  chain packages/core: 70007 bytes across 2 file(s) (~17502 est. tokens) — OVER by 37239 bytes -67 vs baseline
+    → an agent started here loses the last 37239 bytes of the chain (tail of packages/core/AGENTS.md).
+  chain packages/core/src/modules/sales: 74416 bytes across 3 file(s) (~18604 est. tokens) — OVER by 41648 bytes -120 vs baseline
+    → an agent started here loses the last 41648 bytes of the chain (tail of packages/core/src/modules/sales/AGENTS.md).
+  chain packages/enterprise/src/modules/agent_orchestrator: 42189 bytes across 3 file(s) (~10548 est. tokens) — OVER by 9421 bytes -321 vs baseline
+    → an agent started here loses the last 9421 bytes of the chain (tail of packages/enterprise/src/modules/agent_orchestrator/AGENTS.md).
+  chain packages/shared: 65646 bytes across 2 file(s) (~16412 est. tokens) — OVER by 32878 bytes -137 vs baseline
+    → an agent started here loses the last 32878 bytes of the chain (tail of packages/shared/AGENTS.md).
+  chain packages/ui: 65156 bytes across 2 file(s) (~16289 est. tokens) — OVER by 32388 bytes -15 vs baseline
+    → an agent started here loses the last 32388 bytes of the chain (tail of packages/ui/AGENTS.md).
+
+Advisory findings (27), at or above 90% of a limit:
+  - [root-headroom] AGENTS.md is 29965 bytes — 96% of its 31232-byte limit, with only 1267 bytes free. The next addition is likely to fail the hard limit: move long-form prose into a referenced doc (.ai/docs/*) before adding to it.
+  - [file-size] packages/ai-assistant/AGENTS.md is 103147 bytes — 25787 est. tokens = 215% of claude-code's 12000-token policy budget. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/ai-assistant/AGENTS.md is 103147 bytes — 103147 bytes = 315% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/core/AGENTS.md is 40042 bytes — 40042 bytes = 122% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/core/src/modules/staff/AGENTS.md is 69161 bytes — 17291 est. tokens = 144% of claude-code's 12000-token policy budget. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/core/src/modules/staff/AGENTS.md is 69161 bytes — 69161 bytes = 211% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/core/src/modules/workflows/AGENTS.md is 100235 bytes — 25059 est. tokens = 209% of claude-code's 12000-token policy budget. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/core/src/modules/workflows/AGENTS.md is 100235 bytes — 100235 bytes = 306% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/search/AGENTS.md is 33916 bytes — 33916 bytes = 104% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/shared/AGENTS.md is 35681 bytes — 35681 bytes = 109% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [file-size] packages/ui/AGENTS.md is 35191 bytes — 35191 bytes = 107% of codex's 32768-byte hard limit. A single instruction file this large crowds out everything loaded after it; split the long-form parts into a referenced doc.
+  - [coverage] packages/enterprise-event-transport-kafka is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-rate-limit-vercel-firewall is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-search-algolia is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-search-aws-opensearch is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-search-azure-ai-search is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-search-gcp-vertex-ai-search is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-search-kit is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-storage-azure-blob is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-storage-cloudflare-r2 is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-storage-gcs is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/enterprise-storage-kit is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/event-transport-provider-nats is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/event-transport-provider-postgres is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/storage-provider-local is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/vector-store-pgvector is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+  - [coverage] packages/vector-store-qdrant is a package with no AGENTS.md. Add one describing its architecture, imports and validation commands, or record why it does not need one in scripts/agents-md-coverage-allowlist.json.
+Advisory only — exit code unchanged. Run with --strict (yarn agents:check-budget:ci) to fail on these.
+
+6 chain(s) are now smaller than the baseline. Run `yarn agents:check-budget --update-baseline` to tighten the ratchet.
