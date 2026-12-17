@@ -46,25 +46,28 @@ If a product wants to see a meeting on the occupancy timeline, it creates a rese
 registers the calendar as an occupancy source, so meetings count as busy time without being copied
 (section 20).
 
-**One store of occupancy.** A platform pull request (#6688, merged to `develop`) makes the calendar's event types
-configurable and shows it with a "visit" type in the `example` module: a visit assigns a staff
-member and a resource, takes advisory locks per subject, reads planner's availability and rechecks
-clashes among calendar events inside one transaction. That example is a second, small occupancy
-engine, and once both exist a doctor could be double-booked between a calendar visit and a
-reservation, with neither engine seeing the other. This specification proposes that `bookings` is
-the single store of occupancy on the platform:
+**One store of occupancy for the subjects the module reserves.** The platform's configurable
+calendar event types (#6688, on `main`) come with a "visit" type in the `example` module: a visit
+assigns a staff member and a resource, takes advisory locks per subject, reads planner's
+availability and rechecks clashes among calendar events inside one transaction. That example is a
+second, small occupancy engine, and where both are enabled a doctor could be double-booked between
+a calendar visit and a reservation, with neither engine seeing the other. This specification
+proposes that for a subject registered in `bookings`, `bookings` is the one place that answers
+"is it busy":
 
-- as soon as calendar events can carry staff and resources, the calendar is registered as an
-  occupancy source (section 20), so reservations see visits — warning or blocking by the source's
-  severity;
-- the visit check of the example is the proof of concept whose role `bookings` takes over: the
-  calendar's own guard consults the module's occupancy service (section 12) instead of keeping its
-  own engine;
+- a calendar whose events carry staff and resources can be registered as an occupancy source
+  (section 20), so reservations see visits — warning or blocking by the source's severity;
+- the visit check of the example is the proof of concept whose role `bookings` can take over: the
+  calendar's own guard would consult the module's occupancy service (section 12) instead of
+  keeping its own engine. Whether and when the example changes is decision 15 of section 21; the
+  module is optional, so where it is not enabled the example keeps working as it does today;
 - the example's lesson — an authoritative guard must validate the final input, after every
   interceptor — is what the module's shared write path does by construction (section 9).
 
-How the maintainers want the visit example to evolve once `bookings` exists is an open question
-(section 21).
+The claim is deliberately narrow. It covers the subjects this module reserves, not every table on
+the platform that records a booking: an open pull request (#11503, `property_management`) keeps
+bookings and availability of its own property units in its own tables, and decision 16 of
+section 21 asks the maintainers whether the two stay separate.
 
 A reservation is one sentence: "{subject} is busy from Tuesday to Friday, for {target}".
 
@@ -3893,7 +3896,7 @@ only on the registry.
   before the module's transaction and hold none of its locks, so a slow product check never holds a
   subject's lock. A product rule that must see the final state inside the transaction uses the
   command context's transactional pre-write hook (`beforeTransactionalWrite` on
-  `CommandRuntimeContext`, merged to `develop` with the configurable calendar event types, #6688);
+  `CommandRuntimeContext`, on `main` since the configurable calendar event types, #6688);
   the module's commands call it the way the calendar's commands do, and the module does not invent
   its own.
 
