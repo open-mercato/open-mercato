@@ -94,6 +94,11 @@ describe('customer_groups data-exit GDPR return declaration', () => {
         tables: ['customer_group_memberships'],
         handler: 'customerGroupsPrivacyHandler',
       }),
+      expect.objectContaining({
+        id: 'customer_groups.purchase_approvals',
+        tables: ['customer_purchase_approvals'],
+        handler: 'customerPurchaseApprovalPrivacyHandler',
+      }),
     ])
     expect(customerGroupsPrivacy.exemptTables).toEqual({
       customer_groups: expect.objectContaining({ reason: expect.any(String) }),
@@ -102,13 +107,16 @@ describe('customer_groups data-exit GDPR return declaration', () => {
     expect(customerGroupsEncryption).toEqual([
       { entityId: 'customer_groups:customer_credit_account', fields: [{ field: 'hold_reason' }] },
       { entityId: 'customer_groups:customer_credit_ledger_entry', fields: [{ field: 'note' }] },
+      {
+        entityId: 'customer_groups:customer_purchase_approval',
+        fields: [{ field: 'buyer_decision_note' }, { field: 'merchant_decision_note' }],
+      },
     ])
   })
 
   it('covers 100% of customer_groups ORM entities and snapshot tables with valid scoping and safe columns', () => {
     const { entities, snapshotTables } = loadCustomerGroupsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(5)
 
     const declaredEntities = customerGroupsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual([
@@ -117,9 +125,14 @@ describe('customer_groups data-exit GDPR return declaration', () => {
       'customer_groups:customer_group',
       'customer_groups:customer_group_membership',
       'customer_groups:customer_group_terms',
+      'customer_groups:customer_purchase_approval',
     ])
 
-    const strictOrgTables = new Set(['customer_credit_accounts', 'customer_credit_ledger_entries'])
+    const strictOrgTables = new Set([
+      'customer_credit_accounts',
+      'customer_credit_ledger_entries',
+      'customer_purchase_approvals',
+    ])
     const tenantSharedOrgTables = new Set([
       'customer_groups',
       'customer_group_memberships',
@@ -161,6 +174,35 @@ describe('customer_groups data-exit GDPR return declaration', () => {
         }
       }
     }
+  })
+
+  it('exports purchase approval state without actor IDs or free-text decision notes', () => {
+    const policy = customerGroupsDataExit.gdprReturn!.entities!['customer_groups:customer_purchase_approval']
+    const result = projectGdprReturnRecord({
+      organization_id: ORG_ID,
+      tenant_id: TENANT_ID,
+      status: 'pending',
+      buyer_decision: 'approved',
+      merchant_decision: 'pending',
+      amount_gross_amount: '125.00',
+      amount_gross_currency_code: 'USD',
+      amount_gross_currency_decimal_places: 2,
+      requested_by_actor_id: 'requester',
+      buyer_decided_by_actor_id: 'buyer',
+      merchant_decided_by_actor_id: 'merchant',
+      buyer_decision_note: 'buyer note',
+      merchant_decision_note: 'merchant note',
+    }, policy)
+
+    expect(result.projected).toEqual({
+      organization_id: ORG_ID,
+      status: 'pending',
+      buyer_decision: 'approved',
+      merchant_decision: 'pending',
+      amount_gross_amount: '125.00',
+      amount_gross_currency_code: 'USD',
+      amount_gross_currency_decimal_places: 2,
+    })
   })
 
   it('projects customer_group and customer_group_membership while omitting tenant_id and opaque metadata', () => {

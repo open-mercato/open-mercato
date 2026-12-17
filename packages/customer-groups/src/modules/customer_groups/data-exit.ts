@@ -22,7 +22,7 @@ const CUSTOMER_GROUP_ASSORTMENT_SCOPE_ALLOWED_PATHS = [
  * exclusions, denyFields, or tenant-shared opt-in).
  *
  * Scoping notes:
- * - `customer_credit_accounts` and `customer_credit_ledger_entries` carry
+ * - `customer_credit_accounts`, `customer_credit_ledger_entries`, and `customer_purchase_approvals` carry
  *   non-null `tenant_id` and non-null `organization_id` for strict
  *   tenant+organization isolation.
  * - `customer_groups`, `customer_group_memberships`, and `customer_group_terms`
@@ -39,9 +39,10 @@ const CUSTOMER_GROUP_ASSORTMENT_SCOPE_ALLOWED_PATHS = [
  *   decrypted by Data Exit before GDPR return projection in plain mode.
  *
  * Explicit GDPR return omissions:
- * - `tenant_id`: omitted across all 5 entities as the scope root.
+ * - `tenant_id`: omitted across all entities as the scope root.
  * - `customer_groups.metadata` and `customer_group_terms.metadata`: arbitrary
  *   opaque `Record<string, unknown>` JSONB bags with no fixed reviewed schema.
+ * - Purchase approval actor IDs and encrypted decision notes are omitted.
  * - Unreviewed keys and recursive `allOf` entries inside
  *   `customer_group_terms.assortment_scope`.
  *
@@ -124,6 +125,29 @@ export const dataExit: DataExitModuleDeclaration = {
           'created_at',
           'updated_at',
           'deleted_at',
+        ],
+      },
+      'customer_groups:customer_purchase_approval': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'customer_id',
+          'subject_type',
+          'subject_id',
+          'amount_gross_amount',
+          'amount_gross_currency_code',
+          'amount_gross_currency_decimal_places',
+          'approval_policy',
+          'status',
+          'buyer_decision',
+          'buyer_decided_at',
+          'merchant_decision',
+          'merchant_decided_at',
+          'decided_at',
+          'withdrawn_reason',
+          'expires_at',
+          'created_at',
+          'updated_at',
         ],
       },
       'customer_groups:customer_credit_ledger_entry': {
