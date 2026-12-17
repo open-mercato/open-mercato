@@ -51,6 +51,8 @@ Bundle 8 open `backport release/v0.11.x` maintenance-bot PRs (#12740, #12881, #1
 
 ## Progress
 
+PR: #12983
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Privacy & System Email Diagnostics (#12740, #12881)
@@ -65,16 +67,16 @@ Bundle 8 open `backport release/v0.11.x` maintenance-bot PRs (#12740, #12881, #1
 
 ### Phase 3: Time Input, Legal Pages, Cookie Popover & Logo Fixture (#12909, #12918, #12919, #12925)
 
-- [x] 3.1 Port #12909 (`TimeInput`) and fix `CurrencyFetchingConfig` save coalescing — 93bafb1112
+- [x] 3.1 Port #12909 (`TimeInput`) and fix `CurrencyFetchingConfig` save coalescing — 93bafb1112, a09413712d
 - [x] 3.2 Port #12918, #12919, and #12925 — 92a7b3551b, 1b8269daa5, c5457b0cbb
 
 ### Phase 4: Generation, Validation, Labeling & Superseded PR Closure
 
-- [x] 4.1 Run generation, targeted tests, i18n, template sync, and typechecks
-- [ ] 4.2 Finalize PR description, apply labels, and close superseded PRs
+- [x] 4.1 Run generation, targeted tests, i18n, template sync, and typechecks — 175b80e205
+- [x] 4.2 Finalize PR description, apply labels, and close superseded PRs — PR #12983 (`backport release/v0.11.x`), closed #12740, #12881, #12884, #12888, #12909, #12918, #12919, #12925
 
 ### Phase 5: Review + QA Rounds (Port 3104) & Ready Promotion
 
-- [ ] 5.1 Round 1 review (`om-auto-review-pr --autofix`) + headless QA (`om-auto-qa-pr`, port 3104)
-- [ ] 5.2 Round 2 (+ Round 3 if needed) re-review + re-QA until clean
-- [ ] 5.3 Promote PR to ready, release claim, and report completion
+- [x] 5.1 Round 1 review (`om-auto-review-pr --autofix`) + headless QA (`om-auto-qa-pr`, port 3104) — decaffe626, f05b5dcf38
+- [x] 5.2 Round 2 (+ Round 3 if needed) re-review + re-QA until clean — APPROVE (0 Critical/High/Medium), QA PASS (11/11)
+- [x] 5.3 Promote PR to ready, release claim, and report completion
