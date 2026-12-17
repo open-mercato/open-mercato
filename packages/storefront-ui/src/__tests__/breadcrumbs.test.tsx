@@ -24,4 +24,16 @@ describe('Breadcrumbs', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
     expect(screen.queryByText('Coffee')).not.toBeInTheDocument()
   })
+
+  it('keeps the trail on small screens when the parent has no link for the back control', () => {
+    render(<Breadcrumbs label="Breadcrumb" backLabel="Back to" items={[{ label: 'Shop' }, { label: 'Coffee' }]} />)
+    expect(screen.getByRole('list')).not.toHaveClass('hidden')
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('swaps the trail for a back link on small screens when the parent is linked', () => {
+    render(<Breadcrumbs label="Breadcrumb" backLabel="Back to" items={items} />)
+    expect(screen.getByRole('list')).toHaveClass('hidden', 'sm:flex')
+    expect(screen.getAllByRole('link', { name: /Home/ })).toHaveLength(2)
+  })
 })

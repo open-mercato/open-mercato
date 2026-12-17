@@ -33,7 +33,7 @@ export const Breadcrumbs = React.forwardRef<HTMLElement, BreadcrumbsProps>(funct
   const strong = inverse ? 'text-primary-foreground' : 'text-foreground'
   return (
     <nav ref={ref} aria-label={label} data-slot="breadcrumbs" className={cn('text-sf-body-xs', inverse ? 'text-primary-foreground/80' : 'text-muted-foreground', className)} {...props}>
-      <ol className={cn('flex flex-wrap items-center gap-x-2 gap-y-1', backLabel && parent ? 'hidden sm:flex' : undefined)}>
+      <ol className={cn('flex flex-wrap items-center gap-x-2 gap-y-1', backLabel && parent?.href ? 'hidden sm:flex' : undefined)}>
         {(showCurrent ? items : items.slice(0, -1)).map((item, index) => {
           const current = showCurrent && index === items.length - 1
           return (

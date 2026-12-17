@@ -11,12 +11,14 @@ describe('Button', () => {
     expect(button).toHaveAttribute('data-slot', 'button')
   })
 
-  it('keeps the label in the DOM and marks busy while loading', () => {
+  it('keeps its accessible name and marks busy while loading', () => {
     render(<Button loading>Add to cart</Button>)
-    const button = screen.getByRole('button')
+    const button = screen.getByRole('button', { name: 'Add to cart' })
     expect(button).toHaveAttribute('aria-busy', 'true')
     expect(button).toBeDisabled()
-    expect(button).toHaveTextContent('Add to cart')
+    const label = button.querySelector('[data-slot="button-label"]')
+    expect(label).toHaveClass('opacity-0')
+    expect(label).not.toHaveClass('invisible')
   })
 
   it('renders the trailing price slot', () => {

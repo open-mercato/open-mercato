@@ -58,25 +58,29 @@ export const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(functi
   const [open, setOpen] = React.useState(false)
   const [active, setActive] = React.useState(-1)
   const rootRef = React.useRef<HTMLDivElement>(null)
-  const enabled = items.filter((item) => !item.disabled)
   const showIdle = Boolean(idle) && value.length === 0
   const showList = open && (showIdle || items.length > 0 || Boolean(empty) || Boolean(footer))
+
+  const close = React.useCallback(() => {
+    setOpen(false)
+    setActive(-1)
+  }, [])
 
   React.useEffect(() => { setActive(-1) }, [items])
 
   React.useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+      if (!rootRef.current?.contains(event.target as Node)) close()
     }
     document.addEventListener('pointerdown', onPointerDown)
     return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [open])
+  }, [open, close])
 
   const choose = (item: ComboboxItem) => {
     if (item.disabled) return
     onSelect(item)
-    setOpen(false)
+    close()
   }
 
   const groups = new Map<string | undefined, ComboboxItem[]>()
@@ -85,11 +89,20 @@ export const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(functi
     list.push(item)
     groups.set(item.group, list)
   })
-  const activeItem = active >= 0 ? enabled[active] : undefined
+  const enabled = Array.from(groups.values()).flat().filter((item) => !item.disabled)
+  const activeItem = showList && active >= 0 ? enabled[active] : undefined
   const adornment = tone === 'inverse' ? 'text-primary-foreground' : 'text-muted-foreground'
 
   return (
-    <div ref={rootRef} data-slot="combobox" data-tone={tone} className="relative w-full">
+    <div
+      ref={rootRef}
+      data-slot="combobox"
+      data-tone={tone}
+      className="relative w-full"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close()
+      }}
+    >
       <span className="relative flex items-center">
         {leadingIcon === false ? null : (
           <span aria-hidden="true" className={cn('pointer-events-none absolute left-4 flex [&_svg]:size-4.5', adornment)}>{leadingIcon ?? <SearchIcon />}</span>
@@ -115,7 +128,7 @@ export const Combobox = React.forwardRef<HTMLInputElement, ComboboxProps>(functi
             if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActive((current) => Math.min(enabled.length - 1, current + 1)) }
             else if (event.key === 'ArrowUp') { event.preventDefault(); setActive((current) => Math.max(-1, current - 1)) }
             else if (event.key === 'Enter' && activeItem) { event.preventDefault(); choose(activeItem) }
-            else if (event.key === 'Escape') { event.preventDefault(); if (open) setOpen(false); else if (value) onValueChange('') }
+            else if (event.key === 'Escape') { event.preventDefault(); if (open) close(); else if (value) onValueChange('') }
           }}
           className={cn(inputVariants({ size }), toneClass[tone], leadingIcon === false ? undefined : 'pl-11', value && clearLabel ? 'pr-11' : undefined, className)}
           {...props}

@@ -11,7 +11,7 @@ const meta = {
     docs: {
       description: {
         component:
-          'One Radix radio group, three variants. `chip` for product options up to about twelve values (weight, grind, size). `card` for delivery, payment, pickup and purchase-mode choices; the right slot takes a price or a logo and children expand when selected. `unavailable` items stay focusable and announce as disabled. Arrow keys move and select, Space selects.',
+          'One Radix radio group, three variants. `chip` for product options up to about twelve values (weight, grind, size). `card` for delivery, payment, pickup and purchase-mode choices; the right slot takes a price or a logo, and children render under the selected card, outside the radio, so the radio is named by its label only. `unavailable` items stay focusable and announce as disabled. Arrow keys move and select, Space selects.',
       },
     },
   },

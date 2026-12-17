@@ -6,26 +6,38 @@ import { cn } from '../lib/cn'
 
 type Variant = 'dot' | 'chip' | 'card'
 
-const VariantContext = React.createContext<Variant>('dot')
+type GroupContextValue = { variant: Variant; value: string | undefined; disabled: boolean }
+
+const GroupContext = React.createContext<GroupContextValue>({ variant: 'dot', value: undefined, disabled: false })
 
 export type RadioGroupProps = React.ComponentPropsWithoutRef<typeof RadioPrimitive.Root> & {
   variant?: Variant
 }
 
 const RadioGroupRoot = React.forwardRef<React.ElementRef<typeof RadioPrimitive.Root>, RadioGroupProps>(function RadioGroup(
-  { variant = 'dot', className, ...props },
+  { variant = 'dot', className, value: valueProp, defaultValue, onValueChange, ...props },
   ref,
 ) {
+  const [uncontrolled, setUncontrolled] = React.useState(defaultValue)
+  const value = valueProp ?? uncontrolled
+  const disabled = Boolean(props.disabled)
+  const context = React.useMemo(() => ({ variant, value, disabled }), [variant, value, disabled])
   return (
-    <VariantContext.Provider value={variant}>
+    <GroupContext.Provider value={context}>
       <RadioPrimitive.Root
         ref={ref}
         data-slot="radio-group"
         data-variant={variant}
+        value={valueProp}
+        defaultValue={defaultValue}
+        onValueChange={(next) => {
+          if (valueProp === undefined) setUncontrolled(next)
+          onValueChange?.(next)
+        }}
         className={cn(variant === 'chip' ? 'flex flex-wrap gap-2' : 'flex flex-col gap-2.5', className)}
         {...props}
       />
-    </VariantContext.Provider>
+    </GroupContext.Provider>
   )
 })
 
@@ -38,7 +50,7 @@ export type RadioGroupItemProps = Omit<React.ComponentPropsWithoutRef<typeof Rad
   trailing?: React.ReactNode
   /** Out of stock: struck through, stays focusable, announces as disabled, never selects. */
   unavailable?: boolean
-  /** Card variant: content revealed when the item is selected (payment form, pickup picker). */
+  /** Card variant: content rendered under the radio, outside it, only while the item is selected (payment form, pickup picker). */
   children?: React.ReactNode
 }
 
@@ -46,7 +58,8 @@ const RadioGroupItem = React.forwardRef<React.ElementRef<typeof RadioPrimitive.I
   { label, description, badge, trailing, unavailable, children, className, onClick, onKeyDown, ...props },
   ref,
 ) {
-  const variant = React.useContext(VariantContext)
+  const group = React.useContext(GroupContext)
+  const variant = group.variant
   const generated = React.useId()
   const descriptionId = description ? `${generated}-description` : undefined
   const block = (event: React.SyntheticEvent) => {
@@ -103,26 +116,32 @@ const RadioGroupItem = React.forwardRef<React.ElementRef<typeof RadioPrimitive.I
   )
 
   if (variant === 'card') {
+    const checked = group.value !== undefined && group.value === props.value
     return (
-      <RadioPrimitive.Item
+      <div
         data-slot="radio-card"
+        data-state={checked ? 'checked' : 'unchecked'}
+        data-unavailable={unavailable ? '' : undefined}
+        data-disabled={props.disabled || group.disabled ? '' : undefined}
         className={cn(
-          'group flex w-full cursor-pointer flex-col rounded-sf-field border border-border bg-background text-left outline-none transition-colors',
-          'hover:border-muted-foreground focus-visible:shadow-focus',
+          'flex w-full flex-col rounded-sf-field border border-border bg-background transition-colors hover:border-muted-foreground',
           'data-[state=checked]:border-foreground data-[state=checked]:ring-1 data-[state=checked]:ring-inset data-[state=checked]:ring-foreground',
-          'data-[unavailable]:cursor-not-allowed data-[unavailable]:bg-muted',
-          'disabled:cursor-not-allowed disabled:border-border-disabled disabled:bg-bg-disabled',
+          'data-[unavailable]:bg-muted',
+          'data-[disabled]:border-border-disabled data-[disabled]:bg-bg-disabled',
           className,
         )}
-        {...shared}
       >
-        <span className="flex items-start gap-3 p-4">
+        <RadioPrimitive.Item
+          data-slot="radio-card-trigger"
+          className="group flex w-full cursor-pointer items-start gap-3 rounded-sf-field p-4 text-left outline-none focus-visible:shadow-focus data-[unavailable]:cursor-not-allowed disabled:cursor-not-allowed"
+          {...shared}
+        >
           {dot}
           {text}
           {trailing ? <span className="shrink-0 text-sf-body-sm text-foreground">{trailing}</span> : null}
-        </span>
-        {children ? <span className="hidden border-t border-border p-4 text-left group-data-[state=checked]:block">{children}</span> : null}
-      </RadioPrimitive.Item>
+        </RadioPrimitive.Item>
+        {checked && children ? <div data-slot="radio-card-content" className="border-t border-border p-4 text-left">{children}</div> : null}
+      </div>
     )
   }
 

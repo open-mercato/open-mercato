@@ -36,6 +36,7 @@ Override identity tokens in `theme.css` after `tokens.css`: `--primary`, `--prim
 ```sh
 yarn storybook:storefront          # http://127.0.0.1:6007
 yarn build-storybook:storefront    # packages/storefront-ui/storybook-static
+yarn test:storybook:storefront     # smoke-render every story of the static build
 ```
 
 The Brand toolbar switches four merchant presets, Density steps the control size, Theme applies dark mode on the document root so portals follow.

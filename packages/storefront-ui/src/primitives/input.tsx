@@ -137,6 +137,7 @@ const InputStepper = React.forwardRef<HTMLDivElement, InputStepperProps>(functio
   ref,
 ) {
   const sizes = stepperSize[size]
+  const [draft, setDraft] = React.useState<string | null>(null)
   const atMin = value <= min
   const atMax = value >= max
   const clamp = (next: number) => Math.min(max, Math.max(min, next))
@@ -167,18 +168,24 @@ const InputStepper = React.forwardRef<HTMLDivElement, InputStepperProps>(functio
         type="number"
         inputMode="numeric"
         aria-label={labels.value}
-        aria-live="polite"
         className={cn('min-w-0 border-0 bg-transparent text-center text-foreground outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none', sizes.input)}
-        value={value}
+        value={draft ?? String(value)}
         min={min}
         max={Number.isFinite(max) ? max : undefined}
         step={step}
         disabled={disabled}
         onChange={(event) => {
           const next = Number.parseInt(event.target.value, 10)
-          if (!Number.isNaN(next)) onValueChange(clamp(next))
+          if (Number.isNaN(next)) {
+            setDraft(event.target.value)
+            return
+          }
+          setDraft(null)
+          onValueChange(clamp(next))
         }}
+        onBlur={() => setDraft(null)}
       />
+      <span className="sr-only" aria-live="polite" aria-atomic="true">{value}</span>
       <button type="button" className={buttonClass} aria-label={labels.increase} disabled={disabled || atMax} onClick={() => onValueChange(clamp(value + step))}>
         <PlusIcon />
       </button>

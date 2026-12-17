@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Dialog } from '../primitives/dialog'
 import { Sheet } from '../primitives/sheet'
@@ -66,12 +66,16 @@ describe('Toast', () => {
     return <Button onClick={() => toast({ title: 'Added to cart', action: { label: 'Undo', onClick: () => {} } })}>Add</Button>
   }
 
-  it('renders a status region with an action and dismisses', async () => {
-    render(<Toast.Provider dismissLabel="Dismiss"><Trigger /></Toast.Provider>)
+  it('announces through a live viewport that exists before the toast and dismisses', async () => {
+    const { container } = render(<Toast.Provider dismissLabel="Dismiss"><Trigger /></Toast.Provider>)
+    const viewport = container.ownerDocument.querySelector('[data-slot="toast-viewport"]')
+    expect(viewport).toHaveAttribute('aria-live', 'polite')
+    expect(viewport).toBeEmptyDOMElement()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
-    expect(screen.getByRole('status')).toHaveTextContent('Added to cart')
+    expect(viewport).toHaveTextContent('Added to cart')
     await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByText('Added to cart')).toBeNull()
+    expect(viewport).toBeInTheDocument()
   })
 
   it('keeps at most the configured number of toasts', async () => {
@@ -81,8 +85,43 @@ describe('Toast', () => {
     }
     render(<Toast.Provider dismissLabel="Dismiss" limit={2}><Many /></Toast.Provider>)
     await userEvent.click(screen.getByRole('button', { name: 'Burst' }))
-    expect(screen.getAllByRole('status')).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(2)
     expect(screen.queryByText('One')).toBeNull()
+  })
+
+  describe('replacing a toast by id', () => {
+    let api: ReturnType<typeof Toast.useToast> | null = null
+    function Capture() {
+      api = Toast.useToast()
+      return null
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+      render(<Toast.Provider dismissLabel="Dismiss"><Capture /></Toast.Provider>)
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it('restarts the timer for a timed replacement', () => {
+      act(() => { api?.toast({ id: 'cart', title: 'Added', duration: 5000 }) })
+      act(() => { jest.advanceTimersByTime(4000) })
+      act(() => { api?.toast({ id: 'cart', title: 'Added again', duration: 5000 }) })
+      act(() => { jest.advanceTimersByTime(1500) })
+      expect(screen.getByText('Added again')).toBeInTheDocument()
+      act(() => { jest.advanceTimersByTime(3600) })
+      expect(screen.queryByText('Added again')).toBeNull()
+    })
+
+    it('keeps a persistent error that replaces a timed toast', () => {
+      act(() => { api?.toast({ id: 'cart', title: 'Added', duration: 5000 }) })
+      act(() => { jest.advanceTimersByTime(4000) })
+      act(() => { api?.toast({ id: 'cart', title: 'Payment failed', status: 'error' }) })
+      act(() => { jest.advanceTimersByTime(10000) })
+      expect(screen.getByRole('alert')).toHaveTextContent('Payment failed')
+    })
   })
 })
 

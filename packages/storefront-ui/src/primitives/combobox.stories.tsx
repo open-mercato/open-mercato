@@ -11,7 +11,7 @@ const meta = {
     docs: {
       description: {
         component:
-          'Editable combobox (list autocomplete) for search typeahead and address lookup. The input keeps focus; arrows move `aria-activedescendant`, Enter selects, Escape closes then clears. `idle` holds recent and popular searches, `footer` holds “See all results” or “Enter address manually”.',
+          'Editable combobox (list autocomplete) for search typeahead and address lookup. The input keeps focus; arrows move `aria-activedescendant`, Enter selects, Escape closes then clears; leaving the widget closes the list. `idle` holds recent and popular searches, `footer` holds “See all results” or “Enter address manually”.',
       },
     },
   },

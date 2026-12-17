@@ -47,26 +47,37 @@ function ToastProvider({ children, dismissLabel, limit = 2, position = 'bottom' 
   const [toasts, setToasts] = React.useState<ToastRecord[]>([])
   const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>())
 
+  const clearTimer = React.useCallback((id: string) => {
+    const timer = timers.current.get(id)
+    if (timer) clearTimeout(timer)
+    timers.current.delete(id)
+  }, [])
+
   const dismiss = React.useCallback((id?: string) => {
     setToasts((current) => (id ? current.filter((item) => item.id !== id) : []))
-    if (id) {
-      const timer = timers.current.get(id)
-      if (timer) clearTimeout(timer)
-      timers.current.delete(id)
+    if (id) clearTimer(id)
+    else {
+      timers.current.forEach((timer) => clearTimeout(timer))
+      timers.current.clear()
     }
-  }, [])
+  }, [clearTimer])
 
   const toast = React.useCallback(
     (options: ToastOptions) => {
       const id = options.id ?? `toast-${Math.random().toString(36).slice(2, 10)}`
-      setToasts((current) => [...current.filter((item) => item.id !== id), { ...options, id }].slice(-limit))
+      clearTimer(id)
+      setToasts((current) => {
+        const next = [...current.filter((item) => item.id !== id), { ...options, id }]
+        next.slice(0, Math.max(0, next.length - limit)).forEach((dropped) => clearTimer(dropped.id))
+        return next.slice(-limit)
+      })
       const duration = options.duration ?? (options.status === 'error' ? 0 : 5000)
       if (duration > 0) {
         timers.current.set(id, setTimeout(() => dismiss(id), duration))
       }
       return id
     },
-    [dismiss, limit],
+    [clearTimer, dismiss, limit],
   )
 
   React.useEffect(() => {
@@ -81,6 +92,8 @@ function ToastProvider({ children, dismissLabel, limit = 2, position = 'bottom' 
       {children}
       <div
         data-slot="toast-viewport"
+        aria-live="polite"
+        aria-atomic="false"
         className={cn(
           'pointer-events-none fixed inset-x-0 z-toast flex flex-col items-center gap-2 px-4',
           position === 'bottom' ? 'bottom-[max(1rem,env(safe-area-inset-bottom))]' : 'top-4',
@@ -91,7 +104,7 @@ function ToastProvider({ children, dismissLabel, limit = 2, position = 'bottom' 
           return (
             <div
               key={item.id}
-              role={status === 'error' ? 'alert' : 'status'}
+              role={status === 'error' ? 'alert' : undefined}
               data-slot="toast"
               data-status={status}
               className={cn(

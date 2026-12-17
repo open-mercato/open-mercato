@@ -50,14 +50,35 @@ describe('Input.Stepper', () => {
     expect(onValueChange).toHaveBeenCalledWith(0)
   })
 
-  it('clamps typed values and announces the field politely', async () => {
+  it('clamps typed values', async () => {
     const onValueChange = jest.fn()
     render(<Input.Stepper value={2} onValueChange={onValueChange} min={1} max={5} labels={labels} />)
     const field = screen.getByRole('spinbutton', { name: 'Quantity' })
-    expect(field).toHaveAttribute('aria-live', 'polite')
     await userEvent.clear(field)
     await userEvent.type(field, '9')
     expect(onValueChange).toHaveBeenLastCalledWith(5)
+  })
+
+  it('announces the value through a live text node, not the input', async () => {
+    const { container } = render(<Harness />)
+    const field = screen.getByRole('spinbutton', { name: 'Quantity' })
+    expect(field).not.toHaveAttribute('aria-live')
+    const live = container.querySelector('[aria-live="polite"]')
+    expect(live).toHaveTextContent('1')
+    await userEvent.click(screen.getByRole('button', { name: 'Increase quantity' }))
+    expect(live).toHaveTextContent('2')
+  })
+
+  it('lets the field be emptied while typing and restores the value on blur', async () => {
+    render(<Harness />)
+    const field = screen.getByRole('spinbutton', { name: 'Quantity' })
+    await userEvent.clear(field)
+    expect(field).toHaveDisplayValue('')
+    await userEvent.type(field, '4')
+    expect(field).toHaveValue(4)
+    await userEvent.clear(field)
+    await userEvent.tab()
+    expect(field).toHaveValue(4)
   })
 })
 

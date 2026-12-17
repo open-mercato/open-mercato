@@ -83,7 +83,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
         children
       ) : loading ? (
         <>
-          <span className="invisible contents">{content}</span>
+          <span data-slot="button-label" className="flex flex-1 items-center justify-center gap-2 opacity-0">{content}</span>
           <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
             <Spinner size={size === 'sm' || size === 'icon-sm' ? 16 : 20} />
           </span>

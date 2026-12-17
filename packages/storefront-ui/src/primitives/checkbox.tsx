@@ -18,7 +18,7 @@ export type CheckboxProps = Omit<React.ComponentPropsWithoutRef<typeof CheckboxP
 }
 
 export const Checkbox = React.forwardRef<React.ElementRef<typeof CheckboxPrimitive.Root>, CheckboxProps>(function Checkbox(
-  { variant = 'box', label, description, unavailable, trailing, className, id, disabled, onCheckedChange, ...props },
+  { variant = 'box', label, description, unavailable, trailing, className, id, disabled, onCheckedChange, onClick, ...props },
   ref,
 ) {
   const generated = React.useId()
@@ -34,6 +34,10 @@ export const Checkbox = React.forwardRef<React.ElementRef<typeof CheckboxPrimiti
         data-unavailable={unavailable ? '' : undefined}
         disabled={disabled}
         onCheckedChange={unavailable ? undefined : onCheckedChange}
+        onClick={(event) => {
+          if (unavailable) event.preventDefault()
+          onClick?.(event)
+        }}
         className={cn(
           'inline-flex h-sf-md shrink-0 cursor-pointer select-none items-center gap-2 rounded-sf-chip border border-border bg-background px-4 text-sf-body-sm text-foreground sf-label-case',
           'outline-none transition-colors hover:border-muted-foreground focus-visible:shadow-focus',
@@ -63,6 +67,7 @@ export const Checkbox = React.forwardRef<React.ElementRef<typeof CheckboxPrimiti
           data-slot="switch"
           disabled={disabled}
           onCheckedChange={onCheckedChange}
+          onClick={onClick}
           className={cn(
             'relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-input p-0.5 outline-none transition-colors duration-(--sf-motion-base)',
             'focus-visible:shadow-focus data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:bg-border-disabled',
@@ -87,6 +92,7 @@ export const Checkbox = React.forwardRef<React.ElementRef<typeof CheckboxPrimiti
       data-slot="checkbox"
       disabled={disabled}
       onCheckedChange={onCheckedChange}
+      onClick={onClick}
       className={cn(
         'flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-input bg-background text-primary-foreground outline-none transition-colors',
         'hover:border-muted-foreground focus-visible:shadow-focus',

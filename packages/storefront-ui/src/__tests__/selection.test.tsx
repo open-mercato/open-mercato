@@ -28,15 +28,56 @@ describe('RadioGroup chips', () => {
     expect(onValueChange).not.toHaveBeenCalledWith('5000')
   })
 
-  it('reveals card children only when selected', async () => {
+  it('renders card children outside the radio and only while selected', async () => {
     render(
       <RadioGroup variant="card" defaultValue="card" aria-label="Payment">
-        <RadioGroup.Item value="blik" label="BLIK"><span>BLIK form</span></RadioGroup.Item>
+        <RadioGroup.Item value="blik" label="BLIK">
+          <label>BLIK code <input defaultValue="123" /></label>
+        </RadioGroup.Item>
         <RadioGroup.Item value="card" label="Card"><span>Card form</span></RadioGroup.Item>
       </RadioGroup>,
     )
-    expect(screen.getByText('Card form').closest('[data-state]')).toHaveAttribute('data-state', 'checked')
-    expect(screen.getByText('BLIK form').closest('[data-state]')).toHaveAttribute('data-state', 'unchecked')
+    expect(screen.getByText('Card form').closest('[data-slot="radio-card"]')).toHaveAttribute('data-state', 'checked')
+    expect(screen.getByText('Card form').closest('[role="radio"]')).toBeNull()
+    expect(screen.queryByLabelText('BLIK code')).toBeNull()
+
+    await userEvent.click(screen.getByRole('radio', { name: 'BLIK' }))
+    const field = screen.getByLabelText('BLIK code')
+    expect(field.closest('[role="radio"]')).toBeNull()
+    expect(screen.getByRole('radio', { name: 'BLIK' })).toBeChecked()
+    expect(screen.queryByText('Card form')).toBeNull()
+    expect(field.closest('[data-slot="radio-card"]')).toHaveAttribute('data-state', 'checked')
+  })
+
+  it('marks every card disabled when the whole group is disabled', () => {
+    const { container } = render(
+      <RadioGroup variant="card" disabled defaultValue="courier" aria-label="Delivery">
+        <RadioGroup.Item value="courier" label="Courier" />
+        <RadioGroup.Item value="pickup" label="Pickup" />
+      </RadioGroup>,
+    )
+    const cards = container.querySelectorAll('[data-slot="radio-card"]')
+    expect(cards).toHaveLength(2)
+    cards.forEach((card) => expect(card).toHaveAttribute('data-disabled'))
+    screen.getAllByRole('radio').forEach((radio) => expect(radio).toBeDisabled())
+  })
+
+  it('follows a controlled value in the card variant', () => {
+    const { rerender } = render(
+      <RadioGroup variant="card" value="pickup" onValueChange={() => {}} aria-label="Delivery">
+        <RadioGroup.Item value="courier" label="Courier"><span>Courier slots</span></RadioGroup.Item>
+        <RadioGroup.Item value="pickup" label="Pickup"><span>Pickup points</span></RadioGroup.Item>
+      </RadioGroup>,
+    )
+    expect(screen.getByText('Pickup points')).toBeInTheDocument()
+    rerender(
+      <RadioGroup variant="card" value="courier" onValueChange={() => {}} aria-label="Delivery">
+        <RadioGroup.Item value="courier" label="Courier"><span>Courier slots</span></RadioGroup.Item>
+        <RadioGroup.Item value="pickup" label="Pickup"><span>Pickup points</span></RadioGroup.Item>
+      </RadioGroup>,
+    )
+    expect(screen.getByText('Courier slots')).toBeInTheDocument()
+    expect(screen.queryByText('Pickup points')).toBeNull()
   })
 })
 
@@ -55,6 +96,20 @@ describe('Checkbox', () => {
     expect(chip).toHaveAttribute('aria-disabled', 'true')
     await userEvent.click(chip)
     expect(onCheckedChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps an uncontrolled unavailable chip unchecked and out of the submitted form', async () => {
+    render(
+      <form aria-label="Filters">
+        <Checkbox variant="chip" label="Size 42" name="size" value="42" unavailable />
+      </form>,
+    )
+    const chip = screen.getByRole('checkbox', { name: /Size 42/ })
+    await userEvent.click(chip)
+    chip.focus()
+    await userEvent.keyboard(' ')
+    expect(chip).toHaveAttribute('aria-checked', 'false')
+    expect(Array.from(new FormData(screen.getByRole('form', { name: 'Filters' }) as HTMLFormElement).entries())).toEqual([])
   })
 
   it('renders the switch variant with switch semantics', () => {
