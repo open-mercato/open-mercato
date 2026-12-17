@@ -1,0 +1,293 @@
+{
+  "actualQaCodeHead": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "mergedBase": "ec3f86a713571ff709b1664b3cd19914620891d4",
+  "mergeCommit": "e025d1897daf1131b6f07c231452e4f17260c9a9",
+  "paths": [
+    {
+      "file": "packages/core/src/modules/auth/lib/rateLimitCheck.ts",
+      "blob": "2591cecc4912679296f07b1e83a21129ad4966cf",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/commands/command-bus.ts",
+      "blob": "5ddc8dd67bf55baabd003f05d68c9f7dd3f2c91d",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/commands/operation-recovery.ts",
+      "blob": "19fbeb31fc8f70ce8d1c8363a2b7190d57aa8226",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/encryption/encryptionWriteHttpError.ts",
+      "blob": "3c88d16f0cfffc56ac54fb7a1ebf4ee20214560a",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/next-start-args.ts",
+      "blob": "e6f74afb7d077c31c9e6933e69f49abd6bb51ef1",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/testing/integration.ts",
+      "blob": "53cb6e8158b5f10d5009015802bc772c342fc995",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/generators/module-extension-facts.ts",
+      "blob": "7f8714bcd7903e54d48c902b2af5ddc98b8039e1",
+      "unchanged": true
+    },
+    {
+      "file": "package.json",
+      "blob": "70f44b1dafc8ba7857e9dc9b1230486e59f1718d",
+      "unchanged": true
+    },
+    {
+      "file": "yarn.lock",
+      "blob": "f8816cbc6b5dbeea9ff843151db82be482164d2e",
+      "unchanged": true
+    },
+    {
+      "file": "turbo.json",
+      "blob": "62f1783a460bec6159b1811ce65cfa2222975062",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules/example/api/command-recovery-fixture/route.ts",
+      "blob": "121b02289e66bfab8126be55282de68341464c21",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules/example/api/command-recovery-fixture/__tests__/route.test.ts",
+      "blob": "2b9a80cbaa8c174af019d534c0c4d728c3b898d8",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+      "blob": "4af9158aaba2c8c252dfbea2a76014cc9728a918",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+      "blob": "2aceb7931ba739a2b8a31896edcc6b7c6532e3a6",
+      "unchanged": true
+    },
+    {
+      "file": ".ai/qa/tests/playwright.config.ts",
+      "blob": "b79981bc093cfa0d4f94d60598080be8293bae91",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/helpers/integration/scopedActorFixtures.ts",
+      "blob": "1c655d3b1b206bd5bebdc5e0bf34271b890619c3",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/helpers/integration/api.ts",
+      "blob": "6f20aed08eb67c59b3393d06a4e0bb72db8fbd32",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules.ts",
+      "blob": "72f732b661eea79ebee9f1235f02abfdd5ad58ea",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/next.config.ts",
+      "blob": "72e811047af6f3880429f4e2becc38b641c0cfda",
+      "unchanged": true
+    }
+  ],
+  "qualification": "Explicit scope applicability, not new live execution at merged head",
+  "harnessResolution": "Accepted9ec/5b stronger complete roots and privacyExample assertions retained; currentmain nonconflicting module-scaffold compaction/upstream171paths preserved",
+  "allPrOwnedChangedBlobsExceptProgressPlan": [
+    {
+      "file": ".ai/lessons.md",
+      "blob": "fb42ddd9c8638658def8960be706ba0ba63fe7a8",
+      "unchanged": true
+    },
+    {
+      "file": ".ai/lessons/business-extensions-belong-to-the-owning-module.md",
+      "blob": "99a30262dcdc26ed945e955c2bcfeeb705d49603",
+      "unchanged": true
+    },
+    {
+      "file": ".ai/specs/implemented/SPEC-030a-2026-02-09-rate-limiting.md",
+      "blob": "92c0222e0ebba540eb7a14d10c1ae88281ef3bc0",
+      "unchanged": true
+    },
+    {
+      "file": "apps/docs/docs/deployment/production-readiness.mdx",
+      "blob": "f5494c450651d08266a03aa5882b96bfca872357",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+      "blob": "4af9158aaba2c8c252dfbea2a76014cc9728a918",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules/example/api/command-recovery-fixture/__tests__/route.test.ts",
+      "blob": "2b9a80cbaa8c174af019d534c0c4d728c3b898d8",
+      "unchanged": true
+    },
+    {
+      "file": "apps/mercato/src/modules/example/api/command-recovery-fixture/route.ts",
+      "blob": "121b02289e66bfab8126be55282de68341464c21",
+      "unchanged": true
+    },
+    {
+      "file": "package.json",
+      "blob": "70f44b1dafc8ba7857e9dc9b1230486e59f1718d",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/__tests__/mercato.test.ts",
+      "blob": "21f2f32435c2b44e1bbd3e8e62a9c116b59f0979",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/generators/module-extension-facts.ts",
+      "blob": "7f8714bcd7903e54d48c902b2af5ddc98b8039e1",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/next-start-args.ts",
+      "blob": "e6f74afb7d077c31c9e6933e69f49abd6bb51ef1",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/testing/__tests__/integration.test.ts",
+      "blob": "e70428332d9a15ff6fc629a09a8d95b374cdb30a",
+      "unchanged": true
+    },
+    {
+      "file": "packages/cli/src/lib/testing/integration.ts",
+      "blob": "53cb6e8158b5f10d5009015802bc772c342fc995",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+      "blob": "2aceb7931ba739a2b8a31896edcc6b7c6532e3a6",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/auth/api/__tests__/login.test.ts",
+      "blob": "15221d53854a80dd79a32a215f63f6139783bcc1",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/auth/lib/__tests__/rateLimitCheck.outage.test.ts",
+      "blob": "9415c94d3fa99036576413635e071f0906fee4a2",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/auth/lib/__tests__/rateLimitCheck.test.ts",
+      "blob": "9c5932f08dfbb615f629b965ad38904dc6d8efff",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/auth/lib/rateLimitCheck.ts",
+      "blob": "2591cecc4912679296f07b1e83a21129ad4966cf",
+      "unchanged": true
+    },
+    {
+      "file": "packages/core/src/modules/sales/commands/__tests__/registration.test.ts",
+      "blob": "4ef70a02e8792e1f9a0f8c76ed9cb2d5eb47d51c",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/HARNESS-CI-REPAIR-PLAN.md",
+      "blob": "8ef123784fd40db60f711c341815313ca4536a7b",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/agentic/shared/AGENTS.md.template",
+      "blob": "1bbcaf22f0240da5a3e4b112ed7aee386e4ada46",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/src/lib/root-instruction-parity.test.ts",
+      "blob": "a15c1b757cddaf62554f8e53226d59dea3449cd1",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/src/lib/source-link-inventory.test.ts",
+      "blob": "27141153ce05bc0f9b10dd590a8e4b5a9b9923fd",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/template/AGENTS.md",
+      "blob": "f9a0f9a7a087d9d97d0d46f7aa6b90c6177127ea",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/template/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+      "blob": "4af9158aaba2c8c252dfbea2a76014cc9728a918",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/template/src/modules/example/api/command-recovery-fixture/__tests__/route.test.ts",
+      "blob": "2b9a80cbaa8c174af019d534c0c4d728c3b898d8",
+      "unchanged": true
+    },
+    {
+      "file": "packages/create-app/template/src/modules/example/api/command-recovery-fixture/route.ts",
+      "blob": "121b02289e66bfab8126be55282de68341464c21",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/commands/__tests__/command-bus.recovery-and-replay.test.ts",
+      "blob": "590465317cbf126bc28945c7be5f9c075fa27170",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/commands/command-bus.ts",
+      "blob": "5ddc8dd67bf55baabd003f05d68c9f7dd3f2c91d",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/commands/operation-recovery.ts",
+      "blob": "19fbeb31fc8f70ce8d1c8363a2b7190d57aa8226",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/encryption/__tests__/encryptionWriteHttpError.test.ts",
+      "blob": "6d416a1adc64650ba571ae8da458c7e426ac0229",
+      "unchanged": true
+    },
+    {
+      "file": "packages/shared/src/lib/encryption/encryptionWriteHttpError.ts",
+      "blob": "3c88d16f0cfffc56ac54fb7a1ebf4ee20214560a",
+      "unchanged": true
+    },
+    {
+      "file": "turbo.json",
+      "blob": "62f1783a460bec6159b1811ce65cfa2222975062",
+      "unchanged": true
+    },
+    {
+      "file": "yarn.lock",
+      "blob": "f8816cbc6b5dbeea9ff843151db82be482164d2e",
+      "unchanged": true
+    }
+  ],
+  "mergeValidation": {
+    "eightFiles": {
+      "pass": 245,
+      "fail": 0,
+      "skipped": 0
+    },
+    "instructionBudget": "PASS; existing advisory coverage only",
+    "guards": {
+      "pass": 18,
+      "fail": 0
+    },
+    "coupling": {
+      "newBlocking": 0,
+      "stale": 0,
+      "presetBreaking": 0
+    }
+  }
+}
