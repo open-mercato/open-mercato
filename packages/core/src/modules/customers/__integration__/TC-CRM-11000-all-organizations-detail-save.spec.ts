@@ -126,7 +126,7 @@ test.describe('TC-CRM-11000: All organizations detail edits persist in the recor
         const response = await saveResponse
         expect(response.status(), await response.text()).toBe(200)
         expect(response.request().postDataJSON()).toMatchObject({ id: target.id, organizationId: otherOrgId })
-        expect((await response.request().allHeaders()).cookie).toContain('om_selected_org=__all__')
+        expect((await response.request().allHeaders()).cookie?.split(';').some((cookie) => cookie.trim() === 'om_selected_org=__all__')).toBe(true)
 
         const targetAfter = await readRecord(request, actor, target)
         if (collection === 'people') {
