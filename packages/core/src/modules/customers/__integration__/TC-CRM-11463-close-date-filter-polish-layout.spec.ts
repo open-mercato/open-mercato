@@ -16,6 +16,9 @@ function boxesOverlap(first: Box, second: Box): boolean {
 }
 
 async function expectFooterContainedWithoutOverlap(popover: Locator, viewportLabel: string): Promise<void> {
+  await expect.poll(() => popover.evaluate(element =>
+    element.getAnimations().some(animation => animation.playState === 'running' || animation.pending),
+  )).toBe(false)
   const popoverBox = await popover.boundingBox()
   expect(popoverBox, `${viewportLabel}: popover has a bounding box`).not.toBeNull()
 
@@ -103,6 +106,10 @@ test('TC-CRM-11463: Polish close-date filter keeps Clear, Cancel, and Apply insi
       await popover.getByLabel('Do', { exact: true }).fill('2027-03-01')
 
       await expectFooterContainedWithoutOverlap(popover, viewport.label)
+      await test.info().attach(`close-date-filter-${viewport.width}`, {
+        body: await popover.screenshot(),
+        contentType: 'image/png',
+      })
 
       await popover.getByRole('button', { name: 'Zastosuj', exact: true }).click()
       await expect(popover).toBeHidden()
