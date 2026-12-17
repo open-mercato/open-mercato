@@ -1,19 +1,19 @@
 # Handoff — 2026-12-17-r5-av2a-reserve-release
 
-**Last updated:** 2026-12-17T12:55:00Z
+**Last updated:** 2026-12-17T13:40:00Z
 **Branch:** feat/r5-av2a-reserve-release
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder)
+**PR:** #12975 (draft)
+**Current phase/step:** Phase 2 Step 2.1
+**Last commit:** 1a0db233d9 (Step 1.5)
 
 ## What just happened
-- Run folder and plan created; prerequisites W1, W1b, W2, AV1, F1 and transaction-lifetime helpers confirmed on origin/main.
+- Phase 1 landed: spec amendments, deleted-lot rule, low-stock move to wms/lib/lowStockCheck.ts, shared `resolveSelectedAvailabilityProvider`, wms gate `reserveLinesForCheckout` + `emitSideEffects` with unit tests (`wmsReservationService.checkoutGate.test.ts`).
 
 ## Next concrete action
-- Step 1.1: spec amendments (wave-5 pack "Docs prerequisites" 1–4).
+- Step 2.1: availability reserve/release schemas, three event ids, i18n keys in five locales.
 
 ## Blockers / open questions
-- none (owner answers RL-30 = A, RL-31 = one PR; #12901 still open)
+- none. #12901 still open (re-check before the final gate).
 
 ## Environment caveats
 - Dev runtime runnable: not needed (no UI)
