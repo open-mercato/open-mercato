@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/shared",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -120,6 +120,10 @@
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
+    },
+    "./lib/url/meetingEntryPoint": {
+      "types": "./src/lib/url/meetingEntryPoint.ts",
+      "default": "./dist/lib/url/meetingEntryPoint.js"
     },
     "./lib/events/patterns": {
       "types": "./src/lib/events/patterns.ts",

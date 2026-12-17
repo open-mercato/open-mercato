@@ -5,6 +5,7 @@ import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CommunicationChannel } from './data/entities'
 import { isAutomaticSyncAvailable, pollTickScheduleId, stableScheduleUuid } from './lib/automatic-sync'
 import { COMMUNICATION_CHANNELS_QUEUES } from './lib/queue'
+import { registerCommunicationChannelsRetentionSchedule } from './lib/retention'
 import { isTestChannelSeedingEnabled, TEST_SEED_PROVIDER_KEY } from './lib/test-seed'
 
 const logger = createLogger('communication_channels')
@@ -99,6 +100,25 @@ async function ensureCommunicationChannelSchedules(ctx: {
       timezone: 'UTC',
       targetType: 'queue',
       targetQueue: COMMUNICATION_CHANNELS_QUEUES.gmailRenewWatch,
+      targetPayload: { scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId } },
+      sourceType: 'module',
+      sourceModule: 'communication_channels',
+      isEnabled: true,
+    })
+
+    await schedulerService.register({
+      id: stableScheduleUuid(`communication_channels:push-renew-watch:${ctx.organizationId}`),
+      name: 'Provider push watch renewal',
+      description:
+        'Daily 04:15 UTC. Renews expiring push subscriptions and retries failed registrations for non-Gmail push-capable channels.',
+      scopeType: 'organization',
+      organizationId: ctx.organizationId,
+      tenantId: ctx.tenantId,
+      scheduleType: 'cron',
+      scheduleValue: '15 4 * * *',
+      timezone: 'UTC',
+      targetType: 'queue',
+      targetQueue: COMMUNICATION_CHANNELS_QUEUES.pushRenewWatch,
       targetPayload: { scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId } },
       sourceType: 'module',
       sourceModule: 'communication_channels',
@@ -236,6 +256,7 @@ export const setup: ModuleSetupConfig = {
      * test harnesses; the profile page reports that automatic sync is off.
      */
     await ensureCommunicationChannelSchedules({ container, tenantId, organizationId })
+    await registerCommunicationChannelsRetentionSchedule(container)
   },
 
   async onOrganizationCreated({ container, tenantId, organizationId }) {

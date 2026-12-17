@@ -623,4 +623,78 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       translateSpy.mockRestore()
     }
   })
+
+  it('returns 410 audit_logs.history_stripped for an authorized caller when the undone row has strippedAt set', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const strippedLog = {
+      id: 'log-stripped',
+      commandId: 'checkout.links.update',
+      actorUserId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      resourceKind: 'checkout.link',
+      resourceId: 'link-1',
+      executionState: 'undone',
+      commandPayload: null,
+      contextJson: null,
+      strippedAt: new Date('2026-12-10T10:00:00.000Z'),
+    }
+    mockLogs.findById.mockResolvedValue(strippedLog)
+    const translateSpy = jest.spyOn(i18nServer, 'resolveTranslations').mockResolvedValue({
+      translate: (key: string, fallback?: string) =>
+        key === 'audit_logs.error.history_stripped'
+          ? 'Historia cofania dla tej akcji została usunięta.'
+          : fallback ?? key,
+    } as Awaited<ReturnType<typeof i18nServer.resolveTranslations>>)
+
+    try {
+      const res = await POST(makeRequest({ logId: 'log-stripped' }))
+      expect(res.status).toBe(410)
+      await expect(res.json()).resolves.toEqual({
+        code: 'audit_logs.history_stripped',
+        error: 'Historia cofania dla tej akcji została usunięta.',
+      })
+      expect(mockLogs.latestUndoneForActor).not.toHaveBeenCalled()
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    } finally {
+      translateSpy.mockRestore()
+    }
+  })
+
+  it.each([
+    ['another actor without redo_tenant', { actorUserId: 'user-other' }],
+    ['another tenant', { tenantId: 'tenant-other' }],
+    ['another organization', { organizationId: 'org-other' }],
+  ])('returns 400 before the 410 stripped check when the caller is not authorized (%s)', async (_label, overrides) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    mockLogs.findById.mockResolvedValue({
+      id: 'log-stripped',
+      commandId: 'checkout.links.update',
+      actorUserId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      resourceKind: 'checkout.link',
+      resourceId: 'link-1',
+      executionState: 'undone',
+      commandPayload: null,
+      contextJson: null,
+      strippedAt: new Date('2026-12-10T10:00:00.000Z'),
+      ...overrides,
+    })
+
+    const res = await POST(makeRequest({ logId: 'log-stripped' }))
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({ error: 'Redo target not available' })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
 })

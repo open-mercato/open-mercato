@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Notification } from '../data/entities'
-import { NOTIFICATION_EVENTS } from '../lib/events'
+import { NOTIFICATION_EVENTS, type NotificationCreatedPayload } from '../lib/events'
 import { DEFAULT_NOTIFICATION_DELIVERY_CONFIG, resolveNotificationDeliveryConfig, resolveNotificationPanelUrl } from '../lib/deliveryConfig'
 import { getNotificationDeliveryStrategies, type NotificationDeliveryContext } from '../lib/deliveryStrategies'
 import { resolveEffectiveChannels } from '../lib/shouldDeliver'
@@ -24,13 +24,6 @@ export const metadata = {
 
 function debug(message: string, ...details: unknown[]): void {
   logger.debug(message, details.length ? { details } : undefined)
-}
-
-type NotificationCreatedPayload = {
-  notificationId: string
-  recipientUserId: string
-  tenantId: string
-  organizationId?: string | null
 }
 
 type ResolverContext = {
@@ -87,7 +80,9 @@ const resolveRecipient = async (
  * strategy's technical short-circuits (`supports`, `isConfigured`). `notification.channels === null`
  * means "all channels" (legacy rows + pre-Phase-7 behavior).
  */
-export default async function handle(payload: NotificationCreatedPayload, ctx: ResolverContext) {
+export default async function handle(payload: Omit<NotificationCreatedPayload, 'type' | 'title'>, ctx: ResolverContext) {
+  if (payload.refreshed === true) return
+
   debug('deliver notification event', payload)
 
   const em = ctx.resolve('em') as EntityManager

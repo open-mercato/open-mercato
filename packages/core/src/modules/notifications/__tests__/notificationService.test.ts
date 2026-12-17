@@ -47,7 +47,7 @@ const approvalType = {
   titleKey: 'tests.sales.approval.title',
   icon: 'bell',
   severity: 'info' as const,
-  actions: [{ id: 'approve', labelKey: 'tests.sales.approval.approve', commandId: 'sales.approve' }],
+  actions: [{ id: 'approve', labelKey: 'tests.sales.approval.approve', commandId: 'sales.approve', mutationGuard: { resourceKind: 'sales.order' } }],
 }
 
 const baseCtx = {
@@ -55,6 +55,7 @@ const baseCtx = {
   organizationId: null,
   userId: '2d4a4c33-9c4b-4e39-8e15-0a3cd9a7f432',
 }
+const actionCtx = { ...baseCtx, organizationIds: null }
 
 const createCompileKysely = (): Kysely<any> =>
   new Kysely<any>({
@@ -304,8 +305,49 @@ describe('notification service', () => {
       NOTIFICATION_EVENTS.CREATED,
       expect.objectContaining({
         notificationId: 'note-existing',
+        refreshed: true,
       }),
       { tenantId: null, organizationId: null },
+    )
+  })
+
+  it('marks only the existing recipient notification as refreshed in a grouped batch', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const existing = {
+      id: 'note-existing',
+      recipientUserId: baseCtx.userId,
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      type: 'system',
+      status: 'unread',
+    } as Notification
+    const newRecipientId = 'e2d9e79c-3f2f-4b8c-9455-6c19b671dc5c'
+    em.findOne.mockImplementation(async (_entity, where) => (
+      where.recipientUserId === existing.recipientUserId ? existing : null
+    ))
+    em.create.mockImplementation((_entity, data: Notification) => ({ id: 'note-new', ...data }))
+
+    const service = createNotificationService({ em, eventBus })
+    await service.createBatch({
+      type: 'system',
+      title: 'Updated notification',
+      groupKey: 'system:record:1',
+      recipientUserIds: [existing.recipientUserId, newRecipientId],
+    }, baseCtx)
+
+    const deliveries = eventBus.emit.mock.calls
+      .filter(([event]) => event === NOTIFICATION_EVENTS.CREATED)
+      .map(([, payload]) => payload)
+    expect(deliveries).toEqual([
+      expect.objectContaining({ notificationId: existing.id, refreshed: true }),
+      expect.objectContaining({ notificationId: 'note-new' }),
+    ])
+    expect(deliveries[1]).not.toHaveProperty('refreshed')
+    expect(eventBus.emit).toHaveBeenCalledWith(
+      NOTIFICATION_SSE_EVENTS.BATCH_CREATED,
+      expect.objectContaining({ recipientUserIds: [existing.recipientUserId, newRecipientId] }),
+      undefined,
     )
   })
 
@@ -1125,7 +1167,7 @@ describe('notification service', () => {
     const result = await service.executeAction(
       notification.id,
       { actionId: 'approve', payload: { note: 'ok' } },
-      baseCtx
+      actionCtx
     )
 
     expect(commandBus.execute).toHaveBeenCalledWith(
@@ -1239,7 +1281,7 @@ describe('notification service', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(notification)
 
     await expect(
-      service.executeAction(notification.id, { actionId: 'approve', payload: {} }, baseCtx)
+      service.executeAction(notification.id, { actionId: 'approve', payload: {} }, actionCtx)
     ).rejects.toBe(commandError)
 
     // First UPDATE claims the notification; the second releases it back to its
@@ -1319,8 +1361,8 @@ describe('notification service', () => {
     const input = { actionId: 'approve', payload: {} }
 
     const outcomes = await Promise.allSettled([
-      service.executeAction('note-race', input, baseCtx),
-      service.executeAction('note-race', input, baseCtx),
+      service.executeAction('note-race', input, actionCtx),
+      service.executeAction('note-race', input, actionCtx),
     ])
 
     const fulfilled = outcomes.filter((o) => o.status === 'fulfilled')
@@ -1485,7 +1527,7 @@ describe('notification service', () => {
     expect(existing.actionTaken).toBeNull()
 
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(existing)
-    await service.executeAction(existing.id, { actionId: 'approve', payload: {} }, baseCtx)
+    await service.executeAction(existing.id, { actionId: 'approve', payload: {} }, actionCtx)
 
     expect(commandBus.execute).toHaveBeenCalledTimes(1)
     expect(existing.status).toBe('actioned')

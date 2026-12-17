@@ -44,6 +44,8 @@ type ConsentEventRow = {
   document_kind: string | null;
   document_version: number | null;
   document_content_hash: string | null;
+  label_key: string | null;
+  label_hash: string | null;
   idempotency_key: string | null;
   integrity_hash: string;
 };
@@ -135,7 +137,7 @@ async function readConsentEventsForUser(userId: string, tenantId: string): Promi
     const result = await client.query<ConsentEventRow>(
       `select id, subject_ref, consent_type, action, source,
               document_id, document_kind, document_version, document_content_hash,
-              idempotency_key, integrity_hash
+              label_key, label_hash, idempotency_key, integrity_hash
          from consent_events
         where tenant_id = $1
           and idempotency_key like $2
@@ -206,6 +208,34 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
     await page.locator('#terms').click();
     await page.locator('#marketingConsent').click();
+    const marketingLabelText = await page.locator('label:has(#marketingConsent) > span').last().textContent();
+    expect(marketingLabelText).toBeTruthy();
+    const forged = await page.request.post('/api/onboarding/onboarding', {
+      data: {
+        email,
+        firstName: 'QA',
+        lastName: 'Onboarding',
+        organizationName,
+        password: ONBOARDING_PASSWORD,
+        confirmPassword: ONBOARDING_PASSWORD,
+        termsAccepted: true,
+        marketingConsent: true,
+        marketingLabelText: 'A different consent label',
+        locale: 'en',
+      },
+    });
+    expect(forged.status()).toBe(400);
+    expect(await forged.json()).toMatchObject({
+      ok: false,
+      fieldErrors: { marketingConsent: expect.any(String) },
+    });
+    await withClient(async (client) => {
+      const result = await client.query(
+        'select id from onboarding_requests where email_hash = any($1::text[])',
+        [lookupHashCandidates(email)],
+      );
+      expect(result.rowCount).toBe(0);
+    });
     await page.getByRole('button', { name: 'Send verification email' }).click();
 
     await expect(page.getByRole('status')).toContainText('Check your inbox');
@@ -268,7 +298,9 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     expect(marketingEvent, 'marketing_email ledger event should be recorded with stable idempotency key').toBeTruthy();
     expect(marketingEvent?.action).toBe('granted');
     expect(marketingEvent?.source).toBe('onboarding');
-    expect(marketingEvent?.integrity_hash).toMatch(/^cev1:[a-f0-9]{64}$/);
+    expect(marketingEvent?.label_key).toBe('onboarding.form.marketingLabel');
+    expect(marketingEvent?.label_hash).toBe(createHash('sha256').update(marketingLabelText!).digest('hex'));
+    expect(marketingEvent?.integrity_hash).toMatch(/^cev2:[a-f0-9]{64}$/);
     expect(marketingEvent?.subject_ref).toBe(termsEvent?.subject_ref);
 
     await page.goto(`/login?tenant=${encodeURIComponent(completed.tenant_id!)}`);

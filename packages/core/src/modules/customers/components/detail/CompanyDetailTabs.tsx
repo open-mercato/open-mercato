@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin } from 'lucide-react'
+import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin, IdCard } from 'lucide-react'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
@@ -11,7 +11,7 @@ import { useDealsAccess } from './useDealsAccess'
 import { usePeopleAccess } from './usePeopleAccess'
 import { DetailTabRail } from './DetailTabRail'
 
-export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
+export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses', 'identifiers'] as const
 
 export type CompanyTabId =
   | 'people'
@@ -21,6 +21,7 @@ export type CompanyTabId =
   | 'changelog'
   | 'files'
   | 'addresses'
+  | 'identifiers'
   | string
 
 type TabDef = {
@@ -134,6 +135,11 @@ function DefaultCompanyDetailTabs({
         id: 'addresses',
         label: t('customers.companies.detail.tabs.addresses', 'Addresses'),
         icon: <MapPin className="size-4" />,
+      },
+      {
+        id: 'identifiers',
+        label: t('customers.companies.detail.tabs.identifiers'),
+        icon: <IdCard className="size-4" aria-hidden />,
       },
     ],
     [t, canViewPeople, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],

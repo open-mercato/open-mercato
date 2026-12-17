@@ -15,6 +15,7 @@
 - Preserve behavior unless the user or a spec explicitly asks for a behavior change.
 - Keep changes minimal, focused, and integrated through real call sites.
 - Use the closest package/module `AGENTS.md` for local architecture, imports, and validation commands.
+- Create module-root `privacy.ts` and `data-exit.ts` for every new module, including tableless modules. Update both when extending modules, and classify every new table per [module development](.ai/docs/module-development.md#privacy-authoring-privacyts--di-drivers).
 - Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface.
 - Run `yarn generate` after adding or modifying module files that rely on auto-discovery.
 - Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; non-`CrudForm` writes wrap with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm Guidelines, the Task Router row.

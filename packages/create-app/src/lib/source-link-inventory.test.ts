@@ -470,6 +470,7 @@ test('capability joins come from the example surface inventory, not from the top
     [
       '.ai/guides/customers-calendar.md',
       '.ai/guides/infrastructure-providers.md',
+      '.ai/guides/privacy-bookings-example.md',
       '.ai/guides/privacy.md',
       '.ai/skills/om-data-model-design/references/sensitive-data.md',
       '.ai/skills/om-system-extension/references/extension-branches.md',

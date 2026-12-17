@@ -116,6 +116,8 @@ const personAdvancedFilterFields = [
   'person_profile.timezone',
   'person_profile.linked_in_url',
   'person_profile.twitter_url',
+  'person_profile.do_not_contact',
+  'person_profile.do_not_email',
   'tag_assignments.tag_id',
 ]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
@@ -503,20 +505,22 @@ const crud = makeCrudRoute({
         }
         return {
           ...record,
-          display_name: entity?.displayName ?? record.display_name ?? null,
-          description: entity?.description ?? record.description ?? null,
-          owner_user_id: entity?.ownerUserId ?? record.owner_user_id ?? null,
-          created_by_user_id: entity?.createdByUserId ?? record.created_by_user_id ?? null,
-          primary_email: entity?.primaryEmail ?? record.primary_email ?? null,
-          primary_phone: entity?.primaryPhone ?? record.primary_phone ?? null,
-          status: entity?.status ?? record.status ?? null,
-          lifecycle_stage: entity?.lifecycleStage ?? record.lifecycle_stage ?? null,
-          source: entity?.source ?? record.source ?? null,
-          next_interaction_at: entity?.nextInteractionAt ? entity.nextInteractionAt.toISOString() : record.next_interaction_at ?? null,
-          next_interaction_name: entity?.nextInteractionName ?? record.next_interaction_name ?? null,
-          next_interaction_ref_id: entity?.nextInteractionRefId ?? record.next_interaction_ref_id ?? null,
-          next_interaction_icon: entity?.nextInteractionIcon ?? record.next_interaction_icon ?? null,
-          next_interaction_color: entity?.nextInteractionColor ?? record.next_interaction_color ?? null,
+          display_name: entity ? (entity.displayName ?? null) : (record.display_name ?? null),
+          description: entity ? (entity.description ?? null) : (record.description ?? null),
+          owner_user_id: entity ? (entity.ownerUserId ?? null) : (record.owner_user_id ?? null),
+          created_by_user_id: entity ? (entity.createdByUserId ?? null) : (record.created_by_user_id ?? null),
+          primary_email: entity ? (entity.primaryEmail ?? null) : (record.primary_email ?? null),
+          primary_phone: entity ? (entity.primaryPhone ?? null) : (record.primary_phone ?? null),
+          status: entity ? (entity.status ?? null) : (record.status ?? null),
+          lifecycle_stage: entity ? (entity.lifecycleStage ?? null) : (record.lifecycle_stage ?? null),
+          source: entity ? (entity.source ?? null) : (record.source ?? null),
+          next_interaction_at: entity
+            ? (entity.nextInteractionAt ? entity.nextInteractionAt.toISOString() : null)
+            : (record.next_interaction_at ?? null),
+          next_interaction_name: entity ? (entity.nextInteractionName ?? null) : (record.next_interaction_name ?? null),
+          next_interaction_ref_id: entity ? (entity.nextInteractionRefId ?? null) : (record.next_interaction_ref_id ?? null),
+          next_interaction_icon: entity ? (entity.nextInteractionIcon ?? null) : (record.next_interaction_icon ?? null),
+          next_interaction_color: entity ? (entity.nextInteractionColor ?? null) : (record.next_interaction_color ?? null),
           first_name: profile?.firstName ?? null,
           last_name: profile?.lastName ?? null,
           preferred_name: profile?.preferredName ?? null,
@@ -526,6 +530,8 @@ const crud = makeCrudRoute({
           timezone: profile?.timezone ?? null,
           linked_in_url: profile?.linkedInUrl ?? null,
           twitter_url: profile?.twitterUrl ?? null,
+          do_not_contact: profile?.doNotContact === true,
+          do_not_email: profile?.doNotEmail === true,
           company_entity_id:
             profile?.company && typeof profile.company === 'object'
               ? profile.company.id
@@ -564,6 +570,8 @@ const personListItemSchema = z.object({
   next_interaction_color: z.string().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
+  do_not_contact: z.boolean().optional(),
+  do_not_email: z.boolean().optional(),
   created_at: z.string().nullable().optional(),
 })
 

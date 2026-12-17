@@ -1,18 +1,18 @@
-import { promises as fs } from 'fs'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import type { Message, MessageObject } from '../data/entities'
 import { MessageAccessToken } from '../data/entities'
 import MessageEmail from '../emails/MessageEmail'
-import { StorageDriverFactory } from '../../attachments/lib/drivers'
-import { resolveAttachmentAbsolutePath } from '../../attachments/lib/storage'
 import { generateAuthToken, hashAuthToken } from '../../auth/lib/tokenHash'
+import { denyMessageAttachmentAccess } from './attachmentAccess'
 import type { MessageEmailAttachment } from './attachments'
+import { MESSAGE_ATTACHMENT_ENTITY_ID } from './constants'
 import { renderMarkdownEmailBody } from './markdownEmailBody'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -49,93 +49,46 @@ function resolveObjectLabels(objects: MessageObject[]): string[] {
   return objects.map((item) => `${item.entityModule}.${item.entityType} (${item.entityId})`)
 }
 
+export type MessageEmailAttachmentAccess = {
+  auth: NonNullable<AuthContext>
+  service: AttachmentService
+}
+
 type EmailAttachment = {
   filename: string
   content: string
   contentType?: string
 }
 
-type AttachmentReadOptions = {
-  em?: EntityManager
-  storageDriverFactory?: StorageDriverFactory | null
-  scope?: { tenantId: string; organizationId: string }
-}
-
-async function readMessageAttachmentBuffer(
-  attachment: MessageEmailAttachment,
-  options: AttachmentReadOptions,
-): Promise<Buffer> {
-  const driverKey = attachment.storageDriver?.trim()
-  const isRemoteDriver = Boolean(driverKey && driverKey !== 'local' && driverKey !== 'legacyPublic')
-  let factory: StorageDriverFactory | null = options.storageDriverFactory ?? (options.em ? new StorageDriverFactory(options.em) : null)
-  let containerToDispose: { dispose?: () => Promise<void> | void } | null = null
-
-  try {
-    if (!factory && isRemoteDriver) {
-      const container = await createRequestContainer()
-      containerToDispose = container as { dispose?: () => Promise<void> | void }
-      const resolved = container.resolve('storageDriverFactory') as StorageDriverFactory | null
-      if (resolved) {
-        factory = resolved
-      } else {
-        const em = container.resolve('em') as EntityManager | null
-        if (em) factory = new StorageDriverFactory(em)
-      }
-    }
-
-    if (factory) {
-      const driver = typeof factory.resolveForAttachmentRecord === 'function'
-        ? await factory.resolveForAttachmentRecord(
-            { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
-            options.scope,
-          )
-        : await factory.resolveForPartition(attachment.partitionCode, options.scope)
-      const { buffer } = await driver.read(attachment.partitionCode, attachment.storagePath)
-      return buffer
-    }
-
-    if (isRemoteDriver) {
-      throw new Error(`Unable to resolve storage driver factory for remote attachment driver "${driverKey}"`)
-    }
-
-    const absolutePath = resolveAttachmentAbsolutePath(
-      attachment.partitionCode,
-      attachment.storagePath,
-      attachment.storageDriver,
-    )
-    return await fs.readFile(absolutePath)
-  } finally {
-    if (containerToDispose && typeof containerToDispose.dispose === 'function') {
-      await Promise.resolve(containerToDispose.dispose()).catch(() => undefined)
-    }
-  }
-}
-
 async function mapAttachmentsForEmail(
-  messageId: string,
+  message: Message,
   attachments: MessageEmailAttachment[],
-  options: AttachmentReadOptions = {},
+  access?: MessageEmailAttachmentAccess,
 ): Promise<EmailAttachment[]> {
   const emailAttachments: EmailAttachment[] = []
   let totalBytes = 0
 
   for (const attachment of attachments.slice(0, MAX_EMAIL_ATTACHMENTS)) {
-    let buffer: Buffer
-    try {
-      buffer = await readMessageAttachmentBuffer(attachment, options)
-    } catch (error) {
-      logDebug('Attachment skipped: file read failed', {
-        messageId,
-        fileName: attachment.fileName,
-        error: error instanceof Error ? error.message : String(error),
-      })
-      continue
+    if (
+      !attachment.attachmentId
+      || !access?.service
+      || access.auth.sub !== message.senderUserId
+      || access.auth.tenantId !== message.tenantId
+      || (access.auth.orgId ?? null) !== (message.organizationId ?? null)
+    ) {
+      return denyMessageAttachmentAccess()
     }
+
+    const { buffer, fileName, mimeType } = await access.service.readScoped({
+      attachmentId: attachment.attachmentId,
+      auth: access.auth,
+      expectedOwner: { entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: message.id },
+    })
 
     if ((totalBytes + buffer.length) > MAX_TOTAL_ATTACHMENT_BYTES) {
       logDebug('Attachment skipped: total size limit exceeded', {
-        messageId,
-        fileName: attachment.fileName,
+        messageId: message.id,
+        fileName,
         nextTotalBytes: totalBytes + buffer.length,
       })
       continue
@@ -143,9 +96,9 @@ async function mapAttachmentsForEmail(
 
     totalBytes += buffer.length
     emailAttachments.push({
-      filename: attachment.fileName,
+      filename: fileName,
       content: buffer.toString('base64'),
-      contentType: attachment.mimeType || undefined,
+      contentType: mimeType || undefined,
     })
   }
 
@@ -205,9 +158,10 @@ export async function sendMessageEmailToRecipient(params: {
   sender: SenderIdentity
   objects: MessageObject[]
   attachments: MessageEmailAttachment[]
-  storageDriverFactory?: StorageDriverFactory | null
+  attachmentAccess?: MessageEmailAttachmentAccess
 }): Promise<void> {
-  const { em, message, recipientUserId, recipientEmail, sender, objects, attachments, storageDriverFactory } = params
+  const { em, message, recipientUserId, recipientEmail, sender, objects, attachments, attachmentAccess } = params
+  const emailAttachments = await mapAttachmentsForEmail(message, attachments, attachmentAccess)
   const token = await createMessageAccessToken(em, message.id, recipientUserId)
   const appUrl = resolveAppUrl()
   const viewUrl = appUrl ? `${appUrl}/messages/view/${token}` : null
@@ -216,14 +170,6 @@ export async function sendMessageEmailToRecipient(params: {
   }
   const copy = await buildEmailCopy(message.sentAt ?? new Date())
   const bodyHtml = await buildEmailBodyHtml(message)
-  const attachmentScope = message.tenantId && message.organizationId
-    ? { tenantId: message.tenantId, organizationId: message.organizationId }
-    : undefined
-  const emailAttachments = await mapAttachmentsForEmail(message.id, attachments, {
-    em,
-    storageDriverFactory,
-    scope: attachmentScope,
-  })
   logDebug('Sending recipient email', {
     messageId: message.id,
     recipientUserId,
@@ -244,7 +190,7 @@ export async function sendMessageEmailToRecipient(params: {
       sentAtLabel: copy.sentAtLabel,
       viewUrl,
       copy,
-      attachmentNames: attachments.map((item) => item.fileName),
+      attachmentNames: emailAttachments.map((item) => item.filename),
       objectLabels: resolveObjectLabels(objects),
     }),
     attachments: emailAttachments,
@@ -260,19 +206,12 @@ export async function sendMessageEmailToExternal(params: {
   sender: SenderIdentity
   objects: MessageObject[]
   attachments: MessageEmailAttachment[]
-  storageDriverFactory?: StorageDriverFactory | null
+  attachmentAccess?: MessageEmailAttachmentAccess
 }): Promise<void> {
-  const { em, message, email, sender, objects, attachments, storageDriverFactory } = params
+  const { message, email, sender, objects, attachments, attachmentAccess } = params
   const copy = await buildEmailCopy(message.sentAt ?? new Date())
   const bodyHtml = await buildEmailBodyHtml(message)
-  const attachmentScope = message.tenantId && message.organizationId
-    ? { tenantId: message.tenantId, organizationId: message.organizationId }
-    : undefined
-  const emailAttachments = await mapAttachmentsForEmail(message.id, attachments, {
-    em,
-    storageDriverFactory,
-    scope: attachmentScope,
-  })
+  const emailAttachments = await mapAttachmentsForEmail(message, attachments, attachmentAccess)
   logDebug('Sending external email', {
     messageId: message.id,
     email,
@@ -291,7 +230,7 @@ export async function sendMessageEmailToExternal(params: {
       sentAtLabel: copy.sentAtLabel,
       viewUrl: null,
       copy,
-      attachmentNames: attachments.map((item) => item.fileName),
+      attachmentNames: emailAttachments.map((item) => item.filename),
       objectLabels: resolveObjectLabels(objects),
     }),
     attachments: emailAttachments,

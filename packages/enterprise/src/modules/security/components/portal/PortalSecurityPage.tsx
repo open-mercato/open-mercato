@@ -12,6 +12,8 @@ import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageH
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDate, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
@@ -60,16 +62,14 @@ type ReauthAction =
 
 type SecurityPageNotice = { status: 'success' | 'error'; message: string }
 
-function formatDate(value: string | null, locale: string): string | null {
-  if (!value) return null
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return null
-  return parsed.toLocaleDateString(locale || undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+function formatDate(value: string | null, locale: string, settings: DisplaySettings): string | null {
+  return formatDisplayDate(value, locale || undefined, settings)
 }
 
 export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { auth } = usePortalContext()
   const { user, loading: authLoading } = auth
   const [data, setData] = React.useState<SecurityData | null>(null)
@@ -292,8 +292,8 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
         />
         <div className="flex flex-col">
           {methods.map((method) => {
-            const added = formatDate(method.createdAt, locale)
-            const lastUsed = formatDate(method.lastUsedAt, locale)
+            const added = formatDate(method.createdAt, locale, dateLocaleSettings)
+            const lastUsed = formatDate(method.lastUsedAt, locale, dateLocaleSettings)
             const removeLabel = t('security.portal.security.removeMethod', 'Remove {method}', { method: method.label ?? methodLabel(method.type) })
             return (
               <React.Fragment key={method.id}>
