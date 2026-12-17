@@ -12,6 +12,7 @@ type OperationStatus = 'in_progress' | 'succeeded' | 'failed'
 const OPERATION_LEASE_MS = 10 * 60 * 1000
 const OPERATION_UNIQUE_CONSTRAINT = 'gateway_payment_operations_scope_operation_unique'
 const SETTLED_STATUS_KEY = '__settledTransactionStatus'
+const RECONCILIATION_REQUIRED_KEY = '__reconciliationRequired'
 
 export type ClaimedPaymentOperation = {
   record: GatewayPaymentOperation
@@ -26,6 +27,7 @@ export type PreparedPaymentOperation =
 export type PaymentOperationSettlement = {
   statusChanged: boolean
   settledStatus: string
+  reconciliationRequired?: boolean
 }
 
 type PreparePaymentOperationInput = {
@@ -108,7 +110,7 @@ function claimFields(now: Date) {
 }
 
 function readStoredResult(stored: Record<string, unknown>) {
-  const { [SETTLED_STATUS_KEY]: settledStatus, ...result } = stored
+  const { [SETTLED_STATUS_KEY]: settledStatus, [RECONCILIATION_REQUIRED_KEY]: _reconciliationRequired, ...result } = stored
   return { result, settledStatus: typeof settledStatus === 'string' ? settledStatus : null }
 }
 
@@ -246,7 +248,11 @@ export async function completePaymentOperation<T extends Record<string, unknown>
     }
     const settlement = await applyResult(tx)
     if (settlement.settledStatus !== result.status) {
-      stored = { ...result, [SETTLED_STATUS_KEY]: settlement.settledStatus }
+      stored = {
+        ...result,
+        [SETTLED_STATUS_KEY]: settlement.settledStatus,
+        ...(settlement.reconciliationRequired ? { [RECONCILIATION_REQUIRED_KEY]: true } : {}),
+      }
       await tx.nativeUpdate(
         GatewayPaymentOperation,
         { id: claim.record.id, status: 'succeeded', attemptToken: claim.attemptToken },

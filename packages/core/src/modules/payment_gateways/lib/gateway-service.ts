@@ -57,6 +57,7 @@ import {
 
 const PAYMENT_SESSION_CLAIM_STALE_MS = 30_000
 const PAYMENT_SESSION_WAIT_INTERVAL_MS = 25
+const MANUAL_RESULT_NOT_APPLIED = 'payment_gateways.manual_result_not_applied'
 const logger = createLogger('payment_gateways').child({ component: 'gateway-service' })
 
 function reportErrorSafely(error: unknown, code: string): void {
@@ -348,7 +349,11 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
               ? current.unifiedStatus as UnifiedPaymentStatus
               : null
             input.applyResult(current, result)
-            return { statusChanged: outcome === 'applied', settledStatus: current.unifiedStatus }
+            return {
+              statusChanged: outcome === 'applied',
+              settledStatus: current.unifiedStatus,
+              reconciliationRequired: outcome === 'incompatible',
+            }
           },
         )
         return { result, statusChanged }
@@ -381,8 +386,14 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
             { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
             transaction.id,
             'warn',
-            'Payment status changed concurrently; provider result not applied',
-            { action: input.action, currentStatus: incompatibleConcurrentStatus, resultStatus: result.status },
+            'Provider payment operation completed. Reconciliation required.',
+            {
+              operationId: operation.operationId,
+              action: input.action,
+              currentStatus: incompatibleConcurrentStatus,
+              resultStatus: result.status,
+            },
+            MANUAL_RESULT_NOT_APPLIED,
           )
         } catch (logError) {
           logger.warn('Failed to log a provider result left unapplied', {
@@ -393,8 +404,9 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         }
         reportErrorSafely(
           new Error('[internal] Provider result not applied after a concurrent payment status change'),
-          'payment_gateways.manual_result_not_applied',
+          MANUAL_RESULT_NOT_APPLIED,
         )
+        return result
       }
       if (statusChanged) {
         await emitStatusEvent(result.status, {
