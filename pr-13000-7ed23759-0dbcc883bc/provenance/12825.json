@@ -1,0 +1,27 @@
+{
+  "number": 12825,
+  "state": "closed",
+  "merged": false,
+  "closedAt": "2026-12-17T14:43:55Z",
+  "author": "open-mercato-maintenance[bot]",
+  "head": "a842b8e70b40d70fa72ef9d4d9fcf3261f3665c7",
+  "headRef": "fix/issue-12791-label-mutation-scope",
+  "base": "main",
+  "commits": [
+    {
+      "sha": "a842b8e70b40d70fa72ef9d4d9fcf3261f3665c7",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-16T17:21:38Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-16T17:21:38Z"
+      },
+      "message": "fix(customers): reject unavailable organization selections on label writes",
+      "reachable": false
+    }
+  ]
+}
