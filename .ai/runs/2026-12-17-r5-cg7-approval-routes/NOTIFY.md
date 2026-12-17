@@ -18,3 +18,9 @@
 ## 2026-12-17T13:03:26Z — checkpoint 1 (Steps 1.1–1.5)
 - Package tests 742 pass, package typecheck pass, module coupling 0 new pairs, i18n sync/usage/values pass, core guard suites 970 pass.
 - Decision: two i18n keys beyond the card list — `customer_groups.errors.approvalAccessForbidden` (translated portal 403 instead of the untranslated `requireCustomerFeature` body) and `customer_groups.errors.approvalDeciderRequired` (an API key without a bound user cannot fill the uuid merchant decider column). Logged as differences 11 and 19 in PLAN.md.
+
+## 2026-12-17T15:19:18Z — final gate, review, run end
+- Final gate: validation.commands pass apart from 4 known machine-specific test tasks outside this diff; build:app needed the 16 GB retry; test:pg-integration 61/61 against testcontainers Postgres.
+- Skipped: local Playwright TC-CGRP-034 run (machine shared with two other wave-5 gates); CI is its first run.
+- om-auto-review-pr --autofix: no blockers or majors; comment review because self-approval is blocked. No fixes needed.
+- PR #12974 labelled and flipped to ready for review; run complete.
