@@ -18,7 +18,8 @@ import {
   type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
-import { Message, MessageObject, MessageRecipient, type MessageActionData } from '../data/entities'
+import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { Message, MessageObject, MessageChannelInboxState, MessageRecipient, type MessageActionData } from '../data/entities'
 import { emitMessagesEvent } from '../events'
 import {
   composeMessageSchema,
@@ -219,6 +220,7 @@ type ForwardCommandInput = z.infer<typeof forwardCommandSchema>
 type DeleteForActorCommandInput = z.infer<typeof deleteForActorCommandSchema>
 
 type MessageDeleteUndoState = {
+  channelScope?: z.infer<typeof scopeSchema>
   messageId: string
   messageDeletedAt: string | null
   recipientId: string | null
@@ -1438,7 +1440,19 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await requireMessageById(em, input, input.messageId)
-    const recipient = await claimRecipientDelete(em, input.messageId, input.userId)
+    let recipient = await claimRecipientDelete(em, input.messageId, input.userId)
+    const channelScope = { tenantId: input.tenantId, organizationId: input.organizationId, userId: input.userId }
+    const state = !recipient && message.senderUserId !== input.userId
+      ? await ensureChannelInboxRecipient(ctx.container, em, channelScope, input.messageId, 'read')
+      : null
+    if (state) {
+      const updated = await em.nativeUpdate(MessageChannelInboxState, {
+        id: state.id, tenantId: input.tenantId, organizationId: input.organizationId,
+        messageId: input.messageId, recipientUserId: input.userId, deletedAt: null, updatedAt: state.updatedAt,
+      }, { status: 'deleted', deletedAt: new Date(), updatedAt: new Date() })
+      if (!updated) throw new Error('[internal] Channel state changed concurrently during delete')
+      recipient = { id: state.id, status: state.status }
+    }
     if (recipient) {
       await emitMessageDeletedEvent(ctx.container, {
         messageId: input.messageId,
@@ -1452,6 +1466,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
         executed: {
           messageId: message.id,
           messageDeletedAt: toIso(message.deletedAt),
+          ...(state ? { channelScope } : {}),
           recipientId: recipient.id,
           recipientStatus: recipient.status,
           recipientDeletedAt: null,
@@ -1486,15 +1501,19 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     }
     throw new Error('Access denied')
   },
-  async captureAfter(rawInput, _result, ctx) {
+  async captureAfter(rawInput, result, ctx) {
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await em.findOne(Message, { id: input.messageId, tenantId: input.tenantId })
-    const recipient = await em.findOne(MessageRecipient, {
-      messageId: input.messageId,
-      recipientUserId: input.userId,
-    })
+    const channelScope = result.executed.channelScope
+    const recipient = channelScope
+      ? await findOneWithDecryption(em, MessageChannelInboxState, {
+          id: result.executed.recipientId, messageId: input.messageId, recipientUserId: input.userId,
+          tenantId: input.tenantId, organizationId: input.organizationId,
+        }, undefined, channelScope)
+      : await em.findOne(MessageRecipient, { messageId: input.messageId, recipientUserId: input.userId })
     return {
+      ...(channelScope ? { channelScope } : {}),
       messageId: input.messageId,
       messageDeletedAt: toIso(message?.deletedAt),
       recipientId: recipient?.id ?? null,
@@ -1526,7 +1545,12 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     const before = undo?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    if (before.recipientId) {
+    if (before.channelScope) {
+      const state = await ensureChannelInboxRecipient(ctx.container, em, before.channelScope, before.messageId, 'undoDelete')
+      if (!state || state.id !== before.recipientId || !state.deletedAt) throw new Error('[internal] Channel state unavailable')
+      state.status = before.recipientStatus ?? 'unread'
+      state.deletedAt = null
+    } else if (before.recipientId) {
       const recipient = await em.findOne(MessageRecipient, { id: before.recipientId })
       if (recipient) {
         recipient.status = (before.recipientStatus ?? 'unread') as MessageRecipient['status']
