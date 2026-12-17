@@ -14,6 +14,8 @@ const mockReportTelemetryError = jest.fn()
 const mockEndEmployment = jest.fn()
 const mockCreateCompanyEditFields = jest.fn((..._args: unknown[]) => [])
 let mockGrantedFeatures: string[] | null = null
+let mockSelectedOrganization: string | null = 'org-1'
+let mockScopeVersion = 0
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
   current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
@@ -130,7 +132,8 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeDetail: () => ({ organizationId: 'org-1' }),
+  useOrganizationScopeDetail: () => ({ organizationId: mockSelectedOrganization }),
+  useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
 jest.mock('#generated/entities.ids.generated', () => ({
@@ -145,6 +148,11 @@ jest.mock('../../../../../components/formConfig', () => ({
   buildCompanyEditPayload: (...args: unknown[]) => mockBuildCompanyEditPayload(...args),
 }))
 
+jest.mock('../../../../../components/identifiers/CompanyIdentifiersSection', () => ({
+  __esModule: true,
+  default: () => <input aria-label="Identifier draft" />,
+}))
+
 jest.mock('../../../../../components/detail/CompanyDetailHeader', () => ({
   CompanyDetailHeader: () => <div>header</div>,
 }))
@@ -156,7 +164,7 @@ jest.mock('../../../../../components/detail/CompanyKpiBar', () => ({
 jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   COMPANY_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/CompanyDetailTabs')>('../../../../../components/detail/CompanyDetailTabs').COMPANY_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy') {
+    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy' || tab === 'identifiers') {
       return tab
     }
     return 'people'
@@ -269,6 +277,8 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 describe('CompanyDetailV2Page', () => {
   beforeEach(() => {
     activeTabParam = 'activity-log'
+    mockSelectedOrganization = 'org-1'
+    mockScopeVersion = 0
     injectedTabWidgets = []
     companyDetailTabsPropsCapture.current = null
     mockReportTelemetryError.mockReset()
@@ -340,6 +350,22 @@ describe('CompanyDetailV2Page', () => {
         expect.objectContaining({ method: 'POST' }),
       )
     })
+  })
+
+  it('keeps the identifier draft on delayed initial selection and resets it on a tenant switch', async () => {
+    activeTabParam = 'identifiers'
+    mockGrantedFeatures = ['customers.*']
+    mockSelectedOrganization = null
+    const renderPage = () => <CompanyDetailV2Page params={{ id: 'company-123' }} />
+    const view = renderWithProviders(renderPage())
+    const draft = await screen.findByRole('textbox', { name: 'Identifier draft' })
+    fireEvent.change(draft, { target: { value: 'PL 001-23' } })
+    mockSelectedOrganization = 'org-1'
+    view.rerender(renderPage())
+    expect(screen.getByRole('textbox', { name: 'Identifier draft' })).toHaveValue('PL 001-23')
+    mockScopeVersion += 1
+    view.rerender(renderPage())
+    expect(screen.getByRole('textbox', { name: 'Identifier draft' })).toHaveValue('')
   })
 
   it('opens a hierarchy deep link and refreshes it after saving against the initial parent', async () => {

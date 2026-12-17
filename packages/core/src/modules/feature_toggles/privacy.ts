@@ -10,6 +10,9 @@ export const privacy: PrivacyModuleDeclaration = {
       reason: 'Global feature flag definitions and default values; configuration only, no personal data.',
     },
   },
+  tenantPurge: {
+    feature_toggles: { kind: 'global', reason: 'Global feature toggle definitions (per-tenant overrides live in feature_toggles_overrides).' },
+  },
 }
 
 export default privacy

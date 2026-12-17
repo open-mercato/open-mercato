@@ -94,6 +94,16 @@ const FROZEN_CATALOG = [
     requiredModules: ['customers'],
   },
   {
+    id: 'customers.backfill-company-identifiers',
+    version: '0.11.0',
+    messageKey: 'customers.config.upgradeActions.companyIdentifiers.message',
+    ctaKey: 'customers.config.upgradeActions.companyIdentifiers.cta',
+    successKey: 'customers.config.upgradeActions.companyIdentifiers.success',
+    loadingKey: 'customers.config.upgradeActions.companyIdentifiers.loading',
+    scope: 'organization',
+    requiredModules: ['customers'],
+  },
+  {
     id: 'customers.seed-company-relationship-types',
     version: '0.11.0',
     messageKey: 'customers.config.upgradeActions.companyRelationshipTypes.message',

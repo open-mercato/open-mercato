@@ -53,6 +53,9 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'title' },
       { field: 'body' },
+      { field: 'meeting_url' },
+      { field: 'meeting_details' },
+      { field: 'participants' },
     ],
   },
   {
@@ -84,6 +87,10 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'industry' },
       { field: 'tax_id' },
     ],
+  },
+  {
+    entityId: 'customers:customer_company_identifier',
+    fields: [{ field: 'value' }, { field: 'raw_value' }],
   },
 ]
 

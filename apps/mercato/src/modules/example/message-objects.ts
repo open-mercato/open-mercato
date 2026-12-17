@@ -1,5 +1,4 @@
 import type { MessageObjectTypeDefinition } from '@open-mercato/shared/modules/messages/types'
-import { MessageObjectDetail, MessageObjectPreview } from '@open-mercato/ui/backend/messages'
 
 const objectMessageTypes = ['default', 'messages.defaultWithObjects']
 
@@ -12,8 +11,6 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
     optionLabelField: 'title',
     labelKey: 'example.todos.table.title',
     icon: 'check-square',
-    PreviewComponent: MessageObjectPreview,
-    DetailComponent: MessageObjectDetail,
     actions: [
       {
         id: 'view',

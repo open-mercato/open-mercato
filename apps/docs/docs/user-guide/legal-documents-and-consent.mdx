@@ -141,3 +141,6 @@ Open any user in **Users → Edit user** (`/backend/auth/users/[id]/edit`) and v
 
 - **Self-service onboarding**: Interpolates the platform scope's configured `legal_entity` name into marketing consent copy (falling back neutrally to *"the operator of this service"*), hides controller registration disclosure when unconfigured, snapshots the published `terms` version on submit, and records both `terms` and conditional `marketing_email` events with deterministic idempotency keys on verification.
 - **Checkout**: New pay links and templates automatically prefill empty **Terms** and **Privacy Policy** slots from `GET /api/checkout/legal-document-defaults` (requires only `checkout.create`, silently degrading to empty if `content` is disabled or unpublished). Public pay pages render an optional muted *"Operated by …"* footer line when the link's tenant has configured a legal entity.
+
+
+Onboarding records the marketing wording key (`onboarding.form.marketingLabel`) and the SHA-256 hash of the resolved wording shown at submission. The consent ledger records the evidence with the marketing grant on verification. Existing historical entries can lack wording evidence. Staff can withdraw marketing consent from their profile, and authorized staff can record a withdrawal for a user in the **Consents** panel.

@@ -515,10 +515,11 @@ export function createCustomerAccountsPrivacyHandler(
       if (deps.cache && rootRef && !result.blockers?.length) {
         await invalidateCrudCache(
           { resolve: () => deps.cache } as never,
-          'customer_accounts.users',
+          'customer_accounts.user',
           { id: rootRef.recordId, organizationId: rootRef.organizationId, tenantId: request.scope.tenantId },
           request.scope.tenantId,
           'privacy_erase',
+          ['customer_accounts.users'],
         ).catch((error: unknown) => {
           getTelemetryRuntime()?.reportError(error, {
             module: 'customer_accounts',
