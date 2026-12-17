@@ -35,7 +35,7 @@ runs:
           chromium=$(node -p 'require("playwright").chromium.executablePath()')
           shell_dir=$(yarn playwright install --dry-run chromium | sed -n 's|^ *Install location: *\(.*/chromium_headless_shell-[0-9][0-9]*\)$|\1|p')
           [[ -x "$chromium" && -n "$shell_dir" ]] || return 1
-          for headless_shell in "$shell_dir"/chrome-headless-shell-*/chrome-headless-shell; do
+          for headless_shell in "$shell_dir"/chrome-headless-shell-*/chrome-headless-shell "$shell_dir"/chrome-linux/headless_shell; do
             [[ -x "$headless_shell" ]] && return 0
           done
           return 1

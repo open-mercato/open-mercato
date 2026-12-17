@@ -208,12 +208,13 @@ function runSetupStep(name, { browsers, forceRepairs = true, depsMissing = false
   })
 }
 
-function withBrowsers(body, { headlessShellPresent }) {
+function withBrowsers(body, { headlessShellPresent, headlessShellLayout = ['chrome-headless-shell-linux64', 'chrome-headless-shell'] }) {
   return withStub((browsers) => {
     writeExecutable(path.join(browsers, 'chromium-1228', 'chrome-linux64', 'chrome'))
+    writeExecutable(path.join(browsers, 'chromium_headless_shell-1200', 'chrome-headless-shell-linux64', 'chrome-headless-shell'))
     fs.mkdirSync(path.join(browsers, 'chromium_headless_shell-1228'), { recursive: true })
     if (headlessShellPresent) {
-      writeExecutable(path.join(browsers, 'chromium_headless_shell-1228', 'chrome-headless-shell-linux64', 'chrome-headless-shell'))
+      writeExecutable(path.join(browsers, 'chromium_headless_shell-1228', ...headlessShellLayout))
     }
     return body(browsers)
   })
@@ -235,6 +236,14 @@ test('a complete restored Chromium is used without reinstalling', () => {
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(result.calls, ['playwright install --dry-run chromium'])
   }, { headlessShellPresent: true })
+})
+
+test('the Linux arm64 headless shell layout counts as a complete installation', () => {
+  withBrowsers((browsers) => {
+    const result = runSetupStep('Verify Playwright Chromium installation', { browsers })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(result.calls, ['playwright install --dry-run chromium'])
+  }, { headlessShellPresent: true, headlessShellLayout: ['chrome-linux', 'headless_shell'] })
 })
 
 test('a restored Chromium that kept its installation marker but lost the headless shell is force-reinstalled', () => {
