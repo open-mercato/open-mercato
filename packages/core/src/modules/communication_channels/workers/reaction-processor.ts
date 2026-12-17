@@ -9,7 +9,8 @@ import {
 } from '../commands/process-inbound-reaction'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import { classifyOutboundError, computeBackoffMs } from '../lib/error-classification'
-import { CommunicationChannel } from '../data/entities'
+import { CommunicationChannel, ExternalConversation, ExternalMessage, MessageChannelLink } from '../data/entities'
+import { channelOrgScopeWhere } from '../lib/access-control'
 import {
   REACTION_PROCESSOR_MAX_ATTEMPTS,
   type ReactionInboundJob,
@@ -130,23 +131,57 @@ async function callAdapterOutbound(
     return { status: 'no_adapter', message: `No adapter for provider '${payload.providerKey}'` }
   }
   const em = (ctx.resolve('em') as EntityManager).fork()
+  const scope = {
+    tenantId: payload.scope.tenantId,
+    organizationId: payload.scope.organizationId ?? null,
+  }
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
     {
       id: payload.channelId,
-      tenantId: payload.scope.tenantId,
-      organizationId: payload.scope.organizationId ?? null,
+      tenantId: scope.tenantId,
+      providerKey: payload.providerKey,
+      ...channelOrgScopeWhere(scope.organizationId),
       deletedAt: null,
     },
     undefined,
-    payload.scope,
+    scope,
   )
   if (!channel) {
     return { status: 'no_adapter', message: `Channel ${payload.channelId} not found` }
   }
   if (!channel.isActive) {
     return { status: 'channel_inactive', message: `Channel ${payload.channelId} is inactive` }
+  }
+
+  const link = await findOneWithDecryption(
+    em,
+    MessageChannelLink,
+    { messageId: payload.messageId, providerKey: channel.providerKey, ...scope },
+    undefined,
+    scope,
+  )
+  if (!link?.externalMessageId) {
+    return { status: 'failed', transient: false, message: 'Provider message reference is unavailable' }
+  }
+
+  const externalMessage = await findOneWithDecryption(
+    em,
+    ExternalMessage,
+    { id: link.externalMessageId, conversationId: link.externalConversationId, channelId: channel.id, ...scope },
+    undefined,
+    scope,
+  )
+  const conversation = await findOneWithDecryption(
+    em,
+    ExternalConversation,
+    { id: link.externalConversationId, channelId: channel.id, ...scope },
+    undefined,
+    scope,
+  )
+  if (!externalMessage?.externalMessageId || !conversation?.externalConversationId) {
+    return { status: 'failed', transient: false, message: 'Provider message or conversation is outside the channel scope' }
   }
 
   // Credentials. Per-user scoping via `channel.userId` (review R2-C1 / N1).
@@ -170,7 +205,7 @@ async function callAdapterOutbound(
   }
   const credentialsScope = {
     tenantId: payload.scope.tenantId,
-    organizationId: payload.scope.organizationId ?? payload.scope.tenantId,
+    organizationId: channel.organizationId ?? scope.tenantId,
     userId: channel.userId ?? null,
   }
   if (channel.credentialsRef && credentialsService) {
@@ -193,37 +228,24 @@ async function callAdapterOutbound(
   )
   credentials = refreshed.credentials
 
+  const input = {
+    externalMessageId: externalMessage.externalMessageId,
+    conversationId: conversation.externalConversationId,
+    emoji: payload.emoji,
+    credentials,
+    scope: { tenantId: scope.tenantId, organizationId: channel.organizationId ?? null },
+  }
   try {
     if (action === 'send') {
       if (typeof adapter.sendReaction !== 'function') {
         return { status: 'no_adapter', message: `Adapter '${adapter.providerKey}' has no sendReaction` }
       }
-      const sendPayload = payload as ReactionOutboundSendJob
-      await adapter.sendReaction({
-        externalMessageId: sendPayload.messageId, // platform message id; the adapter maps to provider id via its own channel-link lookup if needed
-        conversationId: sendPayload.conversationId ?? '',
-        emoji: sendPayload.emoji,
-        credentials,
-        scope: {
-          tenantId: payload.scope.tenantId,
-          organizationId: channel.organizationId ?? null,
-        },
-      })
+      await adapter.sendReaction(input)
     } else {
       if (typeof adapter.removeReaction !== 'function') {
         return { status: 'no_adapter', message: `Adapter '${adapter.providerKey}' has no removeReaction` }
       }
-      const removePayload = payload as ReactionOutboundRemoveJob
-      await adapter.removeReaction({
-        externalMessageId: removePayload.externalReactionId ?? removePayload.messageId,
-        conversationId: removePayload.conversationId ?? '',
-        emoji: removePayload.emoji,
-        credentials,
-        scope: {
-          tenantId: payload.scope.tenantId,
-          organizationId: channel.organizationId ?? null,
-        },
-      })
+      await adapter.removeReaction(input)
     }
     return { status: 'ok' }
   } catch (err) {
