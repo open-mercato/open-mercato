@@ -58,6 +58,7 @@ import {
   getAvailableQuantity,
   isUniqueConstraintError,
   loadProfileForVariant,
+  lockCatalogVariantForStockWrite,
   resolveScope,
   runInTransaction,
   setNumeric,
@@ -570,6 +571,9 @@ export class WmsReservationService {
         existingReservation = await findReplay()
       }
       if (existingReservation) return replay(existingReservation)
+      if (!(await lockCatalogVariantForStockWrite(innerTrx, scope, input.catalogVariantId))) {
+        throw new CrudHttpError(409, { error: 'insufficient_stock' })
+      }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
       const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)

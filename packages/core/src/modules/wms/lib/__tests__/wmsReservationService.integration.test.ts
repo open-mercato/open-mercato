@@ -9,6 +9,8 @@ import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } 
 import { inventoryReservationCreateSchema, inventoryReservationReleaseSchema } from '../../data/validators'
 import { buildReservationIdempotencyKey } from '../inventoryIdempotency'
 import { WmsReservationService } from '../wmsReservationService'
+import { lockCatalogVariantForStockWrite } from '../../commands/shared'
+import { assertNoStockForCatalogDeletion } from '../../commands/interceptors'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn((em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args.slice(0, 3))),
@@ -154,6 +156,10 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       quantityAllocated: '0',
     })
     await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+      [catalogVariantId, tenantId, organizationId],
+    )
     return {
       tenantId,
       organizationId,
@@ -188,12 +194,66 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       password: DATABASE_PASSWORD,
     }) as TestOrm
     await orm.schema.create()
+    await orm.em.execute(`create table catalog_product_variants (
+      id uuid primary key,
+      tenant_id uuid not null,
+      organization_id uuid not null,
+      deleted_at timestamptz
+    )`)
   }, 120_000)
 
   afterAll(async () => {
     await orm?.close(true)
     await postgres?.stop()
   }, 30_000)
+
+  it('waits for the stock transaction before checking whether a locked catalog variant can be deleted', async () => {
+    const fixture = await seedFixture('0')
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const writer = activeOrm().em.fork()
+    await writer.begin()
+    try {
+      expect(await lockCatalogVariantForStockWrite(writer, scope, fixture.catalogVariantId)).toBe(true)
+      const balance = await writer.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+      balance.quantityOnHand = '4'
+      await writer.flush()
+
+      let settled = false
+      const stockCheck = activeOrm().em.fork().transactional(async (deleter) => {
+        await deleter.execute(
+          'select id from catalog_product_variants where id = ? for update',
+          [fixture.catalogVariantId],
+        )
+        await assertNoStockForCatalogDeletion(deleter, 'variant', scope, [fixture.catalogVariantId])
+      }).catch((error: unknown) => error).finally(() => { settled = true })
+      await waitUntilSomeSessionIsBlocked(() => settled)
+      expect(settled).toBe(false)
+
+      await writer.commit()
+      expect(await stockCheck).toMatchObject({ status: 409, body: { code: 'variant_has_stock' } })
+    } finally {
+      if (writer.isInTransaction()) await writer.rollback()
+    }
+  })
+
+  it('does not admit new stock when the catalog variant is removed by a transaction holding its row lock', async () => {
+    const { tenantId, organizationId, catalogVariantId } = await seedFixture('0')
+    const deleter = activeOrm().em.fork()
+    await deleter.begin()
+    try {
+      await deleter.execute('delete from catalog_product_variants where id = ?', [catalogVariantId])
+      let settled = false
+      const admission = activeOrm().em.fork().transactional((writer) =>
+        lockCatalogVariantForStockWrite(writer, { tenantId, organizationId }, catalogVariantId),
+      ).finally(() => { settled = true })
+      await waitUntilSomeSessionIsBlocked(() => settled)
+      expect(settled).toBe(false)
+      await deleter.commit()
+      await expect(admission).resolves.toBe(false)
+    } finally {
+      if (deleter.isInTransaction()) await deleter.rollback()
+    }
+  })
 
   it('keeps the reservation and the balance change when the caller transaction commits', async () => {
     const fixture = await seedFixture('10')
