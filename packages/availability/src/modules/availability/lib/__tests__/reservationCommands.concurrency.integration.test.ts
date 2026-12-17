@@ -365,7 +365,7 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     expect(eventsNamed('wms.inventory.reserved')).toHaveLength(1)
   }, CASE_TIMEOUT_MS)
 
-  it('holds exactly the sellable total across two warehouses, one row per warehouse, primary warehouse first', async () => {
+  it.each([3, 5])('holds %i units across two warehouses, filling the primary warehouse first', async (quantity) => {
     const scope = newScope()
     const catalogProductId = randomUUID()
     const catalogVariantId = randomUUID()
@@ -389,20 +389,19 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     expect(tooMuch.reserved).toBe(false)
     expect(tooMuch.shortfall).toEqual([{ catalogProductId, catalogVariantId, requested: 6, available: 5 }])
 
-    const result = await reserveAvailability(container, reserveInput(scope, [{ catalogProductId, catalogVariantId, quantity: 5 }]))
+    const result = await reserveAvailability(container, reserveInput(scope, [{ catalogProductId, catalogVariantId, quantity }]))
 
     expect(result.reserved).toBe(true)
-    expect(result.lines[0]).toMatchObject({ outcome: 'held', heldQuantity: 5, available: 5 })
+    expect(result.lines[0]).toMatchObject({ outcome: 'held', heldQuantity: quantity, available: 5 })
     const [hold] = await holdRows(scope, { id: result.reservationId })
     expect(hold.wmsReservationIds).toHaveLength(2)
     const rows = await wmsRows(scope, { catalogVariantId, status: 'active' })
-    const rowById = new Map(rows.map((row) => [row.id, row]))
-    const [firstRow, secondRow] = hold.wmsReservationIds.map((id) => rowById.get(id))
-    expect(firstRow && warehouseIdOf(firstRow)).toBe(primaryWarehouseId)
-    expect(Number(firstRow?.quantity)).toBe(2)
-    expect(secondRow && warehouseIdOf(secondRow)).toBe(otherWarehouseId)
-    expect(Number(secondRow?.quantity)).toBe(3)
-    expect(await reservedQuantity(scope, catalogVariantId)).toBe(5)
+    const rowByWarehouse = new Map(rows.map((row) => [warehouseIdOf(row), row]))
+    expect(Number(rowByWarehouse.get(primaryWarehouseId)?.quantity)).toBe(2)
+    expect(Number(rowByWarehouse.get(otherWarehouseId)?.quantity)).toBe(quantity - 2)
+    const orderedRows = [...rows].sort((left, right) => warehouseIdOf(left).localeCompare(warehouseIdOf(right)))
+    expect(hold.wmsReservationIds).toEqual(orderedRows.map((row) => row.id))
+    expect(await reservedQuantity(scope, catalogVariantId)).toBe(quantity)
   }, CASE_TIMEOUT_MS)
 
   it('replays one hold for parallel reserves with the same idempotency key through the availability.reserve command', async () => {
