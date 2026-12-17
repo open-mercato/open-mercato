@@ -168,8 +168,16 @@ test('TC-CRM-IDENTIFIERS-001 validates manual entry, serializes duplicate creati
   const list = await crm.send('GET', `${identifiers}?id=${winner.id}`)
   expect(list.headers()['cache-control']).toContain('no-store')
   expect((await json<Result>(list)).items).toMatchObject([{ ...winner, value: 'DE00193' }])
+  const expectCompanyListMirror = async (detail: Detail) => {
+    const response = await crm.send('GET', `${companies}?id=${companyEntityId}`)
+    expect(response.headers()['x-om-cache']).toBeUndefined()
+    const result = await json<{ items: { id: string; tax_id: string | null; updated_at: string }[] }>(response)
+    expect(result.items).toMatchObject([{ id: companyEntityId, tax_id: detail.profile.taxId }])
+    expect(new Date(result.items[0].updated_at).toISOString()).toBe(detail.company.updatedAt)
+  }
   const mirror = await crm.detail(companyEntityId)
   expect(mirror.profile.taxId).toBe('DE00193')
+  await expectCompanyListMirror(mirror)
   expect(mirror.company.updatedAt).not.toBe(parent.company.updatedAt)
   await status(crm.send('PUT', companies, { id: companyEntityId, taxId: 'stale' }, parent.company.updatedAt), 409)
   const change = await json<{ updatedAt: string }>(crm.send('PUT', identifiers, {
@@ -180,7 +188,9 @@ test('TC-CRM-IDENTIFIERS-001 validates manual entry, serializes duplicate creati
     crm.send('PUT', identifiers, { id: winner.id, value: 'DE00195' }, winner.updatedAt),
     crm.send('DELETE', `${identifiers}?id=${winner.id}`, undefined, winner.updatedAt),
   ]) expect(await json(stale, 409)).toMatchObject({ code: OPTIMISTIC_LOCK_CONFLICT_CODE })
-  expect((await crm.detail(companyEntityId)).profile.taxId).toBe('DE00194')
+  const updated = await crm.detail(companyEntityId)
+  expect(updated.profile.taxId).toBe('DE00194')
+  await expectCompanyListMirror(updated)
   await status(crm.send('DELETE', `${identifiers}?id=${winner.id}`, undefined, change.updatedAt))
   expect((await crm.list(companyEntityId)).total).toBe(0)
   expect((await crm.detail(companyEntityId)).profile.taxId).toBeNull()

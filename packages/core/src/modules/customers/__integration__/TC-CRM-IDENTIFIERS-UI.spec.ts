@@ -134,7 +134,9 @@ test('TC-CRM-IDENTIFIERS-UI saves a company without identifiers after the switch
     release.resolve()
   }
   await expect.poll(() => scopeCookie('om_selected_tenant')).toBe(tenantId)
-  await fillControlledInput(name, `Hillcrest Works ${unique()}`)
+  const displayName = `Hillcrest Works ${unique()}`
+  await name.fill(displayName)
+  await expect(name).toHaveValue(displayName)
   const response = await mutate(page, companies, 'POST', () =>
     page.getByRole('button', { name: 'Create Company', exact: true }).first().click())
   expect(response.status()).toBe(201)

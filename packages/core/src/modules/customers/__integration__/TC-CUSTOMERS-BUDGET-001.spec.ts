@@ -7,6 +7,7 @@ import {
   RequestCostUnavailableError,
   expectWithinBudget,
   measureRequest,
+  readRequestCost,
   type RequestBudget,
 } from '@open-mercato/core/helpers/integration/requestBudget';
 
@@ -101,9 +102,12 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
       for (let index = 0; index < 3; index += 1) {
         createdIds.push(await createCompanyFixture(request, token, `QA Budget List ${Date.now()}-${index}`));
       }
-      const cost = await measureOrSkip('GET /api/customers/companies', () =>
-        apiRequest(request, 'GET', `${COMPANIES_PATH}?page=1&pageSize=10`, { token }),
-      );
+      const cost = await measureOrSkip('GET /api/customers/companies', async () => {
+        const response = await apiRequest(request, 'GET', `${COMPANIES_PATH}?page=1&pageSize=10`, { token });
+        expect(response.headers()['x-om-cache']).toBeUndefined();
+        expect(readRequestCost(response)?.byTable.customer_company_identifiers ?? 0).toBe(0);
+        return response;
+      });
       expectWithinBudget('GET /api/customers/companies?pageSize=10', cost, BUDGETS.list);
     } finally {
       await cleanup(request);
