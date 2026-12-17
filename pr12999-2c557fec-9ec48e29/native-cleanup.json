@@ -1,0 +1,33 @@
+{
+  "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "pidsExited": [
+    1190118,
+    1203605,
+    1203618,
+    1203630,
+    1203685,
+    1203686
+  ],
+  "databaseContainerRemoved": "4f0a4f7c1961",
+  "preDisposalCounts": {
+    "ownerPid": 1190118,
+    "dbContainerId": "4f0a4f7c1961",
+    "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+    "fixtureTodos": 0,
+    "retainedFixtureAuditLogs": 18,
+    "fixtureOperationCount": 15,
+    "fixtureActorCount": 9,
+    "activeFixtureRoles": 0,
+    "predicate": "Plaintext resource_kind=example.qa_recovery; command_id is encrypted at rest and was not used for counting",
+    "auditCleanup": "18 real audit records retained until exact owned disposable DB destruction; not zero before disposal"
+  },
+  "auditCleanup": "Exact owned disposable database destroyed; pre-disposal retained audit count was not called zero",
+  "privateCacheAndQueueRemoved": [
+    "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/ephemeral-cache.sqlite",
+    "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/.mercato/queue"
+  ],
+  "privateCacheAbsent": true,
+  "ownCaptureRowsRestored": 12,
+  "sourceStatus": "clean",
+  "foreignServicesTouched": false
+}
