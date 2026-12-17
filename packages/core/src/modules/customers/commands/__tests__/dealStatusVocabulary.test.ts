@@ -1,4 +1,5 @@
 import { asValue, createContainer } from 'awilix'
+import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -116,9 +117,9 @@ function fixture() {
   const cache = createCacheService({ strategy: 'memory' })
   const container = createContainer()
   container.register({ em: asValue(createEm()), cache: asValue(cache), rbacService: asValue({ resolveFeatureOrganizationAccess: async (...args: unknown[]) => ({ unrestricted: await hasFeature(...args) }) }) })
-  const service = createModuleConfigService(container)
+  container.register({ moduleConfigService: asScopedService(createModuleConfigService) })
+  const service = container.resolve('moduleConfigService')
   const invalidate = jest.spyOn(service, 'invalidate')
-  container.register({ moduleConfigService: asValue(service) })
   return { container, cache, invalidate }
 }
 

@@ -27,6 +27,8 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 import { formatDealStatusAliases } from '../lib/dealStatusVocabularyInput'
 import { buildPipelineDataRequest } from '../widgets/dashboard/pipeline-summary/config'
 
+export const integrationMeta = { dependsOnModules: ['customers', 'audit_logs', 'dashboards'] }
+
 const SETTINGS_PATH = '/api/customers/settings/deal-status-vocabulary'
 const VOCABULARY = { won: ['acquired', 'delivered'], lost: ['declined'], closed: ['finished'] }
 const DEFAULT_VOCABULARY = { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] }

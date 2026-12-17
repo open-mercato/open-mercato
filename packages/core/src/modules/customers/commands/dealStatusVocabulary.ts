@@ -10,7 +10,7 @@ import { invalidateCrudCache, resolveCrudCache } from '@open-mercato/shared/lib/
 import { deriveCrudSegmentTag } from '@open-mercato/shared/lib/crud/cache-stats'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { createModuleConfigService, type ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { requireTenantDealStatusManageAccess } from '../lib/dealStatusVocabularyAccess'
 import { enforceDealStatusReclassification } from '../lib/dealStatusReclassification'
 import { saveDealStatusVocabularySchema } from '../data/dealStatusVocabulary'
@@ -26,7 +26,6 @@ const VOCABULARY_LOCK_SQL = 'select pg_advisory_xact_lock(hashtext(?), hashtext(
 function createTransactionalContainer(ctx: CommandRuntimeContext, em: EntityManager): AppContainer {
   const container = ctx.container.createScope() as AppContainer
   container.register({ em: asValue(em), cache: asValue(null) })
-  container.register({ moduleConfigService: asValue(createModuleConfigService(container)) })
   return container
 }
 
