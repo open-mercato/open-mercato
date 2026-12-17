@@ -1136,4 +1136,36 @@ describe('deal closure replay authorization', () => {
     expect(em.commit).not.toHaveBeenCalled()
     expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
   })
+
+  it('rejects an unauthorized generic reopen with 403 before checking optimistic lock version', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const initial = Object.assign(new CustomerDeal(), {
+      id: '550e8400-e29b-41d4-a716-446655440000', tenantId: 'tenant-1', organizationId: 'org-1',
+      status: 'lost', closureOutcome: 'lost', updatedAt: new Date('2026-04-10T08:00:00Z'),
+    })
+    const current = Object.assign(new CustomerDeal(), initial, { updatedAt: new Date('2026-04-10T09:00:00Z') })
+    const em = {
+      fork: () => em,
+      findOne: jest.fn().mockResolvedValueOnce(initial).mockResolvedValue(current),
+      flush: jest.fn(async () => {}), begin: jest.fn(async () => {}),
+      commit: jest.fn(async () => {}), rollback: jest.fn(async () => {}),
+    }
+    const dataEngine = { setCustomFields: jest.fn(async () => {}), emitOrmEntityEvent: jest.fn(async () => {}) }
+    const ctx = createMockContext({ em, dataEngine })
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    ctx.container.resolve = ((token: string) => token === 'rbacService'
+      ? { userHasAllFeaturesWithEntityManager: jest.fn(async () => false) }
+      : resolve(token)) as typeof ctx.container.resolve
+    ctx.request = new Request('http://localhost/api/customers/deals', {
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': initial.updatedAt.toISOString() },
+    })
+    await expect(handler.execute!({ id: initial.id, status: 'open' }, ctx)).rejects.toMatchObject({
+      status: 403,
+    })
+    expect(current.status).toBe('lost')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalled()
+    expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
+  })
 })

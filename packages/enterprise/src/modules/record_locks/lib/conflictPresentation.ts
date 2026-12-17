@@ -46,7 +46,7 @@ function resolveResourceFieldLabel(resourceKind: string | undefined, field: stri
   const key = normalized.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
   const translationKey = `${moduleId}.audit.resources.${entity}.fields.${key}`
   const label = t(translationKey, '')
-  return label || undefined
+  return label && label !== translationKey ? label : undefined
 }
 
 export function buildConflictChangeRows(
