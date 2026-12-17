@@ -635,5 +635,56 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       expect(source.executionState).toBe('undone')
       expect(undoneRows).toEqual(['pk-1'])
     })
+
+    it('preserves null organizationId on All-organizations undo trace logs instead of falling back to auth.orgId', async () => {
+      const commandId = 'test.undo.all-orgs-trace'
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      const dataEngine = new DefaultDataEngine({} as any, container)
+      const markUndone = jest.fn(async (_id: string, traceLog?: Record<string, unknown>) => ({ id: 'undo-trace-all', ...traceLog }))
+      container.register({
+        dataEngine: asValue(dataEngine),
+        actionLogService: asValue({
+          findByUndoToken: jest.fn(async () => ({
+            id: 'src-undo-all',
+            commandId,
+            tenantId: 'tenant-1',
+            organizationId: null,
+            resourceKind: 'catalog.priceKind',
+            resourceId: 'pk-all',
+            commandPayload: {},
+          })),
+          claimForUndo: jest.fn(async () => true),
+          releaseUndoClaim: jest.fn(async () => true),
+          markUndone,
+        }),
+      })
+      registerCommand({
+        id: commandId,
+        execute: async () => ({ id: 'pk-all' }),
+        undo: async () => {},
+      })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org', isSuperAdmin: true },
+        organizationScope: {
+          tenantId: 'tenant-1',
+          selectedId: null,
+          allowedIds: null,
+          filterIds: null,
+        },
+        selectedOrganizationId: null,
+        organizationIds: null,
+        operationId: 'op-undo-all-orgs',
+      }
+
+      await new CommandBus().undo('token-all-orgs', ctx)
+      expect(markUndone).toHaveBeenCalledWith(
+        'src-undo-all',
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: null,
+        }),
+      )
+    })
   })
 })

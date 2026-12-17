@@ -1688,9 +1688,10 @@ export class CommandBus {
       } : {}),
     }
 
+    const operationScope = resolveOperationLookupScope(ctx)
     return {
-      tenantId: log.tenantId ?? ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null,
-      organizationId: log.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: log.tenantId ?? operationScope.tenantId,
+      organizationId: log.organizationId ?? operationScope.organizationId,
       actorUserId: ctx.auth?.sub ?? log.actorUserId ?? null,
       commandId: log.commandId,
       actionLabel: log.actionLabel ?? undefined,

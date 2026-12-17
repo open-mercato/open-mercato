@@ -24,7 +24,7 @@
     "start": {
       "cache": false,
       "persistent": true,
-      "passThroughEnv": ["OM_SERVER_HOSTNAME"]
+      "passThroughEnv": ["OM_SERVER_HOSTNAME", "PORT"]
     },
     "dev": {
       "cache": false,
