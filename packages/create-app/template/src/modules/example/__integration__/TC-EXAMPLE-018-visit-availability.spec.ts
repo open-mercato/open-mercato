@@ -48,10 +48,9 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
       resourceId = (await resource.json() as { id?: string }).id ?? null
       expect(resourceId).toBeTruthy()
 
-      // The editor defaults a new event to the next full hour, so a booking that
-      // spans the next several hours overlaps it whenever the test runs.
       const bookingStart = new Date()
-      bookingStart.setMinutes(0, 0, 0)
+      bookingStart.setUTCHours(9, 0, 0, 0)
+      const eventDate = bookingStart.toISOString().slice(0, 10)
       // An existing booking is only reported for a subject its schedule makes
       // available, so the room is available around the clock from yesterday on.
       const scheduleStart = new Date(bookingStart.getTime() - 24 * 60 * 60_000)
@@ -79,6 +78,25 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
       const dialog = page.getByRole('dialog', { name: 'New event' })
       await dialog.getByRole('group', { name: 'Event type' }).getByRole('button', { name: 'Event', exact: true }).click()
       await expect(dialog.getByTestId('example-availability-panel')).toHaveCount(0)
+
+      await dialog.getByRole('combobox', { name: 'Time zone', exact: true }).click()
+      await page.getByRole('option', { name: 'UTC', exact: true }).click()
+      for (const [label, time] of [['Starts', '10:00'], ['Ends', '11:30']]) {
+        await dialog.getByRole('button', { name: label, exact: true }).click()
+        const day = page.locator(`[data-day="${eventDate}"]:not([data-outside]) button`)
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (await day.isVisible()) break
+          const shownDays = await page.locator('[data-day]:not([data-outside])').evaluateAll((cells) =>
+            cells.map((cell) => cell.getAttribute('data-day') ?? '').filter(Boolean).sort(),
+          )
+          const direction = eventDate < shownDays[0] ? /previous month/i : /next month/i
+          await page.getByRole('button', { name: direction }).click()
+        }
+        await day.click()
+        if (await day.isVisible()) await day.press('Escape')
+        await dialog.getByRole('combobox', { name: label, exact: true }).click()
+        await page.getByRole('option', { name: time, exact: true }).click()
+      }
 
       const resources = dialog.getByRole('combobox', { name: 'Resources', exact: true })
       await resources.click()
