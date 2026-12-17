@@ -26,7 +26,7 @@ import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } from '../../data/entities'
+import { InventoryBalance, InventoryReservation, ProductInventoryProfile, Warehouse, WarehouseLocation } from '../../data/entities'
 import { WmsReservationService } from '../../lib/wmsReservationService'
 
 jest.mock('../../events', () => ({ emitWmsEvent: jest.fn(async () => undefined) }))
@@ -164,13 +164,16 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
     }
     orm = await MikroORM.init({
       clientUrl,
-      entities: [Warehouse, WarehouseLocation, InventoryBalance, InventoryReservation],
+      entities: [Warehouse, WarehouseLocation, InventoryBalance, InventoryReservation, ProductInventoryProfile],
       metadataProvider: ReflectMetadataProvider,
       allowGlobalContext: true,
       debug: false,
       pool: { min: 0, max: 10 },
     })
     await orm.schema.create()
+    await orm.em.execute(
+      'create table catalog_product_variants (id uuid primary key, product_id uuid, organization_id uuid not null, tenant_id uuid not null, deleted_at timestamptz)',
+    )
     await import('../inventory-actions')
   }, 120_000)
 

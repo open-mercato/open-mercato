@@ -735,6 +735,24 @@ describe('order hold lifecycle lock', () => {
     ])
   })
 
+  it('skips the shortfall when a concurrent reservation already covered demand', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryBalance) return stockFor('variant-1')
+      return []
+    })
+    const query = jest.fn(async (entity: string) => {
+      if (entity === 'sales:sales_order') return { items: [{ id: 'order-1', status: 'confirmed' }] }
+      return { items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '2' }] }
+    })
+    const { ctx, execute } = buildJournaledCtx([], query)
+    execute.mockRejectedValueOnce(new CrudHttpError(409, { error: 'reservation_demand_already_covered' }))
+
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
   it('takes the order lock once, before reading the order and releasing, on sales.order.cancelled', async () => {
     const journal: OrderHoldLockJournal = []
     findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
@@ -1427,6 +1445,7 @@ describe('reconcileInventoryForUpdatedOrder', () => {
   let reservations: ReservationFixture[] = []
 
   function buildCtx(order: { status: string }, lines: Array<{ variantId: string; quantity: string }>) {
+    const journal: OrderHoldLockJournal = []
     const queryEngine = {
       query: jest.fn(async (_entity: string, options: { fields: string[] }) => {
         if (options.fields.includes('order_number')) {
@@ -1449,9 +1468,10 @@ describe('reconcileInventoryForUpdatedOrder', () => {
     }
     return {
       queryEngine,
+      journal,
       ctx: {
         resolve: (name: string) => {
-          if (name === 'em') return { fork: () => ({}) }
+          if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return queryEngine
           if (name === 'featureTogglesService') return featureTogglesService
@@ -1508,10 +1528,11 @@ describe('reconcileInventoryForUpdatedOrder', () => {
 
   it('trims only the excess off a reservation in place, instead of releasing it and re-reserving', async () => {
     reservations = [{ id: 'reservation-10', catalogVariantId: 'variant-1', quantity: '10', status: 'active' }]
-    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '2' }])
+    const { ctx, journal } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '2' }])
 
     await reconcileInventoryForUpdatedOrder(payload, ctx)
 
+    expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'commit'])
     expect(execute).toHaveBeenCalledTimes(1)
     expect(execute).toHaveBeenCalledWith(
       'wms.inventory.release',

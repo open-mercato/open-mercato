@@ -244,7 +244,31 @@ test.describe('TC-WMS-11064: Sales order reservation top-up', () => {
         sourceId: orderId,
         status: 'active',
       })
-      expect(activeReservations.filter((item) => item.catalog_variant_id === variantId)).toHaveLength(2)
+      const variantReservations = activeReservations.filter((item) => item.catalog_variant_id === variantId)
+      expect(variantReservations).toHaveLength(2)
+
+      const topUp = {
+        organizationId: scope.organizationId,
+        warehouseId,
+        catalogVariantId: variantId,
+        quantity: 2,
+        requiredQuantity: 4,
+        sourceType: 'order',
+        sourceId: orderId,
+      }
+      const replay = await postAction<{ reservationId: string }>(request, adminToken, '/api/wms/inventory/reserve', {
+        ...topUp,
+        priorReservationCount: 1,
+      })
+      expect(variantReservations.map((reservation) => reservation.id)).toContain(replay.reservationId)
+
+      const covered = await apiRequest(request, 'POST', '/api/wms/inventory/reserve', {
+        token: adminToken,
+        data: { ...topUp, priorReservationCount: 2 },
+      })
+      expect(covered.status()).toBe(409)
+      expect(await readJsonSafe(covered)).toMatchObject({ error: 'reservation_demand_already_covered' })
+      expect(await sumActiveOrderReservations(request, adminToken, orderId, variantId)).toBe(4)
     } finally {
       if (orderId) {
         const reservations = await fetchReservations(request, adminToken, {

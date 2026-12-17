@@ -88,14 +88,14 @@ export type ReservationMetadata = {
 }
 
 export type ReserveInTransactionResult = {
-  reservationId: string | null
+  reservationId: string
   allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }>
   tenantId: string
   organizationId: string
   warehouseId: string
   catalogVariantId: string
   quantity: number
-  reservationEntity: InventoryReservation | null
+  reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
   idempotentReplay: boolean
 }
@@ -536,6 +536,7 @@ async function loadActiveReservedQuantity(
     em,
     InventoryReservation,
     {
+      ...scopePredicate(scope),
       sourceType: input.sourceType,
       sourceId: input.sourceId,
       catalogVariantId: input.catalogVariantId,
@@ -549,17 +550,28 @@ async function loadActiveReservedQuantity(
 }
 
 export class WmsReservationService {
-  /**
-   * Takes a per (organization, source type, source id, variant) advisory lock before
-   * building the idempotency key, so two concurrent reserve calls for the same order+variant
-   * serialize even when they pick different warehouses; `requiredQuantity` then caps the
-   * reservation to what committed reservations inside the lock still leave outstanding.
-   */
   async reserveInTransaction(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
   ): Promise<ReserveInTransactionResult> {
+    const result = await this.reserveIfNeededInTransaction(trx, ctx, input)
+    if (!result) throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
+    return result
+  }
+
+  /**
+   * Takes a per (organization, source type, source id, variant) advisory lock before
+   * building the idempotency key, so two concurrent reserve calls for the same order+variant
+   * serialize even when they pick different warehouses; `requiredQuantity` then caps the
+   * reservation to what committed reservations inside the lock still leave outstanding.
+   * Returns null when other reservations already cover the demand.
+   */
+  async reserveIfNeededInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: InventoryReservationCreateInput,
+  ): Promise<ReserveInTransactionResult | null> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
@@ -620,20 +632,7 @@ export class WmsReservationService {
         const alreadyReserved = await loadActiveReservedQuantity(innerTrx, scope, input)
         const remainingDemand = Math.max(0, input.requiredQuantity - alreadyReserved)
         effectiveQuantity = Math.min(input.quantity, remainingDemand)
-        if (effectiveQuantity <= 0.000001) {
-          return {
-            reservationId: null,
-            allocatedBuckets: [] as Array<{ locationId: string; lotId: string | null; quantity: string }>,
-            tenantId: scope.tenantId,
-            organizationId: scope.organizationId,
-            warehouseId: input.warehouseId,
-            catalogVariantId: input.catalogVariantId,
-            quantity: 0,
-            reservationEntity: null,
-            touchedBalances: [] as InventoryBalance[],
-            idempotentReplay: true,
-          }
-        }
+        if (effectiveQuantity <= 0.000001) return null
       }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
       const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)

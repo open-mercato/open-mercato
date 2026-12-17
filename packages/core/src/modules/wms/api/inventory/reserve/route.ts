@@ -17,7 +17,7 @@ export async function POST(request: Request) {
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.catalogVariantId}`,
     }),
-    mapSuccess: (result: { reservationId: string | null; allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }> }) => ({
+    mapSuccess: (result: { reservationId: string; allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }> }) => ({
       ok: true,
       reservationId: result.reservationId,
       allocatedBuckets: result.allocatedBuckets,
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 
 const successSchema = z.object({
   ok: z.literal(true),
-  reservationId: z.string().uuid().nullable(),
+  reservationId: z.string().uuid(),
   allocatedBuckets: z.array(
     z.object({
       locationId: z.string().uuid(),
@@ -52,7 +52,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed, or `checkout_reservation_is_system_only` when `sourceType` is `checkout`', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 409, description: 'Insufficient stock', schema: errorSchema },
+        { status: 409, description: 'Insufficient stock, or `reservation_demand_already_covered` when other reservations already cover `requiredQuantity`', schema: errorSchema },
         { status: 422, description: 'Invalid tracking state', schema: errorSchema },
       ],
     },

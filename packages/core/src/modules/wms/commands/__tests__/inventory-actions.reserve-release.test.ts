@@ -465,7 +465,7 @@ describe('wms inventory reserve command', () => {
     expect(Number(balance.quantityReserved)).toBe(3)
   })
 
-  it('skips creating a reservation when the required quantity is already fully covered', async () => {
+  it('returns a conflict instead of a successful null ID when other holds already cover demand', async () => {
     const em = createEm()
     const balance = makeBalance({ quantityOnHand: '10', quantityReserved: '0' })
     const concurrentReservation = makeReservation({ id: 'other-reservation', quantity: '8' })
@@ -483,12 +483,12 @@ describe('wms inventory reserve command', () => {
     })
 
     const handler = commandRegistry.get('wms.inventory.reserve')
-    const result = await handler!.execute!(
-      makeReserveInput({ quantity: 5, requiredQuantity: 8 }),
-      createCtx(em),
-    )
-
-    expect(result).toMatchObject({ reservationId: null })
+    await expect(
+      handler!.execute!(makeReserveInput({ quantity: 5, requiredQuantity: 8 }), createCtx(em)),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'reservation_demand_already_covered' },
+    })
     expect(em.create).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
     expect(Number(balance.quantityReserved)).toBe(0)

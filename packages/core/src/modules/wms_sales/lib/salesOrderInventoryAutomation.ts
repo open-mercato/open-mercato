@@ -384,6 +384,7 @@ async function reserveMissingOrderHolds(
         bucket.available -= reserveQuantity
       }
     } catch (error) {
+      if (isCrudHttpError(error) && error.status === 409 && error.body?.error === 'reservation_demand_already_covered') continue
       if (!isInsufficientStockError(error)) throw error
     }
 
@@ -617,7 +618,7 @@ function resolveLifecycleTarget(
 }
 
 async function runOrderHoldLifecycleHandler(
-  eventId: 'sales.order.deleted' | 'sales.order.revived',
+  eventId: 'sales.order.deleted' | 'sales.order.revived' | 'sales.document.totals.calculated',
   payload: SalesOrderLifecyclePayload,
   ctx: EventContext,
   work: (orderId: string, scope: Scope) => Promise<void>,
@@ -760,23 +761,23 @@ export async function reconcileInventoryForUpdatedOrder(
   ctx: EventContext,
 ): Promise<void> {
   if (payload.documentKind !== 'order') return
-  if (!payload.documentId || !payload.tenantId || !payload.organizationId) return
-  if (!(await isInventoryAutomationEnabled(ctx, payload.tenantId))) return
+  await runOrderHoldLifecycleHandler(
+    'sales.document.totals.calculated',
+    { ...payload, orderId: payload.documentId },
+    ctx,
+    (orderId, scope) => trimExcessOrderHolds(ctx, scope, orderId),
+  )
+}
 
-  const scope: Scope = {
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
-  }
-  // Isolated EntityManager per persistent subscriber delivery so read state does not leak across events.
+async function trimExcessOrderHolds(ctx: EventContext, scope: Scope, orderId: string): Promise<void> {
   const em = ctx.resolve<EntityManager>('em').fork()
-  const activeReservations = await loadInventoryReservations(em, 'order', payload.documentId, scope, 'active')
+  const activeReservations = await loadInventoryReservations(em, 'order', orderId, scope, 'active')
   if (activeReservations.length === 0) return
 
-  const order = await loadOrderViaQueryEngine(ctx, payload.documentId, scope)
+  const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
   if (!order || typeof order.id !== 'string') return
   if (!isReservableOrderStatus(order.status)) return
 
-  const orderId = order.id
   const lines = await loadOrderLinesViaQueryEngine(ctx, orderId, scope)
   const requiredByVariant = buildRequiredQuantityByVariant(lines)
   const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
