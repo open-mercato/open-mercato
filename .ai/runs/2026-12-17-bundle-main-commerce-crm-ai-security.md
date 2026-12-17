@@ -155,3 +155,11 @@ fix(customer-groups): reconcile order credit on delete and restore (#8406)
 ```text
 fix(customer-groups): declare optional notification service boundary
 ```
+
+### Continuation autofix checkpoint
+
+- Fresh main `2bccd517200e0e034ec9ea3377e5b4e9db319c40` integrated by ordinary merge `5a435be806bb222713cf628a9dd0d6375e766e06`.
+- Root-approved standalone Sales inventory test fix `c4973b612349df88d809dfadf1b1687a5289ee54` ported with `-x` as `0ce5fefc4905a3f6bf0ad1054494174b4d4f39ca`; original author/date retained. Exact registration suite passes10/10 under Node24 and1024MiB. No Sales runtime edit.
+- Preliminary review found one query per historical released reservation during credit reinstatement replay. Batch reinstatement identities and required accounts under unchanged tenant/organization/order scope; retain the advisory transaction lock, serial Money writes, existing keys and notification behavior.
+- Read-bound regression fails2/2 on the earlier implementation and passes2/2 with batching; existing notification tests4/4, scoped customer-groups types, exact-file lint and real-PostgreSQL credit concurrency23/23 pass.
+- The first managed native production environment at `5a435be806` booted with all gates. Its exploration was stopped during discovery before any test completed, and its owned processes/database were torn down through the resolver-fenced native stop before source changes. It is not a QA pass. All three final source/actual native rounds remain pending after this runtime autofix.

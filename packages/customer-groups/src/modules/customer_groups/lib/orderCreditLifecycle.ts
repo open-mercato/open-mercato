@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { negateMoney } from '@open-mercato/shared/lib/money'
 import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -41,26 +41,35 @@ async function reinstateCredit(
     relatedEntryId: { $in: reservations.map((entry) => entry.id) },
   }, undefined, scope)
   const releaseByReservation = new Map(releases.map((release) => [release.relatedEntryId, release]))
+  const releasedReservations = reservations.filter((reservation) => releaseByReservation.has(reservation.id))
+  if (!releasedReservations.length) return refusals
 
-  for (const reservation of reservations) {
+  const reinstatements = await findWithDecryption(tx, CustomerCreditLedgerEntry, {
+    ...scope,
+    idempotencyKey: { $in: releasedReservations.map((reservation) => `reinstate:${reservation.idempotencyKey}`) },
+    entryType: 'reserve',
+    sourceType: 'order',
+    sourceId: orderId,
+  }, undefined, scope)
+  const reinstatementByKey = new Map(reinstatements.map((entry) => [entry.idempotencyKey, entry]))
+  const accountIds = [...new Set(releasedReservations
+    .filter((reservation) => !reinstatementByKey.has(`reinstate:${reservation.idempotencyKey}`))
+    .map((reservation) => reservation.creditAccountId))]
+  const accounts = accountIds.length
+    ? await findWithDecryption(tx, CustomerCreditAccount, { ...scope, id: { $in: accountIds } }, undefined, scope)
+    : []
+  const accountById = new Map(accounts.map((account) => [account.id, account]))
+
+  for (const reservation of releasedReservations) {
     const release = releaseByReservation.get(reservation.id)
     if (!release) continue
 
     const idempotencyKey = `reinstate:${reservation.idempotencyKey}`
-    const existing = await findOneWithDecryption(tx, CustomerCreditLedgerEntry, {
-      ...scope,
-      idempotencyKey,
-      entryType: 'reserve',
-      sourceType: 'order',
-      sourceId: orderId,
-    }, undefined, scope)
+    const existing = reinstatementByKey.get(idempotencyKey)
     if (existing?.linkedOrderId === orderId) continue
 
     if (!existing) {
-      const account = await findOneWithDecryption(tx, CustomerCreditAccount, {
-        ...scope,
-        id: reservation.creditAccountId,
-      }, undefined, scope)
+      const account = accountById.get(reservation.creditAccountId)
       if (!account) throw new Error('[internal] Missing credit account for linked reservation')
       const result = await credit.reserveCredit({
         scope,
