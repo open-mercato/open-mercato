@@ -71,12 +71,15 @@ test('types minutes before zero and replaces an existing nonzero segment', async
   await expect(page.getByTestId('time')).toHaveText('11:03')
 })
 
-test('supports clear, bounds on blur, paste, arrows and minute steps', async ({ page }) => {
+test('supports clear, immediate bounds, paste, arrows and minute steps', async ({ page }) => {
   const hour = page.getByRole('spinbutton', { name: 'Hour', exact: true })
   await hour.fill('99')
-  await expect(page.getByTestId('time')).toHaveText('00:00')
+  await expect(page.getByTestId('time')).toHaveText('23:00')
+  await expect(hour).toHaveValue('99')
+  await expect(page.getByTestId('calls')).toHaveText('["23:00"]')
   await hour.press('Tab')
   await expect(hour).toHaveValue('23')
+  await expect(page.getByTestId('calls')).toHaveText('["23:00"]')
   await hour.fill('')
   await expect(hour).toHaveValue('')
   await hour.press('Tab')
@@ -153,7 +156,7 @@ for (const replacement of ['typing', 'paste']) {
   })
 }
 
-test('emits edits once and normalizes bounds, clear and steps once on blur', async ({ page }) => {
+test('emits normalized edits immediately once and defers only clear until blur', async ({ page }) => {
   const hour = page.getByRole('spinbutton', { name: 'Hour', exact: true })
   const calls = page.getByTestId('calls')
   await hour.click()
@@ -162,6 +165,8 @@ test('emits edits once and normalizes bounds, clear and steps once on blur', asy
   await hour.press('Tab')
   await expect(calls).toHaveText('["01:00","11:00"]')
   await hour.fill('99')
+  await expect(hour).toHaveValue('99')
+  await expect(calls).toHaveText('["01:00","11:00","23:00"]')
   await hour.press('Tab')
   await expect(calls).toHaveText('["01:00","11:00","23:00"]')
   await hour.fill('')
@@ -210,4 +215,16 @@ test('retains backward partial and full selection replacement with the native ca
   await minute.press('Tab')
   await expect(minute).toHaveValue('02')
   await expect(page.getByTestId('calls')).toHaveText('["18:43","18:02"]')
+})
+
+test('emits a clamped minute immediately and preserves the raw draft without another blur callback', async ({ page }) => {
+  const minute = page.getByRole('spinbutton', { name: 'Minute', exact: true })
+  const calls = page.getByTestId('calls')
+  await minute.fill('75')
+  await expect(minute).toHaveValue('75')
+  await expect(page.getByTestId('time')).toHaveText('00:59')
+  await expect(calls).toHaveText('["00:59"]')
+  await minute.press('Tab')
+  await expect(minute).toHaveValue('59')
+  await expect(calls).toHaveText('["00:59"]')
 })
