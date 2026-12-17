@@ -145,8 +145,8 @@ This explicit commission permits only `packages/core/src/modules/payment_gateway
 
 ### Phase 9: Bounded privacy unit request-scope mock repair (8dee2e3a)
 
-- [ ] 9.1 Reproduce the unchanged whole privacy request-service unit file at actual head81f238 using Node24, own-source/dependency/compiler fences and the existing enterprise Jest configuration.
-- [ ] 9.2 Preserve real request-scope exports with typed `jest.requireActual`, overriding only the existing `getRequestScopeContainer` fixture; run the whole file green with every security/intake oracle retained.
+- [x] 9.1 Reproduce the unchanged whole privacy request-service unit file at actual head81f238 using Node24, own-source/dependency/compiler fences and the existing enterprise Jest configuration.
+- [x] 9.2 Preserve real request-scope exports with typed `jest.requireActual`, overriding only the existing `getRequestScopeContainer` fixture; run the whole file green with every security/intake oracle retained.
 
 ### Phase 10: Accepted storefront inventory classification (8dee2e3a)
 
@@ -156,3 +156,11 @@ This explicit commission permits only `packages/core/src/modules/payment_gateway
 This commission starts from trusted same-repository head `81f2384718af8c1587602b967b510d9afd5f163b`, with a fresh normal claim after the previous run released ownership. Only `packages/enterprise/src/modules/privacy/__tests__/request-service.test.ts`, `apps/docs/__tests__/gdpr-no-outbound-packages.json` and this existing plan may change. The real AsyncLocalStorage helper, mutation guards, permissions, denial/foreign-scope/API-key/intake assertions and production files remain intact. The inventory reason describes package-owned generic React/Radix/CSS source; caller-selected links, callbacks and composed storefront behavior remain deployment-specific. This is no runtime/legal zero-egress guarantee.
 
 Validation runner: explicitly commissioned local Node24 scoped reproduction and verification, not a substitute for pending hostedCI. Existing read-only dependencies only; no install, app/build, database, browser or broad gate. Current hostedCI, independent native approval and humanQA remain unwaived; overall Status in-progress and Phase6.4 stay open. No CSV12976 mutation, denied12984 review retry, selfapproval, new PR, base-chasing merge or waiver.
+
+
+#### Phase 9 bounded unit verification
+
+- Source correction `b9b448b15e`: typed partial mock retains every actual request-scope export and overrides only the original fixture getter. Every original test name and assertion is byte-identical; no permission grant, guard bypass, swallowed error, fake scope helper, production or contract change.
+- Actual unchanged whole file:21 passed/1 failed/0 skipped, intake-only selected-org POST throws `runWithRequestScopeContainer is not a function` through real shared route guards. Corrected whole file:22/22 passed,0 skipped. Native V8 coverage of a second22/22 run proves the actual own `runWithRequestScopeContainer` implementation executed; its unchanged body calls the real AsyncLocalStorage.run with container/owner and inherited disposal state.
+- Node24.22.3, existing enterprise Jest configuration/mocks/transformer, JS TypeScript6.0.3 and read-only installed dependencies. Own workspace links and Jest/Node source fences reject foreign sources. Two initial setup runs lacked queue/provider workspace links and executed0 tests; logs retained, own source links supplied, no test or production workaround. Raw red/green/coverage, all original security oracle names and source/compiler proofs are in root cockpit Assets `privacy-unit-inventory-evidence/`.
+- All tenant/organization, real ACL denial/API-key/foreign-scope and intake201/persisted-selected-scope assertions remain intact. Existing payment test blob12a118 and other privacy/runtime/credits unchanged. No new native QA, fullCI, independent approval or whole-eight-feature qualification. Phase6.4 and overall in-progress remain.
