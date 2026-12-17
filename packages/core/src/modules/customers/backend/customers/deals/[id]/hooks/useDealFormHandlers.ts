@@ -48,6 +48,7 @@ export function useDealFormHandlers({
           id: data.deal.id,
           organizationId: data.deal.organizationId,
         }
+        if (body.status === data.deal.status) delete body.status
         // Custom-field values MUST travel under `customFields` (bare keys). The
         // deal update route's `splitCustomFieldPayload` only routes
         // `customFields`/`customValues`/`cf_`/`cf:` entries to the custom-field

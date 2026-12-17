@@ -79,7 +79,7 @@ describe('useDealFormHandlers — optimistic-lock header wiring', () => {
     scopedHeaderCalls.length = 0
   })
 
-  it('sends the expected updated_at header on deal update', async () => {
+  it.each(['open', 'lost'])('sends the version and only a changed status when saving a title with status %s', async (status) => {
     const data = buildData()
     const { result } = renderHook(() =>
       useDealFormHandlers({
@@ -93,10 +93,14 @@ describe('useDealFormHandlers — optimistic-lock header wiring', () => {
     )
 
     await act(async () => {
-      await result.current.handleFormSubmit({ base: { title: 'Bigger deal' }, custom: {} } as never)
+      await result.current.handleFormSubmit({ base: { title: 'Bigger deal', status }, custom: {} } as never)
     })
 
     expect(updateCrudMock).toHaveBeenCalledTimes(1)
+    expect(updateCrudMock).toHaveBeenCalledWith('customers/deals', {
+      id: data.deal.id, organizationId: data.deal.organizationId, title: 'Bigger deal',
+      ...(status === 'open' ? {} : { status }),
+    })
     expect(scopedHeaderCalls).toContainEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
 
