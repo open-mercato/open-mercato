@@ -375,6 +375,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/guards/tokens.test.ts',
         scans: 'apps/mercato globals.css — storefront tokens shared with the admin keep the admin values',
       },
+      {
+        path: 'src/__tests__/guards/size-budget.test.ts',
+        scans: 'scripts/check-storefront-ui-budget.mjs — the 45 kB size budget and fixed dependency list',
+      },
     ],
   },
   {
