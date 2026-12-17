@@ -11,11 +11,13 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, _entity: unknown,
   seededCarts.find((row) => matchesWhere(row, where)) ?? null,
 )
 
+const mockFindWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
+  'lineNumber' in where || 'deletedAt' in where ? seededLines.filter((row) => row.cartId === where.cartId) : [],
+)
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...(args as [unknown, unknown, Record<string, unknown>])),
-  findWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
-    'lineNumber' in where || 'deletedAt' in where ? seededLines.filter((row) => row.cartId === where.cartId) : [],
-  ),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...(args as [unknown, unknown, Record<string, unknown>])),
 }))
 
 import { StorefrontResolutionError } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContext'
@@ -94,6 +96,19 @@ function lockInput(overrides: Record<string, unknown> = {}) {
 function dispatchedInput(commandBus: { execute: jest.Mock }): Record<string, unknown> {
   const [, options] = commandBus.execute.mock.calls[0] as [string, { input: Record<string, unknown> }]
   return options.input
+}
+
+function makeContainer(overrides: Record<string, unknown> = {}) {
+  const commandBus = { execute: jest.fn(async () => ({ result: { cart: { status: 'locked' }, priceChanges: [], extended: false } })) }
+  const registrations: Record<string, unknown> = {
+    em: { fork: () => ({}) },
+    commandBus,
+    ...overrides,
+  }
+  return {
+    commandBus,
+    container: { resolve: <T,>(name: string): T => registrations[name] as T },
+  }
 }
 
 beforeEach(() => {
@@ -432,5 +447,175 @@ describe('getSalesSnapshot (C7)', () => {
     expect(isCrudHttpError(error) && error.status).toBe(404)
     expect(seededCarts[0]).toEqual(before)
     expectNoWrite(em)
+  })
+})
+
+const basketScope = { tenantId: 'tenant-1', organizationId: 'org-1', storeId: 'store-1' }
+
+function findOneWhere(callIndex = 0): Record<string, unknown> {
+  const [, , where] = mockFindOneWithDecryption.mock.calls[callIndex] as [unknown, unknown, Record<string, unknown>]
+  return where
+}
+
+describe('getForOrganizations', () => {
+  it('reads a basket within the listed organizations and maps it through toCartSummary', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeCart({ id: 'cart-1', tenantId: 'tenant-1', organizationId: 'org-2' }))
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getForOrganizations({ tenantId: 'tenant-1', organizationIds: ['org-1', 'org-2'], cartId: 'cart-1' })
+
+    expect(result).toMatchObject({ id: 'cart-1', tenantId: 'tenant-1', organizationId: 'org-2', kind: 'basket', status: 'active' })
+    expect(findOneWhere()).toEqual({
+      id: 'cart-1',
+      tenantId: 'tenant-1',
+      kind: 'basket',
+      organizationId: { $in: ['org-1', 'org-2'] },
+    })
+  })
+
+  it('leaves the organization unrestricted within the tenant when organizationIds is null', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getForOrganizations({ tenantId: 'tenant-1', organizationIds: null, cartId: 'cart-1' })
+
+    expect(result).toBeNull()
+    expect(findOneWhere()).toEqual({ id: 'cart-1', tenantId: 'tenant-1', kind: 'basket' })
+    expect(findOneWhere()).not.toHaveProperty('organizationId')
+  })
+
+  it('returns null without querying for an empty organization list', async () => {
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.getForOrganizations({ tenantId: 'tenant-1', organizationIds: [], cartId: 'cart-1' })
+
+    expect(result).toBeNull()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('reads with the tenant scope and dispatches no command', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeCart())
+    const { container, commandBus } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    await service.getForOrganizations({ tenantId: TENANT_ID, organizationIds: [ORG_ID], cartId: CART_ID })
+
+    const [, , , , scope] = mockFindOneWithDecryption.mock.calls[0] as unknown as [unknown, unknown, unknown, unknown, unknown]
+    expect(scope).toEqual({ tenantId: TENANT_ID })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveBasketByToken', () => {
+  it('returns null for an unknown token and reads only baskets', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.resolveBasketByToken({ token: 'not-a-real-token', ...basketScope })
+
+    expect(result).toBeNull()
+    expect(findOneWhere()).toMatchObject({ kind: 'basket' })
+  })
+
+  it('maps the matched basket to its identity fields and filters by tenant, organization, store and token hash', async () => {
+    const { hashCartToken } = jest.requireActual('../token')
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: 'cart-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      storeId: 'store-1',
+      status: 'active',
+      customerId: 'customer-1',
+      customerUserId: 'customer-user-1',
+    })
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.resolveBasketByToken({ token: 'a-real-token', ...basketScope })
+
+    expect(result).toEqual({
+      id: 'cart-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      storeId: 'store-1',
+      status: 'active',
+      customerId: 'customer-1',
+      customerUserId: 'customer-user-1',
+    })
+    expect(findOneWhere()).toEqual({
+      tokenHash: hashCartToken('a-real-token'),
+      kind: 'basket',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      storeId: 'store-1',
+    })
+    const [, , , , scope] = mockFindOneWithDecryption.mock.calls[0] as unknown as [unknown, unknown, unknown, unknown, unknown]
+    expect(scope).toEqual({ tenantId: 'tenant-1', organizationId: 'org-1' })
+  })
+
+  it('refuses to resolve when the caller supplies no tenant/organization scope', async () => {
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    const result = await service.resolveBasketByToken({ token: 'a-real-token', tenantId: '', organizationId: '', storeId: null })
+
+    expect(result).toBeNull()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['tenant', { sub: 'rep-1', tenantId: 'tenant-2', orgId: 'org-1' }],
+    ['organization', { sub: 'rep-1', tenantId: 'tenant-1', orgId: 'org-2' }],
+  ])('returns null without querying when the scope contradicts the authenticated %s', async (_label, auth) => {
+    const { container } = makeContainer({ auth })
+    const service = new CartServiceImpl(container)
+
+    const result = await service.resolveBasketByToken({ token: 'a-real-token', ...basketScope })
+
+    expect(result).toBeNull()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('scopes the lookup to the given tenant and organization when the authenticated principal matches', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const { container } = makeContainer({ auth: { sub: 'rep-1', tenantId: 'tenant-1', orgId: 'org-1' } })
+    const service = new CartServiceImpl(container)
+
+    const result = await service.resolveBasketByToken({ token: 'cross-tenant-token', ...basketScope })
+
+    expect(result).toBeNull()
+    expect(findOneWhere()).toMatchObject({ kind: 'basket', tenantId: 'tenant-1', organizationId: 'org-1' })
+  })
+
+  it('matches a storeless basket only through a null storeId', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const { container } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    await service.resolveBasketByToken({ token: 'a-real-token', tenantId: 'tenant-1', organizationId: 'org-1', storeId: null })
+
+    expect(findOneWhere()).toMatchObject({ storeId: null })
+  })
+
+  it('dispatches no command — a plain read, no re-price', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: 'cart-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      storeId: null,
+      status: 'active',
+      customerId: null,
+      customerUserId: null,
+    })
+    const { container, commandBus } = makeContainer()
+    const service = new CartServiceImpl(container)
+
+    await service.resolveBasketByToken({ token: 'a-real-token', ...basketScope })
+
+    expect(commandBus.execute).not.toHaveBeenCalled()
   })
 })

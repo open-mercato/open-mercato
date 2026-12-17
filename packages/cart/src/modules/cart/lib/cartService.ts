@@ -3,6 +3,9 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Cart } from '../data/entities'
+import type { CartStatus } from '../data/entities'
+import { toCartSummary } from '../commands/cart'
+import type { CartSummary } from '../commands/cart'
 import { freshLockNeedsRouteContext, lockCartCommand, markConvertedCommand, unlockCartCommand } from '../commands/lock'
 import { recordSessionBindingCaller } from './sessionBinding'
 import type {
@@ -17,6 +20,7 @@ import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './r
 import type { ResolvedCartRouteContext } from './routeContext'
 import { isStorefrontResolutionError } from './storefrontResolutionError'
 import { getCartCheckoutView, resolveCheckoutCartRefByToken } from './checkoutView'
+import { hashCartToken } from './token'
 import type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput } from './checkoutView'
 
 import { getCartSalesSnapshot } from './toSalesSnapshots'
@@ -45,6 +49,29 @@ export type CartServiceContainer = {
  * `lock` resolves one from it (`{ fresh: true }`); for any other channel it is ignored.
  */
 export type CartServiceLockInput = CartLockInput & { request?: Request | null }
+
+export type CartServiceGetForOrganizationsInput = {
+  tenantId: string
+  organizationIds: string[] | null
+  cartId: string
+}
+
+export type CartServiceResolveBasketByTokenInput = {
+  token: string
+  tenantId: string
+  organizationId: string
+  storeId: string | null
+}
+
+export type CartServiceResolvedBasketIdentity = {
+  id: string
+  tenantId: string
+  organizationId: string
+  storeId: string | null
+  status: CartStatus
+  customerId: string | null
+  customerUserId: string | null
+}
 
 export type CartService = {
   /** §9.1: a fresh lock, or (same holder, live lock, or `extendOnly`) an extend of it; `extended` tells which. */
@@ -78,6 +105,17 @@ export type CartService = {
    * is the uniform `404`.
    */
   getSalesSnapshot?(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot>
+  /**
+   * §3.1a (rev 10.1): a `kind = 'basket'` cart of the tenant within `organizationIds` (`null` =
+   * every organization of the tenant, `[]` = none), or `null`.
+   */
+  getForOrganizations?(input: CartServiceGetForOrganizationsInput): Promise<CartSummary | null>
+  /**
+   * §3.1a / §8.3: the identity of the basket a token names within the given tenant, organization
+   * and store; `null` for an unknown token, a proposal cart, another scope or a scope that
+   * contradicts the caller's authenticated principal. The caller applies the §8.4 binding.
+   */
+  resolveBasketByToken?(input: CartServiceResolveBasketByTokenInput): Promise<CartServiceResolvedBasketIdentity | null>
 }
 
 type CartServiceAuthContext = CommandRuntimeContext['auth']
@@ -139,6 +177,52 @@ export class CartServiceImpl implements CartService {
 
   async getSalesSnapshot(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot> {
     return getCartSalesSnapshot(this.container.resolve<EntityManager>('em').fork(), input)
+  }
+
+  async getForOrganizations(input: CartServiceGetForOrganizationsInput): Promise<CartSummary | null> {
+    const organizationIds = input.organizationIds
+    if (Array.isArray(organizationIds) && organizationIds.length === 0) return null
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const where = {
+      id: input.cartId,
+      tenantId: input.tenantId,
+      kind: 'basket' as const,
+      ...(Array.isArray(organizationIds) ? { organizationId: { $in: organizationIds } } : {}),
+    }
+    const cart = await findOneWithDecryption(em, Cart, where, {}, { tenantId: input.tenantId })
+    return cart ? toCartSummary(cart) : null
+  }
+
+  async resolveBasketByToken(input: CartServiceResolveBasketByTokenInput): Promise<CartServiceResolvedBasketIdentity | null> {
+    if (!input.tenantId || !input.organizationId) return null
+    const auth = resolveCartServiceAuth(this.container)
+    if (auth?.tenantId && auth.tenantId !== input.tenantId) return null
+    if (auth?.orgId && auth.orgId !== input.organizationId) return null
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const em = this.container.resolve<EntityManager>('em').fork()
+    const cart = await findOneWithDecryption(
+      em,
+      Cart,
+      {
+        tokenHash: hashCartToken(input.token),
+        kind: 'basket' as const,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        storeId: input.storeId ?? null,
+      },
+      {},
+      scope,
+    )
+    if (!cart) return null
+    return {
+      id: cart.id,
+      tenantId: cart.tenantId,
+      organizationId: cart.organizationId,
+      storeId: cart.storeId ?? null,
+      status: cart.status,
+      customerId: cart.customerId ?? null,
+      customerUserId: cart.customerUserId ?? null,
+    }
   }
 
   /**

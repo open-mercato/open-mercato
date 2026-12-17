@@ -15,8 +15,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Cart spec: rev 10.14 changelog entry and the optional-members wording | inline | done | — |
-| 1 | 1.2 | Basket reads getForOrganizations and resolveBasketByToken with unit tests | inline | todo | — |
+| 1 | 1.1 | Cart spec: rev 10.14 changelog entry and the optional-members wording | inline | done | da4969cc23 |
+| 1 | 1.2 | Basket reads getForOrganizations and resolveBasketByToken with unit tests | inline | done | — |
 | 1 | 1.3 | Proposal reads getProposalCartLines and getProposalCartPricedLines with unit tests | inline | todo | — |
 | 1 | 1.4 | Typecheck guard: the four reads stay optional members | inline | todo | — |
 | 1 | 1.5 | Real-PostgreSQL suite for the four reads | inline | todo | — |
