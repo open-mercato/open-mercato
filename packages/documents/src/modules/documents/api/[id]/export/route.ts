@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -17,6 +16,7 @@ import {
   isPdfRenderOverloadedError,
   isPdfRenderTimeoutError,
   renderPdfWithChromium,
+  resolveChromiumExecutablePath,
 } from '../../../lib/pdfRenderer'
 import { buildDocumentPdfHtml } from '../../../lib/pdfHtml'
 import {
@@ -55,14 +55,6 @@ const docxSnapshotSchema = z.object({
 })
 
 const fileResponseSchema = z.string().describe('Binary .docx or PDF file attachment')
-
-const COMMON_CHROMIUM_PATHS = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-]
 
 export const DOCX_MAX_EMBEDDED_IMAGE_BYTES = 1024 * 1024
 export const PDF_MAX_EMBEDDED_IMAGE_BYTES = 1024 * 1024
@@ -342,14 +334,6 @@ export function applyDocxPageBreakMarkers(contentHtml: string, marker: string): 
     markerParagraph,
     '<div class="page-break" style="page-break-after: always"></div>',
   )
-}
-
-function resolveChromiumExecutablePath(): string | null {
-  const configured =
-    process.env.DOCUMENTS_PDF_CHROMIUM_PATH?.trim() ||
-    process.env.PUPPETEER_EXECUTABLE_PATH?.trim()
-  if (configured) return configured
-  return COMMON_CHROMIUM_PATHS.find((path) => existsSync(path)) ?? null
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {

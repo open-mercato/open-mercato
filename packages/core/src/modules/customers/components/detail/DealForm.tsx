@@ -22,6 +22,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { DEAL_DESCRIPTION_MAX_LENGTH, dealCreateSchema } from '../../data/validators'
 import { DictionarySelectField } from '../formConfig'
@@ -252,12 +253,22 @@ function normalizePipelineStageOptions(options: PipelineStageOption[] | undefine
     .sort((left, right) => left.order - right.order)
 }
 
-async function fetchPipelineOptions(): Promise<PipelineOption[]> {
+/**
+ * Pipelines and stages are auxiliary lookups: a role refused them (403) keeps the
+ * deal page working with no options. Other failures still reject.
+ */
+function emptyOptionsWhenForbidden<T>(error: unknown): T[] {
+  if (error instanceof ForbiddenError) return []
+  throw error
+}
+
+export async function fetchPipelineOptions(): Promise<PipelineOption[]> {
   if (isFreshCacheEntry(pipelineOptionsCache)) return pipelineOptionsCache.promise
   const entry: MetadataCacheEntry<PipelineOption[]> = {
     expiresAt: Date.now() + PIPELINE_OPTIONS_TTL_MS,
     promise: apiCall<{ items: PipelineOption[] }>('/api/customers/pipelines')
-      .then((call) => (call.ok && call.result?.items ? normalizePipelineOptions(call.result.items) : [])),
+      .then((call) => (call.ok && call.result?.items ? normalizePipelineOptions(call.result.items) : []))
+      .catch(emptyOptionsWhenForbidden<PipelineOption>),
   }
   pipelineOptionsCache = entry
   try {
@@ -268,13 +279,14 @@ async function fetchPipelineOptions(): Promise<PipelineOption[]> {
   }
 }
 
-async function fetchPipelineStageOptions(pipelineId: string): Promise<PipelineStageOption[]> {
+export async function fetchPipelineStageOptions(pipelineId: string): Promise<PipelineStageOption[]> {
   const cached = pipelineStageOptionsCache.get(pipelineId)
   if (isFreshCacheEntry(cached)) return cached.promise
   const entry: MetadataCacheEntry<PipelineStageOption[]> = {
     expiresAt: Date.now() + PIPELINE_STAGE_OPTIONS_TTL_MS,
     promise: apiCall<{ items: PipelineStageOption[] }>(`/api/customers/pipeline-stages?pipelineId=${encodeURIComponent(pipelineId)}`)
-      .then((call) => (call.ok && call.result?.items ? normalizePipelineStageOptions(call.result.items) : [])),
+      .then((call) => (call.ok && call.result?.items ? normalizePipelineStageOptions(call.result.items) : []))
+      .catch(emptyOptionsWhenForbidden<PipelineStageOption>),
   }
   pipelineStageOptionsCache.set(pipelineId, entry)
   try {

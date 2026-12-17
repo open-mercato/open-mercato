@@ -119,7 +119,10 @@ SelectScrollDownButton.displayName = SelectPrimitive.ScrollDownButton.displayNam
 const SelectContent = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = 'popper', sideOffset = 4, ...props }, ref) => (
+>(({ className, children, position = 'popper', sideOffset = 4, ...props }, ref) => {
+  // The viewport renders a <style> element (hidden scrollbars); a strict CSP needs the document nonce on it.
+  const nonce = useContentSecurityPolicyNonce()
+  return (
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}
@@ -135,7 +138,7 @@ const SelectContent = React.forwardRef<
     >
       <SelectScrollUpButton />
       <SelectPrimitive.Viewport
-        nonce={useContentSecurityPolicyNonce()}
+        nonce={nonce}
         className={cn(
           'p-1 max-h-(--radix-select-content-available-height) overflow-y-auto',
           position === 'popper' && 'w-full min-w-(--radix-select-trigger-width)'
@@ -146,7 +149,8 @@ const SelectContent = React.forwardRef<
       <SelectScrollDownButton />
     </SelectPrimitive.Content>
   </SelectPrimitive.Portal>
-))
+  )
+})
 SelectContent.displayName = SelectPrimitive.Content.displayName
 
 const SelectLabel = React.forwardRef<

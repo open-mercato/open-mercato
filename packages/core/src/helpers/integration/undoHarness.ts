@@ -48,7 +48,7 @@ export function skipIfUndoTestsDisabled(): void {
 }
 
 /** Parse the `x-om-operation` header into a structured operation, or null when absent/malformed. */
-export function extractOperation(response: APIResponse): Operation | null {
+export function extractOperation(response: Pick<APIResponse, 'headers'>): Operation | null {
   const header = response.headers()['x-om-operation']
   if (!header || typeof header !== 'string') return null
   const trimmed = header.startsWith(HEADER_PREFIX) ? header.slice(HEADER_PREFIX.length) : header

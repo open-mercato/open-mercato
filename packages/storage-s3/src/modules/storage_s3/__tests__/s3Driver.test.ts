@@ -264,6 +264,36 @@ describe('S3StorageDriver', () => {
     })
   })
 
+  describe('getDownloadUrl()', () => {
+    const options = { contentType: 'application/octet-stream', contentDisposition: 'attachment; filename="orders.csv"', expiresInSeconds: 60 }
+
+    it('pre-signs a GetObject with the download response headers and the given lifetime', async () => {
+      const driver = new S3StorageDriver(BASE_CONFIG)
+
+      await expect(driver.getDownloadUrl('', 'docs/org_o/tenant_t/orders.csv', options)).resolves.toBe('https://presigned.example.com/object?sig=abc')
+
+      const [, command, signOptions] = mockGetSignedUrl.mock.calls[0]
+      expect(command).toMatchObject({
+        _type: 'GetObject',
+        Bucket: 'test-bucket',
+        Key: 'docs/org_o/tenant_t/orders.csv',
+        ResponseContentType: 'application/octet-stream',
+        ResponseContentDisposition: 'attachment; filename="orders.csv"',
+        ResponseCacheControl: 'no-store',
+      })
+      expect(signOptions).toEqual({ expiresIn: 60 })
+      expect(mockSend).not.toHaveBeenCalled()
+    })
+
+    it('refuses to sign a cross-tenant key', async () => {
+      const driver = new S3StorageDriver({ ...BASE_CONFIG, organizationId: 'org-owned', tenantId: 'tenant-owned' })
+
+      await expect(driver.getDownloadUrl('', 'docs/org_org-victim/tenant_tenant-owned/secret.txt', options))
+        .rejects.toThrow('[internal] S3 key is not scoped to the active tenant')
+      expect(mockGetSignedUrl).not.toHaveBeenCalled()
+    })
+  })
+
   describe('putObject()', () => {
     it('rejects cross-tenant keys before directly putting an object when scoped', async () => {
       const driver = new S3StorageDriver({

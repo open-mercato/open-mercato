@@ -4,6 +4,7 @@ import * as React from 'react'
 import * as ScrollAreaPrimitive from '@radix-ui/react-scroll-area'
 
 import { cn } from '@open-mercato/shared/lib/utils'
+import { useContentSecurityPolicyNonce } from '../theme/ContentSecurityPolicyProvider'
 
 /**
  * DS-styled scrollable container. Wraps Radix `ScrollArea` with token-driven
@@ -53,14 +54,19 @@ ScrollAreaRoot.displayName = ScrollAreaPrimitive.Root.displayName
 const ScrollAreaViewport = React.forwardRef<
   React.ElementRef<typeof ScrollAreaPrimitive.Viewport>,
   React.ComponentPropsWithoutRef<typeof ScrollAreaPrimitive.Viewport>
->(({ className, ...props }, ref) => (
-  <ScrollAreaPrimitive.Viewport
-    ref={ref}
-    data-slot="scroll-area-viewport"
-    className={cn('h-full w-full rounded-[inherit]', className)}
-    {...props}
-  />
-))
+>(({ className, nonce, ...props }, ref) => {
+  // The viewport renders a <style> element (hidden native scrollbars); a strict CSP needs the document nonce on it.
+  const documentNonce = useContentSecurityPolicyNonce()
+  return (
+    <ScrollAreaPrimitive.Viewport
+      ref={ref}
+      nonce={nonce ?? documentNonce}
+      data-slot="scroll-area-viewport"
+      className={cn('h-full w-full rounded-[inherit]', className)}
+      {...props}
+    />
+  )
+})
 ScrollAreaViewport.displayName = ScrollAreaPrimitive.Viewport.displayName
 
 type ScrollbarSize = 'md' | 'sm' | 'xs'
