@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
@@ -7,7 +7,6 @@ import {
   createTimeEntryFixture,
   createTimeProjectFixture,
   deleteStaffEntityIfExists,
-  getSelfStaffMemberId,
 } from '@open-mercato/core/helpers/integration/timesheetFixtures'
 
 /**
@@ -21,12 +20,35 @@ import {
 type SegmentItem = { startedAt?: string; endedAt?: string | null }
 type ErrorBody = { code?: string; error?: string; fieldErrors?: Record<string, string> }
 
+const SELF_MEMBER_PATH = '/api/staff/team-members/self'
 const START = '2026-01-05T08:00:00.000Z'
 const END = '2026-01-05T10:00:00.000Z'
+
+async function ensureSelfStaffMemberId(
+  request: APIRequestContext,
+  token: string,
+  displayName: string,
+): Promise<{ id: string; created: boolean }> {
+  const read = async (): Promise<string | null> => {
+    const response = await apiRequest(request, 'GET', SELF_MEMBER_PATH, { token })
+    if (!response.ok()) return null
+    const body = await readJsonSafe<{ member?: { id?: string } | null }>(response)
+    const id = body?.member?.id
+    return typeof id === 'string' && id.length > 0 ? id : null
+  }
+  const existing = await read()
+  if (existing) return { id: existing, created: false }
+  const response = await apiRequest(request, 'POST', SELF_MEMBER_PATH, { token, data: { displayName } })
+  expect(response.ok(), `POST ${SELF_MEMBER_PATH} should create the staff profile: ${response.status()}`).toBeTruthy()
+  const created = await read()
+  expect(created, 'The staff profile should be readable right after creation').toBeTruthy()
+  return { id: created as string, created: true }
+}
 
 test.describe('TC-STAFF-059: time entry segments keep endedAt after startedAt', () => {
   test('refuses reversed ranges on create and edit and leaves the segment unchanged', async ({ request }) => {
     let token: string | null = null
+    let selfMember: { id: string; created: boolean } | null = null
     let companyId: string | null = null
     let projectId: string | null = null
     let memberId: string | null = null
@@ -34,12 +56,14 @@ test.describe('TC-STAFF-059: time entry segments keep endedAt after startedAt', 
 
     try {
       token = await getAuthToken(request, 'admin')
-      companyId = await createCompanyFixture(request, token, `QA TC-STAFF-059 ${Date.now()}`)
+      const stamp = Date.now()
+      selfMember = await ensureSelfStaffMemberId(request, token, `QA TC-STAFF-059 ${stamp}`)
+      const staffMemberId = selfMember.id
+      companyId = await createCompanyFixture(request, token, `QA TC-STAFF-059 ${stamp}`)
       projectId = await createTimeProjectFixture(request, token, {
         customerId: companyId,
-        name: `QA TC-STAFF-059 ${Date.now()}`,
+        name: `QA TC-STAFF-059 ${stamp}`,
       })
-      const staffMemberId = await getSelfStaffMemberId(request, token)
       memberId = await assignEmployeeToProjectFixture(request, token, projectId, staffMemberId, {
         assignedStartDate: '2026-01-01',
       })
@@ -116,6 +140,9 @@ test.describe('TC-STAFF-059: time entry segments keep endedAt after startedAt', 
         await deleteStaffEntityIfExists(request, token, '/api/staff/timesheets/time-projects', projectId)
       }
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
+      if (selfMember?.created) {
+        await deleteStaffEntityIfExists(request, token, '/api/staff/team-members', selfMember.id)
+      }
     }
   })
 })
