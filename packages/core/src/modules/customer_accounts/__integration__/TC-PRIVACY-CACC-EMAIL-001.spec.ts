@@ -36,11 +36,11 @@ import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/toke
  * Source: .ai/specs/GDPR/2026-11-16-privacy-coverage.md (Phase 7 / Integration Coverage)
  *
  * Covers:
- * - Detail page UI action ("Change sign-in email"), Escape close, 409 taken-address inline feedback,
+ * - Detail page UI action ("Change sign-in email"), focus restoration on dismissal, 409 taken-address inline feedback,
  *   and Cmd/Ctrl+Enter submission via POST /api/customer_accounts/admin/users/[id]/change-email.
  * - Session revocation, invalidation of pre-existing unused reset & magic-link tokens,
  *   old-email login refusal, new-email login refusal until verification link is redeemed,
- *   and successful login after verification.
+ *   and successful login with the original password after browser verification.
  * - Dual email delivery: verification link to new address, no-link notice to old address
  *   without disclosing the new email or token.
  * - Preservation of account identity, CRM links, roles, fixture sales order, and fixture cart.
@@ -280,12 +280,17 @@ test.describe('TC-PRIVACY-CACC-EMAIL-001: staff portal sign-in email correction'
       const openDialogBtn = page.getByRole('button', { name: 'Change sign-in email' })
       await expect(openDialogBtn).toBeVisible()
 
-      // Escape closes the dialog cleanly.
-      await openDialogBtn.click()
+      await openDialogBtn.press('Enter')
       const dialog = page.getByRole('dialog')
       await expect(dialog).toBeVisible()
       await dialog.getByLabel('New email address').press('Escape')
       await expect(dialog).toBeHidden()
+      await expect(openDialogBtn).toBeFocused()
+
+      await openDialogBtn.press('Enter')
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(openDialogBtn).toBeFocused()
 
       // Reopen dialog, try a taken address -> 409 customer_accounts.email_taken, dialog stays open.
       await openDialogBtn.click()
@@ -302,6 +307,11 @@ test.describe('TC-PRIVACY-CACC-EMAIL-001: staff portal sign-in email correction'
       await expect(dialog.getByRole('alert')).toBeVisible()
       await expect(dialog).toBeVisible()
 
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(openDialogBtn).toBeFocused()
+
+      await openDialogBtn.press('Enter')
       // Enter the new email and submit via Control+Enter.
       await emailInput.fill(newEmail)
       const successResponsePromise = page.waitForResponse(
@@ -365,7 +375,9 @@ test.describe('TC-PRIVACY-CACC-EMAIL-001: staff portal sign-in email correction'
       )
       const verifyLink = (verifyEmailEntry.links ?? []).find((link) => link.includes('/verify?token='))
       expect(verifyLink, 'verification email must include /verify?token= link').toBeTruthy()
-      const verifyToken = new URL(verifyLink!).searchParams.get('token')
+      const verificationUrl = new URL(verifyLink!)
+      expect(verificationUrl.searchParams.get('mode')).toBe('email-change')
+      const verifyToken = verificationUrl.searchParams.get('token')
       expect(verifyToken, 'verification link must include token query parameter').toBeTruthy()
 
       const noticeEmailEntry = await waitForCapturedEmail(
@@ -428,12 +440,24 @@ test.describe('TC-PRIVACY-CACC-EMAIL-001: staff portal sign-in email correction'
       expect(serializedRawAudit, 'raw audit row must not expose new email').not.toContain(newEmail)
       expect(serializedRawAudit, 'raw audit row must not expose verification token').not.toContain(verifyToken!)
 
-      // 6. Redeem verification token -> login with new email succeeds with existing password!
-      const verifyRes = await request.post('/api/customer_accounts/email/verify', {
-        data: { token: verifyToken },
-        headers: { 'Content-Type': 'application/json' },
-      })
-      expect(verifyRes.status(), 'verification link token should verify the new email').toBe(200)
+      const portalPage = await page.context().newPage()
+      try {
+        await portalPage.goto(verificationUrl.pathname + verificationUrl.search)
+        const verifyButton = portalPage.getByRole('button', { name: 'Verify email address', exact: true })
+        await expect(verifyButton).toBeVisible()
+        await expect(portalPage.locator('input[type="password"]')).toHaveCount(0)
+
+        const verificationResponse = portalPage.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/customer_accounts/email/verify'
+          && response.request().method() === 'POST',
+        )
+        await verifyButton.click()
+        const response = await verificationResponse
+        expect(Object.keys(response.request().postDataJSON())).toEqual(['token'])
+        expect(response.status()).toBe(200)
+      } finally {
+        await portalPage.close()
+      }
 
       const newSession = await portalLogin(request, {
         email: newEmail,
