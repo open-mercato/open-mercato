@@ -45,7 +45,7 @@ PR: #12987
 ### Phase 1: Preserve and reconcile
 
 - [x] 1.1 Preserve the source design commit with exact author/date and source trailer. — ad8410c903585ce30143c1e0bfbd036ef368f9c8
-- [ ] 1.2 Reconcile multiline reading and current read-only contracts, including compatibility and self-contained acceptance scenarios.
+- [x] 1.2 Reconcile multiline reading and current read-only contracts, including compatibility and self-contained acceptance scenarios. — b8d153a078db3292f9ff59c73f11da43a7d68a2d
 
 ### Phase 2: Review and documentary QA
 
