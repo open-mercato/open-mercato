@@ -33,6 +33,7 @@ Include sidebar group/section titles when filtering navigation via `AppShell`'s 
 - Matching a section title shows all its non-hidden top-level items (even if one item also matches), while nested `children` stay filtered/collapsed unless a child matches.
 
 ## Progress
+PR: #13034
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -43,4 +44,4 @@ Include sidebar group/section titles when filtering navigation via `AppShell`'s 
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Run validation gate
+- [x] 2.1 Run validation gate — 75d773ad4c3
