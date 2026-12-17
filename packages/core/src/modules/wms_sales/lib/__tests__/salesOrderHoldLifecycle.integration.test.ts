@@ -567,13 +567,14 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     const orderId = await seedOrder(fixture, 'confirmed', 3)
     await holdOrder(fixture, orderId, 2)
     const second = await seedSecondWarehouse(fixture, orderId, '10')
-    await holdOrder({ ...fixture, warehouseId: second.warehouseId }, orderId, 1)
+    const keptHold = await holdOrder({ ...fixture, warehouseId: second.warehouseId }, orderId, 1)
 
     await runConfirmedReservation(fixture, orderId)
 
     const state = await readOrderHolds(fixture, orderId)
     expect(state.quantityReserved).toBe(0)
     expect(state.active.every((hold) => hold.warehouse.id === second.warehouseId)).toBe(true)
+    expect(state.active.map((hold) => hold.id)).toContain(keptHold.reservationId)
     expect(state.activeQuantity).toBe(3)
     expect(await second.quantityReserved()).toBe(3)
   })
