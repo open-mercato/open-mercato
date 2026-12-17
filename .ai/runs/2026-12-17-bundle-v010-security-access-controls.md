@@ -93,3 +93,10 @@ Root explicitly authorized `auth/services/rbacService.ts`'s existing canonical r
 #### Scoped fixture ownership correction (parent authorization, 2026-12-17)
 
 Root authorized only `workflows/__integration__/TC-LOCK-OSS-044.spec.ts` ENT-01 teardown to physically remove its exact created custom record/field values/definition after the API soft deletes. The raw shard10 predecessor leaves an unclassified document before privacy017; shard11 similarly runs Record Locks ENT-record before AUTH12644. Keep runtime coverage fail-closed and all stale-write 409 assertions. Cleanup keys include exact entity/record identifiers and captured tenant/organization; no prefix-wide or consumer-driven deletion. Validate owning fixtures before the affected privacy cases on the same owned native DB and assert zero fixture residue.
+
+
+#### Repair verification checkpoint — 2026-12-17
+
+Source rounds 1 and 2 completed with actionable findings and committed autofixes. Round 3 delivered an additional directory-organization field-subject mismatch, then its runner failed an automated cybersecurity filter before a final report/verdict. Its preliminary finding is repaired with nullable/ancestor scope regressions; no completed third review or source approval is claimed, and no alternate runner is used to bypass that rejection. The named human security exception remains pending independently.
+
+Three eight-case native runs passed on runtime `abd9ae1ac8` with no retries, skips or flakies; they are retained as historical evidence only. The directory-subject runtime fix requires a new managed build and three new qualification runs. Package/source tests and actual query measurements remain recorded in task Assets. Publication must retain changes-requested, human QA and backport/credit requirements while these gates are unresolved.

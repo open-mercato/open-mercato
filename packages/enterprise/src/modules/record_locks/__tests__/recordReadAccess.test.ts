@@ -530,3 +530,37 @@ test.each([
   expect(single).toBe(!grantFailure && !viaChannel)
   expect(await filterRecordLockTargetReaders(em, batchRbac, input, [userId])).toEqual(single ? [userId] : [])
 })
+
+
+test.each([null, organizationId])('directory organization row and field decisions use the same target scope for selected %s', async (selectedOrganizationId) => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', 'directory.organizations.view'])
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  jest.mocked(resolveOrganizationScope).mockResolvedValue({
+    tenantId, selectedId: resourceId, filterIds: [organizationId, resourceId], allowedIds: [organizationId, resourceId],
+  })
+  const context = { id: resourceId, tenantId, name: 'Restricted organization name' }
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? { id: userId, organizationId } : context
+  ) as never)
+  const decide = jest.fn(async () => ({ kind: 'unrestricted' as const }))
+  const fieldSubjects: Array<string | null> = []
+  const access = createRecordAccess({
+    queryHook: { governs: () => true, decide },
+    fieldHook: {
+      governs: () => true, validateQuery: async () => {},
+      projectRows: async (_entity, subject, rows) => {
+        if (subject.kind !== 'principal') return []
+        fieldSubjects.push(subject.effectiveOrganizationId)
+        return rows.map((row) => subject.effectiveOrganizationId === resourceId ? { ...row, name: 'MASKED' } : row)
+      },
+    },
+  })
+  const input = { ...target, organizationId: selectedOrganizationId, resourceKind: 'directory.organization' }
+  expect(await canReadRecordLockTarget(em, rbac, input, () => access)).toBe(true)
+  const projected = await projectRecordLockNotificationChanges(em, input, [userId], {
+    changedFields: 'Name', changedRowsJson: JSON.stringify([{ field: 'Name', fieldKey: 'name', current: 'Previous name', incoming: context.name }]),
+  }, () => access)
+  expect(JSON.parse(projected.get(userId)!.changedRowsJson)).toEqual([{ field: 'Name', current: 'MASKED', incoming: '-' }])
+  expect(decide).toHaveBeenCalledWith('directory:organization', expect.objectContaining({ effectiveOrganizationId: resourceId }))
+  expect(fieldSubjects).toEqual([resourceId])
+})

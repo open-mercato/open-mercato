@@ -101,6 +101,10 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'workflows.definition': { entity: 'WorkflowDefinition', feature: 'workflows.definitions.view' },
 }))
 
+function targetReadScope(policy: ReadPolicy, input: Omit<ReadTarget, 'userId'>) {
+  return { tenantId: input.tenantId, organizationId: policy.entity === 'Organization' ? input.resourceId : input.organizationId ?? null }
+}
+
 const uuid = z.string().uuid()
 
 function readDeclaredCustomEntities(): Map<string, boolean> {
@@ -319,7 +323,7 @@ async function canReadTarget(
     }, { fields: ['id', 'organizationId'] }, { tenantId, organizationId })
     if (!principal) return false
 
-    const targetScope = { tenantId, organizationId: policy.entity === 'Organization' ? resourceId : organizationId }
+    const targetScope = targetReadScope(policy, input)
     const acl = batch ? batch.acls.get(userId) : await rbac.loadAclWithEntityManager(readEm, userId, targetScope)
     if (!acl) return false
     const grants = { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }
@@ -521,6 +525,7 @@ async function projectNotificationChanges(
   const result = new Map(userIds.map((id) => [id, suppressed]))
   const policy = policies.get(input.resourceKind)
   if (!policy) return result
+  const targetScope = targetReadScope(policy, input)
   try {
     const readEm = em.fork()
     const access = resolveRecordAccess(readEm)
@@ -546,12 +551,12 @@ async function projectNotificationChanges(
       ...(!policy.tenantOnly && policy.entity !== 'Organization' ? { organizationId: input.organizationId ?? null } : {}),
       ...('deletedAt' in metadata.properties ? { deletedAt: null } : {}),
       ...policy.filters,
-    }, {}, { tenantId: input.tenantId, organizationId: input.organizationId ?? null })
+    }, {}, targetScope)
     if (!context) return result
     for (const userId of userIds) {
       const subject = buildAccessSubject({
-        auth: { sub: userId, tenantId: input.tenantId, orgId: input.organizationId ?? null },
-        effectiveOrganizationId: input.organizationId ?? null,
+        auth: { sub: userId, tenantId: input.tenantId, orgId: targetScope.organizationId },
+        effectiveOrganizationId: targetScope.organizationId,
         requiredFeatures: policy.ownerFeatures ? [] : [policy.feature],
       })
       const [current] = await access.projectRows(entityId, subject, [{ ...context }])
