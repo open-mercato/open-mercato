@@ -48,16 +48,17 @@ Non-goals:
 - Shared GitHub REST API rate limits may constrain REST endpoints; prefer GraphQL queries where needed.
 
 ## Progress
+PR: #12999
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Port the 5 open maintenance PRs
 
-- [ ] 1.1 Port #12688 (auth shared fallback quota and fixture readiness)
-- [ ] 1.2 Port #12935 (encryption post-commit HTTP 503 mapping)
-- [ ] 1.3 Port #12936 (command recovery authorization reconciled with main)
-- [ ] 1.4 Port #12937 (Vite 8.2.6 Dependabot alert 630 patch)
-- [ ] 1.5 Port #12941 (CLI explicit production bind address OM_SERVER_HOSTNAME)
+- [x] 1.1 Port #12688 (auth shared fallback quota and fixture readiness) — 927fcb12e6
+- [x] 1.2 Port #12935 (encryption post-commit HTTP 503 mapping) — dd96156260
+- [x] 1.3 Port #12936 (command recovery authorization reconciled with main) — 3543b4e839
+- [x] 1.4 Port #12937 (Vite 8.2.6 Dependabot alert 630 patch) — f3929a97c9
+- [x] 1.5 Port #12941 (CLI explicit production bind address OM_SERVER_HOSTNAME) — dd4de41097
 
 ### Phase 2: Targeted validation and PR finalization
 
