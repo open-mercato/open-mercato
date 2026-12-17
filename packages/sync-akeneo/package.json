@@ -53,6 +53,7 @@
     }
   },
   "dependencies": {
+    "@open-mercato/cache": "workspace:*",
     "@open-mercato/core": "workspace:*",
     "@open-mercato/ui": "workspace:*",
     "node-html-markdown": "^2.0.0"

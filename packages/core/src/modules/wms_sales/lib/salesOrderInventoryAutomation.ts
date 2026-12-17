@@ -145,7 +145,7 @@ async function loadOrderViaQueryEngine(
     organizationId: scope.organizationId,
     accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
     filters: { id: { $eq: orderId } },
-    fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
+    fields: ['id', 'order_number', 'status', 'fulfillment_status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
   })
   return result.items[0] ?? null
@@ -444,7 +444,7 @@ export async function reserveInventoryForConfirmedOrder(
   await withOrderHoldLifecycleLock(ctx, orderId, async () => {
     const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
     if (!order || typeof order.id !== 'string') return
-    if (isCancelledOrderStatus(order.status)) return
+    if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
     await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
       automation: 'sales.order.confirmed',
     })
@@ -708,7 +708,7 @@ export async function releaseInventoryForCancelledOrder(
   }
   await withOrderHoldLifecycleLock(ctx, orderId, async () => {
     const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
-    if (order && !isCancelledOrderStatus(order.status)) return
+    if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
     await releaseActiveOrderHolds(ctx, scope, orderId, { reason: 'sales.order.cancelled' })
   })
 }

@@ -670,7 +670,7 @@ function deriveExpiryCardLots(
   category: OperationalDashboardExpiryLotRow['category'],
   todayStart: Date,
   expiringCutoff: Date,
-  warehouseId: string | null | undefined,
+  scope: Pick<OperationalDashboardScope, 'tenantId' | 'organizationId' | 'warehouseId'>,
   limit = EXPIRY_CARD_LIMIT,
 ): InventoryLot[] {
   const lotsById = new Map<string, InventoryLot>()
@@ -678,6 +678,7 @@ function deriveExpiryCardLots(
   for (const balance of balances) {
     const lot = balance.lot
     if (!lot) continue
+    if (lot.tenantId !== scope.tenantId || lot.organizationId !== scope.organizationId) continue
     if (!lotsById.has(lot.id)) lotsById.set(lot.id, lot)
     const lotBalances = balancesByLotId.get(lot.id)
     if (lotBalances) lotBalances.push(balance)
@@ -699,7 +700,7 @@ function deriveExpiryCardLots(
   return candidates
     .map((lot) => ({
       lot,
-      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], warehouseId),
+      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], scope.warehouseId),
     }))
     .filter(({ availableQuantity }) => availableQuantity > 0)
     .sort((left, right) => {
@@ -900,9 +901,9 @@ export async function loadOperationalDashboard(
     'expiringSoon',
     todayStart,
     expiringCutoff,
-    scope.warehouseId,
+    scope,
   )
-  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope.warehouseId)
+  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope)
 
   const kpis: OperationalDashboardKpi[] = [
     {
