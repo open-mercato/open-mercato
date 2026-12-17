@@ -3,7 +3,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { apiRequestWithSelectedOrg, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createMinimalRoleUser, createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory'] }
 
@@ -168,5 +168,54 @@ test.describe('TC-CRM-11000: All organizations detail edits persist in the recor
         }
       }
     })
+  }
+})
+
+
+test('TC-CRM-11000: a restricted All organizations actor cannot read or change a foreign deal', async ({ request }) => {
+  const features = ['customers.people.view', 'customers.people.manage', 'customers.deals.view', 'customers.deals.manage', 'customers.pipelines.view']
+  const owner = await createMultiOrgAdmin(request, { features, label: 'crm-11000-owner' })
+  const fixtures: Fixture[] = []
+  let restricted: ScopedActor | null = null
+  try {
+    const organizationId = expectId(owner.otherOrgId, 'Owner has another organization')
+    const marker = randomUUID()
+    const person = await createRecord(request, owner, fixtures, 'people', organizationId, {
+      displayName: `Restricted scope ${marker}`, firstName: 'Restricted', lastName: 'Scope',
+    })
+    const deal = await createRecord(request, owner, fixtures, 'deals', organizationId, {
+      title: `Preserved ${marker}`, description: `Owner only ${marker}`, personIds: [person.id],
+    })
+    const before = await readRecord(request, owner, deal)
+    restricted = await createMinimalRoleUser(request, { features, label: 'crm-11000-restricted' })
+    expect(restricted.homeOrgId).not.toBe(organizationId)
+    const deniedRead = await apiRequestWithSelectedOrg(request, 'GET', `/api/customers/deals/${deal.id}`, {
+      token: restricted.token, selectedOrgId: '__all__',
+    })
+    expect([403, 404]).toContain(deniedRead.status())
+    const deniedWrite = await apiRequestWithSelectedOrg(request, 'PUT', '/api/customers/deals', {
+      token: restricted.token, selectedOrgId: '__all__',
+      data: { id: deal.id, organizationId, title: `Forbidden ${marker}` },
+    })
+    expect([403, 404]).toContain(deniedWrite.status())
+    expect(await readRecord(request, owner, deal)).toEqual(before)
+  } finally {
+    const cleanupErrors: unknown[] = []
+    try {
+      if (restricted) {
+        try { await restricted.cleanup() } catch (error) { cleanupErrors.push(error) }
+      }
+      for (const fixture of [...fixtures].reverse()) {
+        try {
+          const response = await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/${fixture.collection}?id=${fixture.id}`, {
+            token: owner.token, selectedOrgId: fixture.organizationId,
+          })
+          expect(response.ok(), `Delete fixture ${fixture.id}: ${response.status()}`).toBe(true)
+        } catch (error) { cleanupErrors.push(error) }
+      }
+    } finally {
+      await owner.cleanup()
+    }
+    expect(cleanupErrors, 'Every scoped fixture is cleaned up').toEqual([])
   }
 })

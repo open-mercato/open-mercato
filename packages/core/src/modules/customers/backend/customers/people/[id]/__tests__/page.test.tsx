@@ -276,6 +276,22 @@ describe('person edits under All organizations (#11000)', () => {
     ])
   })
 
+  it('uses the new version after a custom-field save followed by another edit', async () => {
+    const personId = 'person-org-b'
+    readApiResultOrThrowMock.mockResolvedValue({
+      person: { id: personId, organizationId: 'org-b', displayName: 'Before', updatedAt: version },
+      profile: null, customFields: {}, tags: [], comments: [], activities: [], deals: [], todos: [],
+    })
+    renderWithProviders(<PersonDetailPage params={{ id: personId }} />)
+    await screen.findByTestId('custom-data-section')
+    await act(async () => { await customFieldsSubmit?.({ cf_product: 'chosen' }) })
+    await act(async () => { await saveDisplayName?.('After') })
+    expect(scopedHeaders).toEqual([
+      { 'x-om-ext-optimistic-lock-expected-updated-at': version },
+      { 'x-om-ext-optimistic-lock-expected-updated-at': nextVersion },
+    ])
+  })
+
   it.each([403, 409])('propagates a denied or stale scalar write (%s) without updating the record', async (status) => {
     readApiResultOrThrowMock.mockResolvedValue({
       person: { id: 'person-a', organizationId: 'org-a', displayName: 'Before', updatedAt: version },
