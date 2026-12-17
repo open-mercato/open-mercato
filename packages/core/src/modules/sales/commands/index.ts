@@ -1,5 +1,6 @@
 import './configuration'
 import './documents'
+import './documentCreationKeys'
 import './statuses'
 import './settings'
 import './tags'
