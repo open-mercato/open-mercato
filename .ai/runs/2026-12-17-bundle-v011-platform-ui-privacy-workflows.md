@@ -141,3 +141,18 @@ This explicit commission permits only `packages/core/src/modules/payment_gateway
 - No production/schema/money/idempotency/event/locking/public-contract/dependency/gate/timeout change. Every tracked blob except the test and this plan equals starting64ca, including all privacy/GDPR source and original author/coauthor history. Separate hosted privacy test failure job154717647398 was reported to root and remains outside this payment-only scope. Earlier c726 native privacy evidence remains historical; no new native QA or whole-eight-feature qualification.
 - Owned PostgreSQL stopped and absence verified; own dependency links/cache removed, shared dependencies/developer services untouched. `git diff --check` passes. This plan records completed bounded source/test delivery; the following ordinary existingPR push, outcome/body/rationale update and final exact-SHA claim release are audited in the run-specific public candidate/outcome and root followup artifact. Do not infer a released claim from this pre-release commit alone.
 - Overall PR remains in-progress/not merge-ready. Current-head full hostedCI/triage, independent native approval and humanQA remain unwaived; no selfapproval, denied12984 provider retry, CSV mutation or new PR. No CI wait or follow-up promised.
+
+
+### Phase 9: Bounded privacy unit request-scope mock repair (8dee2e3a)
+
+- [ ] 9.1 Reproduce the unchanged whole privacy request-service unit file at actual head81f238 using Node24, own-source/dependency/compiler fences and the existing enterprise Jest configuration.
+- [ ] 9.2 Preserve real request-scope exports with typed `jest.requireActual`, overriding only the existing `getRequestScopeContainer` fixture; run the whole file green with every security/intake oracle retained.
+
+### Phase 10: Accepted storefront inventory classification (8dee2e3a)
+
+- [ ] 10.1 Verify storefront package tree `b5f81aa889f6896e3ab448af7f27f9260c05d170` and inventory preimage `20ec61be5bbc050c97c85b5b208733fa85c180a6`; add only the accepted three-line storefront-ui reason, or skip if exact accepted result already exists.
+- [ ] 10.2 Run the actual-tree Node24 GDPR docs file (all four checks); publish bounded evidence on existing PR12983, preserve original payment/privacy/security/credits and whole-bundle gates, then clean owned resources and release the exact own claim last.
+
+This commission starts from trusted same-repository head `81f2384718af8c1587602b967b510d9afd5f163b`, with a fresh normal claim after the previous run released ownership. Only `packages/enterprise/src/modules/privacy/__tests__/request-service.test.ts`, `apps/docs/__tests__/gdpr-no-outbound-packages.json` and this existing plan may change. The real AsyncLocalStorage helper, mutation guards, permissions, denial/foreign-scope/API-key/intake assertions and production files remain intact. The inventory reason describes package-owned generic React/Radix/CSS source; caller-selected links, callbacks and composed storefront behavior remain deployment-specific. This is no runtime/legal zero-egress guarantee.
+
+Validation runner: explicitly commissioned local Node24 scoped reproduction and verification, not a substitute for pending hostedCI. Existing read-only dependencies only; no install, app/build, database, browser or broad gate. Current hostedCI, independent native approval and humanQA remain unwaived; overall Status in-progress and Phase6.4 stay open. No CSV12976 mutation, denied12984 review retry, selfapproval, new PR, base-chasing merge or waiver.
