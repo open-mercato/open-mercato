@@ -12,6 +12,8 @@ yarn mercato upgrade_actions actions up --tenant TENANT_UUID --organization ORG_
 
 The upgrade copies each existing company VAT ID exactly into its primary `generic_tax` identifier without inferring a country. The company API keeps `taxId` as a mirror of the primary identifier. Address tax IDs and custom fields stay separate. Resolve any conflicting primary or secondary identifier before retrying a failed upgrade.
 
+If someone restored a deleted company before the upgrade, the new primary identifier may be newer than that restore. Redoing the old deletion then returns HTTP 409 to protect the new row. Review the current company and its identifiers before starting a new deletion.
+
 Company creation accepts an optional `identifiers` array. Use `/api/customers/company-identifiers` for subsequent edits and `POST /api/customers/company-identifiers/duplicates` to preview accessible matches. Extensions can register versioned types through `registerCompanyIdentifierType` from `@open-mercato/core/modules/customers/lib/companyIdentifierTypes`.
 
 ### Enabling or rotating the lookup key
