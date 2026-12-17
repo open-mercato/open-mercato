@@ -1,0 +1,63 @@
+<!--meta
+{
+  "id": "s05", "order": 5, "label": "05 Zamknięcie okresu",
+  "title": "Zamknięcie okresu",
+  "task": "Główna księgowa sprawdza listę kontroli przed zamknięciem sierpnia i przekazuje okres kontrolerowi do akceptacji.",
+  "nav": "close", "crumb": "Zamknięcie okresu", "url": "/backend/finance/periods/2026-08",
+  "refs": ["SPEC-024 §Period Close", "Figma 14:33338"],
+  "notes": [
+    "Pasek postępu liczy kontrole zakończone automatycznie (bank, dokumenty, zapisy cykliczne, obroty) i ręcznie (akceptacja kontrolera).",
+    "\"Przekaż do akceptacji\" jest dostępne dopiero, gdy cztery kontrole automatyczne przeszły bez różnic; przy różnicy sald okres jest zablokowany (ekran 21).",
+    "\"Raport próbny\" generuje zestawienia za okres bez blokowania księgowań."
+  ],
+  "height": 964
+}
+meta-->
+<div class="s05-close fin-stack">
+  <div class="fin-head">
+    <div class="fin-head-text"><div><h1>Zamknięcie okresu</h1><p>Sierpień 2026, w toku</p></div></div>
+    <div class="fin-head-actions">
+      <span class="fin-pill warn"><i class="dot"></i>W toku</span>
+      <a class="btn btn-outline" href="#s11" data-goto="s11">Raport próbny</a>
+      <button class="btn btn-primary" type="button" data-goto="s05-przekaz">Przekaż do akceptacji</button>
+    </div>
+  </div>
+
+  <section class="fin-card s05-progress">
+    <div class="fin-between">
+      <h2>4 z 5 kontroli zakończonych</h2>
+      <div class="fin-section-actions">
+        <button class="btn btn-outline btn-wide" type="button">Sierpień 2026</button>
+        <a class="btn btn-outline btn-wide" href="#s11" data-goto="s11">Raport okresu</a>
+      </div>
+    </div>
+    <div class="fin-steps"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i></i></div>
+    <p class="muted">Pozostała akceptacja kontrolera</p>
+  </section>
+
+  <div class="fin-grid-main-aside">
+    <section class="fin-section">
+      <h2 class="fin-section-title"><svg><use href="#ic-chart-no-axes-combined"/></svg>Kontrole okresu</h2>
+      <div class="fin-checklist">
+        <div><span class="ico"><svg><use href="#ic-landmark"/></svg></span><div class="tx"><b>Rachunki bankowe</b><small>4 rachunki uzgodnione</small></div><a class="btn btn-outline btn-wide" href="#s04" data-goto="s04">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-file-text"/></svg></span><div class="tx"><b>Faktury i rozrachunki</b><small>Brak dokumentów bez dekretacji</small></div><a class="btn btn-outline btn-wide" href="#s03" data-goto="s03">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-arrow-left-right"/></svg></span><div class="tx"><b>Zapisy cykliczne</b><small>12 zapisów zaksięgowanych</small></div><a class="btn btn-outline btn-wide" href="#s02" data-goto="s02">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-chart-no-axes-combined"/></svg></span><div class="tx"><b>Obroty i salda</b><small>Winien = Ma</small></div><a class="btn btn-outline btn-wide" href="#s06" data-goto="s06">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-history"/></svg></span><div class="tx"><b>Akceptacja kontrolera</b><small>Gotowe do przekazania</small></div><a class="btn btn-outline btn-wide" href="#s17" data-goto="s17">Otwórz obieg</a></div>
+      </div>
+    </section>
+
+    <aside class="fin-section s05-result">
+      <h2 class="fin-section-title"><svg><use href="#ic-chart-no-axes-combined"/></svg>Wynik okresu</h2>
+      <div>
+        <div class="big num">489 460,00 PLN</div>
+        <p class="muted">Przychody pomniejszone o koszty</p>
+      </div>
+      <div class="s05-bars">
+        <div class="s05-row"><div class="fin-between"><small>Przychody</small><b class="num">2 481 900,00 PLN</b></div><div class="fin-bar"><i style="width:100%"></i></div></div>
+        <div class="s05-row"><div class="fin-between"><small>Koszty</small><b class="num">1 992 440,00 PLN</b></div><div class="fin-bar"><i class="soft" style="width:80%"></i></div></div>
+      </div>
+      <a class="btn btn-outline s05-cta" href="#s12" data-goto="s12">Dziennik audytu</a>
+    </aside>
+  </div>
+</div>

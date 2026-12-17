@@ -1,3 +1,5 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ActiveFulltextProvider } from './fulltext/provider'
 import { resolveConfiguredResultFilter } from './lib/result-visibility'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { asValue, type AwilixContainer } from 'awilix'
@@ -19,6 +21,7 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import type { VectorDriver } from './vector/types'
+import type { VectorStoreResolver } from './vector/provider'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
@@ -128,6 +131,7 @@ export type SearchModuleOptions = {
   skipVector?: boolean
   /** Skip fulltext strategy registration */
   skipFulltext?: boolean
+  fulltextProvider?: ActiveFulltextProvider | null
   /** Module configurations (from generated/search.generated.ts) */
   moduleConfigs?: SearchModuleConfig[]
 }
@@ -229,8 +233,10 @@ function createSearchServices(
   if (!options?.skipVector) {
     try {
       const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-      const drivers = container.resolve<VectorDriver[]>('vectorDrivers')
-      const primaryDriver = drivers?.[0]
+      const resolver = resolveOptional<VectorStoreResolver>(container, 'vectorStoreResolver')
+      const primaryDriver = resolver
+        ? resolver.getDefaultBinding().driver
+        : container.resolve<VectorDriver[]>('vectorDrivers')?.[0]
 
       if (embeddingService && primaryDriver) {
         strategies.push(new VectorSearchStrategy(embeddingService, primaryDriver, { encryptionService }))
@@ -251,7 +257,23 @@ function createSearchServices(
   }
 
   // Fulltext strategy (requires driver configuration, e.g., MEILISEARCH_HOST)
-  if (!options?.skipFulltext) {
+  if (!options?.skipFulltext && options?.fulltextProvider) {
+    const { driver, definition } = options.fulltextProvider
+    let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
+    if (shouldExcludeEncryptedFields()) {
+      try {
+        const em = container.resolve<EntityManager>('em')
+        encryptionMapResolver = createEncryptionMapResolver(em.getKysely())
+      } catch (error) {
+        reportSearchError('SearchModule', error, 'search.encryption_map_resolver_unavailable')
+        encryptionMapResolver = createUnavailableEncryptionMapResolver()
+      }
+    }
+    strategies.push(new FullTextSearchStrategy(driver, {
+      fieldPolicyResolver: (entityId) => entityConfigMap.get(entityId)?.fieldPolicy,
+      encryptionMapResolver,
+    }, definition.capabilities, options.fulltextProvider.probe))
+  } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
     const excludeEncrypted = shouldExcludeEncryptedFields()
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)
       && process.env.SEARCH_DISABLE_SINGLETON_CACHE !== '1'

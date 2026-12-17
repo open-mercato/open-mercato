@@ -14,8 +14,10 @@ import {
   type PrivacyIdentifierKindDeclaration,
   type PrivacyIdentifierNormalizeMode,
   type PrivacyPostEraseHandler,
+  type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
 import type { Module } from '@open-mercato/shared/modules/registry'
+import { DataExitError } from './tableJsonExporter'
 
 export type RegisteredPrivacyClass = PrivacyDataClass & {
   moduleId: string
@@ -38,9 +40,15 @@ export type NotCoveredModuleEntry = {
 export type SubjectPrivacyRegistry = {
   declarations: ModulePrivacyDeclaration[]
   classes: RegisteredPrivacyClass[]
+  subjectKinds?: ReadonlySet<string>
   identifierKinds: AvailableIdentifierKind[]
   normalizeModes: Map<string, PrivacyIdentifierNormalizeMode>
   notCovered: NotCoveredModuleEntry[]
+}
+
+export type SubjectKindSource = {
+  subjectKinds?: ReadonlySet<string>
+  classes?: ReadonlyArray<Pick<RegisteredPrivacyClass, 'subjectKinds'>>
 }
 
 const DEFAULT_IDENTIFIER_LABELS: Record<string, string> = {
@@ -57,7 +65,7 @@ const DEFAULT_IDENTIFIER_LABELS: Record<string, string> = {
 export function buildSubjectPrivacyRegistry(
   modules?: ReadonlyArray<Pick<Module, 'id' | 'privacy'>>,
   translate?: (key: string, fallback?: string) => string,
-): SubjectPrivacyRegistry {
+): SubjectPrivacyRegistry & { subjectKinds: ReadonlySet<string> } {
   const activeModules = modules ?? getModules()
   const declarations = getPrivacyDeclarations(activeModules)
   const declaredModuleIds = new Set(declarations.map((d) => d.moduleId))
@@ -128,12 +136,46 @@ export function buildSubjectPrivacyRegistry(
     }))
     .sort((a, b) => a.moduleId.localeCompare(b.moduleId))
 
+  const subjectKinds = new Set<string>()
+  for (const dataClass of classes) {
+    for (const kind of dataClass.subjectKinds ?? []) {
+      const trimmed = typeof kind === 'string' ? kind.trim() : ''
+      if (trimmed.length > 0) subjectKinds.add(trimmed)
+    }
+  }
+
   return {
     declarations,
     classes,
+    subjectKinds,
     identifierKinds,
     normalizeModes,
     notCovered,
+  }
+}
+
+export function getCanonicalSubjectKinds(registry: SubjectKindSource): ReadonlySet<string> {
+  if (registry.subjectKinds) return registry.subjectKinds
+  const derived = new Set<string>()
+  for (const dataClass of registry.classes ?? []) {
+    for (const kind of dataClass.subjectKinds ?? []) {
+      const trimmed = typeof kind === 'string' ? kind.trim() : ''
+      if (trimmed.length > 0) derived.add(trimmed)
+    }
+  }
+  return derived
+}
+
+export function assertKnownSubjectKinds(
+  registry: SubjectKindSource,
+  subjects: ReadonlyArray<Pick<PrivacySubject, 'kind'>> | undefined,
+): void {
+  if (!subjects || subjects.length === 0) return
+  const knownSubjectKinds = getCanonicalSubjectKinds(registry)
+  for (const subject of subjects) {
+    if (!knownSubjectKinds.has(subject.kind)) {
+      throw new DataExitError('unknown_subject_kind', `Unknown subject kind "${subject.kind}"`)
+    }
   }
 }
 

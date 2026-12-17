@@ -1,24 +1,42 @@
 /** @jest-environment node */
 /**
- * SPEC-055 §Release 5 acceptance RC8 (revert half, step PR1b): the order lifecycle revert
- * handlers under redelivery, stale events and real PostgreSQL concurrency. PR1c adds the
- * reinstate cases to this file.
+ * SPEC-055 §Release 5 acceptance RC8: the order lifecycle revert (PR1b) and reinstate (PR1c)
+ * handlers under redelivery, stale events and real PostgreSQL concurrency, including the
+ * refusal that cancels a revived order no cap or budget can back.
  *
- * Real: both subscriber default exports (called the way the event dispatcher calls them, with
+ * Real: the subscriber default exports (called the way the event dispatcher calls them, with
  * a bare `{ resolve }` context), `PromotionUsageService` and `PromotionCodeService` (fixtures
- * are written through their real `registerUsage` and `useCode`), and PostgreSQL with
- * independent pooled connections.
+ * are written through their real `registerUsage` and `useCode`), the real `CommandBus` the
+ * refusal dispatches through, and PostgreSQL with independent pooled connections.
  *
- * Stand-in: `sales_orders (id, tenant_id, organization_id, status)`. `promotions` reaches
- * `sales` only through raw reads of that table, so "the row exists with this status, or it
- * does not" is all the sales side shows the handlers. Event delivery is driven by the test,
- * which pins each interleaving instead of leaving it to dispatcher timing.
+ * Stand-ins:
+ * - `sales_orders (id, tenant_id, organization_id, status)` and the `dictionaries` /
+ *   `dictionary_entries` columns the refusal reads. `promotions` reaches `sales` only through
+ *   raw reads of these tables and the `sales.orders.update` command.
+ * - `sales.orders.update`, registered under the real id with the real handler's transaction
+ *   contract: one `withAtomicFlush({ transaction: true })`, lock the order row, call
+ *   `ctx.beforeTransactionalWrite(em, input)`, refuse a cancel with `409` when the test says
+ *   so (the `assertOrderCanBeCancelled` stand-in), write the status from the dictionary entry,
+ *   and record `sales.order.cancelled` after commit for the test to deliver.
+ * - The staff notification (`createUsageReinstateBlockedNotification`), recorded per call.
+ * Event delivery is driven by the test, which pins each interleaving instead of leaving it to
+ * dispatcher timing.
  */
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer, type AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
+import {
+  CommandBus,
+  registerCommand,
+  type CommandExecuteResult,
+  type CommandExecutionOptions,
+  type CommandHandler,
+} from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import {
   Benefit,
   Code,
@@ -33,10 +51,18 @@ import {
 import { PromotionCodeService } from '../../lib/code-service'
 import { PromotionUsageService } from '../../lib/promotion-usage-service'
 import handleOrderCancelled from '../order-cancelled-usage-revert'
+import handleOrderConfirmed from '../order-confirmed-usage-reinstate'
 import handleOrderDeleted from '../order-deleted-usage-revert'
+import handleOrderRevived from '../order-revived-usage-reinstate'
 
 jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
+jest.mock('../../lib/usageAccountingNotifications', () => ({
+  createUsageReinstateBlockedNotification: jest.fn(async () => {}),
+}))
 const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
+const { createUsageReinstateBlockedNotification: notifyStaff } = require('../../lib/usageAccountingNotifications') as {
+  createUsageReinstateBlockedNotification: jest.Mock
+}
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -51,15 +77,127 @@ const TIGHT_POOL = 3
 
 type TestOrm = MikroORM<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>
 
-type OrderEventPayload = { id: string; orderId: string; tenantId: string; organizationId: string }
+type OrderEventPayload = {
+  id: string
+  orderId: string
+  tenantId: string
+  organizationId: string
+  previousStatus?: string | null
+  status?: string
+}
 
 type PromotedOrder = { tenantId: string; organizationId: string; orderId: string; promotionId: string; codeId: string }
 
 type SubscriberCtx = { resolve: <T>(name: string) => T }
 
+type Pause = { reached: Promise<void>; release: () => void }
+
+class PauseRegistry {
+  private readonly armed = new Map<string, Array<{ signalReached: () => void; released: Promise<void> }>>()
+  private readonly issued: Array<() => void> = []
+
+  arm(name: string): Pause {
+    let signalReached: () => void = () => undefined
+    let release: () => void = () => undefined
+    const reached = new Promise<void>((resolve) => {
+      signalReached = resolve
+    })
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const queue = this.armed.get(name) ?? []
+    queue.push({ signalReached, released })
+    this.armed.set(name, queue)
+    this.issued.push(release)
+    return { reached, release }
+  }
+
+  async pass(name: string): Promise<void> {
+    const next = this.armed.get(name)?.shift()
+    if (!next) return
+    next.signalReached()
+    await next.released
+  }
+
+  releaseAll(): void {
+    for (const release of this.issued) release()
+    this.issued.length = 0
+    this.armed.clear()
+  }
+}
+
+class PausableCommandBus extends CommandBus {
+  constructor(private readonly pauses: PauseRegistry) {
+    super()
+  }
+
+  override async execute<TInput = unknown, TResult = unknown>(
+    commandId: string,
+    options: CommandExecutionOptions<TInput>,
+  ): Promise<CommandExecuteResult<TResult>> {
+    await this.pauses.pass(`before:${commandId}`)
+    return super.execute<TInput, TResult>(commandId, options)
+  }
+}
+
+const pauses = new PauseRegistry()
+const cancelledEvents: OrderEventPayload[] = []
+const ordersRefusingCancel = new Set<string>()
+
+const salesOrdersUpdateStandIn: CommandHandler<unknown, { orderId: string }> = {
+  id: 'sales.orders.update',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const input = rawInput as { id: string; statusEntryId?: string }
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    let cancelled: OrderEventPayload | null = null
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const [order] = await em.execute<Array<{ tenant_id: string; organization_id: string; status: string | null }>>(
+            'select tenant_id, organization_id, status from sales_orders where id = ? for update',
+            [input.id],
+          )
+          if (!order) throw new CrudHttpError(404, { error: '[internal] Sales order not found' })
+          await ctx.beforeTransactionalWrite?.(em, rawInput)
+          await pauses.pass('inside:sales.orders.update')
+          if (!input.statusEntryId || isCancelledOrderStatus(order.status)) return
+          const [entry] = await em.execute<Array<{ normalized_value: string }>>(
+            'select normalized_value from dictionary_entries where id = ? and tenant_id = ? and organization_id = ?',
+            [input.statusEntryId, order.tenant_id, order.organization_id],
+          )
+          if (!entry) throw new CrudHttpError(400, { error: '[internal] unknown status entry' })
+          if (isCancelledOrderStatus(entry.normalized_value) && ordersRefusingCancel.has(input.id)) {
+            throw new CrudHttpError(409, { error: 'This order has payments that were not refunded.' })
+          }
+          await em.execute('update sales_orders set status = ? where id = ?', [entry.normalized_value, input.id])
+          if (isCancelledOrderStatus(entry.normalized_value)) {
+            cancelled = {
+              id: input.id,
+              orderId: input.id,
+              tenantId: order.tenant_id,
+              organizationId: order.organization_id,
+              previousStatus: order.status,
+              status: entry.normalized_value,
+            }
+          }
+        },
+      ],
+      { transaction: true, label: 'sales.orders.update' },
+    )
+    if (cancelled) cancelledEvents.push(cancelled)
+    return { orderId: input.id }
+  },
+}
+
 function buildContainer(em: EntityManager): AwilixContainer {
   const container = createContainer()
-  container.register({ em: asValue(em), promotionUsageService: asValue(new PromotionUsageService()) })
+  container.register({
+    em: asValue(em),
+    commandBus: asValue(new PausableCommandBus(pauses)),
+    promotionUsageService: asValue(new PromotionUsageService()),
+  })
   container.register({ promotionCodeService: asValue(new PromotionCodeService(container)) })
   return container
 }
@@ -100,11 +238,26 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     await orm.em.fork().execute(
       'create table sales_orders (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, status text)',
     )
+    await orm.em.fork().execute(
+      'create table dictionaries (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, key text not null, deleted_at timestamptz)',
+    )
+    await orm.em.fork().execute(
+      `create table dictionary_entries (id uuid primary key, dictionary_id uuid not null references dictionaries (id),
+        tenant_id uuid not null, organization_id uuid not null, normalized_value text not null)`,
+    )
+    registerCommand(salesOrdersUpdateStandIn as CommandHandler)
     container = buildContainer(orm.em)
   }, 120_000)
 
   beforeEach(() => {
     emitPromotionsEvent.mockClear()
+    notifyStaff.mockClear()
+  })
+
+  afterEach(() => {
+    pauses.releaseAll()
+    cancelledEvents.length = 0
+    ordersRefusingCancel.clear()
   })
 
   afterAll(async () => {
@@ -161,6 +314,19 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     const tenantId = randomUUID()
     const organizationId = randomUUID()
     const em = rootEm()
+    const dictionaryId = randomUUID()
+    await em.execute('insert into dictionaries (id, tenant_id, organization_id, key) values (?, ?, ?, ?)', [
+      dictionaryId,
+      tenantId,
+      organizationId,
+      'sales.order_status',
+    ])
+    for (const value of ['confirmed', 'canceled']) {
+      await em.execute(
+        'insert into dictionary_entries (id, dictionary_id, tenant_id, organization_id, normalized_value) values (?, ?, ?, ?, ?)',
+        [randomUUID(), dictionaryId, tenantId, organizationId, value],
+      )
+    }
     const promotion = em.create(Promotion, { tenantId, organizationId, name: 'Ten off', order: 0, active: true })
     const code = em.create(Code, {
       tenantId,
@@ -192,8 +358,9 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     return eventPayload(fixture, fixture.orderId)
   }
 
-  async function undoDelete(fixture: PromotedOrder): Promise<void> {
+  async function undoDelete(fixture: PromotedOrder): Promise<OrderEventPayload> {
     await insertOrderRow(fixture, fixture.orderId, 'confirmed')
+    return { ...eventPayload(fixture, fixture.orderId), previousStatus: null, status: 'confirmed' }
   }
 
   async function setOrderStatus(orderId: string, status: string): Promise<void> {
@@ -244,7 +411,35 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     return rows[0]?.waiting ?? 0
   }
 
-  async function holdRowLock(table: 'promotion_usages', id: string): Promise<{ release: () => Promise<void> }> {
+  async function orderStatus(orderId: string): Promise<string | null> {
+    const [row] = await rootEm().execute<Array<{ status: string | null }>>('select status from sales_orders where id = ?', [orderId])
+    return row?.status ?? null
+  }
+
+  async function countSessionsBlockedBy(holderPid: number): Promise<number> {
+    const rows = await rootEm().execute<Array<{ waiting: number }>>(
+      'select count(*)::int as waiting from pg_stat_activity where ?::int = any(pg_blocking_pids(pid))',
+      [holderPid],
+    )
+    return rows[0]?.waiting ?? 0
+  }
+
+  function track(promise: Promise<void>): { settled: () => boolean; done: Promise<void> } {
+    let finished = false
+    const done = promise.finally(() => {
+      finished = true
+    })
+    return { settled: () => finished, done }
+  }
+
+  function notifiedOutcomes(): string[] {
+    return notifyStaff.mock.calls.map(([, input]) => (input as { outcome: string }).outcome)
+  }
+
+  async function holdRowLock(
+    table: 'promotion_usages' | 'promotion_code_usages',
+    id: string,
+  ): Promise<{ holderPid: number; release: () => Promise<void> }> {
     let signalAcquired: (holderPid: number) => void = () => undefined
     let signalRelease: () => void = () => undefined
     const acquired = new Promise<number>((resolve) => {
@@ -262,6 +457,7 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     const holderPid = await Promise.race([acquired, holding.then(() => -1)])
     if (holderPid < 0) throw new Error('[internal] the row-lock holder finished before acquiring the lock')
     return {
+      holderPid,
       release: async () => {
         signalRelease()
         await holding
@@ -402,6 +598,267 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
 
     for (const fixture of fixtures) {
       expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: false, codeUsageLive: false })
+    }
+  }, CASE_TIMEOUT_MS)
+
+  async function seedRevivalWithClaimedCode(): Promise<{ fixture: PromotedOrder; otherOrderId: string; confirmed: OrderEventPayload }> {
+    const fixture = await seedPromotedOrder()
+    await handleOrderDeleted(await deleteOrder(fixture), subscriberCtx())
+    const otherOrderId = randomUUID()
+    await placeOrderUsingCode(fixture, otherOrderId)
+    const confirmed = await undoDelete(fixture)
+    return { fixture, otherOrderId, confirmed }
+  }
+
+  it('in order: a delete reverts promotion and code usage, the undo reinstates both', async () => {
+    const fixture = await seedPromotedOrder()
+    await handleOrderDeleted(await deleteOrder(fixture), subscriberCtx())
+    expect(await codeCounter(fixture)).toEqual({ used: 0, active: true })
+    emitPromotionsEvent.mockClear()
+
+    await handleOrderConfirmed(await undoDelete(fixture), subscriberCtx())
+
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
+    expect(emitPromotionsEvent.mock.calls.filter(([eventId]) => eventId === 'promotions.usage.registered')).toHaveLength(1)
+  }, CASE_TIMEOUT_MS)
+
+  it('a delete redelivered after the undo reinstated the usage does not revert it again', async () => {
+    const fixture = await seedPromotedOrder()
+    const deleted = await deleteOrder(fixture)
+    await handleOrderDeleted(deleted, subscriberCtx())
+    await handleOrderConfirmed(await undoDelete(fixture), subscriberCtx())
+
+    await handleOrderDeleted(deleted, subscriberCtx())
+
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
+  }, CASE_TIMEOUT_MS)
+
+  it('duplicate confirmations, sequential and concurrent, reinstate the code use exactly once', async () => {
+    const fixture = await seedPromotedOrder({ usage: 'multiple', usageAmount: 5 })
+    await handleOrderDeleted(await deleteOrder(fixture), subscriberCtx())
+    const confirmed = await undoDelete(fixture)
+
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+    await Promise.all([handleOrderConfirmed(confirmed, subscriberCtx()), handleOrderConfirmed(confirmed, subscriberCtx())])
+
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: true })
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+    expect(await orderStatus(fixture.orderId)).toBe('confirmed')
+  }, CASE_TIMEOUT_MS)
+
+  it('a confirmation redelivered after the order was deleted again does not re-register usage', async () => {
+    const fixture = await seedPromotedOrder()
+    await handleOrderDeleted(await deleteOrder(fixture), subscriberCtx())
+    const confirmed = await undoDelete(fixture)
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+    await handleOrderDeleted(await deleteOrder(fixture), subscriberCtx())
+
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: false, codeUsageLive: false })
+    expect(await codeCounter(fixture)).toEqual({ used: 0, active: true })
+  }, CASE_TIMEOUT_MS)
+
+  it('a revert still running when the undo lands makes the reinstate wait, and the reinstate then restores the usage', async () => {
+    const fixture = await seedPromotedOrder()
+    const deleted = await deleteOrder(fixture)
+    const codeUsageRow = await rootEm().findOneOrFail(CodeUsage, { orderId: fixture.orderId })
+
+    const codeUsageLock = await holdRowLock('promotion_code_usages', codeUsageRow.id)
+    const revert = track(handleOrderDeleted(deleted, subscriberCtx()))
+    let reinstate: ReturnType<typeof track> | null = null
+    try {
+      await pollUntil('the revert to block on the code usage', async () => revert.settled() || (await countSessionsBlockedBy(codeUsageLock.holderPid)) >= 1)
+      expect(revert.settled()).toBe(false)
+      reinstate = track(handleOrderConfirmed(await undoDelete(fixture), subscriberCtx()))
+      const pending = reinstate
+      await pollUntil('the reinstate to wait on the lifecycle lock', async () => pending.settled() || (await countLifecycleLockWaiters(fixture.orderId)) >= 1)
+      expect(reinstate.settled()).toBe(false)
+    } finally {
+      await codeUsageLock.release()
+      await Promise.allSettled([revert.done, reinstate?.done])
+    }
+    await revert.done
+    if (!reinstate) throw new Error('[internal] the reinstate was never started')
+    await reinstate.done
+
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
+  }, CASE_TIMEOUT_MS)
+
+  it('a revival to another live status reinstates through sales.order.revived', async () => {
+    const fixture = await seedPromotedOrder()
+    await setOrderStatus(fixture.orderId, 'canceled')
+    await handleOrderCancelled(eventPayload(fixture, fixture.orderId), subscriberCtx())
+    await setOrderStatus(fixture.orderId, 'on_hold')
+
+    await handleOrderRevived({ ...eventPayload(fixture, fixture.orderId), previousStatus: 'canceled', status: 'on_hold' }, subscriberCtx())
+
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
+    expect(await orderStatus(fixture.orderId)).toBe('on_hold')
+  }, CASE_TIMEOUT_MS)
+
+  it('a refused reinstatement cancels the revived order through the fenced sales.orders.update and notifies "cancelled"', async () => {
+    const { fixture, otherOrderId, confirmed } = await seedRevivalWithClaimedCode()
+
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+
+    expect(await orderStatus(fixture.orderId)).toBe('canceled')
+    expect(cancelledEvents.map((event) => event.orderId)).toEqual([fixture.orderId])
+    expect(notifiedOutcomes()).toEqual(['cancelled'])
+    await handleOrderCancelled(cancelledEvents[0], subscriberCtx())
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: false, codeUsageLive: false })
+    expect(await usageOf(fixture, otherOrderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
+  }, CASE_TIMEOUT_MS)
+
+  it('a revival delivered as both sales.order.revived and sales.order.confirmed cancels once and notifies once', async () => {
+    const { fixture, confirmed } = await seedRevivalWithClaimedCode()
+    const revived = { ...confirmed, previousStatus: 'canceled' }
+
+    await Promise.all([handleOrderRevived(revived, subscriberCtx()), handleOrderConfirmed(confirmed, subscriberCtx())])
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+
+    expect(await orderStatus(fixture.orderId)).toBe('canceled')
+    expect(cancelledEvents.map((event) => event.orderId)).toEqual([fixture.orderId])
+    expect(notifiedOutcomes()).toEqual(['cancelled'])
+  }, CASE_TIMEOUT_MS)
+
+  it('a re-cancel that sales refuses with 409 leaves the order live, notifies "not cancelled" and acknowledges', async () => {
+    const { fixture, confirmed } = await seedRevivalWithClaimedCode()
+    ordersRefusingCancel.add(fixture.orderId)
+
+    await expect(handleOrderConfirmed(confirmed, subscriberCtx())).resolves.toBeUndefined()
+
+    expect(await orderStatus(fixture.orderId)).toBe('confirmed')
+    expect(cancelledEvents).toEqual([])
+    expect(notifiedOutcomes()).toEqual(['not_cancelled'])
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: false })
+  }, CASE_TIMEOUT_MS)
+
+  it('the refusal rolls back when the code use became reinstatable before the cancel could commit', async () => {
+    const { fixture, otherOrderId, confirmed } = await seedRevivalWithClaimedCode()
+
+    const refusalAboutToCancel = pauses.arm('before:sales.orders.update')
+    const refusal = handleOrderConfirmed(confirmed, subscriberCtx())
+    await refusalAboutToCancel.reached
+    await setOrderStatus(otherOrderId, 'canceled')
+    await handleOrderCancelled(eventPayload(fixture, otherOrderId), subscriberCtx())
+    await handleOrderConfirmed(confirmed, subscriberCtx())
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
+
+    refusalAboutToCancel.release()
+    await refusal
+
+    expect(await orderStatus(fixture.orderId)).toBe('confirmed')
+    expect(cancelledEvents).toEqual([])
+    expect(notifiedOutcomes()).toEqual([])
+    expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
+  }, CASE_TIMEOUT_MS)
+
+  it('the refusal rolls back when the order status changed before the cancel could commit', async () => {
+    const { fixture, confirmed } = await seedRevivalWithClaimedCode()
+
+    const refusalAboutToCancel = pauses.arm('before:sales.orders.update')
+    const refusal = handleOrderConfirmed(confirmed, subscriberCtx())
+    await refusalAboutToCancel.reached
+    await setOrderStatus(fixture.orderId, 'on_hold')
+
+    refusalAboutToCancel.release()
+    await refusal
+
+    expect(await orderStatus(fixture.orderId)).toBe('on_hold')
+    expect(cancelledEvents).toEqual([])
+    expect(notifiedOutcomes()).toEqual([])
+  }, CASE_TIMEOUT_MS)
+
+  it('a confirmation redelivered while the refusal cancel is in flight waits on the fence and then skips the cancelled order', async () => {
+    const { fixture, confirmed } = await seedRevivalWithClaimedCode()
+
+    const cancelInFlight = pauses.arm('inside:sales.orders.update')
+    const refusal = track(handleOrderConfirmed(confirmed, subscriberCtx()))
+    let redelivery: ReturnType<typeof track> | null = null
+    try {
+      await cancelInFlight.reached
+      redelivery = track(handleOrderConfirmed(confirmed, subscriberCtx()))
+      const pending = redelivery
+      await pollUntil('the redelivery to wait on the lifecycle lock', async () => pending.settled() || (await countLifecycleLockWaiters(fixture.orderId)) >= 1)
+      expect(redelivery.settled()).toBe(false)
+    } finally {
+      cancelInFlight.release()
+      await Promise.allSettled([refusal.done, redelivery?.done])
+    }
+    await refusal.done
+    if (!redelivery) throw new Error('[internal] the redelivery was never started')
+    await redelivery.done
+
+    expect(await orderStatus(fixture.orderId)).toBe('canceled')
+    expect(cancelledEvents.map((event) => event.orderId)).toEqual([fixture.orderId])
+    expect(notifiedOutcomes()).toEqual(['cancelled'])
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: false })
+  }, CASE_TIMEOUT_MS)
+
+  it(`control: ${TIGHT_POOL} concurrent reinstates (read on the lock transaction) complete on a pool of ${TIGHT_POOL} connections`, async () => {
+    const fixtures = await seedPromotedOrders(TIGHT_POOL)
+    const confirmations: OrderEventPayload[] = []
+    for (const fixture of fixtures) {
+      await handleOrderDeleted(await deleteOrder(fixture), subscriberCtx())
+      confirmations.push(await undoDelete(fixture))
+    }
+    const tight = await MikroORM.init<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>({
+      driver: PostgreSqlDriver,
+      host: postgres!.getHost(),
+      port: postgres!.getMappedPort(5432),
+      dbName: DATABASE_NAME,
+      user: DATABASE_USER,
+      password: DATABASE_PASSWORD,
+      entities: [Promotion, RuleGroup, Rule, Benefit, Code, GeneratedCode, CodeReservation, CodeUsage, PromotionUsage],
+      debug: false,
+      pool: { min: 0, max: TIGHT_POOL },
+      driverOptions: { connectionTimeoutMillis: 1_500 },
+    })
+    const tightContainer = buildContainer(tight.em)
+    const tightCtx: SubscriberCtx = { resolve: <T,>(name: string): T => tightContainer.resolve<T>(name) }
+
+    let signalAcquired: () => void = () => undefined
+    let signalRelease: () => void = () => undefined
+    const acquired = new Promise<void>((resolve) => {
+      signalAcquired = resolve
+    })
+    const releaseRequested = new Promise<void>((resolve) => {
+      signalRelease = resolve
+    })
+    const holding = rootEm().transactional(async (trx) => {
+      for (const fixture of fixtures) {
+        await trx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`promotions_usage_lifecycle:${fixture.orderId}`])
+      }
+      signalAcquired()
+      await releaseRequested
+    })
+    try {
+      await Promise.race([acquired, holding])
+      const delivered = Promise.allSettled(confirmations.map((payload) => handleOrderConfirmed(payload, tightCtx)))
+      try {
+        await pollUntil('every delivery to park on its lifecycle lock', async () => {
+          const waiting = await Promise.all(fixtures.map((fixture) => countLifecycleLockWaiters(fixture.orderId)))
+          return waiting.every((count) => count >= 1)
+        })
+      } finally {
+        signalRelease()
+        await holding
+      }
+      const outcomes = await delivered
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(fixtures.map(() => 'fulfilled'))
+    } finally {
+      await tight.close(true)
+    }
+
+    for (const fixture of fixtures) {
+      expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: true })
     }
   }, CASE_TIMEOUT_MS)
 })

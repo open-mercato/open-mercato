@@ -24,6 +24,7 @@ jest.mock('pg', () => ({
   })),
 }))
 
+import { Client, Pool } from 'pg'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import {
@@ -40,13 +41,20 @@ import {
   getBrowserEventTransportDiagnostics,
   getBrowserEventTransportState,
   initializeEventTransports,
+  isDefaultPostgresEventTransportSelector,
+  isExplicitBrowserEventTransportSelected,
   onBrowserEventTransportStateChange,
   reportBrowserEventTransportSubscriptionState,
   resetEventTransportRuntimeForTests,
+  resolvePostgresEventTransport,
+  setEventTransportManifestLoader,
+  verifyEventTransportConformance,
   type EventTransportDefinition,
   type EventTransportRuntime,
   type EventTransportState,
 } from '../transport'
+import postgresEventTransportMetadata from '@open-mercato/event-transport-provider-postgres/package.json'
+import { eventTransport as postgresEventTransport } from '@open-mercato/event-transport-provider-postgres'
 
 createModuleEvents({
   moduleId: 'event_transport_unit_test',
@@ -263,6 +271,54 @@ describe('OSS browser event transport host seam', () => {
     expect(pgPoolQueryMock).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['bootstrap', 'private-first'])('shares registered PostgreSQL settings with private coordination under NATS (%s)', async (mode) => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'open-mercato/nats'
+    const nats = createStubTransport({ id: 'open-mercato/nats' })
+    const channel = 'private_coordination'
+    const connectionString = 'postgres://localhost:5432/coordination'
+    const settings = jest.fn(() => ({ connectionString, channel, publisherPoolMax: 3 }))
+    const load = jest.fn(async () => postgresEventTransport)
+    const registrations = [nats.registration, defineEventTransportRegistration({
+      packageMetadata: postgresEventTransportMetadata,
+      load,
+      settings,
+    })]
+    const manifest = jest.fn(async () => ({ eventTransportProviders: registrations }))
+    if (mode === 'bootstrap') await initializeEventTransports(registrations)
+    else setEventTransportManifestLoader(manifest)
+
+    const received = jest.fn()
+    const unsubscribe = registerCrossProcessEventListener(received, { lane: 'private' })
+    try {
+      await publishCrossProcessEvent('event_transport_unit_test.private', { documentId: 'written' }, { tenantId: 't1' })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(Client).toHaveBeenCalledWith(expect.objectContaining({ connectionString }))
+      expect(Pool).toHaveBeenCalledWith(expect.objectContaining({ connectionString, max: 3 }))
+      expect(pgPoolQueryMock).toHaveBeenCalledWith('SELECT pg_notify($1, $2)', [channel, expect.any(String)])
+      expect(nats.published).toHaveLength(0)
+      expect(nats.loadMock).toHaveBeenCalledTimes(mode === 'bootstrap' ? 1 : 0)
+      const remote = {
+        event: 'event_transport_unit_test.private',
+        payload: { documentId: 'remote' },
+        options: { tenantId: 't1' },
+        originPid: 99999,
+        originInstanceId: 'other-replica',
+      }
+      pgClientNotificationHandler?.({ channel, payload: JSON.stringify(remote) })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(received).toHaveBeenCalledWith(remote)
+      await resolvePostgresEventTransport()
+      expect(manifest).toHaveBeenCalledTimes(mode === 'bootstrap' ? 0 : 1)
+      expect(settings).toHaveBeenCalledTimes(1)
+      expect(load).toHaveBeenCalledTimes(1)
+    } finally {
+      unsubscribe()
+      await closeEventTransports()
+    }
+    expect(pgPoolEndMock).toHaveBeenCalledTimes(1)
+    expect(pgClientEndMock).toHaveBeenCalledTimes(1)
+  })
+
   it('enforces receiver-side lane isolation, ignores PG browser envelopes when alternate is active, and notifies on state transitions', async () => {
     process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/browser-transport'
     const stub = createStubTransport()
@@ -399,5 +455,58 @@ describe('OSS browser event transport host seam', () => {
     ).resolves.toBeUndefined()
     expect(pgPoolQueryMock).not.toHaveBeenCalled()
     expect(CROSS_PROCESS_EVENT_INSTANCE_ID.length).toBeGreaterThan(0)
+  })
+
+  it('uses the registered default @open-mercato/event-transport-provider-postgres package and honors its settings when unset or explicitly selecting open-mercato/postgres', async () => {
+    const registration = defineEventTransportRegistration({
+      packageMetadata: postgresEventTransportMetadata,
+      load: async () => postgresEventTransport,
+      settings: () => ({ channel: 'custom_om_bridge' }),
+    })
+
+    expect(isDefaultPostgresEventTransportSelector(undefined)).toBe(true)
+    expect(isDefaultPostgresEventTransportSelector('open-mercato/postgres')).toBe(true)
+    expect(isDefaultPostgresEventTransportSelector('@open-mercato/event-transport-provider-postgres')).toBe(true)
+    expect(isDefaultPostgresEventTransportSelector('open-mercato/nats')).toBe(false)
+
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'open-mercato/postgres'
+    expect(isExplicitBrowserEventTransportSelected()).toBe(false)
+    await initializeEventTransports([registration])
+
+    expect(getBrowserEventTransportDiagnostics()).toEqual({
+      mode: 'default',
+      providerId: 'open-mercato/postgres',
+      lane: 'browser',
+      state: 'ready',
+    })
+
+    await publishCrossProcessEvent('event_transport_unit_test.staff', { id: 'pg-custom-1' }, { tenantId: 't1' })
+    expect(pgPoolQueryMock).toHaveBeenCalledWith(
+      'SELECT pg_notify($1, $2)',
+      ['custom_om_bridge', expect.any(String)],
+    )
+  })
+
+  it('passes the shared v1 event transport conformance harness for @open-mercato/event-transport-provider-postgres', async () => {
+    const result = await verifyEventTransportConformance({
+      definition: postgresEventTransport,
+      expectedId: 'open-mercato/postgres',
+      expectedPackageName: '@open-mercato/event-transport-provider-postgres',
+      expectedEdition: 'oss',
+      createSettings: () => ({}),
+      deliverMessage: (serialized) => {
+        pgClientNotificationHandler?.({
+          channel: 'om_event_bridge',
+          payload: serialized,
+        })
+      },
+    })
+
+    expect(result).toEqual({
+      providerId: 'open-mercato/postgres',
+      packageName: '@open-mercato/event-transport-provider-postgres',
+      namespace: 'postgres',
+      roundTripVerified: true,
+    })
   })
 })

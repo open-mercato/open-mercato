@@ -9,7 +9,7 @@ export const tourAnchors = defineTourAnchors([
   },
   {
     id: 'workflows.definition.steps',
-    description: 'The workflow studio canvas that shows the definition steps.',
+    description: 'The START step card on the workflow studio canvas, where the definition steps begin.',
     routes: ['/backend/definitions/visual-editor'],
   },
   {

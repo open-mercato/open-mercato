@@ -1,7 +1,14 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { McpToolDefinition, McpToolRegistry, ToolRegistrationOptions } from './types'
+import { resolveExternalRuntimeHiddenReason } from './external-runtime-exposure'
 
 const logger = createLogger('ai_assistant')
+
+function warnOnHiddenExternalRuntimeTool(tool: McpToolDefinition): void {
+  const reason = resolveExternalRuntimeHiddenReason(tool)
+  if (reason === null || reason === 'not_opted_in') return
+  logger.warn('Tool opts into the external-runtime channel but stays hidden', { toolName: tool.name, reason })
+}
 
 /**
  * Global tool registry singleton.
@@ -24,6 +31,7 @@ class ToolRegistryImpl implements McpToolRegistry {
     }
 
     this.tools.set(tool.name, tool as McpToolDefinition)
+    warnOnHiddenExternalRuntimeTool(tool as McpToolDefinition)
 
     if (options?.moduleId) {
       const existing = this.moduleMap.get(options.moduleId) ?? []

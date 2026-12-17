@@ -123,6 +123,16 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['customers', 'entities'],
   },
+  {
+    id: 'phone_calls.seed-transcript-encryption-map',
+    version: '0.11.0',
+    messageKey: 'phone_calls.config.upgradeActions.transcriptEncryptionMap.message',
+    ctaKey: 'phone_calls.config.upgradeActions.transcriptEncryptionMap.cta',
+    successKey: 'phone_calls.config.upgradeActions.transcriptEncryptionMap.success',
+    loadingKey: 'phone_calls.config.upgradeActions.transcriptEncryptionMap.loading',
+    scope: 'organization',
+    requiredModules: ['phone_calls', 'entities'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {
