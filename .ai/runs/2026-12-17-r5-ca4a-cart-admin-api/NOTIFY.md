@@ -14,3 +14,7 @@
 - List rows are mapped to the §10.2 camelCase row (transformItem), so `grandTotalGrossAmount` sits next to `currencyCode` as the spec names them.
 - Detail keeps the envelope's §10.1 `cart.approval` unchanged and adds a top-level `approval: null` (the reference shape CA7 makes live).
 - ADM-06 enumeration test lands with the re-price route (Step 2.1) so every commit stays green.
+
+## 2026-12-17T17:21:42Z — final gate
+- Full validation gate run (see final-gate-checks.md); all failures pre-existing or fixed on main. build:app needed the 16 GB heap. Playwright not run locally.
+- Spec rev moved to 10.15 on the supervisor's note (CA10a #13017 takes 10.14).
