@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { ZodError } from 'zod'
 import {
   collectPrivacyDeclarations,
   validatePrivacyDeclaration,
@@ -16,6 +17,14 @@ export type PrivacyCoverageViolationCode =
   | 'missing_identifier_kinds'
   | 'duplicate_class_id'
   | 'duplicate_table_claim'
+  | 'missing_privacy_declaration'
+  | 'missing_retention_policy'
+  | 'missing_retention_capability'
+  | 'invalid_retention_policy'
+  | 'unknown_retention_table'
+  | 'unknown_retention_schedule_key'
+  | 'duplicate_retention_schedule_key'
+  | 'unknown_tenant_purge_table'
 
 export type PrivacyCoverageViolation = {
   code: PrivacyCoverageViolationCode
@@ -29,6 +38,8 @@ export type PrivacyCoverageOptions = {
   moduleRoots: string[]
   baselinePath?: string
   maxBaseline?: number
+  requirePrivacyFile?: boolean
+  requireRetentionPolicy?: boolean
   loadDeclaration?: (filePath: string) => Promise<unknown> | unknown
 }
 
@@ -70,6 +81,40 @@ function findPrivacyFile(moduleDir: string): string | null {
   return null
 }
 
+function isModuleDirectory(dir: string): boolean {
+  if (['__tests__', '__integration__', 'core', 'widgets'].includes(path.basename(dir))) return false
+  if ([
+    'migrations/.snapshot-open-mercato.json',
+    'data/entities.ts', 'data/entities.js', 'db/entities.ts', 'db/entities.js',
+  ].some((file) => fs.existsSync(path.join(dir, file)))) return true
+  return ['ts', 'mts', 'js', 'mjs'].some((extension) => {
+    const file = path.join(dir, `index.${extension}`)
+    if (!fs.existsSync(file)) return false
+    const source = fs.readFileSync(file, 'utf8')
+    return /\bexport\s+(?:(?:const|let|var)\s+metadata\b|default\s+(?:metadata\b|\{))/.test(source)
+  })
+}
+
+function declarationViolation(error: unknown, collecting = false): Pick<PrivacyCoverageViolation, 'code' | 'message'> {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('Duplicate retention schedule key')) return { code: 'duplicate_retention_schedule_key', message }
+  if (collecting && message.includes('Duplicate data class id')) return { code: 'duplicate_class_id', message }
+  if (collecting && message.includes('claimed twice')) return { code: 'duplicate_table_claim', message }
+  const cause = error instanceof Error ? error.cause : undefined
+  if (cause instanceof ZodError) {
+    const issue = cause.issues[0]
+    const field = issue?.path[2]
+    if (issue?.path[0] === 'dataClasses' && issue.code === 'custom' && field === 'retentionSetting') {
+      return { code: 'missing_retention_capability', message }
+    }
+    if (issue?.path[0] === 'dataClasses'
+      && ['retentionPolicy', 'retentionMinDays', 'retentionRecommendedDays'].includes(String(field))) {
+      return { code: 'invalid_retention_policy', message }
+    }
+  }
+  return { code: 'invalid_declaration', message }
+}
+
 function readBaseline(baselinePath?: string): string[] {
   if (!baselinePath || !fs.existsSync(baselinePath)) return []
   const raw = JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as unknown
@@ -103,7 +148,7 @@ export async function checkPrivacyCoverage(options: PrivacyCoverageOptions): Pro
       const dir = path.join(root, entry.name)
       const tables = readSnapshotTables(dir)
       const privacyFile = findPrivacyFile(dir)
-      if (tables.length === 0 && !privacyFile) continue
+      if (tables.length === 0 && !privacyFile && !(options.requirePrivacyFile && isModuleDirectory(dir))) continue
       discoveredModules.push({ moduleId: entry.name, dir, tables, privacyFile })
     }
   }
@@ -112,7 +157,14 @@ export async function checkPrivacyCoverage(options: PrivacyCoverageOptions): Pro
   const declarationsByModule = new Map<string, PrivacyModuleDeclaration>()
 
   for (const mod of discoveredModules) {
-    if (!mod.privacyFile) continue
+    if (!mod.privacyFile) {
+      if (options.requirePrivacyFile) violations.push({
+        code: 'missing_privacy_declaration',
+        moduleId: mod.moduleId,
+        message: `Module "${mod.moduleId}" is missing a privacy declaration`,
+      })
+      continue
+    }
     try {
       const loaded = await loadDeclaration(mod.privacyFile)
       const validated = validatePrivacyDeclaration(mod.moduleId, loaded)
@@ -120,9 +172,8 @@ export async function checkPrivacyCoverage(options: PrivacyCoverageOptions): Pro
       validDeclarations.push({ moduleId: mod.moduleId, declaration: validated })
     } catch (error) {
       violations.push({
-        code: 'invalid_declaration',
+        ...declarationViolation(error),
         moduleId: mod.moduleId,
-        message: error instanceof Error ? error.message : String(error),
       })
     }
   }
@@ -130,13 +181,7 @@ export async function checkPrivacyCoverage(options: PrivacyCoverageOptions): Pro
   try {
     collectPrivacyDeclarations(validDeclarations)
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    const code: PrivacyCoverageViolationCode = message.includes('Duplicate data class id')
-      ? 'duplicate_class_id'
-      : message.includes('claimed twice')
-        ? 'duplicate_table_claim'
-        : 'invalid_declaration'
-    violations.push({ code, message })
+    violations.push(declarationViolation(error, true))
   }
 
   const allKnownKeys = new Set<string>()
@@ -151,7 +196,44 @@ export async function checkPrivacyCoverage(options: PrivacyCoverageOptions): Pro
     const exemptInModule = new Set<string>()
 
     if (decl) {
+      const scheduleKeys = new Set((decl.operationalRetention ?? []).map(({ key }) => key))
+      for (const { key, tables } of decl.operationalRetention ?? []) {
+        for (const table of tables) {
+          if (!snapshotSet.has(table)) violations.push({
+            code: 'unknown_retention_table',
+            moduleId: mod.moduleId,
+            table,
+            message: `Retention schedule "${key}" references table "${table}" absent from its module snapshot`,
+          })
+        }
+      }
+      for (const table of Object.keys(decl.tenantPurge ?? {})) {
+        if (!snapshotSet.has(table)) violations.push({
+          code: 'unknown_tenant_purge_table',
+          moduleId: mod.moduleId,
+          table,
+          message: `Tenant purge rule for "${table}" is absent from ${mod.moduleId}'s snapshot`,
+        })
+      }
       for (const dataClass of decl.dataClasses) {
+        if (options.requireRetentionPolicy && !dataClass.retentionSetting && !dataClass.retentionPolicy) {
+          violations.push({
+            code: 'missing_retention_policy',
+            moduleId: mod.moduleId,
+            classId: dataClass.id,
+            message: `Data class "${dataClass.id}" is missing a retention policy`,
+          })
+        }
+        if (dataClass.retentionPolicy?.mode === 'operational') {
+          for (const key of dataClass.retentionPolicy.scheduleKeys ?? []) {
+            if (!scheduleKeys.has(key)) violations.push({
+              code: 'unknown_retention_schedule_key',
+              moduleId: mod.moduleId,
+              classId: dataClass.id,
+              message: `Data class "${dataClass.id}" references undeclared retention schedule "${key}"`,
+            })
+          }
+        }
         if (dataClass.subjectKinds.length > 0 && (!dataClass.identifierKinds || dataClass.identifierKinds.length === 0)) {
           violations.push({
             code: 'missing_identifier_kinds',

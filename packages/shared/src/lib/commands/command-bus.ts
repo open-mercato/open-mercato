@@ -767,7 +767,7 @@ export class CommandBus {
           if (!mergedMeta.undoToken) mergedMeta.undoToken = defaultUndoToken()
           if (mergedMeta.actorUserId === undefined) mergedMeta.actorUserId = replayCtx.auth?.sub ?? null
         }
-        const persisted = await this.persistLog(existing.commandId, syntheticOptions, mergedMeta)
+        const persisted = await this.persistLog(existing.commandId, syntheticOptions, mergedMeta, undoable)
         updated.logMetadata = mergedMeta
         updated.logEntry = persisted
         updated.logEntryId = persisted?.id ?? null
@@ -1118,7 +1118,7 @@ export class CommandBus {
         }
         let logEntry: ActionLog | null
         try {
-          logEntry = await this.persistLog(commandId, executionOptions, mergedMeta)
+          logEntry = await this.persistLog(commandId, executionOptions, mergedMeta, undoable)
         } catch (err) {
           if (!isTransactionalCore) {
             return await recordStandaloneFailure('persist_log', err, mergedMeta)
@@ -1942,7 +1942,8 @@ export class CommandBus {
   private async persistLog<TInput>(
     commandId: string,
     options: CommandExecutionOptions<TInput>,
-    metadata: CommandLogMetadata | null
+    metadata: CommandLogMetadata | null,
+    undoable: boolean,
   ): Promise<ActionLog | null> {
     if (!metadata) return null
     if (metadata.skipLog) return null
@@ -2026,7 +2027,7 @@ export class CommandBus {
 
     if (metadata.replayable === false) {
       delete payload.commandPayload
-    } else {
+    } else if (undoable) {
       const redoInput = metadata.redoInput !== undefined ? metadata.redoInput : options.input
       const redoEnvelope = wrapRedoPayload('commandPayload' in payload ? (payload.commandPayload as unknown) : undefined, redoInput)
       payload.commandPayload = redoEnvelope

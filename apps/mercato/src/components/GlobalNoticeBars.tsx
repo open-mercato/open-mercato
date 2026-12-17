@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@open-
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 const COOKIE_NOTICE_COOKIE = 'om_cookie_notice_ack'
+const COOKIE_NOTICE_BODY_ATTRIBUTE = 'data-om-cookie-notice'
 
 function getCookie(name: string): string | null {
   if (typeof document === 'undefined') return null
@@ -32,6 +33,14 @@ export function GlobalNoticeBars() {
       setShowCookieNotice(true)
     }
   }, [])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !showCookieNotice) return
+    document.body.setAttribute(COOKIE_NOTICE_BODY_ATTRIBUTE, 'visible')
+    return () => {
+      document.body.removeAttribute(COOKIE_NOTICE_BODY_ATTRIBUTE)
+    }
+  }, [showCookieNotice])
 
   if (!showCookieNotice) return null
 

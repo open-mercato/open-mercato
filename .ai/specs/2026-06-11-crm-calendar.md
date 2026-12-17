@@ -395,6 +395,11 @@ None.
 
 ## Changelog
 
+### 2026-12-16 — Issue #12418: contain rejected-save scrolling
+
+- The calendar editor opts its existing body into error-reveal scrolling. The helper scrolls that body directly, preserving error focus and scroll margin without scrolling the dialog shell or outer ancestors. Other forms retain their existing behavior. The shell clips overflow and its body can shrink inside the viewport; header and footer remain outside the scrolling region.
+- `TC-CAL-12418-validation-scroll.spec.ts` covers missing title and missing customer (Email, which still requires a customer), repeated button/keyboard rejection, viewport-visible close/save controls, focused errors, and usable wheel scrolling at desktop/mobile sizes. Validation performs no successful writes. No API, mutation guard, optimistic version, or public component signature changes.
+
 ### 2026-11-22 — Issue #6683: assignable staff in the event editor
 
 - Calendar managers can find and save staff attendees without customer role-management permissions. All-organizations reads filter staff by the caller's organization grants. The browser regression covers mixed staff and customer results and verifies that the selected staff participant persists after save.

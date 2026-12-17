@@ -24,6 +24,7 @@ import {
 } from '../lib/composeSourceChannelType'
 import { delegateComposeToSender, requiresSenderDelegation } from '../lib/composeSenderDelegation'
 import { getExternalEmailBudgetErrorResponse } from '../lib/externalEmailBudget'
+import { getOutboundPolicyErrorResponse } from '../lib/outboundPolicy'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   resolveMessageChannelThreadAccess,
@@ -672,7 +673,13 @@ export async function POST(req: Request) {
     )
     if (!delegated.ok) {
       return Response.json(
-        { error: delegated.error, fieldErrors: delegated.fieldErrors },
+        {
+          error: delegated.error,
+          fieldErrors: delegated.fieldErrors,
+          ...(delegated.code ? { code: delegated.code } : {}),
+          ...(delegated.reasonCode ? { reasonCode: delegated.reasonCode } : {}),
+          ...(delegated.recipients ? { recipients: delegated.recipients } : {}),
+        },
         { status: delegated.status, headers: delegated.headers },
       )
     }
@@ -716,6 +723,8 @@ export async function POST(req: Request) {
   } catch (error) {
     const budgetResponse = getExternalEmailBudgetErrorResponse(error)
     if (budgetResponse) return budgetResponse
+    const policyResponse = getOutboundPolicyErrorResponse(error)
+    if (policyResponse) return policyResponse
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })
