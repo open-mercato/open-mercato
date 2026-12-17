@@ -2,7 +2,7 @@
 title: "Organization-scoped routes must resolve request selection and reject invalid explicit writes"
 modules: ["entities","directory","auth","customer_accounts","notifications","customer_groups"]
 areas: ["module-data","integration","debugging","testing"]
-topics: ["data-scoping","access-control","route-coverage","backward-compatibility","integration-fixtures"]
+topics: ["data-scoping","access-control","route-coverage","backward-compatibility","integration-fixtures","http-status-controls"]
 ---
 
 # Organization-scoped routes must resolve request selection and reject invalid explicit writes
