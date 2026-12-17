@@ -51,16 +51,18 @@ Bundle two security access-control fixes targeting `main` with backports to `rel
 
 ## Progress
 
+PR: #12984
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Port PR #12677 (record_locks target read access + CI fixes)
 
-- [ ] 1.1 Port PR #12677 record_locks target read-access enforcement, docs, and tests
-- [ ] 1.2 Fix module coupling violation, add staff.leave_request policy, and fix client widget 404 degradation with tests
+- [x] 1.1 Port PR #12677 record_locks target read-access enforcement, docs, and tests — 0b3e5befa1
+- [x] 1.2 Fix module coupling violation, add staff.leave_request policy, and fix client widget 404 degradation with tests — 09a4e4b611
 
 ### Phase 2: Port PR #12812 (sales dashboard widget document permissions)
 
-- [ ] 2.1 Port PR #12812 sales dashboard widget document permission enforcement, spec update, and tests
+- [x] 2.1 Port PR #12812 sales dashboard widget document permission enforcement, spec update, and tests — 4754e1d730
 
 ### Phase 3: Validation, PR finalization, review, and QA
 
