@@ -350,3 +350,17 @@ original head and do not clear this architecture finding.
 - [ ] 8.1 Remove the hard optional-module dependency and prove missing-service no-write behavior and exact fixture cleanup.
 - [ ] 8.2 Pass the actual module-coupling check and focused guards; re-review the resulting source.
 - [ ] 8.3 Rebuild the managed environment, qualify three native rounds at the fixed code head, publish evidence and perform terminal cleanup.
+
+Root accepted the conservative cleanup seam: canonical shared `tryResolve`
+soft-resolves the existing audit service; no runtime entity import remains.
+Replay creation uses its actual `log` API with accepted `executionState: undone`.
+Cleanup validates known log/source IDs against exact actor, tenant, organization,
+command and fixture resource identity, then deletes only the owned Todo. Its
+response explicitly declares `auditCleanup: disposable-environment-teardown`.
+Native tests assert that response and subsequent Todo absence. Real audit
+records remain until exact managed database disposal; report their actual
+pre-stop count separately from zero Todos/active fixture roles. Prove the
+cache/queue are private and remove owned cache resources after stopping all
+own processes. No test SQL, production API addition, name/metadata workaround,
+fixture baseline exception or dependency change is needed. Root's later
+retention decision supersedes its earlier integration-only SQL authorization.

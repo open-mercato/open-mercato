@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { CommandBus, registerCommand, type CommandHandler, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
@@ -14,7 +15,7 @@ import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { Todo } from '../../data/entities'
 import { exampleTag } from '../openapi'
@@ -97,6 +98,8 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = schema.safeParse(await readJsonSafe(request, null))
   if (!parsed.success) return response(422)
   const container = await createRequestContainer()
+  const actionLogService = tryResolve<ActionLogService>(container, 'actionLogService')
+  if (!actionLogService) return response(404)
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   if (!scope || scope.selectionRejected || scope.tenantId !== auth.tenantId || !scope.selectedId) return response(403)
   const ctx: CommandRuntimeContext = {
@@ -112,15 +115,12 @@ export async function POST(request: Request): Promise<Response> {
     if (action === 'begin') {
       let source: CommandUndoLogEntry | undefined
       if (replay) {
-        const sourceId = randomUUID()
-        const sourceRow = em.create(ActionLog, {
-          id: sourceId, commandId, resourceKind: RESOURCE, resourceId: operationId,
+        const sourceRow = await actionLogService.log({
+          commandId, resourceKind: RESOURCE, resourceId: operationId,
           actorUserId: auth.sub, tenantId: auth.tenantId, organizationId: scope.selectedId,
           executionState: 'undone',
-          commandPayload: null, snapshotBefore: null, snapshotAfter: null,
-          changesJson: null, contextJson: null, createdAt: new Date(), updatedAt: new Date(),
         })
-        await em.persist(sourceRow).flush()
+        if (!sourceRow) return response(503)
         source = sourceRow
       }
       const executed = await bus.execute<FixtureInput, FixtureResult>(commandId, {
@@ -137,12 +137,15 @@ export async function POST(request: Request): Promise<Response> {
     })
     if (!todo) return response(404)
     if (action === 'cleanup') {
-      await em.nativeDelete(ActionLog, {
-        tenantId: auth.tenantId, organizationId: scope.selectedId, actorUserId: auth.sub,
-        resourceKind: RESOURCE, resourceId: operationId,
-      })
+      const logIds = new Set([record.logEntryId, record.sourceLogId].filter((id): id is string => Boolean(id)))
+      for (const id of logIds) {
+        const entry = await actionLogService.findById(id)
+        if (entry && (!isFixtureLog(entry) || entry.id !== id || entry.commandId !== record.commandId || entry.resourceId !== operationId
+          || entry.actorUserId !== auth.sub || entry.tenantId !== auth.tenantId
+          || entry.organizationId !== scope.selectedId)) return response(404)
+      }
       await em.nativeDelete(Todo, { id: todo.id, tenantId: auth.tenantId, organizationId: scope.selectedId, title: `${TITLE_PREFIX}${operationId}` })
-      return Response.json({ deleted: true })
+      return Response.json({ deleted: true, auditCleanup: 'disposable-environment-teardown' })
     }
     if (action === 'retry-command' || action === 'retry-mode' || action === 'retry-source') {
       await bus.execute(action === 'retry-command'

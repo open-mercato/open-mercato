@@ -32,6 +32,22 @@ function fixture(request: APIRequestContext, actor: ScopedActor, action: string,
   })
 }
 
+async function cleanupFixture(request: APIRequestContext, actor: ScopedActor, operationId: string) {
+  const result = await fixture(request, actor, 'cleanup', operationId)
+  expect(result.status()).toBe(200)
+  expect(await result.json()).toMatchObject({ deleted: true, auditCleanup: 'disposable-environment-teardown' })
+  expect((await fixture(request, actor, 'read', operationId)).status()).toBe(404)
+}
+
+async function cleanupFixtures(request: APIRequestContext, actor: ScopedActor, operationIds: string[]) {
+  try {
+    const results = await Promise.allSettled(operationIds.map((operationId) => cleanupFixture(request, actor, operationId)))
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+  } finally {
+    await actor.cleanup()
+  }
+}
+
 test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries', () => {
   test.setTimeout(180_000)
 
@@ -73,8 +89,7 @@ test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries
       await expect(page.getByRole('textbox').first()).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath('native-login-mobile.png'), fullPage: true })
     } finally {
-      for (const operationId of operations) expect((await fixture(request, actor, 'cleanup', operationId)).status()).toBe(200)
-      await actor.cleanup()
+      await cleanupFixtures(request, actor, operations)
     }
   })
 
@@ -85,7 +100,7 @@ test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries
     try {
       other = await createMinimalRoleUser(request, { features: ['example.todos.manage'], label: '12999-other' })
       expect((await fixture(request, owner, 'begin', operationId)).status()).toBe(503)
-      for (const action of ['read', 'reconcile'] as const) {
+      for (const action of ['read', 'reconcile', 'cleanup'] as const) {
         const denied = await fixture(request, other, action, operationId)
         expect(denied.status()).toBe(404)
         expect(await denied.json()).not.toHaveProperty('committed')
@@ -99,9 +114,11 @@ test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries
       const recovered = await fixture(request, owner, 'reconcile', operationId)
       expect(await recovered.json()).toMatchObject({ reconciled: true, committed: true })
     } finally {
-      expect((await fixture(request, owner, 'cleanup', operationId)).status()).toBe(200)
-      await other?.cleanup()
-      await owner.cleanup()
+      try {
+        await cleanupFixtures(request, owner, [operationId])
+      } finally {
+        await other?.cleanup()
+      }
     }
   })
 
@@ -118,8 +135,7 @@ test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries
       const result = await recovered.json() as FixtureResponse
       expect(result).toMatchObject({ committed: true, mode: 'redo', reconciled: true, hasUndoToken: true, hasRedoInput: true })
     } finally {
-      expect((await fixture(request, actor, 'cleanup', operationId)).status()).toBe(200)
-      await actor.cleanup()
+      await cleanupFixtures(request, actor, [operationId])
     }
   })
 })
