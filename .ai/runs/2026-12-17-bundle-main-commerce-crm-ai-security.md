@@ -70,7 +70,7 @@ PR: #13000
 
 ### Phase 6: Bounded WMS live-variant fixture follow-up (first pending work)
 
-- [ ] 6.1 Reproduce and correct only the missing live scoped catalog variant fixture; pass the actual unchanged race assertions against disposable PostgreSQL.
+- [x] 6.1 Reproduce and correct only the missing live scoped catalog variant fixture; pass the actual unchanged race assertions against disposable PostgreSQL. — 9ab4e34a358e34d2d6b55330624df4410a4a58b3
 - [ ] 6.2 Publish existing-PR update and bounded evidence; release own resources and claim without changing standing hosted CI or human QA gates.
 
 ### Phase 1: Agent Orchestrator deal facts (#12715 / Closes #12059)
@@ -208,3 +208,18 @@ Final managed evidence (each report links full raw native/PG JSON, logs, budget 
 - [Round3](https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-3/report.md) — six native cases+21/23 PG at25bb; proposal20s at ecf1.
 
 Source reports and the exact one-line policy clearance are published under the same dedicated evidence branch; final PR verification links them. Native/human approval and merge authority remain independent.
+
+### Bounded WMS race fixture qualification (2026-12-17)
+
+- Trusted public starting head: `cb34d1a12709d5919ed3edc310812cf07ec91ea4`. Fresh ownership check found no atomic lease or active foreign claim; this maintainer-commissioned run acquired its own create-only lease without force and retained the pre-existing assignee.
+- Actual unchanged test at plan-only commit `c57a309af4` reproduced the hosted red against its own disposable PostgreSQL16: 1 failed test, both top-ups rejected `insufficient_stock`, after the exact two-waiter assertion passed. An earlier source-resolution setup failure is retained separately and is not counted as reproduction.
+- Correction `9ab4e34a358e34d2d6b55330624df4410a4a58b3` adds only four lines: parameterized insertion of `(variantId, organizationId, tenantId, deleted_at=null)` into the existing catalog fixture; nullable product_id remains null. All original test lines, case identity, two balances10, two requests5, demand8, exact advisory-lock key, two observed waiters, both fulfilled outcomes, total8/two reservations and timeouts remain unchanged.
+- Actual committed corrected test at that SHA passes: 1 test / 4 assertions, one invocation, 0 failed/pending/skipped/retries. Local Node24.22.3, explicit TypeScript JS6.0.3 compiler, inherited strict settings, own core Jest config and Node/Jest source fences resolved180 own source files. Third-party dependencies were reused read-only; internal workspace imports were redirected to this checkout's source with foreign-worktree/dist fallback refused. No dependency, lockfile, generated, production or Kafka change.
+- Raw `red.log`/`red-results.json`, `green.log`/`green-results.json`, exact harness/command/source maps, minimal diff, immutable provenance and Docker cleanup are retained in cezar Assets for task `3c7271fb-2ce9-4402-a7a7-656228b94c6c` and delivered to the parent as `commerce-wms-fixture-followup.md/json` plus the `commerce-wms-fixture-evidence/` folder. This race fixture is outside the earlier69-file qualification manifest; all68 nonplan reviewed blobs, including all67 package files and original native case identities, are unchanged from cb34. Earlier QA remains attributed to its actual historical heads.
+- Both test-owned PostgreSQL containers and both Ryuk containers were removed by normal teardown; their two exact anonymous PG volumes are absent. No developer container/database/environment or serving/browser process was started or modified. Own claim release follows the existing-PR publication, with the exact atomic lease and no successor deletion.
+- Bounded source assessment: no additional actionable finding in this four-line fixture change. This is not an independent approving review or QA self-signoff. Existing `changes-requested`, priority-high/risk-high and human monetary QA remain. The full hosted gate is red/incomplete (Kafka, documents and ephemeral failures at cb34); parent owns subsequent current-head CI and Kafka diagnosis. No local full-gate substitute, native re-execution, skip or waiver is claimed.
+
+### Outstanding whole-basket gates (parent follow-up)
+
+- [ ] Current-head hosted configured validation gate must pass; Kafka failure and unfinished/failing ephemeral integration remain independently owned by the parent.
+- [ ] Independent GitHub review and protected human monetary QA remain requested; this bounded fixture repair supplies neither approval.
