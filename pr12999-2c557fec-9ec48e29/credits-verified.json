@@ -1,0 +1,215 @@
+[
+  {
+    "pr": 12688,
+    "state": "closed",
+    "head": "fd7a672f3639abc30f2ad53444cb8288b58ed2bd",
+    "sourceBranch": "fix/issue-10195-shared-auth-quota",
+    "sourceRepo": "open-mercato/open-mercato",
+    "commits": [
+      {
+        "sha": "22a91b207f0577955354b41ded5e527b85ed3a8c",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T17:37:25Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T17:37:25Z"
+        },
+        "message": "fix(auth): restore the shared fallback quota (#10195)\n\nForward-port release correction 7ae63b8e and preserve trusted IP, signed returning-client isolation, and required shared-store behavior on main."
+      },
+      {
+        "sha": "1a6b2d6cf669af277bb8a20d214c90e5ca8d30e6",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T17:59:35Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T17:59:35Z"
+        },
+        "message": "fix(auth): align outage tests with the shared fallback quota"
+      },
+      {
+        "sha": "9608556224fe2e955dfaa19e5d873791ad742d03",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T19:30:04Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T19:30:04Z"
+        },
+        "message": "Merge remote-tracking branch 'origin/main' into repair/661d2780-12688"
+      },
+      {
+        "sha": "fa7cdb9d2992d794731c6a863d09bab4bd98253b",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T20:24:12Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T20:24:12Z"
+        },
+        "message": "fix(cli): preserve the auth quota during fixture readiness"
+      },
+      {
+        "sha": "fd7a672f3639abc30f2ad53444cb8288b58ed2bd",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T20:24:12Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-15T20:24:12Z"
+        },
+        "message": "docs(runs): record auth quota fixture validation"
+      }
+    ]
+  },
+  {
+    "pr": 12935,
+    "state": "closed",
+    "head": "a231a187daeb678c2dad5e7eb85c6b747dabdac2",
+    "sourceBranch": "fix/issue-12859-encryption-write-http-error",
+    "sourceRepo": "open-mercato/open-mercato",
+    "commits": [
+      {
+        "sha": "a231a187daeb678c2dad5e7eb85c6b747dabdac2",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T05:17:36Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T05:17:36Z"
+        },
+        "message": "fix(encryption): restore HTTP 503 for post-commit write failures (#12859)"
+      }
+    ]
+  },
+  {
+    "pr": 12936,
+    "state": "closed",
+    "head": "b12982372ee6287dc42af8853560fea92b3d25ef",
+    "sourceBranch": "fix/issue-12858-command-recovery",
+    "sourceRepo": "open-mercato/open-mercato",
+    "commits": [
+      {
+        "sha": "b12982372ee6287dc42af8853560fea92b3d25ef",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T05:17:47Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T05:17:47Z"
+        },
+        "message": "fix(security): authorize command recovery (#12858)"
+      }
+    ]
+  },
+  {
+    "pr": 12937,
+    "state": "closed",
+    "head": "1af5c00e603f89f29129e60f849dde5d52622d3f",
+    "sourceBranch": "fix/dependabot-630-vite",
+    "sourceRepo": "open-mercato/open-mercato",
+    "commits": [
+      {
+        "sha": "bfb92769ceb50a942e82f5ea8e88def3fb2c7641",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T06:03:07Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T06:03:07Z"
+        },
+        "message": "docs(runs): add execution plan for dependabot-630-vite"
+      },
+      {
+        "sha": "378a2f501f7004a07e34e3d5f7cbf8b39514e498",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T06:05:51Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T06:05:51Z"
+        },
+        "message": "fix(deps): upgrade Vite to 8.2.6 for Dependabot alert 630"
+      },
+      {
+        "sha": "1af5c00e603f89f29129e60f849dde5d52622d3f",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T06:05:53Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T06:05:53Z"
+        },
+        "message": "docs(runs): record Vite resolution evidence"
+      }
+    ]
+  },
+  {
+    "pr": 12941,
+    "state": "closed",
+    "head": "d1128c7e3ef8c5022a6eddc4426d3de4b619453d",
+    "sourceBranch": "fix/issue-10926-production-bind-address",
+    "sourceRepo": "open-mercato/open-mercato",
+    "commits": [
+      {
+        "sha": "2a64dd7227f4b4d955adfec4607c828109dea2ea",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T08:13:27Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T08:13:27Z"
+        },
+        "message": "fix(cli): support an explicit production bind address (#10926)"
+      },
+      {
+        "sha": "d1128c7e3ef8c5022a6eddc4426d3de4b619453d",
+        "author": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T08:20:09Z"
+        },
+        "committer": {
+          "name": "open-mercato-maintenance[bot]",
+          "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+          "date": "2026-12-17T08:20:09Z"
+        },
+        "message": "fix(cli): forward the bind address through root start"
+      }
+    ]
+  }
+]
