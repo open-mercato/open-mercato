@@ -2,113 +2,170 @@
 
 ## TLDR
 
-People who may view a record must be able to read its values. Today `CrudForm` dims its read-only body and covers it with a blurred layer. This proposal places the supplied view-only notice above legible fields while preserving the existing prevention of editing and submission.
+A user allowed to view a record must be able to read its complete text, including a description longer than a textarea viewport. Add an opt-in `readOnlyDisplay="readable"` presentation to the existing shared `CrudForm`: built-in text and textarea values become labelled, selectable, wrapping display text, with the supplied notice above the body. Preserve the existing `overlay` default, `fields` presentation, authorization and mutation boundaries.
 
-Refs #11227.
+Refs #11227. This document proposes future runtime work; it does not implement that issue. Runtime PR #11241 is separately claimed and must be reconciled with this design before adoption.
 
 ## Overview and Problem Statement
 
-Issue #11227 reports that permitted record data is hard to read beneath an overlay. The reported Catalog Services page belongs to unmerged #9092, but the owning `CrudForm` implementation and Customer Groups consumers already exist on main. `CrudForm.tsx` applies `opacity-70`, background coverage and backdrop blur to its read-only body. This is one shared presentation capability; it does not depend on Catalog Services landing.
+The original issue described an obscured view-only Services form. The shared cause also exists in an existing Customer Groups edit page; this capability does not depend on the previously cited unmerged Services PR #9092.
 
-## Resolved assumptions (autonomous defaults)
+### Current implementation, verified on 2026-12-17
+
+- [CrudForm](../../packages/ui/src/backend/CrudForm.tsx) accepts `readOnly`, caller-owned `readOnlyOverlay`, and `readOnlyDisplay: 'fields' | 'overlay'`, defaulting to `overlay`.
+- Explicit overlay mode wraps the body with pointer/selection suppression, dimming, covering blur, focus blur and keyboard prevention.
+- Existing `fields` mode bypasses that wrapper and disables controls through a fieldset and `disabled` field props. Its `setValue` is guarded; submission returns early for every read-only mode. `readOnlyOverlay` is currently ignored in fields mode.
+- Record-access metadata with `canEdit === false`, when the caller has not explicitly set `readOnly`, selects `fields` and adds its own translated notice. That automatic choice must remain unchanged.
+- The actual [Customer Groups consumer](../../packages/customer-groups/src/modules/customer_groups/backend/customer-groups/[id]/edit/page.tsx) supplies explicit `readOnly`, a translated notice and a built-in description textarea. The old core path is a deprecated re-export, not the implementation.
+- Customer people/company v2 pages already opt into `fields`; this proposal does not silently migrate them.
+
+Inherited review 6110274950 on #11240 correctly identified that moving a notice while retaining inaccessible fixed-height textareas does not expose their overflow. Removing blur alone is insufficient.
+
+## Scope and Resolved Assumptions
+
+One capability: readable built-in text and multiline values on an explicitly view-only shared form, adopted first by Customer Groups.
 
 | Question | Decision | Rationale |
 | --- | --- | --- |
-| Apply only to Services or all read-only forms? | Change the existing shared wrapper. | The issue explicitly names other consumers and shared presentation. |
-| Enable interaction with custom widgets? | Preserve existing pointer, focus, keyboard and submit guards. | Removing visual obstruction must not create new writes. |
-| Change the public prop name? | Keep `readOnlyOverlay` and render its content above the body. | Existing consumers keep compiling and supplying their own translated notice. |
-| Add a notice when none is supplied? | Render no empty notice. | Avoid inventing user-facing copy or an empty card. |
+| Replace every existing overlay? | Add a third opt-in presentation and migrate the named consumer explicitly. | Public defaults and existing modes stay compatible. |
+| Make a disabled textarea scrollable? | Render its full value as non-input display text. | Reading no longer depends on focus or dragging a disabled control. |
+| Remove all interaction guards? | Permit reading and selection in display text; retain guarded writes and inert custom surfaces. | Readability does not grant editing. |
+| Add a default notice? | Use caller-owned notice; preserve existing record-access notice behavior. | Avoid new or duplicated permission copy. |
+| Redesign arbitrary custom/rich-text widgets? | Defer universal display renderers; block adoption where a required value remains clipped. | Keep one text-readability fix separate from a widget framework. |
+
+Non-goals: changing existing mode semantics/defaults, automatically changing record-access mode selection, global migration of consumers, a new detail-page framework, provider/API/schema/ACL changes, evaluating unmerged Services runtime, or landing #11241 implementation in this design PR.
 
 ## Proposed Solution
 
-Render the existing notice in normal document flow before the read-only body. Remove the body dimming, blur and covering layer. Keep the form values and current layout, permission checks, guarded injection context, mutation guards and absence of Save/Delete actions. Editable mode keeps its current rendering.
+Extend the existing optional union to `'fields' | 'overlay' | 'readable'`. With effective read-only state and readable mode:
 
-A separate display-only page per consumer would duplicate layout and field logic. Converting every custom widget to a new display contract is beyond this presentation change.
+1. Render supplied `readOnlyOverlay` content once in normal flow above the body. With no supplied node, render no empty card. Preserve the distinct automatic record-access notice; deduplicate only an identical notice node, not guessed translated text.
+2. Render visible built-in `text` and `textarea` values as labelled, escaped text from already-loaded values. Preserve newlines and wrap long tokens with semantic typography/spacing. Use content-driven height: no line clamp, fixed maximum height or nested overflow trap. Empty/null values use the existing translated empty-value convention, never a fabricated value.
+3. Permit browser selection, copying, page scrolling and accessible reading. Do not mount writable inputs for these two field types in this mode. Do not install the overlay's blanket focus blur or blanket key prevention on the readable text container.
+4. Keep all other fields disabled and custom field/group/injection content disabled/inert. Guard setters, fieldset-management actions and section-mutation callbacks in readable mode as well as existing applicable guards. Do not invoke disabled content through a second unguarded path.
+5. Keep the `formReadOnly` submit early return, hidden Save/Delete and authoritative API authorization. Enter, Cmd/Ctrl+Enter, `requestSubmit()` and retained callback references cannot initiate a write. Reading and permitted navigation remain available.
+6. Share dispatch across grouped, ungrouped and embedded layouts, respecting existing hidden field/group filtering and section projection. Never render hidden or access-redacted raw values to make them readable.
+7. Customer Groups explicitly opts into readable mode only when view-only. A managing user keeps editable controls, validation and optimistic locking.
+
+Never dump opaque custom object values as JSON: they may contain private/hidden data. If a necessary custom/rich-text value cannot be read in its guarded existing presentation, record the gap and retain the prior mode for that consumer until a separately reviewed display adapter exists. This does not block the named built-in description case.
 
 ## Delta
 
 ### Capability: crud-form-read-only
 
-#### MODIFIED Requirement: Readable read-only form presentation
-The system SHALL show read-only form values at their normal contrast, without a covering layer, and SHALL place supplied view-only notice content above the body.
+#### ADDED Requirement: Complete built-in text display
 
-##### Scenario: View-only user opens a record
-- WHEN a form renders with `readOnly` and a supplied notice
-- THEN the notice precedes the body in document flow and no blur, dimming or covering layer obscures the fields.
+The system SHALL display every visible built-in text/textarea value completely in opt-in readable mode, without a covering layer or clipped input viewport.
 
-##### Scenario: No notice supplied
-- WHEN a read-only form has no `readOnlyOverlay` content
-- THEN the values remain visible without an empty notice card.
+##### Scenario: Description exceeds the textarea viewport
 
-Frozen by: `packages/ui/src/backend/__tests__/CrudForm.render.test.tsx`
+- GIVEN a view-only Customer Group with a test-owned description of at least 30 lines, a unique final-line marker, Unicode and a long unbroken token
+- WHEN its edit route opens at 320 px and 1440 px, and at 200% zoom
+- THEN the complete text including the final marker is reachable by normal page scrolling, wraps without horizontal page overflow and can be selected/copied.
+- AND field labels and line breaks remain perceivable to assistive technology.
 
-#### ADDED Requirement: Preserved read-only write prevention
-The system SHALL retain existing pointer, focus, keyboard and submit prevention for read-only form bodies and SHALL hide Save and Delete.
+##### Scenario: Hidden data
 
-##### Scenario: Read-only submission attempted
-- WHEN a user attempts Enter, Cmd/Ctrl+Enter or native form submission in read-only mode
-- THEN no submit callback or mutation executes and Save/Delete remain absent.
+- GIVEN hidden fields/groups or server-redacted data
+- THEN readable presentation does not reconstruct, reveal or fetch their values.
 
-##### Scenario: Editable form
-- WHEN `readOnly` is false
-- THEN editing and submission continue normally and no view-only notice appears.
+#### ADDED Requirement: Readable presentation preserves mutability boundaries
+
+The system SHALL deny read-only writes while permitting safe reading.
+
+##### Scenario: Write attempted in readable mode
+
+- WHEN pointer/keyboard activation targets custom controls, fieldset management or injected actions, or a stale field/section callback is invoked
+- THEN no setter, section mutation, submit callback or write request executes.
+- AND Enter, Cmd/Ctrl+Enter and native `requestSubmit()` do not submit; Save/Delete remain absent.
+- AND selecting/copying text and scrolling the page still work.
+
+##### Scenario: Existing modes and editable mode
+
+- WHEN `readOnlyDisplay` is omitted or explicitly `overlay`
+- THEN existing overlay behavior and notice placement remain unchanged.
+- WHEN explicit `fields` or automatic record-access-driven fields mode applies
+- THEN existing disabled controls and notice behavior remain unchanged.
+- WHEN effective read-only state is false
+- THEN even a supplied readable mode does not change ordinary editing, submission, deletion or optimistic locking.
+
+##### Scenario: Supplied and absent notice
+
+- THEN a supplied notice precedes readable values without overlap, and an absent notice creates no empty card.
+- AND an existing record-access notice is not lost or duplicated.
+
+Future regression owner: [CrudForm.render.test.tsx](../../packages/ui/src/backend/__tests__/CrudForm.render.test.tsx). These are acceptance scenarios, not tests already shipped by this design PR.
 
 ## Architecture
 
-The change belongs entirely to `@open-mercato/ui` and the existing `CrudForm` wrapper used by grouped and ungrouped layouts. Existing module consumers receive the corrected presentation through the real shared call site. No new module, provider, dependency or registry is introduced.
+Reuse `CrudForm` field/group resolution, visibility filtering, `FieldControl` dispatch and mutation guards. A small presentation helper may render the two built-in types but must be shared by grouped and ungrouped call sites. Do not add a page-specific form framework, event bus, cache, provider, registry or runtime dependency.
 
 ### Frontend Architecture Contract
 
-| Surface | Boundary and data owner |
-| --- | --- |
-| Existing backend record pages | Existing route roots and API reads remain owners of permissions and record data. |
-| `CrudForm.tsx` | Existing client component owns form state, DOM focus and submit prevention; no new client root or provider. |
+| Surface / client file | Existing responsibility | Proposed boundary |
+| --- | --- | --- |
+| Shared `packages/ui/src/backend/CrudForm.tsx` | Existing client component owns form state, DOM events and guarded mutations. | Reuse that boundary, no provider or new client root. Retain the existing large-component exception, bounded to dispatch plus a small leaf/helper. |
+| `packages/customer-groups/src/modules/customer_groups/backend/customer-groups/[id]/edit/page.tsx` | Existing client route owns loaded record, permission decision and submit handler. | Only explicit opt-in; no moved data owner or new client root. Do not expand the existing large route with duplicate field logic. |
+| Existing API and backend shell | Existing server authorization, selected scope and route bootstrap. | No boundary or bootstrap change. |
 
-The existing large shared component is retained for this focused wrapper change; no new component family or heavy import is added. Budgets: zero new client roots, providers or runtime dependencies; no added requests; static client-boundary check and production build evidence where available. Hydration and interactions are covered through a real Customer Groups read-only edit route and the shared form tests.
+Budgets: zero new client roots/providers/heavy libraries, zero added requests and no additional full-form value serialization. Text rendering is linear in already-loaded visible text length. Long text increases DOM height; preserve page scrolling and measure the 30-line/long-token fixture without adding a virtualized editor.
+
+Before runtime merge, capture client-boundary checks, production build/bundle evidence and hydration/interaction smoke on the Customer Groups route. No new editor import at page/provider root. This design PR provides no runtime/bundle/RAM measurement.
 
 ## Data Models and API Contracts
 
-No entity, migration, API request/response, permission ID or tenant-scoping change. Integration tests create their own role, user and customer-group fixtures through existing APIs and clean them up. No new API path is introduced.
+No new entities, columns, migrations, money values, events, jobs or API shapes. Existing permission IDs, tenant/organization scoping, encryption and response redaction remain authoritative. Display only values the authorized page already received.
 
-## Migration and Backward Compatibility
+The [Customer Groups resource route](../../packages/customer-groups/src/modules/customer_groups/api/customer-groups/route.ts) exports existing CRUD handlers. Runtime tests use its `/api/customer_groups/customer-groups` GET/POST/PUT/DELETE contract and test-owned role/user/group fixtures. No convenience endpoint or bypass of `apiCall`/CRUD helpers. Direct denied updates must remain denied server-side; absence of a client request alone is insufficient authorization evidence.
 
-Keep `readOnly` and `readOnlyOverlay` prop names, types and optionality. The notice content remains caller-owned and translated. Only the placement of the supplied node changes, as explicitly requested in #11227. Existing read-only write protection and editable behavior remain in place. Rollback is a presentation-only code revert; stored data needs no migration.
+## Migration & Backward Compatibility
+
+The only proposed public addition is one accepted value in the optional `readOnlyDisplay` union. Keep prop names, optionality, exports, default `overlay`, existing `fields`, `readOnlyOverlay` semantics in both existing modes, `CrudFormGroup.id` values, injection spot IDs and render callback signatures. Record-access denial keeps taking precedence over caller editability and retains its current automatic mode selection.
+
+Customer Groups makes a visible explicit opt-in; release notes must describe that presentation change. No removed contract, deprecation waiver or schema migration. Rollback removes the opt-in without altering stored data. Downstream adoption must be checked before ever removing the new union member; removal requires the standard deprecation protocol.
 
 ## UI/UX
 
-Use the existing notice supplied by the caller, in flow above the body, with design-system spacing. Read-only fields retain their original foreground and background. Test long translated notices at 320 px and 1440 px; the notice must not overlap the first field. Empty, loading and error states keep existing handling. No new strings, icons or status colors.
+Use existing labels and semantic design tokens with newline preservation and long-token wrapping. No hardcoded status colors, arbitrary font/spacing values, new icons or unsafe HTML. Markup-like built-in values display as text; rich-text rendering is outside this MVP.
 
-Research: [React-admin Show](https://marmelab.com/react-admin/Show.html) uses readable field layouts for display views; its [input documentation](https://marmelab.com/react-admin/Inputs.html#readonly) separates mutability from visual presentation. This proposal reuses our shared form instead of adopting another framework or its authorization model.
+Notices remain translated caller-owned nodes. Verify long translated notices at both widths without overlap; loading/error/empty states retain existing handling. Other disabled/custom content may remain non-selectable: the complete-text promise applies to the two built-in types, not a universal widget renderer.
 
 ## Risks & Impact Review
 
-| Severity | Failure scenario | Mitigation and residual risk |
-| --- | --- | --- |
-| High | Removing a covering layer permits a custom widget mutation. | Preserve pointer/focus/keyboard guards and submit early return; regress custom control and native submit attempts. Server authorization remains authoritative. |
-| Medium | Existing notice nodes assume centered positioning. | Exercise an existing Customer Groups notice and long text in narrow and wide viewports. Supplied custom content can still have its own layout. |
-| Low | Grouped and embedded layouts diverge. | Exercise both shared-wrapper call sites and preserve action behavior. |
+| Severity | Failure scenario / affected area | Mitigation | Residual risk |
+| --- | --- | --- | --- |
+| High | Removing overlay protection enables a custom/group/injection mutation. | Keep non-text surfaces disabled/inert; guard setters/section callbacks and server authorization; assert zero callbacks/requests including stale references. | Hostile extension code may issue requests; server RBAC must deny unauthorized writes. |
+| High | Fallback reveals hidden field/object data. | Use visible projection only, no raw object serialization; test hidden/redacted values and wrong-org reads. | Pre-existing API disclosure requires separate repair if found. |
+| Medium | Text remains clipped or copying is blocked. | Real 30-line/final-marker/long-token browser checks at both widths/zoom; selection/copy and scroll. | Arbitrary custom/rich-text fields need separate adapter review before adoption. |
+| Medium | Global change breaks callers. | Additive opt-in only; tests pin overlay default, fields and metadata-driven selection. | Consumers must deliberately adopt and validate their custom surfaces. |
+| Low | Grouped/ungrouped/embedded dispatch diverges or text expands layout. | Shared helper; fixture matrix with hidden groups, loading/error/empty and overflow checks. | Very large already-authorized text can make a long page; no extra fetch or virtualization. |
 
 ## Integration Coverage
 
-- Existing Customer Groups detail/update APIs: create test-owned fixtures, read back the group, and verify no update is sent from a view-only form; existing server permission checks remain unchanged.
-- `/backend/customer-groups/<id>/edit`: viewer sees readable data and notice, no Save/Delete, keyboard cannot submit; manager can edit normally.
-- Shared grouped and ungrouped form regressions: supplied/absent notice, presentation and blocked writes. No Catalog Services path is claimed tested before #9092 lands.
+All following coverage ships with the eventual runtime implementation; none has executed in this design-only PR.
+
+- Shared unit/render matrix: overlay default/explicit, fields, readable and editable; supplied/absent notices; grouped/ungrouped/embedded; text/textarea null/empty/Unicode/markup/newlines; hidden/redacted values; inert custom controls and injected/section callbacks; prevented native/keyboard submission.
+- `/backend/customer-groups/<id>/edit`: self-contained viewer/manager fixture, 30-line description/final marker/long token, real browser selection/copy/scroll at 320 px/1440 px/200% zoom, no Save/Delete or viewer write requests. Manager edits another field using its own `updatedAt`.
+- `/api/customer_groups/customer-groups`: authorized create/read/cleanup; viewer direct update returns existing denial response with no database change. Wrong-organization/wrong-tenant reads/writes reveal no fixture data. Use existing auth fixture helpers, never seeded accounts.
+- Two independent actor sessions: viewer opens, manager changes description, viewer reloads and reads complete new value but cannot mutate. A manager stale-write regression preserves the optimistic-lock conflict; do not invent a viewer lock token.
+- Existing people/company v2 fields consumers and record-access automatic mode: focused regressions retain mode/notice/disabled behavior. Services runtime remains unclaimed before #9092 is available.
+
+## Phasing and Implementation Plan
+
+One phase, with separately reviewable steps:
+
+1. Commit characterization of overlay/fields/metadata modes, editable actions and denied submissions before runtime changes.
+2. Add the additive readable mode and shared safe text presentation, retaining custom/injection/write guards; add the complete render matrix.
+3. Opt Customer Groups into readable mode and ship self-contained API/browser/authorization/optimistic-lock coverage plus scoped build/type/lint and configured runtime validation.
+4. Reconcile #11241 under its own ownership. Update a capability document only after implementation acceptance; do not mark this pending spec implemented or deployed from documentary review.
 
 ## Final Compliance Report
 
-Design reuses the shared component, preserves the public prop and data contracts, and introduces no schema, API, ACL, provider or dependency changes. Independent review, integration execution and production validation are implementation gates, not completed design evidence.
+One shared presentation capability, one named first consumer, no runtime changes in this PR. Existing defaults, fields semantics, prop signatures, access denial and scoped data remain preserved; only an optional presentation value is proposed. Money/encryption/DI/cache/event implementation is inapplicable because no data or service boundary changes.
+
+Documentary review verifies current contracts, inherited multiline finding disposition, Markdown/local references and scope cohesion. Future runtime tests, independent implementation review, human QA where triaged and hosted checks remain implementation gates.
 
 ## Changelog
 
-- 2026-11-30: Initial proposal for #11227, based on main 581e904cc8.
-
-## Phasing
-
-One phase delivers readable view-only presentation with unchanged editing prevention.
-
-## Implementation Plan
-
-1. Characterize existing read-only presentation, blocked submission and editable behavior; run green before changing production code and commit the characterization alone.
-2. Move the notice into normal flow and remove visual obstruction; update characterization and cover grouped/ungrouped and absent-notice cases.
-3. Add self-contained route integration coverage, exercise viewport and keyboard states, and run the configured validation gate.
-4. Archive the Delta into `.ai/specs/capabilities/crud-form-read-only.md` and obtain independent final review.
+- 2026-11-30: Initial proposal for #11227, based on main 581e904cc8; original author and commit preserved from #11240.
+- 2026-12-17: Reconciled current fields/overlay and record-access contracts; replaced notice-only approach with additive full text/textarea display; retained separate implementation ownership and future acceptance gates.
