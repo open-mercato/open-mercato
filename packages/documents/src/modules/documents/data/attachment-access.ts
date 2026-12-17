@@ -77,7 +77,8 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{
     }
     const requireEvery = input.action !== 'read' && input.action !== 'render'
     const requiresEdit = EDIT_ACTIONS.has(input.action)
-    const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))].sort()
+    const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))]
+      .sort((left, right) => left.localeCompare(right, 'en'))
     let visible = false
     for (const documentId of documentIds) {
       const capabilities = await capabilitiesForDocument(input, documentId)
