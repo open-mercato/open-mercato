@@ -52,6 +52,7 @@ function registerFixtureCommands() {
           const todo = transaction.create(Todo, {
             id: input.id, title: `${TITLE_PREFIX}${input.id}`, tenantId: input.tenantId,
             organizationId: input.organizationId, isDone: false,
+            createdAt: new Date(), updatedAt: new Date(),
           })
           await transaction.persist(todo).flush()
         })
@@ -116,6 +117,8 @@ export async function POST(request: Request): Promise<Response> {
           id: sourceId, commandId, resourceKind: RESOURCE, resourceId: operationId,
           actorUserId: auth.sub, tenantId: auth.tenantId, organizationId: scope.selectedId,
           executionState: 'undone',
+          commandPayload: null, snapshotBefore: null, snapshotAfter: null,
+          changesJson: null, contextJson: null, createdAt: new Date(), updatedAt: new Date(),
         })
         await em.persist(sourceRow).flush()
         source = sourceRow
