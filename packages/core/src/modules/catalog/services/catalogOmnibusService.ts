@@ -605,7 +605,7 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
     const channelConfig = channelId ? config.channels[channelId] : undefined
     const lookbackDays = channelConfig?.lookbackDays ?? config.lookbackDays ?? OMNIBUS_DEFAULT_LOOKBACK_DAYS
     const axis = channelConfig?.minimizationAxis ?? config.minimizationAxis ?? 'gross'
-    const presentedPriceKindId = context.priceKindId ?? this.resolvePresentedPriceKindId(config, channelId)
+    const presentedPriceKindId = this.resolvePresentedPriceKindId(config, channelId, context.priceKindId)
     if (config.enabled !== true) return earlyResult('no_history', presentedPriceKindId, lookbackDays, axis)
     const codes = config.enabledCountryCodes ?? []
     if (!codes.length) return earlyResult('not_in_eu_market', presentedPriceKindId, lookbackDays, axis)
