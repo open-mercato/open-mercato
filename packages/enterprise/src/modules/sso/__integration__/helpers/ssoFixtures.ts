@@ -1,5 +1,7 @@
 import { type APIRequestContext, expect } from '@playwright/test'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, RECORD_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
 
@@ -143,7 +145,12 @@ export async function activateConfigFixture(
     token,
     data: { active: true },
   })
-  expect(response.ok(), 'Config should be activated').toBeTruthy()
+  const body = response.ok() ? null : await readJsonSafe<unknown>(response)
+  const reportedCode = body && typeof body === 'object' && 'code' in body ? body.code : null
+  const errorCode = reportedCode === OPTIMISTIC_LOCK_CONFLICT_CODE || reportedCode === RECORD_LOCK_CONFLICT_CODE
+    ? reportedCode
+    : 'unreported'
+  expect(response.ok(), `Config should be activated (status ${response.status()}, code ${errorCode})`).toBeTruthy()
 }
 
 export async function createScimTokenFixture(

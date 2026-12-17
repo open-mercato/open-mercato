@@ -1,5 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import path from 'node:path';
+import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook';
 import {
   discoverIntegrationSpecFiles,
   filterIntegrationSpecsForModules,
@@ -7,6 +8,8 @@ import {
   parseIntegrationModuleList,
   parseIntegrationSpecList,
 } from '../../../packages/cli/src/lib/testing/integration-discovery';
+
+installNextSubpathResolveHook();
 
 process.env.ENABLE_CRUD_API_CACHE ??= 'true';
 
