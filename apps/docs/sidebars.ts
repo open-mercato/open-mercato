@@ -76,6 +76,22 @@ const sidebars: SidebarsConfig = {
         "deployment/railway",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
+        {
+          type: "category",
+          label: "GDPR",
+          link: { type: "doc", id: "deployment/gdpr/index" },
+          items: [
+            "deployment/gdpr/sub-processors",
+            "deployment/gdpr/hardening",
+            "deployment/gdpr/data-subject-requests",
+            "deployment/gdpr/retention",
+            "deployment/gdpr/backups-and-restore",
+            "deployment/gdpr/breach-response",
+            "deployment/gdpr/records-of-processing",
+            "deployment/gdpr/impact-assessment-notes",
+            "deployment/gdpr/tenant-offboarding",
+          ],
+        },
       ],
     },
     {
@@ -147,6 +163,7 @@ const sidebars: SidebarsConfig = {
                 "user-guide/communication-channels-imap",
                 "user-guide/communication-channels-discord",
                 "user-guide/customers-email",
+                "user-guide/calendar-sync-google",
               ],
             },
             "user-guide/akeneo-pim",
@@ -397,6 +414,7 @@ const sidebars: SidebarsConfig = {
           label: "Modules",
           items: [
             "framework/modules/overview",
+            "framework/modules/privacy-and-data-exit",
             "framework/modules/reference-example-module",
             "framework/modules/publishing-custom-modules",
             {
@@ -442,6 +460,7 @@ const sidebars: SidebarsConfig = {
             "framework/modules/building-gateway-provider",
             "framework/modules/communication-channels",
             "framework/modules/building-communication-channel-provider",
+            "framework/modules/building-calendar-sync-provider",
           ],
         },
         {

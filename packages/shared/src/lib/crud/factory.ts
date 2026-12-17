@@ -19,7 +19,10 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
 import { readJsonSafe } from '../http/readJsonSafe'
-import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -60,6 +63,7 @@ import {
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, disambiguateExportColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { hasCrudExportFilters, logDataExport } from './export-audit'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
@@ -224,6 +228,7 @@ function translateFiltersForOrm(
 export type CrudHooks<TCreate, TUpdate, TList> = {
   beforeList?: (q: TList, ctx: CrudCtx) => Promise<void> | void
   afterList?: (res: any, ctx: CrudCtx & { query: TList }) => Promise<void> | void
+  aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
   beforeCreate?: (input: TCreate, ctx: CrudCtx) => Promise<TCreate | void> | TCreate | void
   afterCreate?: (entity: any, ctx: CrudCtx & { input: TCreate }) => Promise<void> | void
   beforeUpdate?: (input: TUpdate, ctx: CrudCtx) => Promise<TUpdate | void> | TUpdate | void
@@ -2233,19 +2238,39 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   async function resolveCrudContext(request: Request) {
     const container = await createRequestContainer()
     const rawAuth = await ensureAuth(request)
-    let scope: OrganizationScope | null = null
-    if (rawAuth) {
-      try {
-        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
-      } catch {
-        scope = null
-      }
-    }
+    const scope = rawAuth
+      ? await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
+      : null
     return { rawAuth, ctx: buildCrudContext(container, rawAuth, scope, request) }
   }
 
   async function withCtx(request: Request): Promise<CrudCtx> {
     return (await resolveCrudContext(request)).ctx
+  }
+
+  async function rejectEmptyWriteScope(ctx: CrudCtx, action: 'create' | 'update' | 'delete'): Promise<Response | null> {
+    if (!ormCfg.orgField || ctx.organizationIds?.length !== 0) return null
+    logForbidden({
+      resourceKind,
+      action,
+      reason: 'organization_scope_empty',
+      userId: ctx.auth?.sub ?? null,
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationIds: ctx.organizationIds,
+    })
+    const { translate } = await resolveTranslations()
+    return json(
+      { error: translate('api.errors.forbidden', 'Forbidden'), code: 'organization_scope_empty' },
+      { status: 403 },
+    )
+  }
+
+  async function organizationRequired(): Promise<Response> {
+    const { translate } = await resolveTranslations()
+    return json(
+      { error: translate('api.errors.organizationRequired', 'Organization context is required'), code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+      { status: 400 },
+    )
   }
 
   // The caller explicitly selected an organization (selected-org cookie) that no
@@ -2357,12 +2382,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       // Hand them an isolated copy and detect rewrites against a snapshot taken
       // before they run.
       const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      const beforeInterceptors = await applyInterceptorsBefore({
+      const beforeInterceptors = await runOnPrimary(() => applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
         query: cloneInterceptorQuery(validated as Record<string, unknown>),
-      })
+      }))
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
         return beforeInterceptors.errorResponse
@@ -2389,7 +2414,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const parsedIds = parseIdsParam(queryParams.ids)
       const idsParamProvided = isIdsParamProvided(queryParams.ids)
 
-      await opts.hooks?.beforeList?.(validated as any, ctx)
+      if (opts.hooks?.beforeList) {
+        await runOnPrimary(async () => {
+          await opts.hooks!.beforeList!(validated as any, ctx)
+        })
+      }
       profiler.mark('before_list_hook')
 
       const availableFormats = resolveAvailableExportFormats(opts.list)
@@ -2401,8 +2430,23 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScopeParam = (queryParams as any).exportScope ?? (queryParams as any).export_scope
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
+      const exportResourceKind = opts.list.entityId
+        ? String(opts.list.entityId)
+        : opts.indexer?.entityType
+          ? String(opts.indexer.entityType)
+          : resourceKind
+      const exportFiltered = hasCrudExportFilters({
+        rawQueryParams,
+        exportFullRequested,
+        interceptorRewroteQuery,
+        interceptorQuery: interceptorRequest.query ?? null,
+        idsParamProvided,
+      })
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
-      const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
+      const listRowAccess = withContributedAccessTerms(
+        await runOnPrimary(() => resolveListRowAccess(request, ctx)),
+        contributedAccessTerms,
+      )
       const listFieldHook = getRecordAccess(ctx.container).fieldHook
       const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
       const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (
@@ -3045,6 +3089,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
           const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
           const serialized = serializeExport(prepared, requestedExport)
+          await logDataExport({
+            container: ctx.container,
+            auth: ctx.auth,
+            tenantId: ctx.auth.tenantId ?? null,
+            organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+            resourceKind: exportResourceKind,
+            format: requestedExport,
+            scope: exportFullRequested ? 'full' : 'page',
+            rowCount: prepared.rows.length,
+            filtered: exportFiltered,
+          })
           const response = new Response(serialized.body, {
             headers: {
               'content-type': serialized.contentType,
@@ -3278,6 +3333,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
         const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
         const serialized = serializeExport(prepared, requestedExport)
+        await logDataExport({
+          container: ctx.container,
+          auth: ctx.auth,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+          resourceKind: exportResourceKind,
+          format: requestedExport,
+          scope: exportFullRequested ? 'full' : 'page',
+          rowCount: prepared.rows.length,
+          filtered: exportFiltered,
+        })
         const response = new Response(serialized.body, {
           headers: {
             'content-type': serialized.contentType,
@@ -3342,20 +3408,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
-      if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
+      if (!rawAuth || !requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const createSelectionRejected = await rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
-      if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'create',
-          reason: 'organization_scope_empty',
-          userId: requestCtx.auth?.sub ?? null,
-          tenantId: requestCtx.auth?.tenantId ?? null,
-          organizationIds: requestCtx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(requestCtx, 'create')
+      if (emptyScope) return emptyScope
+      const next = () => executeCreate(request, rawAuth, requestCtx, useCommand)
+      return opts.hooks?.aroundCreate ? await opts.hooks.aroundCreate(request, requestCtx, next) : next()
+    } catch (error) {
+      return await handleError(error, request, metricResourceKind)
+    }
+  }
+
+  async function executeCreate(request: Request, rawAuth: AuthContext, requestCtx: CrudCtx, useCommand: boolean) {
+    try {
       const body = await stripUnchangedFieldsForWrite(
         request,
         requestCtx,
@@ -3586,7 +3652,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       // Inject org/tenant
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       if (ormCfg.orgField) {
-        if (!targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+        if (!targetOrgId) return await organizationRequired()
         entityData[ormCfg.orgField] = targetOrgId
       }
       if (ormCfg.tenantField) {
@@ -3694,17 +3760,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const updateSelectionRejected = await rejectInvalidOrgSelection(ctx, 'update')
       if (updateSelectionRejected) return updateSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'update',
-          reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(ctx, 'update')
+      if (emptyScope) return emptyScope
       const body = await stripUnchangedFieldsForWrite(
         request,
         ctx,
@@ -3951,7 +4008,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+      if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const where: any = buildScopedWhere(
@@ -4087,17 +4144,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const deleteSelectionRejected = await rejectInvalidOrgSelection(ctx, 'delete')
       if (deleteSelectionRejected) return deleteSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'delete',
-          reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(ctx, 'delete')
+      if (emptyScope) return emptyScope
       const useCommand = !!opts.actions?.delete
       const url = new URL(request.url)
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
@@ -4297,7 +4345,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+      if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const where: any = buildScopedWhere(
@@ -4394,7 +4442,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     rememberCrudRouteSectionSource(route, {
       metadata, orm: ormCfg, actions, resourceKind,
-      hasWriteHooks: Boolean(opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
+      hasWriteHooks: Boolean(opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
         || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
       hasCustomIdentifiers: Boolean(opts.resolveIdentifiers),
       requestContext: withCtx,

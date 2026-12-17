@@ -291,8 +291,6 @@ function getArgon2Padding(stored: ParsedArgon2idHash, current: Argon2idParams): 
   if (
     stored.version !== ARGON2_VERSION
     || stored.parallelism !== current.parallelism
-    || stored.memoryCost > current.memoryCost
-    || stored.timeCost > current.timeCost
   ) return null
 
   const memoryBlockMultiple = 4 * current.parallelism

@@ -556,7 +556,11 @@ jobs:
         # shard will download the artifact, so there is nothing to produce.
         # Heap comes from the workflow-level OM_BUILD_NODE_OPTIONS (stopgap).
         if: steps.integration-scope.outputs.skip != 'true'
-        run: yarn build:app
+        # Replace Next's JS compiler check with the native compiler on the
+        # generated app so type errors still fail before artifact upload.
+        run: |
+          OM_SKIP_NEXT_BUILD_TYPECHECK=1 yarn build:app
+          yarn workspace @open-mercato/app typecheck
 
       - name: Record integration build environment
         # Writes .mercato/next/om-integration-build-env.json, which travels with
@@ -1523,7 +1527,7 @@ jobs:
   # Required check: a failed or cancelled audit makes it fail at its first step
   # rather than skip (a skip reads as passing). See the audit gate on `test`.
   documents-multi-instance:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     services:
       webhook_postgres:
@@ -1580,6 +1584,7 @@ jobs:
           echo "documents-multi-instance · ${SCOPE_REASON:-out of scope}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout repository
+        id: checkout
         if: env.IN_SCOPE == 'true'
         uses: actions/checkout@v7
 
@@ -1627,52 +1632,61 @@ jobs:
         run: yarn workspace @open-mercato/documents test:multi-instance
 
       - name: Run advisory lock suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: yarn workspace @open-mercato/shared test:pg-integration
 
       - name: Run integrations module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
         run: yarn workspace @open-mercato/core test:pg-integration
 
       - name: Run Discord auto-reply repeat-delivery suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
         run: yarn workspace @open-mercato/channel-discord test:pg-integration
 
+      - name: Run calendar sync and provider webhook suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/calendar-sync,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/enterprise-channel-google-calendar,')) }}
+        env:
+          OM_CALENDAR_SYNC_PG_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
+          OM_ENABLE_ENTERPRISE_MODULES: 'true'
+        run: |
+          yarn workspace @open-mercato/calendar-sync test --runInBand --runTestsByPath src/modules/calendar_sync/lib/__tests__/calendar-sync.pg.test.ts
+          yarn workspace @open-mercato/enterprise-channel-google-calendar test --runInBand --runTestsByPath src/modules/channel_google_calendar/lib/__tests__/webhook.pg.test.ts
+
       - name: Run checkout migration suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
         run: yarn workspace @open-mercato/checkout test:pg-integration
 
       - name: Run webhook delivery claim suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
         run: yarn workspace @open-mercato/webhooks test:pg-integration
 
       - name: Run availability module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/availability,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/availability,')) }}
         run: yarn workspace @open-mercato/availability test:pg-integration
 
       - name: Run cart module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/cart,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/cart,')) }}
         run: yarn workspace @open-mercato/cart test:pg-integration
 
       - name: Run customer groups module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/customer-groups,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/customer-groups,')) }}
         run: yarn workspace @open-mercato/customer-groups test:pg-integration
 
       - name: Run eCommerce module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
         run: yarn workspace @open-mercato/ecommerce test:pg-integration
 
       - name: Run promotions module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
         run: yarn workspace @open-mercato/promotions test:pg-integration
 
       - name: Install Redis durability test client
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y redis-tools
 
       - name: Run webhook receipt and queue durability against real services
         id: webhook-durability
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         env:
           OM_WEBHOOKS_TEST_DATABASE_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
           OM_QUEUE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.webhook_redis.ports[6379] }}
@@ -1684,7 +1698,7 @@ jobs:
           node scripts/ci/check-webhook-durability-results.mjs .ai/qa/test-results/webhook-durability/receipts.json .ai/qa/test-results/webhook-durability/queues.json
 
       - name: Upload webhook durability results
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) && steps.webhook-durability.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) && steps.webhook-durability.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: webhook-durability-results
@@ -1693,7 +1707,7 @@ jobs:
           if-no-files-found: error
 
       - name: Check OAuth grant import paths resolve against the built dist
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: node scripts/check-oauth-publish-shape.mjs
 
   # ── Autopay scheduled reconciliation (in-process worker lane) ───────────────
@@ -1787,6 +1801,7 @@ jobs:
       - name: Run the Autopay reconciliation specs with in-process queue workers
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
+          OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
           echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"
@@ -1889,13 +1904,6 @@ jobs:
       JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
       OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
       OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true'
-      # The forms module refuses its DEV-ONLY deterministic KMS adapter under
-      # NODE_ENV=production, which is how the ephemeral harness runs the app.
-      # Without a master key `formsEncryptionService` does not resolve and every
-      # route that touches an encrypted payload answers a bare 500 — the whole
-      # public and portal runtime, the submissions inbox, revisions, audit,
-      # anonymize, export, PDF and analytics. Must decode to exactly 32 bytes.
-      FORMS_ENCRYPTION_MASTER_KEY: '63692d657068656d6572616c2d746573742d666f726d732d6d61737465722d31'
       OM_WEBHOOKS_ALLOW_PRIVATE_URLS: '1'
       # The mock inbound webhook adapter now requires a real HMAC-SHA256
       # signature (#2707). The ephemeral harness spawns the app under
@@ -1916,6 +1924,11 @@ jobs:
       # OM_OPTIMISTIC_LOCK and OM_OPTIMISTIC_LOCK_DEBUG are set at the
       # workflow level so both the build and the run-time stack agree.
     steps:
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'FORMS_ENCRYPTION_MASTER_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Compute shard metadata
         id: shard-meta
         env:

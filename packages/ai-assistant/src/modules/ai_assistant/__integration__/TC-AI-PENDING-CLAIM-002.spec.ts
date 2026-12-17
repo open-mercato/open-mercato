@@ -62,6 +62,7 @@ test('cleanup and competing approvals cannot replay a slow or interrupted mutati
 
   try {
     await orm.schema.create()
+    await orm.em.getConnection().execute('create table encryption_maps (like public.encryption_maps)')
     await orm.em.getConnection().execute('create table effects (id serial primary key)')
     const { row } = await repo().create(input, scope)
     const staleCard = await repo().getById(row.id, scope)

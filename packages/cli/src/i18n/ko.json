@@ -5,5 +5,15 @@
   "cli.init.errors.superadminPasswordPolicy": "프로덕션 슈퍼관리자 비밀번호가 설정된 비밀번호 정책을 충족하지 않습니다. 비밀번호 정책 우회 플래그는 프로덕션 외 환경에서만 적용됩니다.",
   "cli.init.errors.superadminPasswordRequired": "프로덕션 초기화에는 OM_INIT_SUPERADMIN_PASSWORD 또는 --password로 지정한 고유한 슈퍼관리자 비밀번호가 필요합니다. 기본 예시 비밀번호는 사용할 수 없습니다.",
   "cli.init.messages.interruptedAttemptCleared": "♻️  사용자를 생성하지 않은 채 중단된 초기화 시도를 정리했습니다.",
-  "cli.init.messages.standaloneDevSuperadminConfig": "yarn dev를 실행하기 전에 앱의 .env 파일에서 {variables} 값을 방금 초기화한 슈퍼관리자 계정에 맞게 설정하세요."
+  "cli.init.messages.standaloneDevSuperadminConfig": "yarn dev를 실행하기 전에 앱의 .env 파일에서 {variables} 값을 방금 초기화한 슈퍼관리자 계정에 맞게 설정하세요.",
+  "cli.init.passwordProvided": "입력한 비밀번호",
+  "cli.reset.greenfieldRequiresYes": "Greenfield는 데이터와 마이그레이션 파일을 삭제합니다. 확인하려면 --yes (-y)를 사용하세요.",
+  "cli.reset.redisDatabaseFlushed": "   Redis 논리 데이터베이스 {database}을(를) 비웠습니다.",
+  "cli.reset.reinstallCancelled": "재설치가 취소되었습니다.",
+  "cli.reset.reinstallHelp": "재설치는 터미널에서 확인을 요청합니다. 터미널 없는 승인은 0.12.x에서 지원 중단 예정입니다. 명시적으로 승인하려면 --yes를 사용하세요.",
+  "cli.reset.reinstallPrompt": "재설치를 확인하려면 데이터베이스 이름 {database}을(를) 입력하세요: ",
+  "cli.reset.reinstallRequiresYes": "표준 입력이 터미널이 아니면 재설치에 --yes가 필요합니다.",
+  "cli.reset.reinstallTargetChanged": "미리보기 이후 데이터베이스가 변경되었습니다. 대상을 확인하고 다시 시도하세요.",
+  "cli.reset.reinstallUnattendedDeprecated": "지원 중단 예정: --yes 없는 무인 재설치는 0.12.x 호환 기간 동안 표시된 대상을 계속 초기화합니다. 가장 빠른 제거 버전: 0.13.0. 이 데이터베이스를 의도적으로 초기화하는 자동화에 --yes를 추가하세요.",
+  "cli.reset.target": "데이터베이스 초기화 대상: {target}, 스키마: {schema}, 테이블: {tableCount}개."
 }

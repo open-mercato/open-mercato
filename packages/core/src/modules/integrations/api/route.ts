@@ -5,7 +5,7 @@ import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/mo
 import { type CredentialsService } from '../lib/credentials-service'
 import type { IntegrationStateService } from '../lib/state-service'
 import type { IntegrationLogService } from '../lib/log-service'
-import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../lib/health-service'
+import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig, hasHealthCheckCredentials } from '../lib/health-service'
 import type { IntegrationHealthDisplayStatus } from '../lib/health-service'
 import { resolveCredentialsStatusFromError, type IntegrationCredentialsStatus } from '../lib/credentials-status'
 import { getAllBundles, getAllIntegrations } from '@open-mercato/shared/modules/integrations/types'
@@ -127,7 +127,7 @@ export async function GET(req: Request) {
       const hasHealthCheck = Boolean(healthConfig?.service)
       const healthStatus = deriveIntegrationHealthStatus({
         hasHealthCheck,
-        hasCredentials,
+        hasCredentials: await hasHealthCheckCredentials(container, healthConfig, scope, resolvedCredentials),
         lastHealthStatus: state.lastHealthStatus,
         lastHealthCheckedAt: state.lastHealthCheckedAt,
       })

@@ -21,7 +21,7 @@ import {
 } from '../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
-import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../../lib/recordAccess'
+import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents } from '../../../lib/recordAccess'
 import { CustomerInteraction } from '../../../data/entities'
 import { E } from '#generated/entities.ids.generated'
 
@@ -70,9 +70,17 @@ export async function GET(request: Request): Promise<Response> {
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
     const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
-    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
+    const filterReadableTodoRows = async (rows: CustomerTodoRow[]): Promise<CustomerTodoRow[]> => {
+      if (!recordAccess.isActive || rows.length === 0) return rows
+      return filterRowsByCustomerParents(
+        recordAccess,
+        await filterReadableCanonicalTodoRows(recordAccess, rows),
+        readTodoParents,
+      )
+    }
 
     if (flags.unified) {
+      const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
       const canonical = await listCanonicalTodoRows(
         em,
         container,
@@ -85,26 +93,15 @@ export async function GET(request: Request): Promise<Response> {
           searchText: search,
           isUnrestricted,
           accessScope: interactionAccessScope,
+          recordAccess,
         },
       )
-      const readableItems = await filterRowsByCustomerParents(
-        recordAccess,
-        await filterRowsForRecordReadOrmScope(
-          recordAccess,
-          interactionAccessScope,
-          E.customers.customer_interaction,
-          canonical.items,
-          (row) => row.todoId,
-        ),
-        readTodoParents,
-      )
-      const total = canonical.total - (canonical.items.length - readableItems.length)
       return NextResponse.json({
-        items: readableItems,
-        total,
+        items: canonical.items,
+        total: canonical.total,
         page: exportAll ? 1 : query.page,
-        pageSize: exportAll ? readableItems.length : query.pageSize,
-        totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
+        pageSize: exportAll ? canonical.items.length : query.pageSize,
+        totalPages: exportAll ? 1 : Math.max(1, Math.ceil(canonical.total / query.pageSize)),
       })
     }
 
@@ -118,18 +115,10 @@ export async function GET(request: Request): Promise<Response> {
           page: query.page,
           pageSize: query.pageSize,
           search,
+          ...(recordAccess.isActive ? { filterReadable: filterReadableTodoRows } : {}),
         },
       )
-      const readableItems = await filterRowsByCustomerParents(
-        recordAccess,
-        await filterReadableCanonicalTodoRows(recordAccess, result.items),
-        readTodoParents,
-      )
-      return NextResponse.json({
-        ...result,
-        items: readableItems,
-        total: result.total - (result.items.length - readableItems.length),
-      })
+      return NextResponse.json(result)
     }
 
     if (!exportAll) {
@@ -145,20 +134,15 @@ export async function GET(request: Request): Promise<Response> {
           page: query.page,
           pageSize: query.pageSize,
           isUnrestricted,
+          recordAccess,
         },
       )
-      const readableItems = await filterRowsByCustomerParents(
-        recordAccess,
-        await filterReadableCanonicalTodoRows(recordAccess, merged.items),
-        readTodoParents,
-      )
-      const total = merged.total - (merged.items.length - readableItems.length)
       return NextResponse.json({
-        items: readableItems,
-        total,
+        items: merged.items,
+        total: merged.total,
         page: query.page,
         pageSize: query.pageSize,
-        totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
+        totalPages: Math.max(1, Math.ceil(merged.total / query.pageSize)),
       })
     }
 

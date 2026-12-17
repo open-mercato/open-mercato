@@ -90,6 +90,7 @@ function OptionSelect({
   defaultValue,
   choices,
   onChange,
+  disabled,
 }: {
   label: string
   required: boolean
@@ -97,10 +98,12 @@ function OptionSelect({
   defaultValue: string | undefined
   choices: ReadonlyArray<{ value: string; label: string }>
   onChange: (next: string | undefined) => void
+  disabled?: boolean
 }) {
   const t = useT()
   return (
     <Select
+      disabled={disabled}
       value={value === undefined ? (required ? '' : UNSET_CHOICE) : EXPLICIT_CHOICE_PREFIX + value}
       onValueChange={(next) => {
         if (next === UNSET_CHOICE && !required) onChange(undefined)
@@ -135,11 +138,13 @@ function OptionInput({
   value,
   onChange,
   savedHint,
+  disabled,
 }: {
   field: OptionField
   value: unknown
   onChange: (next: unknown) => void
   savedHint: string
+  disabled?: boolean
 }) {
   const t = useT()
   if (field.kind === 'boolean') {
@@ -147,6 +152,7 @@ function OptionInput({
     const off = t('agent_orchestrator.settings.webSearch.option.off', 'Off')
     return (
       <OptionSelect
+        disabled={disabled}
         label={humanizeFieldName(field.name)}
         required={field.required}
         value={typeof value === 'boolean' ? String(value) : undefined}
@@ -162,6 +168,7 @@ function OptionInput({
   if (field.kind === 'enum') {
     return (
       <OptionSelect
+        disabled={disabled}
         label={humanizeFieldName(field.name)}
         required={field.required}
         value={typeof value === 'string' ? value : undefined}
@@ -238,6 +245,8 @@ export type AdapterRowProps = {
   onTimeout: (timeoutMs: number | undefined) => void
   onMaxCalls: (maxCallsPerHour: number | undefined) => void
   onOption: (field: string, value: unknown) => void
+  /** Shown but not editable: the viewer cannot write tenant-wide settings. */
+  readOnly?: boolean
   /** True when this adapter's options differ from what is stored. */
 }
 
@@ -255,10 +264,11 @@ export function AdapterRow({
   onTimeout,
   onMaxCalls,
   onOption,
+  readOnly = false,
 }: AdapterRowProps) {
   const t = useT()
   const [open, setOpen] = React.useState(false)
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: readOnly })
   const fields = meta?.fields ?? []
 
   // Health is shown per row rather than in a separate card: a standalone summary
@@ -281,16 +291,22 @@ export function AdapterRow({
       } ${enabled ? '' : 'opacity-70'}`}
     >
       <div className="flex items-center gap-3 p-3">
-        <span
-          className="cursor-grab text-muted-foreground active:cursor-grabbing"
-          aria-label={t('agent_orchestrator.settings.webSearch.dragHandle', 'Reorder')}
-          {...attributes}
-          {...listeners}
-        >
-          <GripVertical className="size-4" />
-        </span>
+        {readOnly ? (
+          <span className="text-muted-foreground opacity-50" aria-hidden="true">
+            <GripVertical className="size-4" />
+          </span>
+        ) : (
+          <span
+            className="cursor-grab text-muted-foreground active:cursor-grabbing"
+            aria-label={t('agent_orchestrator.settings.webSearch.dragHandle', 'Reorder')}
+            {...attributes}
+            {...listeners}
+          >
+            <GripVertical className="size-4" />
+          </span>
+        )}
 
-        <Switch checked={enabled} onCheckedChange={onToggle} />
+        <Switch checked={enabled} disabled={readOnly} onCheckedChange={onToggle} />
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -324,7 +340,7 @@ export function AdapterRow({
       </div>
 
       {open ? (
-        <div className="space-y-4 border-t border-border p-4">
+        <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-4 border-0 border-t border-border p-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label>{t('agent_orchestrator.settings.webSearch.weight', 'Weight')}</Label>
@@ -402,6 +418,7 @@ export function AdapterRow({
                   field={field}
                   value={options[field.name]}
                   savedHint={t('agent_orchestrator.settings.webSearch.secretSaved', 'Saved - type to replace')}
+                  disabled={readOnly}
                   onChange={(next) => onOption(field.name, next)}
                 />
               </div>
@@ -409,7 +426,7 @@ export function AdapterRow({
           </div>
           {/* Committed by the page's single Save, not here: a card of its own
               was the second button operators could not tell apart from it. */}
-        </div>
+        </fieldset>
       ) : null}
     </div>
   )

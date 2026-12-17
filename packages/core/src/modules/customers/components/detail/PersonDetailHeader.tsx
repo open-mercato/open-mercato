@@ -39,6 +39,7 @@ type PersonDetailHeaderProps = {
   canViewHistory?: boolean
   actions?: React.ReactNode
   createdByUserId?: string | null
+  createdByName?: string | null
   /** Callback to focus a specific field in the Zone 1 CrudForm by field name. */
   onFocusField?: (fieldName: string) => void
   /**
@@ -91,6 +92,7 @@ export function PersonDetailHeader({
   canViewHistory = true,
   actions,
   createdByUserId,
+  createdByName,
   onFocusField,
   onOpenCompaniesTab,
   onDataReload,
@@ -190,7 +192,7 @@ export function PersonDetailHeader({
                   <a href={`mailto:${person.primaryEmail}`} className="hover:underline">{person.primaryEmail}</a>
                 </HeaderFact>
               ) : null}
-              <CreatedByFact createdByUserId={createdByUserId} />
+              <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
             </dl>
 
             <div className="flex flex-wrap items-center gap-2">

@@ -1,0 +1,10 @@
+/* 24 Rozliczenie kursowe */
+.s24-facts .fin-field .static { padding: 0.25rem 0; }
+.s24-compare .fin-sum-row { border-top: 0; padding-top: 0.5rem; }
+.s24-post th.w-acc, .s24-post td.w-acc { width: 21.5rem; }
+.s24-post td { padding-top: 0.625rem; padding-bottom: 0.625rem; }
+.s24-post td:first-child { padding-left: 0.5rem; }
+.s24-post .totals { padding-top: 0.5rem; font-weight: 400; }
+.s24-post .totals b { font-weight: 400; }
+.s24-gain .big { font-size: 2rem; font-weight: 400; color: var(--fin-accent-text); letter-spacing: -0.02em; line-height: 1.2; }
+.s24-gain .fin-stack-sm { gap: 0.5rem; }

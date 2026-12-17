@@ -184,6 +184,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/search-token-sql-boundary.test.ts',
         scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
       },
+      {
+        path: 'src/__tests__/gdpr-enterprise-inert.test.ts',
+        scans: 'OSS and Enterprise modules across packages/* and apps/* — Enterprise GDPR features stay inert when Enterprise modules are disabled (#11961)',
+      },
     ],
   },
   {
@@ -194,6 +198,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/__tests__/init-secrets.test.ts',
         scans: 'starters/docker and packages/create-app/template full-app Compose defaults — production bootstrap credential safety (#7809)',
+      },
+      {
+        path: 'src/lib/__tests__/agentic-setup.privacy-parity.test.ts',
+        scans: 'packages/cli and packages/create-app agentic setup templates — privacy & data-exit guidance parity across generated agentic assets (#11961)',
       },
       {
         path: 'src/__tests__/documented-queue-subcommands.test.ts',
@@ -273,6 +281,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/db/__tests__/escapeLikePattern.test.ts',
         scans: 'packages/ and apps/ — unescaped LIKE patterns in query builders',
+      },
+      {
+        path: 'src/lib/db/__tests__/pg-session-coverage.test.ts',
+        scans: 'every packages/*/src runtime tree — raw pg Pool/Client connections that skip getPgSessionConfig() and so keep the server default TimeZone instead of OM_DB_DEFAULT_TIMEZONE. The connections it guards live in cli, events, search and other packages rather than in shared, so the turbo filter never selects this workspace for the PRs that add them.',
       },
       {
         path: 'src/modules/__tests__/cli-registry-boundary.test.ts',
@@ -397,6 +409,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
+      },
+      {
+        path: 'src/modules/privacy/__tests__/tenant-purge-inventory.test.ts',
+        scans: 'packages/shared/src/lib/db/tableInventory.generated.ts — every database table in the shared inventory must be explicitly classified for whole-tenant purge (#11961)',
       },
     ],
   },
@@ -559,6 +575,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
     reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
+  },
+  {
+    path: 'packages/core/src/modules/entities/__tests__/cli-enc-key-003.integration.test.ts',
+    reason: 'Live PostgreSQL / testcontainers integration test gated behind OM_PG_INTEGRATION=1; bundles the local CLI entry point from repoRoot rather than auditing other packages statically.',
   },
 ]
 

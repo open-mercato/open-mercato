@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { parseEnv } from 'node:util'
 
 const FAILURE = '[setup] Encryption compatibility could not be verified; database writes are blocked. Restore the original TENANT_DATA_ENCRYPTION settings and encryption keys, and check Vault/KMS access (including historical tenant keys and FORMS_ENCRYPTION_MASTER_KEY). Do not regenerate keys or reinstall this database. Confirm DATABASE_URL targets the intended database and matching application packages are installed and built. Inspect permissions and unsupported encrypted stores with your administrator, or select a separate empty database. No preflight database or KMS writes were performed.'
+const PUBLISHED_KEY_EXIT = 78
 const BUDGET_FAILURES = {
   'timed-out': '[setup] Encryption compatibility check timed out or its database query was canceled; database writes are blocked. Check database load and retry setup after resolving the resource bottleneck, or raise OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS for a large database. No preflight database or KMS writes were performed.',
   'invalid-timeout': '[setup] OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS must be a whole number of milliseconds between 1000 and 3600000; database writes are blocked. Correct or remove the value and retry setup. No preflight database or KMS writes were performed.',
@@ -39,7 +40,7 @@ async function importFrom(projectDir, name) {
   return import(pathToFileURL(requireFrom(projectDir).resolve(name)).href)
 }
 
-const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER']
+const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER', 'FORMS_ENCRYPTION_MASTER_KEY']
 
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}
@@ -60,8 +61,8 @@ function settingsFor(projectDir, envFiles, env) {
 }
 
 class EncryptionCompatibilityError extends Error {
-  constructor(reason) {
-    super(Object.hasOwn(BUDGET_FAILURES, reason) ? BUDGET_FAILURES[reason] : FAILURE)
+  constructor(reason, message) {
+    super(message ?? (Object.hasOwn(BUDGET_FAILURES, reason) ? BUDGET_FAILURES[reason] : FAILURE))
     this.name = 'EncryptionCompatibilityError'
     this.reason = reason
   }
@@ -96,16 +97,21 @@ function runIsolatedProbe(projectDir, settings) {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     let status
+    let publishedKeyMessage
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
     }, resolvePreflightTimeoutMs(settings) + PROCESS_TIMEOUT_GRACE_MS)
-    child.on('message', message => { if (typeof message === 'string') status = message })
+    child.on('message', message => {
+      if (typeof message === 'string') status = message
+      else if (typeof message?.publishedKeyMessage === 'string') publishedKeyMessage = message.publishedKeyMessage
+    })
     child.once('error', () => { clearTimeout(timer); reject(new Error(FAILURE)) })
     child.once('exit', code => {
       clearTimeout(timer)
       if (timedOut) reject(new EncryptionCompatibilityError('timed-out'))
+      else if (code === PUBLISHED_KEY_EXIT && publishedKeyMessage) reject(new EncryptionCompatibilityError('published-key', publishedKeyMessage))
       else if (code === 0 && status) resolve(status)
       else reject(new Error(FAILURE))
     })
@@ -274,6 +280,8 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
 }
 
 async function probe(projectDir) {
+  const { assertEncryptionKeyPolicy } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/keyPolicy')
+  assertEncryptionKeyPolicy()
   if (!process.env.DATABASE_URL?.trim()) throw new Error(FAILURE)
   const { Client } = createRequire(requireFrom(projectDir).resolve('@open-mercato/cli'))('pg')
   const timeoutMs = resolvePreflightTimeoutMs(process.env)
@@ -327,15 +335,21 @@ function isEntryPoint() {
 
 if (isEntryPoint() && process.argv[2] === '--encryption-probe') {
   let status
+  let exitCode = 0
   try {
     status = await probe(process.argv[3])
   } catch (error) {
-    if (!(error instanceof EncryptionCompatibilityError) || !Object.hasOwn(BUDGET_FAILURES, error.reason)) process.exit(1)
-    status = error.reason
+    if (error?.[Symbol.for('@open-mercato/shared/encryption/PublishedEncryptionKeyError')] === true) {
+      status = { publishedKeyMessage: error.message }
+      exitCode = PUBLISHED_KEY_EXIT
+    } else {
+      if (!(error instanceof EncryptionCompatibilityError) || !Object.hasOwn(BUDGET_FAILURES, error.reason)) process.exit(1)
+      status = error.reason
+    }
   }
   try {
     await new Promise((resolve, reject) => process.send(status, error => error ? reject(error) : resolve()))
-    process.exit(0)
+    process.exit(exitCode)
   }
   catch { process.exit(1) }
 }

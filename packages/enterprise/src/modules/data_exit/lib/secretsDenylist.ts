@@ -25,12 +25,84 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
   consent_subjects: 'Per-subject pseudonymization salts (destroying the salt implements Art. 17 consent erasure; never export salts).',
   onboarding_existing_account_notices: 'Deployment-wide email hash and notice throttling state without tenant ownership.',
   scheduler_trigger_heartbeats: 'Deployment-wide scheduler controller health state with no tenant ownership.',
+  entity_translation_reindex_outbox: 'Operational search projection replay state, including dispatch tokens and delivery errors.',
   search_tokens: 'Derived search token index (rebuildable).',
   search_tokens_v2: 'Derived search token shadow backfill index (rebuildable).',
   search_tokens_legacy: 'Legacy derived search token index retained pending drop-legacy.',
   search_token_entity_types: 'Global search_tokens entity-type dictionary metadata.',
   search_token_fields: 'Global search_tokens field-name dictionary metadata.',
   search_token_backfill_state: 'Operational search_tokens backfill/rekey cursor state.',
+}
+
+/**
+ * Derived search/index tables provisioned outside MikroORM entity metadata that
+ * store only rebuildable projections of authoritative mapped tables.
+ *
+ * Applied strictly to unmapped tables (`entityId === null`, `moduleId === '_unmapped'`)
+ * under `profile: 'gdpr_return'`; `standard` exports are preserved unchanged.
+ */
+export const DERIVED_UNMAPPED_TABLES: Readonly<Record<string, string>> = {
+  vector_search: 'Derived pgvector search embedding index owned by @open-mercato/search (rebuildable via search reindex).',
+}
+
+/**
+ * Exact physical unmapped legacy/optional-module tables retained by historical
+ * migrations (retired pre-v0.3.4 catalog tables with no active entities/writers,
+ * plus the operational `upgrade_action_runs` ledger created by `configs` when
+ * optional `@open-mercato/upgrade-actions` is not enabled).
+ *
+ * Applied strictly by exact table name to unmapped tables (`entityId === null`,
+ * `moduleId === '_unmapped'`) under `profile: 'gdpr_return'`; `standard` exports
+ * are preserved unchanged, mapped entities are never bypassed, and pre-rename,
+ * unknown, or newer unmapped tables fail closed as `unmapped_table_missing_projection`.
+ */
+export const LEGACY_UNMAPPED_TABLES: Readonly<Record<string, string>> = {
+  catalog_product_options:
+    'Retired pre-v0.3.4 catalog option table superseded by catalog_product_option_schemas (Migration20251119154651 removed FKs without dropping table; no active entity or writers).',
+  catalog_product_option_values:
+    'Retired pre-v0.3.4 catalog option value table superseded by catalog_product_option_schemas (Migration20251119154651 removed FKs without dropping table; no active entity or writers).',
+  catalog_product_variant_option_values:
+    'Retired pre-v0.3.4 catalog variant option value table superseded by catalog_product_variants.option_values (Migration20251119154651 removed FKs without dropping table; no active entity or writers).',
+  catalog_product_relations:
+    'Retired pre-v0.3.4 catalog product relation table superseded by catalog_product_variant_relations before release (Migration20251114145201; no active entity or writers).',
+  upgrade_action_runs:
+    'Operational upgrade-action ledger retained by configs Migration20251123174547 after extraction into optional @open-mercato/upgrade-actions (no personal data; exported via upgrade_actions:upgrade_action_run when that optional module is enabled).',
+}
+
+const PGVECTOR_TABLE_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+const PGVECTOR_STORAGE_COLUMNS = ['id', 'driver_id', 'entity_id', 'record_id', 'tenant_id', 'organization_id', 'checksum', 'embedding']
+const PGVECTOR_RESERVED_TABLES: ReadonlySet<string> = new Set(['entity_indexes', 'custom_entities_storage'])
+
+export function resolveConfiguredPgVectorTableName(env: NodeJS.ProcessEnv = process.env): string | null {
+  const configured = env.SEARCH_PGVECTOR_TABLE?.trim()
+  if (!configured) return null
+  if (!PGVECTOR_TABLE_IDENTIFIER_PATTERN.test(configured)) return null
+  if (Buffer.byteLength(`${configured}_embedding_idx`) > 63) return null
+  if (PGVECTOR_RESERVED_TABLES.has(configured)) return null
+  return configured
+}
+
+export function getDerivedUnmappedTableReason(
+  tableName: string,
+  columns: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (!PGVECTOR_STORAGE_COLUMNS.every((column) => columns.includes(column))) return null
+  if (Object.prototype.hasOwnProperty.call(DERIVED_UNMAPPED_TABLES, tableName)) {
+    return DERIVED_UNMAPPED_TABLES[tableName]
+  }
+  const configuredVectorTable = resolveConfiguredPgVectorTableName(env)
+  if (configuredVectorTable && configuredVectorTable === tableName) {
+    return 'Derived pgvector search embedding index configured via SEARCH_PGVECTOR_TABLE (rebuildable via search reindex).'
+  }
+  return null
+}
+
+export function getLegacyUnmappedTableReason(tableName: string): string | null {
+  if (Object.prototype.hasOwnProperty.call(LEGACY_UNMAPPED_TABLES, tableName)) {
+    return LEGACY_UNMAPPED_TABLES[tableName]
+  }
+  return null
 }
 
 export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
@@ -63,13 +135,20 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'acceptance_token',
   'undo_token',
   'delivery_claim_token',
+  // Rendered consent label digests are retained as internal evidence.
+  'label_hash',
+  'marketing_label_hash',
   'email_hash',
   'ip_hash',
   'external_email_hash',
+  'attendee_email_hashes',
+  'auto_promote_suppressed_hashes',
+  'pending_write_hash',
   'recipient_hash',
   'primary_phone_digits_hash',
   'primary_email_hash',
   'domain_hash',
+  'value_hash',
   'review_token_hash',
   'intake_payload_hash',
   'plan_reference',

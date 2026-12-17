@@ -189,6 +189,7 @@ export function buildRunRows(
 export function computeAgentMetrics(
   runs: Array<Record<string, unknown>>,
   proposals: Array<Record<string, unknown>>,
+  timeZone?: string | null,
 ): AgentMetrics {
   let disposed = 0
   let overrides = 0
@@ -210,7 +211,7 @@ export function computeAgentMetrics(
   }
 
   const rows = buildRunRows(runs, proposals)
-  const lastActive = formatTimeShort(rows[0]?.when ?? null) ?? ''
+  const lastActive = formatTimeShort(rows[0]?.when ?? null, timeZone) ?? ''
   return { overrideRate, pending, status, lastActive, runCount: runs.length, errorCount, recent: rows.slice(0, 6) }
 }
 

@@ -78,7 +78,7 @@ export function findConflicts(items: CalendarItem[], options: FindConflictsOptio
   const restrictToCurrentUser = options.scope === 'mine' && Boolean(options.currentUserId)
   const currentUserId = options.currentUserId ?? ''
   const candidates = items
-    .filter((item) => item.status !== 'canceled')
+    .filter((item) => item.status !== 'canceled' && (!item.external || item.external.busy))
     .sort((first, second) => first.start.getTime() - second.start.getTime())
 
   for (let index = 0; index < candidates.length; index += 1) {

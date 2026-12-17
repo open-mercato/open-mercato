@@ -47,7 +47,7 @@ yarn workspace @open-mercato/shared build
 | `crud/` | When building CRUD routes | `@open-mercato/shared/lib/crud` |
 | `custom-fields/` | When handling custom field payloads | `@open-mercato/shared/lib/custom-fields` |
 | `data/` | When you need `DataEngine` or `QueryEngine` types | `@open-mercato/shared/lib/data/engine` |
-| `db/` | When resolving the ORM/connection-pool config (`resolvePoolConfig`, pool/timeout env knobs); when serializing a bounded write across processes under a Postgres transaction advisory lock (`withAdvisoryXactLock` — pass the request EntityManager; `fn` does all DB I/O on `txEm`, flushes its own writes, makes at most one external call, never nests `transactional` or forks; `maxConcurrentHolders` caps holders per process) | `@open-mercato/shared/lib/db/mikro`, `@open-mercato/shared/lib/db/advisoryLock` |
+| `db/` | Pool/ORM config (`resolvePoolConfig`); raw `pg` Client/Pool MUST spread `getPgSessionConfig()` (`db/session`) for `OM_DB_DEFAULT_TIMEZONE`; cross-process write serialization (`withAdvisoryXactLock` — pass request EM; `fn` uses `txEm`, flushes, ≤1 external call, no nested `transactional`/fork; `maxConcurrentHolders` caps per-process holders) | `@open-mercato/shared/lib/db/{mikro,session,advisoryLock}` |
 | `decimal.ts` | When doing exact decimal math for EXISTING `number` + `<field>Exact` money contracts or FX rates (new money: `money/`) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
 | `money/` | For EVERY new monetary value: `Money` in domain code, `MoneyInput` in API payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities (see Money Value Objects below) | `@open-mercato/shared/lib/money` |
 | `delivery/` | When scheduling delivery/retry attempts — exponential backoff with jitter for delivery pipelines (currently the push delivery worker) | `@open-mercato/shared/lib/delivery/retry` (`calculateBackoffDelayMs`) |
@@ -225,7 +225,7 @@ const schema = z.object({ /* ... */ }).refine(
 
 This is per-schema, per-message and additive: an issue whose `params` has no `i18nKey` string
 is left exactly as `.refine()` produced it — zero behavior change for every schema that hasn't
-opted in. See `packages/core/src/modules/ledger/data/validators.ts` for the first real usage.
+opted in. See `packages/ledger/src/modules/ledger/data/validators.ts` for the first real usage.
 
 MUST NOT rely on this for a schema's own built-in type/format messages — only a `.refine()`/
 `superRefine` custom `message` carries a `params` bag zod will pass through onto the issue.

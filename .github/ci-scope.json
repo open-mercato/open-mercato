@@ -89,6 +89,8 @@
         "@open-mercato/documents",
         "@open-mercato/shared",
         "@open-mercato/core",
+        "@open-mercato/calendar-sync",
+        "@open-mercato/enterprise-channel-google-calendar",
         "@open-mercato/channel-discord",
         "@open-mercato/checkout",
         "@open-mercato/webhooks",
@@ -97,10 +99,11 @@
         "@open-mercato/cart",
         "@open-mercato/customer-groups",
         "@open-mercato/ecommerce",
+        "@open-mercato/ledger",
         "@open-mercato/promotions"
       ],
       "modules": {
-        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "workflows"]
+        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"]
       },
       "paths": [
         "package.json",

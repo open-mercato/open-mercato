@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'api_keys.session_keys',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller manages key rotation and revocation and reviews obsolete key records.',
+      },
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],
       tables: ['api_keys'],

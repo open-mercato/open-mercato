@@ -1,6 +1,10 @@
 /** @jest-environment node */
 
 const mockGetAuthFromRequest = jest.fn()
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
@@ -53,7 +57,7 @@ import { DELETE } from '../api/delete/storage-providers/s3/delete'
 import { GET } from '../api/get/storage-providers/s3/download'
 import { POST } from '../api/post/storage-providers/s3/signed-url'
 
-const AUTH = { tenantId: 'tenant-1', orgId: 'org-1' }
+const AUTH = { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' }
 const SHARED_KEY = 'docs/org_shared/tenant_shared/shared.txt'
 const FOREIGN_KEY = 'docs/org_other/tenant_tenant-1/private.txt'
 const NESTED_FOREIGN_KEY = 'docs/org_other/tenant_tenant-1/org_org-1/tenant_tenant-1/private.txt'
@@ -69,7 +73,12 @@ function jsonRequest(body: unknown): Request {
 describe('storage_s3 standalone route key scope', () => {
   beforeEach(() => {
     mockGetAuthFromRequest.mockResolvedValue(AUTH)
-    mockResolveCredentials.mockResolvedValue({ bucket: 'test-bucket', region: 'eu-central-1' })
+    mockResolveCredentials.mockResolvedValue({
+      bucket: 'test-bucket',
+      region: 'eu-central-1',
+      accessKeyId: 'tenant-key',
+      secretAccessKey: 'tenant-secret',
+    })
     mockRead.mockReset()
     mockDelete.mockReset()
     mockGetSignedUrl.mockReset()

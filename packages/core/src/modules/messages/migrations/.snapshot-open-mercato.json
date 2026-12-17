@@ -520,6 +520,16 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "message_access_tokens_expires_at_idx",
+          "columnNames": [
+            "expires_at"
+          ],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false
         }
       ],
       "checks": [],
