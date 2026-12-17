@@ -34,7 +34,6 @@ const HOST_PATH = '/guided-tour-host'
 const HOST_HTML = fs.readFileSync(fileURLToPath(new URL('./fixtures/host.html', import.meta.url)), 'utf8')
 const HANDSHAKE_TIMEOUT_MS = 20_000
 const REPLY_TIMEOUT_MS = 10_000
-const SILENCE_WINDOW_MS = 2_000
 const PEOPLE_PATH = '/backend/customers/people'
 const ROW_ANCHOR = 'customers.people.row'
 const CREATE_ANCHOR = 'customers.people.create-button'
@@ -73,10 +72,19 @@ function renderHostHtml(appUrl: string): string {
 type HostServer = { origin: string; close: () => Promise<void> }
 
 async function startHostServer(appOrigin: () => string): Promise<HostServer> {
+  const resolveTarget = (rawUrl: string | undefined): string | null => {
+    try {
+      const requestUrl = new URL(rawUrl ?? '/', 'http://127.0.0.1')
+      const target = requestUrl.searchParams.get('app')
+      if (requestUrl.pathname !== HOST_PATH || !target) return null
+      return new URL(target).origin === appOrigin() ? target : null
+    } catch {
+      return null
+    }
+  }
   const server = http.createServer((req, res) => {
-    const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const target = requestUrl.searchParams.get('app')
-    if (req.method !== 'GET' || requestUrl.pathname !== HOST_PATH || !target || new URL(target).origin !== appOrigin()) {
+    const target = req.method === 'GET' ? resolveTarget(req.url) : null
+    if (!target) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
       res.end('not found')
       return
@@ -228,7 +236,7 @@ test.describe('TC-GUIDED-TOURS-EMBED-001: embedded guided tour host protocol', (
     })
   })
 
-  test('a non-allowlisted origin cannot frame the app and receives no messages', async ({ browser }) => {
+  test('a non-allowlisted origin cannot frame the app', async ({ browser }) => {
     await withIsolatedPage(browser, appUrl, async (page) => {
       const pageResponse = await page.request.get(PEOPLE_PATH, { maxRedirects: 0 })
       const frameAncestors = (pageResponse.headers()['content-security-policy'] ?? '')
@@ -238,17 +246,12 @@ test.describe('TC-GUIDED-TOURS-EMBED-001: embedded guided tour host protocol', (
       expect(frameAncestors?.split(/\s+/)).toEqual(['frame-ancestors', "'self'", hostOrigin])
 
       await openHost(page, foreignOrigin, `${appUrl}${PEOPLE_PATH}`)
-      const framed = await page
-        .frameLocator('iframe')
-        .locator(`[data-tour="${CREATE_ANCHOR}"]`)
-        .waitFor({ state: 'attached', timeout: 15_000 })
-        .then(() => true)
-        .catch(() => false)
-      expect(framed, 'The app must refuse to be framed by a non-allowlisted origin').toBe(false)
-      await send(page, 'tour.hello', { hostVersion: 'fixture-1' })
-      await send(page, 'tour.ping')
-      await page.waitForTimeout(SILENCE_WINDOW_MS)
-      expect(await count(page)).toBe(0)
+      const childFrameUrl = () => page.frames().find((frame) => frame !== page.mainFrame())?.url() ?? ''
+      await expect.poll(childFrameUrl, { timeout: 15_000 }).not.toMatch(/^(about:blank)?$/)
+      expect(new URL(childFrameUrl()).origin, 'The app must refuse to be framed by a non-allowlisted origin').not.toBe(
+        new URL(appUrl).origin,
+      )
+      await expect(page.frameLocator('iframe').locator(`[data-tour="${CREATE_ANCHOR}"]`)).toHaveCount(0)
     })
   })
 

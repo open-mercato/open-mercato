@@ -56,5 +56,5 @@ Run the guided-tours Playwright integration specs (`TC-GUIDED-TOURS-STANDALONE-0
 ### Phase 2: Documentation and verification
 
 - [x] 2.1 Document startIsolatedAppInstance guidance in .ai/qa/AGENTS.md and run yarn agents:check-budget — fd872d7
-- [ ] 2.2 Run guided-tours unit tests and validation checks
-- [ ] 2.3 Run om-auto-review-pr pass and finalize PR
+- [x] 2.2 Run guided-tours unit tests and validation checks — 224/224 unit, typecheck, eslint, TC-GUIDED-TOURS 22/22
+- [x] 2.3 Run om-auto-review-pr pass and finalize PR — review findings fixed in the follow-up commit

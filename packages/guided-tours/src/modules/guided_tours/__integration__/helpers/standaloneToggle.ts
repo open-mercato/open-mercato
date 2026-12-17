@@ -43,8 +43,8 @@ export async function instanceApiRequest(
   if (!options.baseUrl) {
     return apiRequest(request, method, path, options)
   }
-  const normalizedBaseUrl = options.baseUrl.replace(/\/$/, '')
-  return request.fetch(`${normalizedBaseUrl}${path}`, {
+  const url = `${options.baseUrl.replace(/\/$/, '')}${path}`
+  const fetchOptions = {
     method,
     headers: {
       Authorization: `Bearer ${options.token}`,
@@ -53,7 +53,15 @@ export async function instanceApiRequest(
     },
     data: options.data,
     timeout: 30_000,
-  })
+  }
+  try {
+    return await request.fetch(url, fetchOptions)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (!/timeout|idle-session|socket|ECONNRESET/i.test(message)) throw error
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    return request.fetch(url, fetchOptions)
+  }
 }
 
 export async function readGuidedToursConfig(
