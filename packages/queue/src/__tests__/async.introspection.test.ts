@@ -189,7 +189,10 @@ describe('Queue - async strategy - introspection against enqueue/complete/fail f
     expect(fake.jobs.map((job) => job.data.metadata?.jobType)).toEqual(['batch-index', 'explicit', undefined])
     // The BullMQ job name stays the job id — it must never be what the dashboard reads as a type.
     expect(fake.jobs.every((job) => job.name === job.data.id)).toBe(true)
-    expect(fake.addOpts[0]).toMatchObject({ removeOnComplete: { count: COMPLETED_RETENTION_COUNT }, removeOnFail: 1000 })
+    expect(fake.addOpts[0]).toMatchObject({
+      removeOnComplete: { count: COMPLETED_RETENTION_COUNT },
+      removeOnFail: { age: 168 * 3600, count: 1000 },
+    })
   })
 
   it('applies the type filter to failed, in-flight and recent reads for jobs created by enqueue()', async () => {

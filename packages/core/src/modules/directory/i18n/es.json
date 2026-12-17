@@ -4,6 +4,7 @@
   "directory.audit.organizations.update": "Actualizar organización",
   "directory.audit.tenants.create": "Crear inquilino",
   "directory.audit.tenants.delete": "Eliminar inquilino",
+  "directory.audit.tenants.restore": "Restaurar inquilino",
   "directory.audit.tenants.update": "Actualizar inquilino",
   "directory.branding.actions.reset": "Usar logo predeterminado",
   "directory.branding.actions.save": "Guardar marca",

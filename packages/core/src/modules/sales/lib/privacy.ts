@@ -1,6 +1,9 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getLookupValuesByKind,
   resolveEffectiveEraseMode,
@@ -121,6 +124,7 @@ export type SalesPrivacyHandlerDeps = {
   shippingCarrierService?: ShippingCarrierPrivacyServiceLike | null
   attachmentService?: SalesPrivacyAttachmentServiceLike | null
   moduleConfigService?: SalesPrivacyModuleConfigServiceLike | null
+  cache?: CacheStrategy | null
   now?: () => Date
 }
 
@@ -331,7 +335,45 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
     shippingCarrierService,
     attachmentService,
     moduleConfigService,
+    cache = null,
   } = deps
+
+  const invalidateSalesCacheRefs = async (
+    scope: PrivacyScope,
+    refs: ReadonlyArray<Pick<PrivacyRecordRef, 'entityType' | 'recordId' | 'organizationId'>>,
+    reason: string,
+  ): Promise<void> => {
+    if (!cache || refs.length === 0) return
+    const resourceByEntityType: Record<string, string> = {
+      'sales:sales_order': 'sales.order',
+      'sales:sales_quote': 'sales.quote',
+      'sales:sales_note': 'sales.note',
+    }
+    const seen = new Set<string>()
+    for (const ref of refs) {
+      const resource = resourceByEntityType[ref.entityType]
+      if (!resource) continue
+      const key = `${resource}:${ref.recordId}:${ref.organizationId ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      await invalidateCrudCache(
+        { resolve: () => cache } as never,
+        resource,
+        {
+          id: ref.recordId,
+          organizationId: ref.organizationId ?? scope.organizationId ?? null,
+          tenantId: scope.tenantId,
+        },
+        scope.tenantId,
+        reason,
+      ).catch((error: unknown) => {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'sales',
+          code: 'sales.privacy_cache_invalidation_failed',
+        })
+      })
+    }
+  }
 
   const resolveRetentionDays = async (scope: PrivacyScope): Promise<number | null> => {
     if (!moduleConfigService || !scope.tenantId) return null
@@ -1494,8 +1536,15 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
       }
 
       const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
-      if (withReceipt) return withReceipt('erase', erase)
-      return opts.dryRun ? erase() : em.fork().transactional(erase)
+      const result = withReceipt
+        ? await withReceipt('erase', erase)
+        : opts.dryRun
+          ? await erase()
+          : await em.fork().transactional(erase)
+      if (!opts.dryRun && !result.blockers?.length && result.touched.length > 0) {
+        await invalidateSalesCacheRefs(request.scope, result.touched, 'privacy_erase')
+      }
+      return result
     },
 
     async pruneExpired(
@@ -1635,6 +1684,16 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           }
         }
       })
+
+      await invalidateSalesCacheRefs(
+        scope,
+        batch.map((order) => ({
+          entityType: 'sales:sales_order',
+          recordId: order.id,
+          organizationId: order.organizationId ?? scope.organizationId ?? null,
+        })),
+        'privacy_prune',
+      )
 
       return { deleted: deletedCount, anonymized: batch.length, done }
     },
