@@ -489,14 +489,15 @@ async function loadOrder(
 function assertOrderPaymentsNotFullyRefunded(
   order: SalesOrder,
   translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
+  amountDecimalPlaces: number = DEFAULT_AMOUNT_DECIMAL_PLACES,
 ): void {
   const refundedAmount = parseDecimal(order.refundedTotalAmount) ?? toDecimal(0)
   const paidAmount = parseDecimal(order.paidTotalAmount) ?? toDecimal(0)
   const grandTotal = parseDecimal(order.grandTotalGrossAmount) ?? toDecimal(0)
   const isFullyRefunded =
     refundedAmount.gt(0) &&
-    coversGrandTotal(refundedAmount, paidAmount) &&
-    coversGrandTotal(refundedAmount, grandTotal)
+    coversGrandTotal(refundedAmount, paidAmount, amountDecimalPlaces) &&
+    coversGrandTotal(refundedAmount, grandTotal, amountDecimalPlaces)
   if (isFullyRefunded) {
     throw new CrudHttpError(422, {
       error: translate(
@@ -649,7 +650,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const { translate } = await resolveTranslations()
     let statusTransition = null as OrderStatusTransition | null
     const shipment = await em.transactional(async (tx) => {
-      const order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
+      let order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
       ensureSameScope(order, input.organizationId, input.tenantId)
       const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
       if (input.shippingMethodId) {
@@ -668,7 +669,13 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
-      assertOrderPaymentsNotFullyRefunded(await lockAndReloadOrder(tx, order), translate)
+      order = await lockAndReloadOrder(tx, order)
+      const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+        code: order.currencyCode,
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+      })
+      assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
       await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
@@ -865,7 +872,14 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
       await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
       const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId, ...scope }, { refresh: true }, scope)
-      if (order) assertOrderPaymentsNotFullyRefunded(order, translate)
+      if (order) {
+        const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+          code: order.currencyCode,
+          tenantId: order.tenantId,
+          organizationId: order.organizationId,
+        })
+        assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
+      }
       await assertShipmentItemsStillShippable(tx, after)
       await restoreShipmentSnapshot(tx, after)
       await tx.flush()

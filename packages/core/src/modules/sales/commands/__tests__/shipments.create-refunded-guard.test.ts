@@ -52,13 +52,13 @@ const SHIPMENT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 type OrderTotals = { paid: string; refunded: string; grandTotal: string }
 
-function buildOrder(totals: OrderTotals) {
+function buildOrder(totals: OrderTotals, currencyCode = 'USD') {
   return {
     id: ORDER_ID,
     tenantId: TENANT_ID,
     organizationId: ORG_ID,
     deletedAt: null,
-    currencyCode: 'USD',
+    currencyCode,
     status: 'confirmed',
     paidTotalAmount: totals.paid,
     refundedTotalAmount: totals.refunded,
@@ -85,8 +85,11 @@ function buildTx() {
   }
 }
 
-function buildHarness(totals: OrderTotals) {
-  const order = buildOrder(totals)
+function buildHarness(
+  totals: OrderTotals,
+  options: { currencyCode?: string; currencyDecimalPlaces?: number } = {},
+) {
+  const order = buildOrder(totals, options.currencyCode ?? 'USD')
   const line = { id: LINE_ID, quantity: '5', fulfilledQuantity: '0' }
   ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) =>
     entity === SalesOrder ? order : null,
@@ -96,9 +99,17 @@ function buildHarness(totals: OrderTotals) {
   )
   const tx = buildTx()
   const em = { fork: () => em, transactional: jest.fn(async (callback: (trx: typeof tx) => Promise<unknown>) => callback(tx)) }
+  const currencyPrecisionService =
+    options.currencyDecimalPlaces !== undefined
+      ? { getDecimalPlaces: jest.fn().mockResolvedValue(options.currencyDecimalPlaces) }
+      : undefined
   const ctx = {
     container: {
-      resolve: (name: string) => (name === 'em' ? em : {}),
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'currencyPrecisionService' && currencyPrecisionService) return currencyPrecisionService
+        return {}
+      },
     },
     auth: { tenantId: TENANT_ID, orgId: ORG_ID },
     selectedOrganizationId: ORG_ID,
@@ -219,6 +230,17 @@ describe('createShipmentCommand — refuses new shipments on fully refunded orde
     await expect(handler?.redo?.({ input: createInput(), ctx, logEntry: buildRedoLogEntry() })).resolves.toEqual({
       shipmentId: SHIPMENT_ID,
     })
+    expect(shipmentCreatedOn(tx)).toBe(true)
+  })
+
+  it('uses the order currency precision so high-precision partial refunds still ship', async () => {
+    const handler = commandRegistry.get('sales.shipments.create')
+    const { tx, ctx } = buildHarness(
+      { paid: '1.0001', refunded: '1.0000', grandTotal: '1.0001' },
+      { currencyCode: 'BTC', currencyDecimalPlaces: 8 },
+    )
+
+    await expect(handler?.execute(createInput(), ctx)).resolves.toEqual({ shipmentId: expect.any(String) })
     expect(shipmentCreatedOn(tx)).toBe(true)
   })
 })
