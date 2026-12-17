@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { InventoryBalance, ProductInventoryProfile, Warehouse, WarehouseLocation } from '../../data/entities'
+import { InventoryBalance, InventoryLot, ProductInventoryProfile, Warehouse, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   emitCrudSideEffects: jest.fn(async () => undefined),
@@ -35,7 +35,9 @@ function createEm() {
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'generated-id', ...payload })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    execute: jest.fn(async () => undefined),
+    execute: jest.fn(async (sql: string) =>
+      typeof sql === 'string' && sql.includes('catalog_product_variants') ? [{ product_id: 'product-1' }] : undefined,
+    ),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -91,6 +93,9 @@ function mockLookups(profile: TrackingProfile, existingBucket: Bucket, bucketAft
       return { id: 'profile-1', tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID, ...profile }
     }
     if (entity === InventoryBalance) return balanceLookups++ === 0 ? existingBucket : bucketAfterLock
+    if (entity === InventoryLot) {
+      return { id: LOT_ID, tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID, deletedAt: null }
+    }
     return null
   })
 }
