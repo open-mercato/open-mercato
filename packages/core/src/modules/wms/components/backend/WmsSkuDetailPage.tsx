@@ -1127,8 +1127,12 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
                   </Button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" onClick={handleExportDistributionCsv} disabled={exportingDistribution}>
-
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleExportDistributionCsv}
+                    disabled={exportingDistribution || balancesQuery.isPlaceholderData}
+                  >
                     <Download className="size-4" />
                     {t('wms.backend.sku.distribution.actions.exportCsv', 'Export CSV')}
                   </Button>
