@@ -1,0 +1,37 @@
+# Declare webhook ACL feature dependencies
+
+Source doc: .ai/specs/2026-05-27-acl-dependency-bundles.md (§6.26)
+
+## Goal
+
+Show role editors which companion webhook permissions are missing, as specified by issue #2166.
+
+## Scope
+
+Add dependency metadata to the existing webhook feature descriptors and exercise it with the shared ACL resolver. Preserve feature IDs, role defaults, and route authorization.
+
+## Implementation Plan
+
+### Phase 1: Webhook ACL declarations
+
+1.1 Declare the three dependencies from §6.26 and cover the resulting warnings and complete grants.
+
+### Phase 2: Validation
+
+2.1 Verify the focused regression and record the validation gate results.
+
+## Risks
+
+A misspelled dependency could produce an unknown catalog reference. The resolver test checks the declared targets and the warnings for partial grants.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Webhook ACL declarations
+
+- [ ] 1.1 Declare the three dependencies from §6.26 and cover the resulting warnings and complete grants.
+
+### Phase 2: Validation
+
+- [ ] 2.1 Verify the focused regression and record the validation gate results.
