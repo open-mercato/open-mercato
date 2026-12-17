@@ -68,7 +68,12 @@ PR: #13000
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
-### Phase 6: Bounded WMS live-variant fixture follow-up (first pending work)
+### Phase 7: Bounded proposal scenario split (first pending work)
+
+- [ ] 7.1 Split the overlong proposal scope case into three self-contained default20s cases; preserve every API/UI/security/locale/mobile/cleanup assertion and obtain root assessment of the exact staged diff and assertion map before managed native boot.
+- [ ] 7.2 Run three actual supported managed native rounds of all three cases at unchanged committed source (9 required passes, no skip/retry/flaky); publish exact-head evidence by ordinary existing-PR update and clean only owned resources/claim. Hosted CI, independent review and human monetary QA remain separate gates.
+
+### Phase 6: Bounded WMS live-variant fixture follow-up
 
 - [x] 6.1 Reproduce and correct only the missing live scoped catalog variant fixture; pass the actual unchanged race assertions against disposable PostgreSQL. — 9ab4e34a358e34d2d6b55330624df4410a4a58b3
 - [x] 6.2 Publish existing-PR update and bounded evidence; release own resources and claim without changing standing hosted CI or human QA gates. — d22bc0b6c30f2eaea69b2cf257c2cd4d4c56ec66 (ordinary fixture publication; exact lease release is the final tracker action)
