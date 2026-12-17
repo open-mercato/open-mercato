@@ -18,3 +18,7 @@
 ## 2026-12-17T17:21:42Z — final gate
 - Full validation gate run (see final-gate-checks.md); all failures pre-existing or fixed on main. build:app needed the 16 GB heap. Playwright not run locally.
 - Spec rev moved to 10.15 on the supervisor's note (CA10a #13017 takes 10.14).
+
+## 2026-12-17T17:23:43Z — run end
+- om-auto-review-pr --autofix: one major fixed (fail-open organization-scope lookup, 390621fc1f); COMMENT review posted (self-approval blocked).
+- Labels review, feature, needs-qa, priority-medium, risk-high; PR marked ready: https://github.com/open-mercato/open-mercato/pull/13020
