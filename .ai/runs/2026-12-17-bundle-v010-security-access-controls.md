@@ -75,11 +75,11 @@ PR: #12984
 
 The earlier checked 3.3 records two historical rounds, not the three fresh rounds required for this repair. Resume Phase 3 from remote `4dbb3c9c770b6d883263bd1cf80be4f9f2cb43c2`; prior preparer `afde222a-ce8c-4eb8-9d23-deec7d857783` explicitly released its claim. Its unpushed candidate was not reachable in local refs/worktrees; preserve any later-discovered candidate and all foreign worktrees.
 
-- [ ] 3.4 Close F1 with the canonical record-read decision for actors and fresh notification recipients; preserve optional-provider, tenant and coarse-feature behavior.
-- [ ] 3.5 Close F2 with actual enabled-host aliases and staff owner/manager policies; positive/negative route and notification regressions.
-- [ ] 3.6 Close F3 touched-line CRLF and F5 recipient batching with statement-count evidence; retain the Sales multi-org fix from `b04f1dc440`.
-- [ ] 3.7 Prepare F4 exception/spec/client/operator migration documentation. Named human core-member acknowledgment remains PENDING; automation cannot grant it.
-- [ ] 3.8 Read actual failed CI logs and repair only scoped fixture/custom-record causes without skipping coverage checks.
+- [x] 3.4 Close F1 with the canonical record-read decision for actors and fresh notification recipients; preserve optional-provider, tenant and coarse-feature behavior.
+- [x] 3.5 Close F2 with actual enabled-host aliases and staff owner/manager policies; positive/negative route and notification regressions.
+- [x] 3.6 Close F3 touched-line CRLF and F5 recipient batching with statement-count evidence; retain the Sales multi-org fix from `b04f1dc440`.
+- [x] 3.7 Prepare F4 exception/spec/client/operator migration documentation. Named human core-member acknowledgment remains PENDING; automation cannot grant it.
+- [x] 3.8 Read actual failed CI logs and repair only scoped fixture/custom-record causes without skipping coverage checks.
 - [ ] 3.9 Complete three substantive fresh review/autofix rounds and three managed native headless API/UI QA rounds with raw logs, screenshots and exact source heads.
 - [ ] 3.10 Publish ordinary non-force commits to existing PR12984, record current-head CI and all finding dispositions; preserve credits/backports/human-QA requirements and changes-requested while the human exception is pending.
 - [ ] 3.11 Stop only owned resources, deliver durable artifacts to parent, release only own claim/ref last.
@@ -100,3 +100,10 @@ Root authorized only `workflows/__integration__/TC-LOCK-OSS-044.spec.ts` ENT-01 
 Source rounds 1 and 2 completed with actionable findings and committed autofixes. Round 3 delivered an additional directory-organization field-subject mismatch, then its runner failed an automated cybersecurity filter before a final report/verdict. Its preliminary finding is repaired with nullable/ancestor scope regressions; no completed third review or source approval is claimed, and no alternate runner is used to bypass that rejection. The named human security exception remains pending independently.
 
 Three eight-case native runs passed on runtime `abd9ae1ac8` with no retries, skips or flakies; they are retained as historical evidence only. The directory-subject runtime fix requires a new managed build and three new qualification runs. Package/source tests and actual query measurements remain recorded in task Assets. Publication must retain changes-requested, human QA and backport/credit requirements while these gates are unresolved.
+
+
+#### Current-base native verification — 2026-12-17
+
+Runtime/test source `966324c33c` includes the shared organization target-scope fix and main `2bccd517`. The managed private-dependency build passed all normal gates at 12 GiB; compile 59s, TypeScript 104s. Three actual native headless API/UI runs each passed 8/8 on first attempt, with no skips or flakies; per-round raw results, SQL measurements and inspected readable/masked plus terminal revoked screenshots are durable in task Assets. Owning fixtures passed 8/8, followed by all 14 affected privacy cases on the same fresh owned database. Fixed shared authorization work stays constant: 8 versus 8 net SQL statements without a provider, 10 versus 10 for interactions with capped grants, and 10 versus 24 with eight governing RAF subjects (two required per-principal provider statements). Raw counts retain the two fixed encryption-policy reads separately.
+
+This records validation, not native approval. Two independent source reviews completed; the third stopped at an automated cybersecurity filter after reporting a subsequently fixed organization field-subject issue. No complete third verdict or source approval is claimed. The personal human security exception is still pending. Both keep the PR changes-requested. The shared inherited Sales registration test has a separate canonical owner; it is not waived or patched independently here. Publication and current-head CI tracking remain outstanding at this checkpoint.
