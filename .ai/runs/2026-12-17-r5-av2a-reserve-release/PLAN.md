@@ -16,7 +16,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec amendments: warehouse-first lock order, deferral rules, deleted-lot rule, RL-2 suite selection | inline | done | 0a4777ed81 |
-| 1 | 1.2 | wms: isLotEligible refuses a soft-deleted lot | inline | todo | — |
+| 1 | 1.2 | wms: isLotEligible refuses a soft-deleted lot | inline | done | 59b21cbfc4 |
 | 1 | 1.3 | wms: move the low-stock check into lib/lowStockCheck.ts | inline | todo | — |
 | 1 | 1.4 | shared: selected availability provider helper in registry.ts | inline | todo | — |
 | 1 | 1.5 | wms: reserveLinesForCheckout gate and emitSideEffects on wmsReservationService | inline | todo | — |

@@ -326,6 +326,29 @@ describe('WmsReservationService.reserveInTransaction', () => {
       service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 3 })),
     ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
   })
+
+  it('does not allocate stock sitting in a soft-deleted lot', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const balance = makeBalance({
+      quantityOnHand: '5',
+      lot: { id: 'lot-deleted', status: 'available', expiresAt: null, deletedAt: new Date('2026-01-01') },
+    })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [balance]
+      return []
+    })
+
+    await expect(
+      service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 3 })),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    expect(balance.quantityReserved).toBe('0')
+  })
 })
 
 describe('WmsReservationService.releaseInTransaction', () => {
