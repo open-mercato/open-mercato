@@ -3,7 +3,7 @@
 **Slug:** `group-rework-enterprise-security-fixes`
 **Branch:** `fix/group-rework-enterprise-security-fixes`
 **Original base:** `origin/main` (`569bf51ea1`)
-**Synced base:** `origin/main` (`1c9126ce09`)
+**Synced base:** `origin/main` (`50a0d1f9a1`)
 **Engine:** `om-auto-create-pr` (steps: 14, `--loop: no`)
 
 ## Goal
@@ -77,4 +77,5 @@ PR: #12786
 - [x] Fix production MFA error mapping and add a cross-realm regression — d9c0504925.
 - [x] Scope WMS lot references and receipt history — 59d21e7b93.
 - [x] Correct audit claim recovery, sync admission, domain upgrades, payment evidence, catalog queries and record-lock behavior found in independent review.
+- [x] Sync `main` (`50a0d1f9a1`, including `#12956` CRM preset boot fix) and pass full local validation gate — 7bdb04c5f1.
 - [ ] Verify the final head in hosted CI and repeat production MFA QA.
