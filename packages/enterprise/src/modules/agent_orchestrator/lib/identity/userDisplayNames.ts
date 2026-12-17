@@ -81,6 +81,7 @@ async function resolveFeatureDisplayNameScope(
   auth: Exclude<AuthContext, null>,
   feature: string,
   scope: { tenantId: string; organizationId: string | null; organizationIds?: string[] | null },
+  loadOrganizations: () => Promise<Array<{ id: string; ancestorIds: string[] }>>,
 ): Promise<{ allowed: boolean; organizationIds: string[] | null }> {
   const principalId = principalIdForAuth(auth)
 
@@ -119,16 +120,7 @@ async function resolveFeatureDisplayNameScope(
       : { allowed: false, organizationIds: [] }
   }
 
-  if (Array.isArray(scope.organizationIds)) {
-    if (scope.organizationIds.length === 0) {
-      return { allowed: false, organizationIds: [] }
-    }
-    const results = await Promise.all(
-      scope.organizationIds.map(async (orgId) => ((await checkInOrg(orgId)) ? orgId : null)),
-    )
-    const scoped = results.filter((id): id is string => id !== null)
-    return { allowed: scoped.length > 0, organizationIds: scoped }
-  }
+  if (scope.organizationIds?.length === 0) return { allowed: false, organizationIds: [] }
 
   if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
     try {
@@ -136,32 +128,12 @@ async function resolveFeatureDisplayNameScope(
         tenantId: scope.tenantId,
       })
       if (access.unrestricted) {
-        return { allowed: true, organizationIds: null }
+        return { allowed: true, organizationIds: scope.organizationIds ?? null }
       }
-      if (typeof access.filterOrganizationIds === 'function') {
-        let em: EntityManager | null = null
-        try {
-          em = (container.resolve('em') as EntityManager).fork()
-        } catch {
-          em = null
-        }
-        if (em) {
-          const tenantOrgs = await em.find(
-            Organization,
-            { tenant: scope.tenantId, deletedAt: null },
-            { fields: ['id', 'ancestorIds'] as never },
-          )
-          const filtered = access.filterOrganizationIds(
-            tenantOrgs.map((org) => ({ id: String(org.id), ancestorIds: org.ancestorIds ?? [] })),
-          )
-          if (filtered.length > 0) {
-            return { allowed: true, organizationIds: filtered }
-          }
-        }
-      }
-      return { allowed: false, organizationIds: [] }
+      const filtered = access.filterOrganizationIds?.(await loadOrganizations()) ?? []
+      return { allowed: filtered.length > 0, organizationIds: filtered }
     } catch (err) {
-      logger.warn('Failed to resolve tenant-wide display-name access; failing closed', { feature, err })
+      logger.warn('Failed to resolve display-name organization access; failing closed', { feature, err })
       reportTelemetryError(err, {
         module: 'agent_orchestrator',
         code: 'agent_orchestrator.user_display_names_feature_check_failed',
@@ -169,6 +141,12 @@ async function resolveFeatureDisplayNameScope(
       })
       return { allowed: false, organizationIds: [] }
     }
+  }
+
+  if (scope.organizationIds) {
+    const allowed = await Promise.all(scope.organizationIds.map(checkInOrg))
+    const scoped = scope.organizationIds.filter((_organizationId, index) => allowed[index])
+    return { allowed: scoped.length > 0, organizationIds: scoped }
   }
 
   if (typeof rbac.loadAcl === 'function') {
@@ -225,9 +203,24 @@ export async function resolveUserDisplayNameAccess(
     return { includeUsers: false, includeApiKeys: false }
   }
 
+  let organizations: Promise<Array<{ id: string; ancestorIds: string[] }>> | undefined
+  const loadOrganizations = () => {
+    organizations ??= findWithDecryption(
+      container.resolve<EntityManager>('em'),
+      Organization,
+      {
+        tenant: scope.tenantId,
+        deletedAt: null,
+        ...(scope.organizationIds ? { id: { $in: scope.organizationIds } } : {}),
+      },
+      { fields: ['id', 'ancestorIds'] },
+      { tenantId: scope.tenantId },
+    ).then((rows) => rows.map((org) => ({ id: org.id, ancestorIds: org.ancestorIds ?? [] })))
+    return organizations
+  }
   const [usersAccess, apiKeysAccess] = await Promise.all([
-    resolveFeatureDisplayNameScope(container, rbac, auth, USER_DISPLAY_NAME_FEATURES.users, scope),
-    resolveFeatureDisplayNameScope(container, rbac, auth, USER_DISPLAY_NAME_FEATURES.apiKeys, scope),
+    resolveFeatureDisplayNameScope(container, rbac, auth, USER_DISPLAY_NAME_FEATURES.users, scope, loadOrganizations),
+    resolveFeatureDisplayNameScope(container, rbac, auth, USER_DISPLAY_NAME_FEATURES.apiKeys, scope, loadOrganizations),
   ])
 
   const includeScopedLists = !scope.organizationId

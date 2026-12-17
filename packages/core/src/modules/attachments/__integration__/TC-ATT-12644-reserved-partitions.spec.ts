@@ -77,6 +77,7 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed or exposed, and u
 
     // Verify POST /api/attachments rejects uploads to reserved system partitions (data_exit and formLogos)
     // both via explicit partitionCode override and via a custom field configJson.partitionCode.
+    const uploadHeaders = { Authorization: `Bearer ${token}`, Cookie: `om_selected_org=${organizationId}` }
     const recordId = `qa-reserved-record-${id}`
     const customFieldKey = `qa_reserved_logo_${id.replaceAll('-', '').slice(0, 12)}`
     const customFieldId = randomUUID()
@@ -89,7 +90,7 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed or exposed, and u
     try {
       for (const code of ['data_exit', 'formLogos']) {
         const overrideUpload = await request.post('/api/attachments', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: uploadHeaders,
           multipart: {
             entityId: 'attachments:library',
             recordId,
@@ -102,7 +103,7 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed or exposed, and u
         expect(overrideBody?.error).toContain('reserved for system use')
       }
       const fieldUpload = await request.post('/api/attachments', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: uploadHeaders,
         multipart: {
           entityId: 'attachments:library',
           recordId,

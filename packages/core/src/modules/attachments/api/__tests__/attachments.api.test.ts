@@ -780,6 +780,20 @@ describe('attachments API', () => {
     const customFieldRes = await upload(customFieldReq)
     expect(customFieldRes.status).toBe(400)
     expect((await customFieldRes.json()).error).toMatch(/reserved for system use/i)
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        key: 'logo_attachment',
+        deletedAt: null,
+        $and: [
+          { $or: [{ organizationId: defaultAuth().orgId }, { organizationId: null }] },
+          { $or: [{ tenantId: defaultAuth().tenantId }, { tenantId: null }] },
+        ],
+      }),
+      expect.objectContaining({
+        orderBy: { tenantId: 'DESC NULLS LAST', organizationId: 'DESC NULLS LAST', updatedAt: 'DESC' },
+      }),
+    )
   })
 
   it('lists attachments with sanitized metadata via GET', async () => {

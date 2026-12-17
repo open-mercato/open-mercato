@@ -85,7 +85,7 @@ export class SignInActivityService {
       const uaFingerprint = [parsedAgent.browserName ?? 'unknown', parsedAgent.osName ?? 'unknown', parsedAgent.deviceType]
         .join('|').toLowerCase()
       const deviceId = typeof event.deviceId === 'string' && /^[a-f0-9]{32}$/.test(event.deviceId) ? event.deviceId : null
-      const deviceKey = deviceId ? `tok:${deviceId}|${uaFingerprint}` : uaFingerprint
+      const deviceKey = receipt?.verifiedDevice?.deviceKey ?? (deviceId ? `tok:${deviceId}|${uaFingerprint}` : uaFingerprint)
       const mfaCompleted = receipt?.status === 'verified'
       const isProvisionalMfa = result === 'success'
         && ((event.mfaPending === true && !mfaCompleted) || receipt?.status === 'pending')
@@ -107,16 +107,8 @@ export class SignInActivityService {
               notificationKnownDeviceId = attemptId
             }
           }
-        } else if (event.mfaPending === true && mfaCompleted) {
-          // Out-of-order delivery: MFA already completed and reconciled the verified device.
-          const existingIntent = await findOneWithDecryption(
-            em,
-            SignInNotificationIntent,
-            { tenantId, sourceAttemptId: attemptId, userId },
-            undefined,
-            scope,
-          )
-          isNewDevice = Boolean(existingIntent)
+        } else if (mfaCompleted && (event.mfaPending === true || receipt?.verifiedDevice)) {
+          isNewDevice = receipt?.verifiedDevice?.isNewDevice ?? false
         } else {
           const device = await this.recordDevice(em, event, deviceKey, deviceId ? uaFingerprint : null)
           isNewDevice = device?.isNew ?? false
@@ -168,10 +160,9 @@ export class SignInActivityService {
    * Idempotently register/adopt a verified device after MFA completion and reconcile any
    * recorded attempt row, independent of whether `auth.login.success` landed first.
    */
-  async reconcileVerifiedMfaDevice(input: VerifiedMfaDeviceInput): Promise<void> {
+  async reconcileVerifiedMfaDevice(input: VerifiedMfaDeviceInput): Promise<string | null> {
     const config = readSignInActivityConfig()
-    if (!config.enabled) return
-    if (!/^[a-f0-9]{32}$/.test(input.deviceId)) return
+    if (!config.enabled || !/^[a-f0-9]{32}$/.test(input.deviceId)) return null
 
     const { tenantId, organizationId, userId, attemptId } = input
     const occurredAt = input.occurredAt ?? new Date()
@@ -181,9 +172,19 @@ export class SignInActivityService {
       .join('|').toLowerCase()
     const deviceKey = `tok:${input.deviceId}|${uaFingerprint}`
 
-    await this.em.transactional(async (em) => {
+    return this.em.transactional(async (em) => {
       await lockSignInDevice(em, tenantId, userId)
-      if (attemptId) await lockSignInAttempt(em, tenantId, attemptId)
+      if (attemptId) {
+        await lockSignInAttempt(em, tenantId, attemptId)
+        const receipt = await findOneWithDecryption(
+          em,
+          SignInMfaReceipt,
+          { tenantId, userId, sourceAttemptId: attemptId },
+          { refresh: true },
+          { tenantId, organizationId },
+        )
+        if (receipt?.verifiedDevice) return receipt.verifiedDevice.deviceId
+      }
 
       const device = await this.recordDevice(
         em,
@@ -194,9 +195,22 @@ export class SignInActivityService {
       const isNewDevice = device?.isNew ?? false
 
       if (attemptId) {
+        const receipts = await em.execute<Array<{ id: string }>>(
+          `insert into security_sign_in_mfa_receipts
+             (tenant_id, user_id, source_attempt_id, status, verified_at, verified_device, created_at)
+           values (?, ?, ?, 'verified', ?, ?::jsonb, now())
+           on conflict (tenant_id, source_attempt_id) do update
+           set status = 'verified',
+               verified_at = coalesce(security_sign_in_mfa_receipts.verified_at, excluded.verified_at),
+               verified_device = excluded.verified_device
+           where security_sign_in_mfa_receipts.user_id = excluded.user_id
+           returning id`,
+          [tenantId, userId, attemptId, occurredAt, JSON.stringify({ deviceId: input.deviceId, deviceKey, isNewDevice })],
+        )
+        if (!receipts.length) throw new Error('[internal] Conflicting verified MFA device identity')
         await em.execute(
           `update security_sign_in_attempts
-           set device_key = ?, mfa_status = 'verified', is_new_device = (is_new_device or ?)
+           set device_key = ?, mfa_status = 'verified', is_new_device = ?
            where tenant_id = ? and source_attempt_id = ? and user_id = ? and result = 'success'`,
           [deviceKey, isNewDevice, tenantId, attemptId, userId],
         )
@@ -223,6 +237,7 @@ export class SignInActivityService {
       }
 
       await em.flush()
+      return input.deviceId
     })
   }
 

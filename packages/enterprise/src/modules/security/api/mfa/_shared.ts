@@ -10,10 +10,12 @@ import type { MfaService, MfaServiceError } from '../../services/MfaService'
 import type { MfaVerificationService, MfaVerificationServiceError } from '../../services/MfaVerificationService'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportSignInMfaFailure } from '../../lib/sign-in-mfa-receipt'
 import {
   AUTH_DEVICE_COOKIE,
   buildAuthDeviceCookieOptions,
+  createAuthDeviceToken,
+  expireLegacyAuthDeviceCookie,
   resolveOrCreateLoginDevice,
 } from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import type { SignInActivityService } from '../../services/SignInActivityService'
@@ -182,35 +184,39 @@ export async function completeMfaDeviceRecognition(
   response: NextResponse,
   context: Pick<MfaRequestContext, 'auth' | 'container'>,
 ): Promise<void> {
-  const loginDevice = resolveOrCreateLoginDevice(req)
+  const carriedDeviceId = context.auth.mfa_pending === true && typeof context.auth.mfa_existing_device === 'string'
+    ? context.auth.mfa_existing_device
+    : undefined
+  const loginDevice = resolveOrCreateLoginDevice(req, carriedDeviceId)
   if (!loginDevice) return
-  response.cookies.set(AUTH_DEVICE_COOKIE, loginDevice.cookieValue, buildAuthDeviceCookieOptions())
-
-  const tenantId = typeof context.auth.tenantId === 'string' && context.auth.tenantId.length > 0
-    ? context.auth.tenantId
-    : null
-  if (!tenantId) return
-
-  try {
-    const activityService = context.container.resolve<SignInActivityService>('signInActivityService')
-    if (activityService && typeof activityService.reconcileVerifiedMfaDevice === 'function') {
-      const attemptId = typeof context.auth.sid === 'string' && z.string().uuid().safeParse(context.auth.sid).success
-        ? context.auth.sid
-        : null
-      await activityService.reconcileVerifiedMfaDevice({
-        tenantId,
-        organizationId: context.auth.orgId ?? null,
-        userId: context.auth.sub,
-        attemptId,
-        userAgent: req.headers.get('user-agent'),
-        deviceId: loginDevice.deviceId,
-      })
+  let cookieValue = loginDevice.cookieValue
+  const tenantId = typeof context.auth.actorTenantId === 'string' ? context.auth.actorTenantId : context.auth.tenantId
+  const organizationId = typeof context.auth.actorOrgId === 'string' || context.auth.actorOrgId === null
+    ? context.auth.actorOrgId
+    : context.auth.orgId
+  if (tenantId && context.auth.mfa_login_attempt === true) {
+    try {
+      const activityService = context.container.resolve<SignInActivityService>('signInActivityService')
+      if (activityService && typeof activityService.reconcileVerifiedMfaDevice === 'function') {
+        const attemptId = typeof context.auth.sid === 'string' && z.string().uuid().safeParse(context.auth.sid).success
+          ? context.auth.sid
+          : null
+        const reconciledDeviceId = await activityService.reconcileVerifiedMfaDevice({
+          tenantId,
+          organizationId: organizationId ?? null,
+          userId: context.auth.sub,
+          attemptId,
+          userAgent: req.headers.get('user-agent'),
+          deviceId: loginDevice.deviceId,
+        })
+        if (reconciledDeviceId && reconciledDeviceId !== loginDevice.deviceId) {
+          cookieValue = createAuthDeviceToken(reconciledDeviceId)?.token ?? cookieValue
+        }
+      }
+    } catch {
+      reportSignInMfaFailure('security.mfa_device_reconcile_failed')
     }
-  } catch (error) {
-    logger.warn('Unable to reconcile verified MFA device recognition', { err: error })
-    reportTelemetryError(error, {
-      module: 'security',
-      code: 'security.mfa_device_reconcile_failed',
-    })
   }
+  response.cookies.set(AUTH_DEVICE_COOKIE, cookieValue, buildAuthDeviceCookieOptions())
+  if (carriedDeviceId) expireLegacyAuthDeviceCookie(response)
 }

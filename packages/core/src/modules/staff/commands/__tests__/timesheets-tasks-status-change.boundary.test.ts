@@ -216,6 +216,23 @@ describe('staff.timesheets.tasks.status_change real CommandBus + RbacService bou
     expect(task.closedAt).toBeNull()
   })
 
+  it('rejects a project manager in a different organization scope', async () => {
+    const { task, container, commandBus } = buildBoundaryWorld()
+    const otherOrgId = '22222222-2222-4222-8222-222222222223'
+    await expect(commandBus.execute(staffTimeTaskCommandIds.statusChange, {
+      input: { id: TASK_ID, taskStatusId: DONE_ID },
+      ctx: {
+        container,
+        auth: { sub: MANAGER_USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: [], isSuperAdmin: false },
+        selectedOrganizationId: otherOrgId,
+        organizationScope: null,
+        organizationIds: [otherOrgId],
+      },
+    })).rejects.toMatchObject({ status: 404 })
+    expect(task.taskStatusId).toBe(BACKLOG_ID)
+    expect(task.closedAt).toBeNull()
+  })
+
   it('allows project members and project managers through CommandBus', async () => {
     const memberWorld = buildBoundaryWorld()
     const memberRes = await memberWorld.commandBus.execute(staffTimeTaskCommandIds.statusChange, {

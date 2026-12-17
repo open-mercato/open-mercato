@@ -203,11 +203,12 @@ const IBAN_START_PATTERN = /\b([a-z]{2})(\d{2})(?=[ \t-]?[a-z0-9])/gi
 /**
  * ISO 13616 country-specific IBAN lengths so formatted IBANs (spaces or hyphens)
  * stop at their exact identifier boundary and never absorb surrounding prose.
+ * Source: SWIFT IBAN Registry, release 103.
  */
 const IBAN_COUNTRY_LENGTHS: Readonly<Record<string, number>> = {
   ad: 24, ae: 23, al: 28, at: 20, az: 28, ba: 20, be: 16, bg: 22, bh: 22, bi: 27, br: 29, by: 28,
   ch: 21, cr: 22, cy: 28, cz: 24, de: 22, dj: 27, dk: 18, do: 28, ee: 20, eg: 29, es: 24, fi: 18,
-  fk: 18, fo: 18, fr: 27, gb: 22, ge: 22, gi: 23, gl: 18, gr: 27, gt: 28, hr: 21, hu: 28, ie: 22,
+  fk: 18, fo: 18, fr: 27, gb: 22, ge: 22, gi: 23, gl: 18, gr: 27, gt: 28, hn: 28, hr: 21, hu: 28, ie: 22,
   il: 23, iq: 23, is: 26, it: 27, jo: 30, kw: 30, kz: 20, lb: 28, lc: 32, li: 21, lt: 20, lu: 20,
   lv: 21, ly: 25, mc: 27, md: 24, me: 22, mk: 19, mn: 20, mr: 27, mt: 31, mu: 30, ni: 28, nl: 18,
   no: 15, om: 23, pk: 24, pl: 28, ps: 29, pt: 25, qa: 29, ro: 24, rs: 22, ru: 33, sa: 24, sc: 31,
@@ -318,10 +319,10 @@ const RETENTION_DURATION_UNIT_FRAGMENT =
  * "older than zero days" still warns.
  */
 const POSITIVE_RETENTION_WORD_FRAGMENT =
-  'a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|fifteen|twenty|thirty|sixty|ninety|' +
-  'jeden|jednego|jednym|dwa|dwu|dwoch|trzy|trzech|cztery|czterech|piec|pieciu|szesc|szesciu|siedem|siedmiu|czternascie|trzydziesci|szescdziesiat|dziewiecdziesiat|' +
-  'ein(?:en?|em|er)?|zwei|drei|vier|funf|sechs|sieben|acht|neun|zehn|zwolf|vierzehn|dreissig|sechzig|neunzig|' +
-  'un(?:a|o)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|catorce|quince|veinte|treinta|sesenta|noventa'
+  'a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|' +
+  'jeden|jednego|jednym|dwa|dwu|dwoch|trzy|trzech|cztery|czterech|piec|pieciu|szesc|szesciu|siedem|siedmiu|osiem|osmiu|dziewiec|dziewieciu|dziesiec|dziesieciu|jedenascie|dwunascie|trzynascie|czternascie|pietnascie|szesnascie|siedemnascie|osiemnascie|dziewietnascie|dwadziescia|trzydziesci|czterdziesci|piecdziesiat|szescdziesiat|siedemdziesiat|osiemdziesiat|dziewiecdziesiat|' +
+  'ein(?:en?|em|er)?|zwei|drei|vier|funf|sechs|sieben|acht|neun|zehn|elf|zwolf|dreizehn|vierzehn|funfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreissig|vierzig|funfzig|sechzig|siebzig|achtzig|neunzig|' +
+  'un(?:a|o)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|diecinueve|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa'
 
 const POSITIVE_RETENTION_WINDOW_FRAGMENT =
   `(?:0{0,4}[1-9]\\d{0,5}[ \\t]+(?:${RETENTION_DURATION_UNIT_FRAGMENT})|` +

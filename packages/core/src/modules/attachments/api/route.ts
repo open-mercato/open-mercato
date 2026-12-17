@@ -2,7 +2,8 @@ import { attachmentPartitionVisibility, canUseAttachmentPartition, resolveAttach
 import { attachmentErrorSchema } from './openapi'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, QueryOrder } from '@mikro-orm/core'
+import { createVisibleDefinitionScopeClause } from '@open-mercato/core/modules/entities/lib/definition-scope-where'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
 import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
@@ -451,15 +452,20 @@ async function uploadAttachment(req: Request) {
       const def = await em.findOne(CustomFieldDef, {
         entityId,
         key: fieldKey,
-        $and: [
-          { $or: [ { tenantId: auth.tenantId }, { tenantId: null } ] },
-        ],
+        ...createVisibleDefinitionScopeClause({ tenantId, organizationId: orgId }),
         isActive: true,
+        deletedAt: null,
+      }, {
+        orderBy: {
+          tenantId: QueryOrder.DESC_NULLS_LAST,
+          organizationId: QueryOrder.DESC_NULLS_LAST,
+          updatedAt: QueryOrder.DESC,
+        },
       })
-      const cfg = (def as any)?.configJson || {}
+      const cfg: Record<string, unknown> = def?.configJson ?? {}
       const ext = (file.name || '').split('.').pop()?.toLowerCase() || ''
       if (Array.isArray(cfg.acceptExtensions) && cfg.acceptExtensions.length) {
-        const allowed = new Set((cfg.acceptExtensions as any[]).map((x: any) => String(x).toLowerCase().replace(/^\./, '')))
+        const allowed = new Set(cfg.acceptExtensions.map((extension: unknown) => String(extension).toLowerCase().replace(/^\./, '')))
         if (!allowed.has(ext)) return NextResponse.json({ error: 'File type not allowed' }, { status: 400 })
       }
       if (typeof cfg.maxAttachmentSizeMb === 'number' && cfg.maxAttachmentSizeMb > 0) {

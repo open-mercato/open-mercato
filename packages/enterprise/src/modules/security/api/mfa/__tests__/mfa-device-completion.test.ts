@@ -53,6 +53,7 @@ describe('MFA verify and recovery device completion', () => {
       email: 'alice@example.test',
       roles: ['employee'],
       mfa_pending: true,
+      mfa_login_attempt: true,
     })
     mockGetUserMethods.mockResolvedValue([{ type: 'totp' }])
     mockVerifyChallenge.mockResolvedValue(true)
@@ -114,6 +115,33 @@ describe('MFA verify and recovery device completion', () => {
         attemptId: SESSION_ID,
         deviceId: existing.deviceId,
       }),
+    )
+  })
+
+  it('carries forward an existing legacy-path identity after MFA recovery', async () => {
+    const existing = createAuthDeviceToken()!
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: USER_ID,
+      sid: SESSION_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+      mfa_pending: true,
+      mfa_login_attempt: true,
+      mfa_existing_device: existing.deviceId,
+    })
+    const response = await recoveryPost(new Request('http://localhost/api/security/mfa/recovery', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'ABCD-1234' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.getSetCookie()).toEqual(expect.arrayContaining([
+      expect.stringContaining(`${AUTH_DEVICE_COOKIE}=${existing.token}; Path=/api;`),
+      expect.stringContaining(`${AUTH_DEVICE_COOKIE}=; Path=/api/auth; Max-Age=0`),
+    ]))
+    expect(mockReconcileVerifiedMfaDevice).toHaveBeenCalledWith(
+      expect.objectContaining({ deviceId: existing.deviceId }),
     )
   })
 

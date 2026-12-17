@@ -27,6 +27,7 @@ describe('SignInActivityService device recognition', () => {
     const knownDevices = new Map<string, { id: string; tenantId: string; userId: string; deviceKey: string; lastSeenAt: Date }>()
     const persistedAttempts: Array<Record<string, unknown>> = []
     const persistedIntents: Array<Record<string, unknown>> = []
+    const receipts = new Map<string, { status: 'verified'; verifiedDevice: object }>()
     let idSeq = 0
 
     const txEm = {
@@ -41,13 +42,18 @@ describe('SignInActivityService device recognition', () => {
       ),
       execute: jest.fn(async (sql: string, params: unknown[]) => {
         const normalizedSql = sql.trim().toLowerCase()
+        if (normalizedSql.startsWith('insert into security_sign_in_mfa_receipts')) {
+          const [, , attemptId, , device] = params as [string, string, string, Date, string]
+          receipts.set(attemptId, { status: 'verified', verifiedDevice: JSON.parse(device) })
+          return [{ id: attemptId }]
+        }
         if (normalizedSql.startsWith('update security_sign_in_attempts')) {
           const [deviceKey, isNewDevice, tId, attemptId, uId] = params as [string, boolean, string, string, string]
           for (const attempt of persistedAttempts) {
             if (attempt.tenantId === tId && attempt.sourceAttemptId === attemptId && attempt.userId === uId) {
               attempt.deviceKey = deviceKey
               attempt.mfaStatus = 'verified'
-              attempt.isNewDevice = Boolean(attempt.isNewDevice) || isNewDevice
+              attempt.isNewDevice = isNewDevice
             }
           }
           return []
@@ -89,6 +95,7 @@ describe('SignInActivityService device recognition', () => {
       knownDevices,
       persistedAttempts,
       persistedIntents,
+      receipts,
     }
   }
 
@@ -307,11 +314,13 @@ describe('SignInActivityService device recognition', () => {
     expect(harness.persistedAttempts[0]).toMatchObject({
       deviceKey: `tok:${deviceA}|chrome|windows|desktop`,
       mfaStatus: 'verified',
+      isNewDevice: false,
     })
     expect(harness.persistedIntents).toHaveLength(1)
   })
 
-  it('handles out-of-order MFA completion (verify before auth.login.success) idempotently without duplicate alerts', async () => {
+  it.each([true, false])('reconciles an out-of-order MFA completion with alerts enabled=%s', async (notify) => {
+    process.env.OM_SECURITY_SIGN_IN_NOTIFY_NEW_DEVICE = String(notify)
     const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
     const { SignInMfaReceipt } = await import('../../data/entities')
     const harness = createHarness()
@@ -324,7 +333,7 @@ describe('SignInActivityService device recognition', () => {
     })
     ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
       if (entity === SignInMfaReceipt) {
-        return { status: 'verified' }
+        return harness.receipts.get(String(where.sourceAttemptId)) ?? null
       }
       if (entity === KnownDevice) {
         return harness.knownDevices.get(`${where.tenantId}:${where.userId}:${where.deviceKey}`) ?? null
@@ -336,16 +345,11 @@ describe('SignInActivityService device recognition', () => {
     })
 
     const attemptId = '44444444-4444-4444-8444-444444444461'
-    await harness.service.reconcileVerifiedMfaDevice({
-      tenantId,
-      organizationId: orgId,
-      userId,
-      attemptId,
-      userAgent: chromeUa,
-      deviceId: deviceB,
-    })
+    const completion = { tenantId, organizationId: orgId, userId, attemptId, userAgent: chromeUa, deviceId: deviceB }
+    await expect(harness.service.reconcileVerifiedMfaDevice(completion)).resolves.toBe(deviceB)
+    await expect(harness.service.reconcileVerifiedMfaDevice({ ...completion, deviceId: deviceA })).resolves.toBe(deviceB)
     expect(harness.knownDevices.has(`${tenantId}:${userId}:tok:${deviceB}|chrome|windows|desktop`)).toBe(true)
-    expect(harness.persistedIntents).toHaveLength(1)
+    expect(harness.persistedIntents).toHaveLength(notify ? 1 : 0)
 
     // Async auth.login.success arrives AFTER MFA verify
     await harness.service.recordSignInAttempt({
@@ -366,8 +370,9 @@ describe('SignInActivityService device recognition', () => {
     expect(harness.persistedAttempts[0]).toMatchObject({
       mfaStatus: 'verified',
       isNewDevice: true,
+      deviceKey: `tok:${deviceB}|chrome|windows|desktop`,
     })
-    expect(harness.persistedIntents).toHaveLength(1)
+    expect(harness.persistedIntents).toHaveLength(notify ? 1 : 0)
     expect(harness.knownDevices.has(`${tenantId}:${userId}:chrome|windows|desktop`)).toBe(false)
   })
 })

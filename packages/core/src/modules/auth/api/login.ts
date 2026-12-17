@@ -25,6 +25,7 @@ import {
 import {
   AUTH_DEVICE_COOKIE,
   buildAuthDeviceCookieOptions,
+  expireLegacyAuthDeviceCookie,
   resolveOrCreateLoginDevice,
   resolveVerifiedDeviceId,
 } from '@open-mercato/core/modules/auth/lib/deviceCookie'
@@ -444,6 +445,7 @@ async function handleLoginRequest(req: Request) {
   } else if (authTokenReplacedByInterceptor) {
     res.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0 })
   }
+  if (loginDevice && !loginDevice.isNew) expireLegacyAuthDeviceCookie(res)
   return res
 }
 
