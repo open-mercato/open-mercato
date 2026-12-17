@@ -264,7 +264,7 @@ describe('privacy API routes security and contracts', () => {
           userId: 'staff-1', tenantId, organizationId: null, isSuperAdmin,
           features: ['privacy.requests.intake'], allowedOrganizationIds: [orgId],
         },
-        container: { hasRegistration: () => false, resolve: () => ({ createStaffRequest }) },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
         em: {},
       },
     })
@@ -301,7 +301,7 @@ describe('privacy API routes security and contracts', () => {
           userId: 'staff-1', tenantId, organizationId: selectedOrganizationId, isSuperAdmin,
           features, allowedOrganizationIds: null,
         },
-        container: { hasRegistration: () => false, resolve: () => ({ createStaffRequest }) },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
         em: {},
       },
     })
