@@ -168,7 +168,7 @@ describe('onboarding status endpoint authorization', () => {
     const status = await GET(buildRequest({ tenantId: TENANT_ID, cookie: `other=foo; ${cookie?.name}=${cookie?.value}` }))
     expect(status.status).toBe(200)
     expect(await status.json()).toMatchObject({ ok: true, tenantId: TENANT_ID, ready: true, loginUrl: `/login?tenant=${TENANT_ID}` })
-    expect(findById.mock.calls).toEqual([[REQUEST_ID], [REQUEST_ID]])
+    expect(findById.mock.calls).toEqual([[REQUEST_ID]])
     expect(assertAllowedAppOrigin).toHaveBeenCalledTimes(1)
   })
 
