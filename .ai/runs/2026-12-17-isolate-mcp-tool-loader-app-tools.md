@@ -55,8 +55,8 @@ Isolate per-module compilation and import failures in the standalone bundled gen
 
 ### Phase 1: Isolate per-module loading in the MCP registry loader
 
-- [ ] 1.1 Isolate per-entry compilation and import in `generated-registry-loader.ts`
-- [ ] 1.2 Add per-entry error isolation in `tool-loader.ts`
+- [x] 1.1 Isolate per-entry compilation and import in `generated-registry-loader.ts` — 71e74ae822c
+- [x] 1.2 Add per-entry error isolation in `tool-loader.ts` — 71e74ae822c
 
 ### Phase 2: Update Agent Orchestrator guidelines
 
