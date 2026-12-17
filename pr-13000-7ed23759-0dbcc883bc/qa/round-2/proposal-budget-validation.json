@@ -1,0 +1,14 @@
+{
+  "actualTimeoutMs": 20000,
+  "stats": {
+    "startTime": "2026-12-17T20:06:34.526Z",
+    "duration": 18874.343,
+    "expected": 1,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "sourceHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+  "verdict": "PASS",
+  "defaultBudgetUnchanged": true
+}
