@@ -28,7 +28,10 @@ import PrivacyRequestsInboxPage from '../backend/config/privacy/requests/page'
 jest.mock('next/headers', () => ({ cookies: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({ getStaffAuthForServerRender: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({ getRequestScopeContainer: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/di/request-scope')>('@open-mercato/shared/lib/di/request-scope'),
+  getRequestScopeContainer: jest.fn(),
+}))
 jest.mock('../backend/config/privacy/requests/components/PrivacyRequestInboxClient', () => ({
   PrivacyRequestInboxClient: () => null,
 }))
