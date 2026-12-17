@@ -1122,6 +1122,7 @@ Ops/support keep abandoned holds from locking up stock.
 - `WmsSideEffects` gains `released`, which drives `wms.inventory.released`. `emitSideEffects` runs the CRUD side effects, `wms.inventory.reserved`/`.released` and one low-stock check per touched variant, flushes the data engine's queued side effects itself (under a caller transaction it runs after the command bus flushed), and reports failures instead of throwing. The low-stock helpers moved from `wms/commands/inventory-actions.ts` to `wms/lib/lowStockCheck.ts` without a behaviour change.
 - `availability.release` skips a `wms` row that `releaseInTransaction` reports `alreadyReleased` (RL-12): no side effect and no `wms.inventory.released` for it; the hold still moves to `released`.
 - Snapshot quantities computed by the gate are rounded to 4 places before they are written (AV1 hand-off).
+- The gate budgets a product pool for its `exact` lines first and gives the `up_to_sellable` lines what is left, whatever the order of the call's lines (§4.1 "The gate").
 - §12 real-Postgres suites (RL-2, `*.integration.test.ts` on testcontainers, `OM_PG_INTEGRATION=1`): `availability/lib/__tests__/reservationCommands.concurrency.integration.test.ts`, `reservationCommands.productPool.integration.test.ts` and `reservationCommands.pool-exhaustion.integration.test.ts`, selected by `@open-mercato/availability`'s `test:pg-integration`; the gate race and the concurrent double release in `wms/lib/__tests__/wmsReservationService.integration.test.ts`, selected by core's.
 
 ### 2026-12-16 (WS1 implemented, #12775)

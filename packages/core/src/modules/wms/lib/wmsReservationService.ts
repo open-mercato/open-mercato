@@ -1026,6 +1026,7 @@ export class WmsReservationService {
    * call's variants (plus every active variant of a pooled product), re-derives sellable from the
    * locked rows, and either refuses the call (`ok: false`, nothing written) or allocates each line
    * across warehouses, primary first, through `reserveInTransaction` on the same transaction.
+   * `exact` lines take a product pool first; `up_to_sellable` lines take what they leave (§4.1).
    * Side effects are returned, never emitted: the caller runs `emitSideEffects` after its commit.
    */
   async reserveLinesForCheckout(
@@ -1070,7 +1071,11 @@ export class WmsReservationService {
 
       const shortfalls: ReserveLinesForCheckoutShortfallLine[] = []
       const toHold: Array<{ line: ReserveLinesForCheckoutLineInput; heldQuantity: number; sellableForLine: number }> = []
-      for (const line of lines) {
+      const budgetOrder = [
+        ...lines.filter((line) => line.mode === 'exact'),
+        ...lines.filter((line) => line.mode === 'up_to_sellable'),
+      ]
+      for (const line of budgetOrder) {
         const variantSellable = sellable.perVariant.get(line.catalogVariantId) ?? 0
         const productBudget = remainingProductBudget.get(line.catalogProductId)
         const sellableForLine = roundQuantity(

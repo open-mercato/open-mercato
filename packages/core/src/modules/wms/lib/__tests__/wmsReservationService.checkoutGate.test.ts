@@ -317,6 +317,34 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(result).toEqual({ ok: false, lines: [{ key: 'b', requested: 4, sellable: 2 }] })
   })
 
+  it('budgets the exact lines of a pooled product before its up_to_sellable lines, whatever the input order', async () => {
+    const service = new WmsReservationService()
+    const em = createEm({
+      activeVariants: [
+        { id: VARIANT_ID, product_id: PRODUCT_ID },
+        { id: VARIANT_TWO, product_id: PRODUCT_ID },
+      ],
+    })
+    mockStore({
+      poolSafetyStock: '4',
+      balances: [
+        makeBalance({ id: BALANCE_ID_A, catalogVariantId: VARIANT_ID, quantityOnHand: '5' }),
+        makeBalance({ id: BALANCE_ID_B, catalogVariantId: VARIANT_TWO, quantityOnHand: '5' }),
+      ],
+    })
+
+    const result = await service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
+      { key: 'backorder', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 5, mode: 'up_to_sellable' },
+      { key: 'exact', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_TWO, quantity: 3, mode: 'exact' },
+    ]))
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const byKey = new Map(result.lines.map((line) => [line.key, line]))
+    expect(byKey.get('exact')).toMatchObject({ heldQuantity: 3, sellable: 5 })
+    expect(byKey.get('backorder')).toMatchObject({ heldQuantity: 3, sellable: 3 })
+  })
+
   it('locks sibling variants of a pooled product that are not part of the request', async () => {
     const service = new WmsReservationService()
     const em = createEm({
