@@ -690,11 +690,11 @@ This table is the one list; section 14 refers to it.
 |---|---|---|---|
 | `resources` | required | declared directly | nothing to reserve |
 | `planner` | required | declared directly; `resources` requires it too | no unavailability |
-| `staff` | optional, soft | its read service resolved when present; never declared | no people and crews; planner refuses rule writes, so the unavailability form is hidden |
-| `scheduler` | optional, soft | its service resolved when present | no hourly scan, so none of the jobs listed above (5) |
-| `events`, `notifications` | platform | always present | — |
+| `staff` | optional, soft | `optionalRequires`; its read service resolved when present; never in `requires` | no people and crews; planner refuses rule writes, so the unavailability form is hidden |
+| `scheduler` | optional, soft | `optionalRequires`; its service resolved when present | no hourly scan, so none of the jobs listed above (5) |
+| `events`, `notifications` | platform | present in every application; declared as the coupling check asks (below) | — |
 | job queue | platform library | not a module, no declaration | — |
-| `customers` | optional, phase 1 | soft dependency, resolved when present | targets cannot be linked to customers |
+| `customers` | optional, phase 1 | `optionalRequires`; soft dependency, resolved when present | targets cannot be linked to customers |
 | `catalog` | optional, phase 3 | soft dependency | no services, no prices |
 | `checkout` | optional, phase 4 | soft dependency | public pages without payment |
 | `customer_accounts` | optional, phase 4 | soft dependency | public pages without customer login |
@@ -706,6 +706,17 @@ them. Once the core modularization specification moves them out as `@open-mercat
 `@open-mercato/planner`, the package depends on those packages instead and imports nothing from
 their old `@open-mercato/core/modules/...` paths. Which modules are required and which are optional
 does not change.
+
+"Declared" has a checked meaning on `main` since #11257. `yarn check:module-coupling --fail` runs
+in CI and reports every reference from one module to another — an import, a DI key, a feature id,
+an API or page path — whose target is neither in the module's `requires` nor in its
+`optionalRequires`; only `auth`, `directory` and `api_keys` are exempt. An optional module is
+listed in `optionalRequires` ("module ids that add capabilities when enabled and are safe to
+omit"), with an English label under `bookings.optionalRequires.<id>` and a module guard at each
+reference. Earlier versions of this table said `staff` is "never declared"; that would fail the
+check. The module declares every module it references, one way or the other, and adds no entry to
+the check's baseline (`.ai/module-coupling-baseline.json`). Listing a module in `optionalRequires`
+does not make it required; only `requires` does.
 
 ### What we must add to `planner`
 
@@ -781,18 +792,59 @@ export interface PlannerAvailabilityService {
   the rule's zone exactly as stored — the method resolves nothing, and section 8 decides whether
   that zone is used. The conflict engine does not know whether a window came from a recurring
   rule, from a schedule or from a leave.
-- **The reason, and who may see it.** The conflict object and the timeline show a window's reason
-  (section 12), so the window carries the rule's reason as stored. It carries no note. The method
-  checks no permission — it is an internal read, like the rest of the service — so the gate is the
-  consumer's. Planner's own route that lists rules requires `planner.view`, and `staff` shows a
-  planner rule's reason in its calendar only to holders of that feature. This module follows them:
-  it returns a window's dates to everyone who may see the timeline, and its reason only to a user
-  who holds `planner.view` in the organization. An approved leave copies its reason onto the rules
-  HR writes, so without this gate a dispatcher would read why a colleague is away. Version 4.3
-  did not say who sees the reason; this is part of decision 1 of section 21.
+- **The reason.** The conflict object and the timeline can show a window's reason (section 12),
+  so the window carries the rule's reason as stored. It carries no note. The method checks no
+  permission — it is an internal read, like the rest of the service — so who sees the reason is
+  decided by the consumer, below.
 - **Cost.** One read of `planner_availability_rules` per 500 subjects, matching subject rules and
   schedule rules in the same statement through the existing subject index, selecting only the
   columns the expansion needs. No query per subject, no fork of the entity manager.
+
+#### Who sees a window's reason
+
+Version 4.3 did not say. It has to be said, because an approved leave copies its reason onto the
+rules HR writes on the member (`staff/commands/leave-requests.ts`), so a window's reason can be
+the reason of a colleague's leave. This is a proposal with its alternatives — decision 1c of
+section 21 — and it is not settled: the proposal's owner has not confirmed it either. Sections 12
+and 13 describe the proposal and say so.
+
+What the platform does today, on `main`:
+
+```
+planner   GET /api/planner/availability requires `planner.view` and returns every rule of the
+          subject with its reason and its note — the mirror rules of a leave included
+staff     GET /api/staff/availability/windows shows the reason of a planner rule to holders of
+          `planner.view`, and the reason of a leave only to holders of
+          `staff.leave_requests.manage`, or to the person whose leave it is when they hold one
+          of the own-leave features; a caller with an API key never gets a leave's reason
+```
+
+So the two existing readers disagree about a leave: planner's route gives its reason to anyone
+with `planner.view`, and the `staff` calendar asks for the HR permission.
+
+**Proposal.** The module returns a window's dates to everyone who may see the timeline, and its
+reason only to a user who holds `planner.view` in the organization. This is planner's own rule:
+such a user can already read the same reason from planner's route. It is looser than the `staff`
+calendar for the reason of a leave.
+
+**Alternative 1 — as strict as `staff` for leaves.** The reason of a window that mirrors an
+approved leave needs `staff.leave_requests.manage`; `planner.view` covers the other rules.
+Consequence: the module must tell a leave's mirror rule from any other one-off rule. The window
+does not say, and `staff` itself recognises a mirror only by comparing the rule with the leave
+request, which this module must not read. So this alternative needs one more thing from `staff` or
+from planner — a marker on the rule, or a read that says which rules are mirrors — or it falls
+back to alternative 2 for every one-off rule on a person.
+
+**Alternative 2 — no reason in phase 1.** The module returns dates only. Nothing about a leave
+can leak, and no permission of another module is involved. Consequence: the dispatcher sees that
+a subject is unavailable but not whether it is an inspection or a breakdown, also for equipment,
+where the reason is not personal.
+
+**Alternative 3 — every user of the timeline sees the reason.** Not recommended: it shows the
+reasons of HR leaves to users who hold no permission of `planner` or `staff`.
+
+Whatever is chosen, the method is the same: it returns the reason, and the consumer applies the
+gate. So this decision holds up the responses of steps 6 and 7, not step 1.
 
 #### Where it reads the database from
 
@@ -910,7 +962,10 @@ leave                           the mirror rules HR wrote,      read from the le
 pending leave, outside working  not returned                    returned (`tentative`, and
 hours                                                           `unavailable` outside hours)
 reason of a planner rule        returned; the consumer gates    shown to holders of `planner.view`
-                                it by `planner.view`
+                                it (proposed: `planner.view`)
+reason of a leave               the mirror rule's reason,       shown to holders of
+                                under the same gate             `staff.leave_requests.manage`, or
+                                                                to the person on leave
 ```
 
 On the day scale of phase 1 the two agree on every leave and every whole-day rule. They differ
@@ -918,14 +973,49 @@ where a one-off rule is not exactly one day: a window from 23:00 to 01:00 blocks
 and one for `staff`, and a three-day rule from our form (section 10) shows in the `staff` calendar
 as its first day only.
 
-**Option A — the two coexist (recommended for phase 1).** `staff` is not touched. The method adopts
-the precedence `staff` uses, and a cross-check test feeds the same rules to both and asserts the
-same blocked days for leaves, whole-day rules and repeating rules, with the multi-day and
-partial-day one-off cases listed as known differences. A follow-up issue proposes that `staff`
-expands one-off unavailability rules through planner's exported pure function; that closes the
-difference and is owned by whoever maintains `staff`. Consequences: no behaviour of a route that is
-in production changes in the bookings work; until the follow-up lands, a multi-day unavailability
-entered from our form is under-shown in the `staff` calendar.
+**Option A — the two coexist (recommended for phase 1).** No source file of `staff` changes. The
+method adopts the precedence `staff` uses, and a cross-check test pins where the two agree and
+where they do not (below). A follow-up issue proposes that `staff` expands one-off unavailability
+rules through planner's exported pure function; that closes the difference and is owned by
+whoever maintains `staff`. Consequences: no behaviour of a route that is in production changes in
+the bookings work; until the follow-up lands, a multi-day unavailability entered from our form is
+under-shown in the `staff` calendar.
+
+*Where the cross-check test lives, and what it compares.* It cannot live in the bookings package:
+this module does not import `staff` (section 6), and core does not import this module. It is a
+unit test in core, in `staff/lib/__tests__` next to the existing test of the window builder,
+because `staff` already depends on planner and planner must not import `staff`. It ships with
+step 1. Option A therefore adds one test file to `staff` and changes none of its source. It calls
+planner's exported pure expansion function and `buildStaffAvailabilityWindows` with the same
+literal rules and compares **windows**, not days — turning a window into days is this module's
+rule (section 8), tested in this package in step 3 on rule shapes copied as data. The two sides
+do not take the same input, so the fixtures are built in groups:
+
+- **Rules on the member only, no schedule, no leave.** Repeating unavailability rules and one-off
+  rules of exactly one day of the rule's zone. Both sides get the same rules. `staff` adds nothing
+  of its own here — with no schedule and no own availability rule it computes no working hours —
+  so the test asserts equal windows, start and end, after merging adjacent ones.
+- **A schedule assigned.** As soon as a schedule is assigned, `staff` also returns "outside working
+  hours" as `unavailable` windows, which planner's method does not return in phase 1. So the
+  schedule in the fixture has working hours, its unavailability rules lie inside them, and the
+  test asserts that inside the working hours the `unavailable` windows of `staff` equal the
+  windows of the method — for a member with no own rule, and for a member with only own
+  unavailability rules.
+- **An own availability rule.** The member has own working hours, and the schedule has an
+  unavailability rule inside them. Asserted: the method returns no window from the schedule, and
+  `staff` has no `unavailable` window there.
+- **An approved leave.** The planner side gets the mirror rules the leave command writes: one rule
+  per day, 24 hours from UTC midnight. The `staff` side gets the leave request and the same
+  mirror rules; it drops the mirrors and returns one `leave` window between midnights of the
+  leave's zone. Asserted: the same calendar dates — the UTC date of each mirror window's start
+  against the dates the leave covers.
+
+The leave group compares dates and not instants on purpose: the two windows are a zone offset
+apart by construction, and placing a UTC-midnight window on the right day is exactly what the
+day-of-window rule of section 8 is for. A pending leave and "outside working hours" are not in the
+test: planner does not hold them. The multi-day and partial-day one-off cases are asserted in the
+same file as the documented difference, so a change on either side that closes or widens it fails
+the test.
 
 **Option B — `staff` moves to the shared function in the same work.** `expandExplicitRules` in
 `staff` calls planner's exported pure function instead of the flipped-kind trick. Consequences: one
@@ -1018,7 +1108,18 @@ Registration goes through the plugin registry of the reservations module, and th
 module asks the registry for a plugin by name or for the list of all of them. This is the same
 pattern Open Mercato uses to register shipping carriers and currency rate sources — not a key in
 the dependency container, because one key there holds one implementation, and there are many
-plugins. The three built-in plugins are registered by this module itself, from its own dependency
+plugins. So the registry has **no DI key**. It is three functions and one type, named here so
+that the name is part of what the maintainers accept, exported from
+`@open-mercato/bookings/modules/bookings/lib/providers` — the same shape as the occupancy source
+registry of section 20:
+
+```ts
+registerBookingsSubjectProvider(provider: BookingsSubjectProvider): void
+getBookingsSubjectProvider(key: string): BookingsSubjectProvider | undefined
+listBookingsSubjectProviders(): BookingsSubjectProvider[]
+```
+
+The three built-in plugins are registered by this module itself, from its own dependency
 setup — the dependency points from `bookings` to `resources` and `staff`, never back, so those
 modules stay unaware of reservations. A
 third-party plugin is registered by the module that owns its registry. The name is short and
@@ -1089,8 +1190,17 @@ the decisions section 21 lists.
 with status `Proposed`. It defines the DI key `staffMemberDirectory`, the interface
 `StaffMemberDirectory` with one method, `listActiveSchedulingRefs`, keyed by user ids for another
 consumer, the file `staff/services/staffMemberDirectory.ts`, and the public import path
-`@open-mercato/core/modules/staff`. Issue #4350 records the intent to implement it and says it
-"does not start implementation".
+`@open-mercato/core/modules/staff`.
+
+Issue [#4350](https://github.com/open-mercato/open-mercato/issues/4350) is open. It was opened on
+22 July 2026 by pmadajthey, the author of that specification, and its text is a claim on the
+work: "This claim covers only the provider contract, registration, stable package export,
+documentation, and focused verification defined by the specification." It also says "This issue
+records public implementation intent for the already-merged specification; it does not start
+implementation", and it sets a condition: "Implementation must remain blocked until Core
+maintainer admission is explicitly granted through the repository's contribution approval
+process." As read on 17 December 2026 the issue has no assignee, no label and no comment, so we
+found no record that the admission has been given.
 
 **What this module needs on top.** That one method answers "which staff members are these users".
 The provider plugins ask two other questions, for members and for teams: "list what you have, with
@@ -1164,11 +1274,14 @@ export interface StaffMemberDirectory {
 
 *Option A (recommended): this work delivers the whole service.* It implements the base contract
 exactly as `2026-07-15-staff-member-directory.md` defines it — the method, the registration, the
-export, its tests — and the four methods above, and it references #4350. Consequences: step 5 of
-the plan does not wait for anyone; the base method ships with a consumer-independent test suite
-from its own specification; the change needs the agreement of whoever holds #4350, and it is a
-change to `staff`, which keeps its own distribution agreement under the modularization
-specification. It can reach `main` as its own change before the bookings change (section 22).
+export, its tests — and the four methods above, and it references #4350. This option takes over
+work another contributor has claimed, so it has two preconditions, and it does not start before
+both: pmadajthey agrees on #4350 to hand the base contract over, or to deliver it together; and
+the Core maintainers give the admission that issue makes a condition of any implementation.
+Consequences once both are given: step 5 of the plan waits for nobody else; the base method ships
+with a consumer-independent test suite from its own specification; and it is a change to `staff`,
+which keeps its own distribution agreement under the modularization specification. It can reach
+`main` as its own change before the bookings change (section 22).
 
 *Option B: the maintainers of `staff` deliver the base service first, and this work adds the four
 methods after it.* Consequences: the ownership of the base contract stays where its specification
@@ -2343,19 +2456,44 @@ on 17 December 2026, and compared with this repository's `yarn.lock`:
 Where a package offers two licences we take MIT, the licence of Open Mercato. No package of the
 tree has a copyleft or a commercial licence.
 
-**Bundle size.** The per-package numbers above are each package's whole published bundle. The
-library uses only part of `vis-data` and `vis-util`, so the numbers do not add up to what a build
-ships. The honest single number is the library's own standalone build, which holds the whole tree
-once: **157.7 KB of
-JavaScript and 3.6 KB of styles, gzipped — about 161 KB.** That build also contains the library's
-second component, the 2D graph, which this module does not use; how much of it a bundler drops is
-not known until the screen is built. These are measurements of the npm tarballs, not of an Open
-Mercato build.
+**Bundle size — an estimate, not a build.** The per-package numbers above are each package's
+whole published minified file. The library uses only part of `vis-data` and `vis-util`, so the
+numbers do not add up to what a build ships. The best single number available without a build is
+the library's own standalone file, which holds the whole tree once: **157.7 KB of JavaScript and
+3.6 KB of styles, gzipped — about 161 KB.** That file also contains the library's second
+component, the 2D graph, which this module does not use; how much of it a bundler drops is not
+known until the screen is built.
 
-That is above the 150 KB this document budgeted for the timeline chunk before it was measured
-(section 24). So the request comes with a corrected budget: **at most 170 KB gzipped for the lazy
-timeline chunk, the whole tree included**, checked by the bundle check on the real build. The rest
-of the application is unaffected in either case: no other chunk may contain any of these packages.
+*How the numbers were obtained*, so that anyone can repeat them. On 17 December 2026 each package
+was downloaded as its published tarball from `registry.npmjs.org` at the version in the table
+(`vis-timeline-8.6.0.tgz`, sha1 `abf5bc7da4f2a460c9b5fd6fc20d9022c50880c5`, as the registry lists
+it). No bundler was run and nothing was minified by us: the numbers are the minified files the
+packages ship, compressed with `gzip -9` and counted in bytes with `wc -c`; 1 KB is 1,000 bytes.
+
+```
+file in the tarball                                        bytes     gzip -9
+vis-timeline  standalone/esm/vis-timeline-graph2d.min.js   554,525   157,742   whole tree inlined
+vis-timeline  styles/vis-timeline-graph2d.min.css           19,837     3,640
+vis-timeline  peer/esm/vis-timeline-graph2d.min.js         427,925   121,273   the library alone
+vis-data      peer/esm/vis-data.min.js                     105,042    38,171
+vis-util      peer/esm/vis-util.min.js                     122,190    42,700
+moment        min/moment.min.js                             60,887    19,409
+xss           dist/xss.min.js                               31,948     7,564
+```
+
+The remaining rows of the table — `@egjs/hammerjs`, `propagating-hammerjs`, `keycharm`,
+`component-emitter` — were measured the same way on the single file each package ships. What this
+does not tell: the size of the chunk Open Mercato's own bundler produces, with its own
+minification, tree shaking and whatever it shares with other chunks. That number exists only after
+step 9 builds the screen.
+
+The estimate is above the 150 KB this document budgeted for the timeline chunk before anything was
+measured (section 24). So the request comes with a corrected, **provisional budget: at most 170 KB
+gzipped for the lazy timeline chunk, the whole tree included** — the estimate plus about five per
+cent. Step 9 replaces the estimate with the bundle check on the real build and reports the number
+on its pull request; if the built chunk is above 170 KB, the budget and the library go back to the
+maintainers before the screen merges. The rest of the application is unaffected in either case: no
+other chunk may contain any of these packages.
 
 **What it costs to keep.** `moment` is in maintenance mode and is a second date library next to
 `date-fns`. It stays inside the timeline chunk; the module's own date arithmetic goes through the
@@ -2386,14 +2524,20 @@ and `react-big-schedule` re-read on 17 December):
 | React and design system | imperative library behind one adapter file, styled with our tokens | React components | React components | React, Emotion styles | own renderer, React wrapper |
 | Dragging and resizing bars | both | move; resize per item | both, through `react-dnd` | some features only in the paid edition | both |
 | Time zones | through `moment` | through `dayjs` | through `dayjs` | through `date-fns` 2 | built in |
-| New packages | the tree above | `dayjs`, `interactjs` and three small ones | `dayjs`, `rrule`, `react-dnd` with its HTML5 backend | `@emotion/*`, `date-fns` 2 next to Open Mercato's 4 | the premium packages |
+| New packages | the tree above: ten not in the lockfile | `dayjs`, `interactjs` and three small ones | eight not in the lockfile: `rrule`, `react-dnd`, its HTML5 backend, `dnd-core`, three `@react-dnd/*` helpers and `redux` 4 next to the 5 already there; `dayjs` is already in the lockfile | `@emotion/*`, `date-fns` 2 next to Open Mercato's 4 | the premium packages |
 | Performance with thousands of bars | measured in the client project | not measured | not measured | not measured | not measured |
 
 `planby` and FullCalendar Premium are ruled out by their licences, and `react-calendar-timeline`
 has had no stable release for years. The one real alternative is **`react-big-schedule`**: MIT, a
-React component, actively released, with a smaller tree. Against it: it is untried here, its
-performance with thousands of bars is not measured, it brings a second date library too (`dayjs`),
-and its size in a build has not been measured. Building the timeline on the calendar library `ui`
+React component, actively released. Its tree is about the size of the requested one, not clearly
+smaller. Version 10.2.1, read from the registry and from its tarball on 17 December 2026, declares
+four dependencies — `dayjs`, `rrule`, `react-dnd` and `react-dnd-html5-backend` — and `react` and
+`react-dom` as peers; resolved one level further that is eight packages the lockfile does not
+have, against ten for `vis-timeline`. It does not depend on `antd`: neither its `package.json` nor
+the imports of its built files name it. Its date library, `dayjs`, is already in the lockfile, as
+`moment` is. Against it: it is untried here, its performance with thousands of bars is not
+measured, it would bring a second version of `redux`, and its size has not been measured at all —
+it ships unbundled modules, so there is no single file to weigh. Building the timeline on the calendar library `ui`
 already has is not an alternative: a row layout, dragging of existing bars and zooming next to it
 is a timeline engine written from scratch — more code than the whole component on `vis-timeline`.
 
@@ -2600,8 +2744,9 @@ rows[]                                subjectId, name, category (id, name, icon,
                                       provider key, card link, whether unavailability is known
 bars[]                                reservationId, updatedAt, subjectId, from and to days, target id, name and
                                       colour, status, duration, expected start, note, conflicts[]
-unavailability[]                      windowId, subjectId, from and to days, reason (only for a
-                                      user who holds `planner.view`, section 5)
+unavailability[]                      windowId, subjectId, from and to days, reason (gated; the
+                                      proposed gate is `planner.view` — section 5, pending
+                                      decision 1c of section 21)
 canCreate, canWriteUnavailability     what the current user may do on this screen
 unplaced                              the first page of reservations without dates
 paging                                page, pageSize, total rows
@@ -2615,7 +2760,7 @@ subjectId     the participant it concerns
 window        from, to — the overlapping part
 other         for overlap: the other reservation's id, its target's id and name
               for unavailability: the window's from, to and, where the rule has one and the
-              user holds `planner.view`, its reason
+              user may see it, its reason (proposed gate: `planner.view`; pending decision 1c)
 severity      warning | blocking
 confirmable   true when the mode is confirm and a confirmation can lift it (phase 2)
 source        for a product source's conflict: the source id (20)
@@ -2689,7 +2834,8 @@ a given window.
 Every conflict the module returns — in the timeline read, the conflict read and the write
 response — says what kind it is and what it collides with. For an overlap: the other
 reservation and its target. For unavailability: the window with its dates and, where the rule
-has one and the user may see it (section 5), its reason. A bar can carry both at once, so it is a list. In advisory mode a person
+has one and the user may see it, its reason — who may is a proposal with alternatives in
+section 5 and is not settled (decision 1c of section 21). A bar can carry both at once, so it is a list. In advisory mode a person
 decides, and without the other side there is nothing to decide on. The two extra filters serve
 the same person: "only conflicts" for the morning check, "hide unavailable" when looking for a
 free subject.
@@ -2939,7 +3085,7 @@ This table is also the definition of done: until a row has coverage, the module 
 | providers | creating a subject through each of the three plugins; without the registry's own create permission the plugin is refused before its command runs; attaching a record that already exists in the registry; undoing an add removes only our row and keeps the registry record; a team subject reports unavailability as unknown; a subject from a disabled provider module does not disappear from history and takes no new reservations |
 | read method in planner | windows from the subject's own unavailability rules; windows from the schedule's rules when the subject has none of its own; a subject with only own unavailability rules (a leave, a rule from our form) keeps its schedule's windows too; an own availability rule switches the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to a calendar day; a three-day one-off rule gives one three-day window; every window carries its rule's zone as stored, its `source` and the rule's reason; a rule anchored the pre-#8110 way is returned as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; a schedule id of another organization gives no window; soft-deleted rules give none; 501 subjects cost two reads; the caller's `em` is used when passed; empty result for a subject with no rules |
 | read method, existing callers | `getMergedAvailabilityWindows` returns the same windows as before for the same input, with and without `respectTimezone`; `GET /api/staff/availability/windows` answers as before for a member with a schedule, a leave and a manual rule; a service built with no arguments still serves the existing method |
-| read method and `staff`, cross-check | the same rules given to the planner method and to `staff`'s window builder block the same days for an approved leave, a whole-day rule and a repeating rule, with and without a schedule; the multi-day and partial-day one-off cases are asserted as the documented difference (section 5) |
+| read method and `staff`, cross-check | a unit test in core, in `staff/lib/__tests__`, not in this package; planner's exported pure expansion and `staff`'s window builder get the same literal rules and their windows are compared: equal windows for rules on a member without a schedule; with a schedule, equal inside the working hours, because `staff` adds "outside working hours"; an own availability rule switches the schedule's unavailability off on both sides; for an approved leave the planner side gets the mirror rules and the `staff` side the leave request, and the calendar dates are compared, not the instants; the multi-day and partial-day one-off cases are asserted as the documented difference (section 5) |
 | place / move / resize | end computed from duration and the working calendar, including 2.5 days = three days; three days from a Saturday cover Saturday, Monday and Tuesday and the answer flags the free start; every write but a status change on a closed reservation gives 422 `booking_closed`; rejection on a stale version; placing clears the warning counter |
 | status change | every pair from the transition matrix: allowed ones pass, disallowed ones are rejected; closed ones free the slot; bringing a completed reservation back to open recomputes conflicts and can fail in reject mode |
 | participants | a reservation created through the API with two participants; conflict counted separately for each; the same subject twice in one reservation is rejected; no participant at all is rejected; cancelling frees both; removing one participant leaves the other busy |
@@ -2947,7 +3093,7 @@ This table is also the definition of done: until a row has coverage, the module 
 | conflicts, advisory mode | the write passes, conflicts come back in the response with their kind and the other side: the other reservation and its target |
 | conflicts, reject mode | a second write for the same slot fails, and the error names the subject and the slot; two parallel writes — only one succeeds |
 | conflict policy | default mode from settings; a per-category exception wins; a reservation with participants from different categories gets the stricter mode; changing the setting changes the write behaviour |
-| conflict with unavailability | always warns, never blocks; on a reservation write it comes back in the response with the window's dates and, for a user who holds `planner.view`, its reason; a user without that feature gets the dates and no reason, also for an HR leave; a window written directly in planner is visible in the conflict read and detected by the scan |
+| conflict with unavailability | always warns, never blocks; on a reservation write it comes back in the response with the window's dates; the reason follows the gate that decision 1c of section 21 settles — as proposed: a user who holds `planner.view` gets it, a user without that feature gets the dates and no reason, also for an HR leave; a window written directly in planner is visible in the conflict read and detected by the scan |
 | day of a planner window | a Monday leave stored at UTC midnight lands on Monday in a UTC+2 zone; an all-day inspection stored at Warsaw midnight lands on its own day, not the day before; a 23:00–01:00 window blocks both days; a reservation from Tuesday does not conflict with the Monday leave; a two-day window Mon 00:00Z–Wed 00:00Z blocks Monday and Tuesday in a UTC+2 zone, not Wednesday; a one-day window from the planner date editor on a UTC server lands on its own day; windows anchored to midnights of the subject's zone, of UTC and of the organization's zone are each recognised; a whole-day window anchored to none of them falls back to the middle rule per day; a date-specific rule written under #5868 in `Europe/Warsaw` lands on its own day for a Warsaw subject through its declared zone, also when the server runs on UTC |
 | time zone change | a target's zone change is refused with 409 `target_zone_locked` while it has open placed reservations in working days, with their count, and allowed when there are none or only reservations in minutes; the organization's zone change leaves existing targets and subjects unchanged |
 | occupancy service | bulk answer shape per subject; open reservations only; unavailability not included; another organization's reservations not returned; a range above 366 days rejected |
@@ -4420,15 +4566,33 @@ The status of the document stays `Proposed`; changing it is the maintainers' act
 
 #### Decisions for the maintainers that hold up phase 1
 
-1. **The planner read method: shape and database access.** *For: planner maintainers. Holds up:
-   step 1.*
+1. **The planner read method.** Three separate answers. 1c is independent of the other two; the
+   alternative of 1b brings the alternative of 1a with it.
+
+   **1a. The shape of the method.** *For: planner maintainers. Holds up: step 1.*
    Proposal: `getUnavailabilityWindows`, optional on `PlannerAvailabilityService`, with the
-   signature of section 5; the default implementation gets a lazy entity-manager resolver from
-   planner's registrar and accepts the caller's `em`; the expansion is an exported pure function.
-   A window carries its rule's reason, and this module shows it only to holders of `planner.view`.
-   Alternative: keep the service pure, export only the pure function, and let each provider load
-   planner's rules itself, as `staff` does today. On the reason alone: show it to every user of the
-   timeline, which also shows the reasons of HR leaves.
+   signature and the two exported types of section 5, next to an exported pure expansion function
+   in `planner/lib/`.
+   Alternative: no method on the service — only the exported pure function, with the same input
+   and result types.
+
+   **1b. Where the rules are read.** *For: planner maintainers. Holds up: step 1.*
+   Proposal: the default implementation gets a lazy entity-manager resolver from planner's
+   registrar, which has none today, and the method reads through the caller's `em` when one is
+   passed.
+   Alternative: the service stays without database access, and each provider — ours and any
+   third-party one — loads planner's rules itself, as `staff` does today. This alternative implies
+   the alternative of 1a.
+
+   **1c. Who sees a window's reason.** *For: planner and staff maintainers, and the proposal's
+   owner, who has not confirmed it yet. Holds up: the responses of steps 6 and 7, not step 1.*
+   Proposal: holders of `planner.view` — the feature planner's own route asks for when it returns
+   the same reasons, those of leave mirror rules included.
+   Alternative 1: as strict as the `staff` calendar — the reason of a leave needs
+   `staff.leave_requests.manage`, and `planner.view` covers the other rules; this needs a way to
+   tell a leave's mirror rule from another rule, which the module does not have.
+   Alternative 2: no reason in phase 1, dates only.
+   Alternative 3: every user of the timeline; not recommended. The reasoning is in section 5.
 2. **Precedence between a subject's rules and its schedule's.** *For: planner maintainers. Holds
    up: step 1.*
    Proposal: own unavailability rules always count; the schedule's count too unless the subject
@@ -4438,9 +4602,10 @@ The status of the document stays `Proposed`; changing it is the maintainers' act
    disagrees with the `staff` calendar.
 3. **Two calculations of a person's unavailability.** *For: planner and staff maintainers. Holds
    up: step 1 (what its cross-check test asserts).*
-   Proposal (option A of section 5): `staff/lib/availabilityWindows.ts` stays as it is, a
-   cross-check test pins the agreement on days, and a follow-up issue moves its one-off expansion
-   to planner's shared function.
+   Proposal (option A of section 5): `staff/lib/availabilityWindows.ts` stays as it is; a
+   cross-check unit test in core, in `staff/lib/__tests__`, compares the windows of the two and
+   pins the known differences — one new test file in `staff`, no change to its source; and a
+   follow-up issue moves its one-off expansion to planner's shared function.
    Alternative (option B): `staff` moves to the shared function in the same work, which changes
    the response of `GET /api/staff/availability/windows` for one-off rules.
 4. **Rules written before #8110.** *For: planner maintainers. Holds up: step 1.*
@@ -4448,19 +4613,32 @@ The status of the document stays `Proposed`; changing it is the maintainers' act
    the day-of-window rule of section 8 places old and new anchors.
    Alternative: wait until #5862 is closed with a re-anchoring of old rows, and drop the fallbacks
    of section 8 for them.
-5. **The `staff` directory service: contract and who delivers it.** *For: staff maintainers and
-   the holder of #4350. Holds up: the people and crews part of step 5.*
+5. **The `staff` directory service: contract and who delivers it.** *For: Core and staff
+   maintainers, and pmadajthey, who opened #4350. Holds up: the people and crews part of step 5.*
+   Two facts from [#4350](https://github.com/open-mercato/open-mercato/issues/4350) frame it. The
+   issue is its author's claim on the base contract: "This claim covers only the provider
+   contract, registration, stable package export, documentation, and focused verification defined
+   by the specification." And it blocks any implementation, ours included: "Implementation must
+   remain blocked until Core maintainer admission is explicitly granted through the repository's
+   contribution approval process." The issue has no assignee and no comment as of 17 December
+   2026.
    Proposal (option A of section 6): this work delivers `staffMemberDirectory` whole — the base
-   contract of `2026-07-15-staff-member-directory.md` and four optional list and lookup methods.
-   Alternative (option B): the staff maintainers deliver the base service first and this work adds
-   the four methods after it; the module can ship for things only until then.
+   contract of `2026-07-15-staff-member-directory.md` and four optional list and lookup methods —
+   once pmadajthey agrees on the issue and the Core maintainers give that admission. We ask for
+   both here; neither is assumed.
+   Alternative (option B): pmadajthey or the staff maintainers deliver the base service first and
+   this work adds the four methods after it; the module can ship for things only until then. The
+   four methods need the same admission in either option, because they extend the same contract.
 6. **`vis-timeline` as a production dependency of `packages/bookings`.** *For: maintainers. Holds
    up: step 9, and the parts of steps 10, 12 and 13 that sit on the timeline screen.*
    Proposal: accept the tree of section 11 — the library and its nine peer packages, two of them
-   already in the lockfile, plus two small transitive ones; MIT or Apache-2.0/MIT; about 161 KB
-   gzipped in the library's standalone build — with a chunk budget of 170 KB, lazy loading and one
-   adapter file.
-   Alternative: `react-big-schedule`, which we would measure and bring back before step 9.
+   already in the lockfile, plus two small transitive ones; MIT or Apache-2.0/MIT — with lazy
+   loading, one adapter file and a provisional chunk budget of 170 KB. The size is an estimate:
+   about 161 KB gzipped, from the minified standalone file the library publishes, measured as
+   section 11 describes; no Open Mercato build has been made. Step 9 reports the built chunk, and
+   a chunk above the budget goes back to the maintainers.
+   Alternative: `react-big-schedule`, which has a tree of about the same size and no measurement
+   at all; we would measure it and bring it back before step 9.
 7. **`bookings` as the module id and package name.** *For: maintainers. Holds up: step 2.*
    Proposal: confirm `bookings`, `packages/bookings` and `@open-mercato/bookings`, as the merged
    #12757 already writes them. Ids freeze on the first release (section 23).
@@ -4471,10 +4649,16 @@ The status of the document stays `Proposed`; changing it is the maintainers' act
    service — and then the one bookings pull request on top of them.
    Alternative: everything in the one bookings pull request, with those two as its first commits.
 9. **CI configuration in the module skeleton.** *For: maintainers. Holds up: part of step 2.*
-   Proposal: the bookings change adds its entries to `.github/ci-scope.json` and
-   `.github/workflows/package-previews.yml` itself, as the changes that added `availability` and
-   `ledger` did. We ask because changing CI and PR automation is an "Ask First" item.
-   Alternative: a maintainer adds those two entries.
+   Proposal: the bookings change adds three things itself, as the change that moved
+   `availability` into its own package did (#11938): the module under an area in `.github/ci-scope.json`, the package
+   in `.github/workflows/package-previews.yml`, and one step in `.github/workflows/ci.yml` —
+   "Run bookings module suites against real Postgres", running the package's
+   `test:pg-integration` script when the package is in scope, next to the same step of
+   `availability`, `cart` and the other packages. The step is needed because the lock, the
+   parallel-write and the database-constraint rows of section 13 are only worth something against
+   a real database. We ask because changing CI and PR automation is an "Ask First" item.
+   Alternative: a maintainer adds the three entries; or the maintainers prefer those rows to run
+   only as API-level integration tests, and then `ci.yml` does not change.
 10. **A package that depends on `@open-mercato/core` for domains still in core.** *For:
     maintainers. Holds up: step 2.*
     Proposal: `@open-mercato/bookings` depends on `@open-mercato/core` for `planner`, `resources`
@@ -4496,16 +4680,42 @@ The status of the document stays `Proposed`; changing it is the maintainers' act
     fixes it in phase 1 for phase 4. The other defaults of self-service booking (section 19) —
     login, abuse limits, the waiting time, what the customer sees — are confirmed with phase 4's own
     specification. Alternative: leave the scope open and accept a contract change in phase 4.
-15. **The visit example of the calendar's configurable event types.** Proposal: one store of
-    occupancy — the example consults the module's occupancy service once `bookings` exists.
-    Alternative: it stays a separate example.
-16. **The open pull request #11503 (`property_management`).** It adds its own bookings and
-    availability inside `packages/core/src/modules/property_management`. Proposal: the two stay
-    separate modules with separate tables — there is no name collision — and section 1's "one
-    store of occupancy" is read as "one store for the subjects this module reserves"; both changes
-    touch `apps/mercato/src/modules.ts` and the template's `modules.ts`, so the later one rebases.
+15. **The visit example of the calendar's configurable event types.** *For: the maintainers of
+    the `example` module. Holds up: nothing in option A.* The example's guard lives in
+    `apps/mercato/src/modules/example/lib/` (`visitAvailabilityGuard.ts`, `visitAvailability.ts`,
+    `visitBookings.ts` and three more) and is mirrored file for file in
+    `packages/create-app/template/src/modules/example/lib/`. It keeps its own clash check among
+    calendar events. `bookings` is optional, so the example cannot simply depend on it.
+    Option A (proposed): phase 1 does not touch the example. After phase 1 is released, a
+    follow-up issue proposes option B's change; it is owned by the maintainers of `example`, and
+    we offer to send it. Consequence: until then a visit and a reservation of the same doctor do
+    not see each other (section 25).
+    Option B: phase 1 changes the example in step 12 — its guard also asks
+    `bookingsOccupancyService` when that service is registered, resolved softly, and behaves as
+    today when it is not — in the application and in the template together, with `bookings` in
+    the example's `optionalRequires`. Owner: this work. Consequences: the phase 1 change touches
+    the `example` module and the application template, which no step touches otherwise; a
+    reservation then stops a visit, but a visit still does not stop a reservation until the
+    calendar is registered as an occupancy source (section 20).
+16. **The open pull request #11503 (`property_management`).** *For: maintainers. Holds up:
+    nothing; it settles what section 1 claims.* It adds its own bookings and availability for
+    property units inside `packages/core/src/modules/property_management`. As read on 17 December
+    2026 it is open and in conflict with `main`.
+    Proposal: the two stay separate modules with separate tables — there is no table or module
+    name collision — and section 1 claims one store of occupancy only for the subjects this
+    module reserves. Neither engine sees the other's bookings, which is harmless while they
+    reserve different things and is a double-booking risk if a property unit is ever also
+    registered as a subject here (section 25).
     Alternative: the maintainers name one of the two as the platform's booking engine before
-    either merges.
+    either merges, and the other reads occupancy through it.
+    Under either answer the two changes meet in the same files, so whichever merges second
+    rebases: `apps/mercato/src/modules.ts`, the template's `modules.ts`, `scripts/template-sync.ts`,
+    `scripts/lib/packed-kernel-modules.ts`, and the generated table inventory, which is
+    regenerated and never merged by hand. On `main` that inventory is
+    `packages/shared/src/lib/db/tableInventory.generated.ts`; #11503's diff still edits it at its former path under
+    `packages/enterprise`, from before #12650 moved it. It is the one generated inventory
+    involved: the privacy inventory and the tenant-boundary manifest are built at run time from
+    each module's `privacy.ts` and from that file (section 22, step 2).
 
 #### Raised by design review, not adopted in this update
 
@@ -4519,8 +4729,9 @@ first release is widened is open between the proposal's owner and the maintainer
 
 #### Questions for the proposal's owner
 
-These are product decisions of the team that proposes the module. They hold up no step of
-phase 1, and they are open — no default is assumed here.
+These are product decisions of the team that proposes the module. They are open — no default is
+assumed here. The first two hold up no step of phase 1; the third is the owner's half of
+decision 1c.
 
 - **The eleven-hour limit of the day-of-window rule** (section 8). After #8110 it applies only to
   rows written before that change by a server in a zone that is none of the rule's, the subject's,
@@ -4529,6 +4740,10 @@ phase 1, and they are open — no default is assumed here.
 - **A crew's unavailability** (section 6). A team has no availability of its own in planner, so
   its row shows "unavailability unknown". Open: whether a crew's unavailability should follow from
   its members', and in which phase.
+- **Who sees the reason of an unavailability window** (section 5). The update of 17 December
+  wrote a proposal — holders of `planner.view` — with three alternatives. Open: whether the owner
+  stands behind that proposal or behind one of the alternatives; until then sections 12 and 13
+  describe it as a proposal.
 
 ## 22. Implementation plan
 
@@ -4539,7 +4754,8 @@ after any step, and what is not built yet is simply not there.
 
 **How it reaches `main`.** Phase 1 is one change to this repository — one pull request, built from
 the steps below so that each can be read on its own. Two of its steps change modules other than
-`bookings`: step 1 (`planner`) and the directory service in step 5 (`staff`). Each is small,
+`bookings`: step 1 (`planner`, plus one test file in `staff`) and the directory service in step 5
+(`staff`). Each is small,
 additive and has no caller until the module uses it, so each can also reach `main` as its own
 pull request before the bookings one. We propose to send them that way if the maintainers of those
 modules prefer to judge them separately, and otherwise to keep them as their own commits at the
@@ -4562,8 +4778,9 @@ front of the one pull request (section 21). After the corrections of 17 December
    as section 5 proposes: the pure expansion function in `planner/lib/`, the lazy entity-manager
    resolver in the registrar, the precedence that matches `staff`, one-off rules expanded as
    stored, each window with its rule's zone and source. `getMergedAvailabilityWindows` is not
-   touched; a regression test covers its existing caller in `staff`. Nothing calls the new method
-   yet. *Needs the planner decisions of section 21.*
+   touched; a regression test covers its existing caller in `staff`, and the cross-check test of
+   section 5 sits in `staff/lib/__tests__` — a test file only. Nothing calls the new method yet.
+   *Needs decisions 1a, 1b and 2–4 of section 21.*
 2. **Module skeleton.** The package `packages/bookings` (`@open-mercato/bookings`, with its
    `package.json`, `AGENTS.md`, `README.md` and build setup) and the module in
    `packages/bookings/src/modules/bookings`: entities of section 7 with their constraints, the
@@ -4579,13 +4796,23 @@ front of the one pull request (section 21). After the corrections of 17 December
    | `apps/mercato/package.json`, `apps/mercato/src/modules.ts`, `yarn.lock` | the workspace dependency and the module registration |
    | `packages/create-app/template/src/modules.ts`, `scripts/template-sync.ts`, `packages/create-app/src/lib/template-modules-parity.test.ts` | the registration in the application template, commented out with its install hint, as for every optional business package, and its entries in the template sync map and the parity test |
    | `Dockerfile`, `docker-compose.fullapp.dev.yml`, `starters/docker/compose.fullapp.dev.yml`, `docker/scripts/dev-entrypoint.sh` | the package manifest in both install stages, the prebuilt `dist`, the `dist` volumes and the package list of the dev entrypoint |
-   | `.github/ci-scope.json`, `.github/workflows/package-previews.yml` | the module under a CI area and the package in the preview list — CI configuration, so confirmed with the maintainers first (section 21) |
+   | `.github/ci-scope.json`, `.github/workflows/package-previews.yml`, `.github/workflows/ci.yml` | the module under a CI area, the package in the preview list, and the step that runs the package's `test:pg-integration` script against a real Postgres, as `availability` and `cart` have it — CI configuration, so confirmed with the maintainers first (decision 9 of section 21) |
    | `eslint.ds.config.mjs` | the `error`-severity `om-ds/*` override for the package's backend files |
    | `scripts/lib/packed-kernel-modules.ts` | the package in the packed-module list |
    | `packages/shared/src/lib/db/tableInventory.generated.ts` | regenerated by its script, never by hand; its `--check` runs in CI |
    | `packages/core/src/__tests__/optimistic-lock-editable-entities.test.ts` | `bookings: [...]` with the module's user-editable entities |
    | `packages/core/src/__tests__/record-locks-coverage.test.ts` | one `RECORD_LOCKS_DECISIONS` entry per entity listed above |
    | `upgrade-notes/unreleased/` | a fragment with the enabling steps of section 14 for existing installations |
+
+   Four more files were touched by the changes that added `availability` and `ledger`. The module
+   is built so that it needs none of them, and step 2 proves it by running their checks:
+
+   | File | When it would need an entry | What the module does instead |
+   |---|---|---|
+   | `.ai/module-coupling-baseline.json` | a reference to another module that is not declared | declares every referenced module in `requires` or `optionalRequires`, with the label and the guard the check asks for (section 5); `yarn check:module-coupling --fail` passes with no new entry |
+   | `scripts/agents-md-coverage-allowlist.json` | a module directory without a guide | the package ships exactly one module, and the coverage check accepts the package-level `AGENTS.md` for it |
+   | `scripts/i18n-baseline.json` | never — it records old debt of values left identical to English, and CI rejects a new entry | ships every key in every locale, translated; a value that is rightly the same in two languages and that the check does not skip by itself goes to `scripts/i18n-values-allowlist.json`, the check's place for intended exceptions |
+   | `.ai/qa/tests/cucumber-module-aliases.cjs` | Cucumber scenarios that load the module's files | none are planned (section 13); the resolver in that file already maps a package's generated files |
 
    Nothing under `packages/enterprise` changes. Its inventories — data exit, record locks, the
    tenant-boundary manifest, database usage — are built at run time from ORM metadata, the
@@ -4609,7 +4836,7 @@ front of the one pull request (section 21). After the corrections of 17 December
    the import-boundary test; the `resources`, `staff` and `staff_teams` plugins, the last two
    resolved softly; adding a new or an existing record; name refresh from the registries' events;
    the customer link on targets; `search.ts` for targets and subjects (7.7); the list and form
-   screens with their translations. *The `staff` part needs the staff decision of section 21; the
+   screens with their translations. *The `staff` part needs decision 5 of section 21, with the agreement and the admission #4350 asks for; the
    `resources` plugin and everything else in this step do not.*
 6. **Reservation commands.** Create, update, save, place, unplace, move, resize, change status,
    apply changes; each hand-written route with its mutation guards, interceptors and the "before"
@@ -4621,7 +4848,9 @@ front of the one pull request (section 21). After the corrections of 17 December
 7. **Reads.** The timeline read with row paging and the unplaced list's first page, the conflict
    read and the timeline read through the availability service, returning every source's intervals
    with kind and severity, the unplaced list, the occupancy service in the container; response enrichers applied by
-   hand on the hand-written reads, and the query interceptors of those reads.
+   hand on the hand-written reads, and the query interceptors of those reads. *The reason of an
+   unavailability window is returned by these reads and by the writes of step 6 only once
+   decision 1c of section 21 is answered; until then they return dates only.*
 8. **Scan and notifications.** No change to `notifications`: the module calls the existing
    `createForFeature`, always restricted to the organization and always with the tenant and the
    organization of the processed reservation or target in the call's context, never an ambient
@@ -4637,7 +4866,8 @@ front of the one pull request (section 21). After the corrections of 17 December
 11. **Customer tab.** The reservations tab injected into `detail:customers.person:tabs`, a spot
     `customers` already declares and renders. No file of `customers` changes.
 12. **Extension points.** `extension-points.ts` with every host of phase 1 and the occupancy source
-    registry. The guards, interceptors and "before" events are already on their routes from steps
+    registry. The `example` module is not touched unless decision 15 of section 21 is answered
+    with option B. The guards, interceptors and "before" events are already on their routes from steps
     4–7; this step declares the hosts and proves them. Each spot and replaceable component gets its
     own hand-written test on the real screen — the platform has no generic one — so this step is
     budgeted per host, not as one task.
@@ -4707,7 +4937,7 @@ release, under the rules of `BACKWARD_COMPATIBILITY.md`:
 | notification types | `bookings.conflict`, `bookings.coverage_gap`, `bookings.request`, `bookings.request_expiring` | frozen |
 | widget spot ids and extension hosts | every host in the module's `extension-points.ts` (section 20) | frozen |
 | DI keys | `bookingsOccupancyService`, `bookingsAvailabilityService`; in `staff`, `staffMemberDirectory` (section 6) | stable |
-| provider registry | the registry of subject providers (section 6) — functions exported from the module, not a DI key, because one key holds one implementation; their names are fixed with step 5 and listed in the module's `AGENTS.md` before the first release | stable from the first release |
+| provider registry | the registry of subject providers (section 6) — no DI key, because one key holds one implementation: `registerBookingsSubjectProvider`, `getBookingsSubjectProvider`, `listBookingsSubjectProviders`, the type `BookingsSubjectProvider`, the import path `lib/providers`, and the provider keys `resources`, `staff` and `staff_teams`; listed in the module's `AGENTS.md` | stable from the first release; only optional fields added to the provider type |
 | availability contract | `createBookingsAvailabilityService`, `listBookingsOccupancySources`, `registerBookingsOccupancySource`, `registerBookingsPickingStrategy`, the source and strategy types, the ids `unavailability`, `working_hours` and `round_robin`, the import path `lib/availability` (section 20) | stable from the phase that ships each part (strategies: phase 3); only optional fields added, so an existing source or strategy keeps compiling |
 | services in code | `defineBookableService`, `seedBookableServices`, the definition type, the import path `lib/services`, the rule that an administrator's change wins over a later seed (section 16) | stable from phase 3; only optional fields added |
 | queue and scheduler | the `bookings-scan` queue, the `bookings-requests` queue (phase 4) and the fixed UUID of the scheduler entry | stable |
@@ -4783,7 +5013,7 @@ No page root is a client file.
 | new page-root client files | 0 |
 | `vis-timeline` and its styles in any chunk but the timeline route | 0 |
 | requests on opening the timeline | 1 — the timeline read carries the calendar state and the first page of the unplaced list |
-| timeline route chunk added by the library, including `moment` and the rest of the `vis-timeline` tree | at most 170 KB gzipped, measured in the bundle check. The library's standalone build measures about 161 KB (section 11); the earlier figure of 150 KB was set before any measurement. If the built chunk exceeds 170 KB, the budget and the library are raised with the maintainers together |
+| timeline route chunk added by the library, including `moment` and the rest of the `vis-timeline` tree | at most 170 KB gzipped, measured in the bundle check on the built chunk. The budget is provisional: it rests on an estimate of about 161 KB taken from the minified standalone file the library publishes, not on a build (section 11); the earlier figure of 150 KB was set before any measurement. Step 9 reports the built number, and if it exceeds 170 KB the budget and the library go back to the maintainers together |
 
 ### Evidence before merge
 
@@ -4827,15 +5057,23 @@ Risks of phase 1 come first; later phases are marked.
 - **Residual risk**: none known.
 
 #### Two occupancy engines
-- **Scenario**: the calendar's visit example and `bookings` both book the same doctor; neither sees
-  the other's bookings.
-- **Severity**: High
-- **Affected area**: double bookings across the calendar and reservations
-- **Mitigation**: the calendar becomes an occupancy source of `bookings`, and the calendar's guard
-  is proposed to consult the occupancy service (section 1).
-- **Residual risk**: until both sides are wired, a visit warns or blocks in `bookings`, by its
-  source's severity, but a reservation does
-  not stop a visit.
+- **Scenario**: two engines book the same thing and neither sees the other's bookings. Today
+  there is one such pair: the calendar's visit example in the `example` module and `bookings`,
+  for the same doctor or room. If the open pull request #11503 merges there is a second:
+  `property_management` books its property units in its own tables, and a unit that an
+  application also registers as a subject here could be booked twice.
+- **Severity**: High where both engines are enabled for the same subject; none for an application
+  that enables one of them, or whose engines reserve different things.
+- **Affected area**: double bookings across the calendar, `property_management` and reservations
+- **Mitigation**: the claim of section 1 is limited to the subjects this module reserves. Any
+  engine can be made visible to `bookings` without changing it, by registering an occupancy
+  source (section 20). The other direction needs a change in the other engine: for the visit
+  example that is decision 15 of section 21, for `property_management` decision 16. Phase 1 as
+  proposed (option A of decision 15) changes neither.
+- **Residual risk**: under the proposals of decisions 15 and 16, phase 1 ships with both pairs
+  blind to each other. A product that enables two engines for the same subject registers the
+  other one as an occupancy source, and then a visit warns or blocks in `bookings`, by its
+  source's severity, while a reservation still does not stop a visit.
 
 #### `staff` moves and the build breaks
 - **Scenario**: the module imports a type or an entity from `staff`; when `staff` leaves core, the
@@ -4947,8 +5185,9 @@ Risks of phase 1 come first; later phases are marked.
 - **Severity**: Medium
 - **Affected area**: conflicts with unavailability; the staff rows of the CRM calendar
 - **Mitigation**: the method adopts the precedence `staff` uses, so leaves, whole-day rules and
-  repeating rules agree; a cross-check test feeds both the same rules and pins the agreement and
-  the known differences (sections 5, 13); a follow-up moves `staff` to planner's shared expansion.
+  repeating rules agree; a cross-check unit test in core, in `staff/lib/__tests__`, gives both the
+  same rules, compares their windows and pins the agreement and the known differences
+  (sections 5, 13); a follow-up moves `staff` to planner's shared expansion.
 - **Residual risk**: until that follow-up, a multi-day unavailability entered from our form shows
   in the `staff` calendar as its first day only. The bookings timeline and conflict detection are
   right in both cases.
@@ -5028,7 +5267,8 @@ Risks of phase 1 come first; later phases are marked.
 - **Affected area**: the timeline screen, the timeline route chunk
 - **Mitigation**: loaded lazily, closed in one file, replaceable without touching the view; the
   whole tree, `moment` included, counts toward the route's chunk budget (sections 11, 24).
-- **Residual risk**: one file to rewrite.
+- **Residual risk**: one file to rewrite. The chunk size is an estimate until step 9 builds the
+  screen; a built chunk above the provisional budget reopens the dependency decision.
 
 #### Migration and deployment
 - **Scenario**: enabling the module, or a later phase, on a running installation.
@@ -5066,15 +5306,21 @@ and no application was run:
   its empty-result paths;
 - the extension points of `customers` and the person page;
 - the dependencies of `packages/core` and `packages/ui`, and `yarn.lock`, for the date and timeline
-  libraries; the npm registry for the `vis-timeline` tree, with sizes measured from the published
-  tarballs;
+  libraries; the npm registry for the `vis-timeline` tree and for `react-big-schedule` 10.2.1,
+  with the sizes of the `vis-timeline` tree taken from the published tarballs by the method
+  section 11 writes down — an estimate, not a build;
 - the editable-entities guard, the record-locks coverage test, the privacy coverage test and the
   module-source helper they share;
 - the inventories and guard tests under `packages/enterprise` that read other packages;
 - how the packages `availability` and `ledger` are wired into the application, the template,
-  Docker, CI scope and the lint configuration;
-- the upstream pull requests #8063, #11480, #12757, #5868, #8110 and #11503 and the issues #5862
-  and #4350, read-only.
+  Docker, CI scope, the CI workflow and the lint configuration; the module-coupling check, the
+  `AGENTS.md` coverage check and the translation baseline, for what a new package must add;
+- who may read an unavailability reason today: planner's availability route and the `staff`
+  availability route;
+- the visit example in `apps/mercato/src/modules/example/lib` and its mirror in the application
+  template;
+- the upstream pull requests #8063, #11480, #12757, #5868, #8110, #6688 and #11503 (its state and
+  its list of changed files, not its diff) and the issues #5862 and #4350, read-only.
 
 Not re-checked: phases 2–4 beyond the facts above; sections 7, 9, 12, 16–20 against the code, which
 carry over from the report of 27 October; the `external/official-modules` submodule; the
@@ -5111,7 +5357,8 @@ Rows marked ↻ were re-checked or changed on 17 December; the others carry over
 | packages/core/AGENTS.md | Sensitive fields declared in encryption maps | Compliant in design | `defaultEncryptionMaps` covers target and all subject names, booking note, phase-2 override reason, phase-4 contact fields; scoped decrypting reads, hashed-token name search and no plaintext external projections (6, 7.1, 7.7, 13); confirmed-warning snapshots omit personal display fields |
 | ↻ packages/core/AGENTS.md; privacy coverage test | Every new table registered in `privacy.ts` | Compliant | `privacy.ts` is part of the module skeleton (section 22, step 2) |
 | root AGENTS.md | Optimistic locking on every new user-editable entity | Compliant | `updated_at` on every user-editable table — not on the bookkeeping tables (idempotency keys, reported conflicts, scan state, pool cursors) or the replaced-whole holidays and policy exceptions, which nobody edits row by row (7) — `updatedAt` in list/detail/mutation responses and timeline bars; standard header and canonical 409, guarded command enforcement and per-record compound tokens (12, 13); ↻ entries in the editable-entities map and in `RECORD_LOCKS_DECISIONS` (section 22, step 2) |
-| ↻ staff AGENTS.md | Core modules must not depend directly on `staff`; new DI services are documented as a contract surface | Compliant | soft dependency through `staffMemberDirectory`, no `requires`, no entity access; the service is added to the DI table of the staff guide (sections 5, 6, 23) |
+| ↻ staff AGENTS.md | Core modules must not depend directly on `staff`; new DI services are documented as a contract surface | Compliant | soft dependency through `staffMemberDirectory`, listed in `optionalRequires` and never in `requires`, no entity access; the service is added to the DI table of the staff guide (sections 5, 6, 23) |
+| ↻ module-coupling check (`yarn check:module-coupling --fail`, CI) | Every reference to another module is declared; optional ones carry a label and a guard | Compliant | `requires` for `resources` and `planner`, `optionalRequires` for the soft ones, no new baseline entry (sections 5, 22) |
 | events AGENTS.md / browser stream | Browser events reach every user of the organization | Compliant | only `bookings.booking.changed` is marked for the browser, and it carries no names; screens refetch through checked routes (section 12) |
 | ↻ notifications | Recipients scoped to the organization, not the tenant | Compliant | the existing `createForFeature`, always organization-restricted and always called with an explicit tenant and organization; no change to `notifications` (sections 12, 22) |
 | repo checklist § indexes | Every query pattern names its index | Compliant | 7.6 |
@@ -5120,9 +5367,10 @@ Rows marked ↻ were re-checked or changed on 17 December; the others carry over
 | .ai/docs/module-development.md | A new module adds an `error`-severity `om-ds/*` override in `eslint.ds.config.mjs` | Compliant | sections 14, 22 |
 | ↻ BACKWARD_COMPATIBILITY.md §2, §3, §9 | Existing service interfaces change only by optional additions; new DI keys are additive | Compliant | `getUnavailabilityWindows` is optional on `PlannerAvailabilityService` ("MAY add optional methods to existing service interfaces"); the existing method is untouched; `staffMemberDirectory` is a new key (sections 5, 6, 23) |
 | ↻ BACKWARD_COMPATIBILITY.md; UPGRADE_NOTES.md | Enabling steps for existing installations are documented | Compliant | a fragment under `upgrade-notes/unreleased/` (sections 22, 23). No deprecation applies: nothing is renamed or removed |
-| ↻ root AGENTS.md → Ask First | Adding a production dependency needs approval | **Pending approval** | the `vis-timeline` tree (section 11, decision 6 of section 21). `@date-fns/tz` is no longer pending: it is already a dependency of `core` and `ui` |
-| ↻ root AGENTS.md → Ask First | Changing public contracts and touching several modules needs a covering specification | **Pending approval** | the planner method and the staff directory are specified here as proposals; the merge of this document did not approve them (decisions 1–5 of section 21) |
-| ↻ root AGENTS.md → Ask First | Changing branch or PR automation needs approval | **Pending approval** | entries in `.github/ci-scope.json` and the package preview workflow (decision 9 of section 21) |
+| ↻ root AGENTS.md → Ask First | Adding a production dependency needs approval | **Pending approval** | the `vis-timeline` tree (section 11, decision 6 of section 21); its size is an estimate until step 9. `@date-fns/tz` is no longer pending: it is already a dependency of `core` and `ui` |
+| ↻ root AGENTS.md → Ask First | Changing public contracts and touching several modules needs a covering specification | **Pending approval** | the planner method and the staff directory are specified here as proposals; the merge of this document did not approve them (decisions 1–5 of section 21). The staff directory also waits for the admission #4350 names |
+| ↻ root AGENTS.md → Ask First | Changing branch or PR automation needs approval | **Pending approval** | entries in `.github/ci-scope.json` and the package preview workflow, and one step in `.github/workflows/ci.yml` (decision 9 of section 21) |
+| ↻ root AGENTS.md → Never; planner and staff routes | Data of another module is shown under that module's own access rule | **Pending decision** | who sees the reason of an unavailability window: proposed `planner.view`, with three alternatives, two of them stricter (section 5, decision 1c of section 21) |
 | ↻ root AGENTS.md → Never; enterprise contribution guard | A contribution from outside the core team does not change `packages/enterprise` | Compliant | nothing there changes; the one enterprise test that reads other packages' snapshots is satisfied by column naming (section 22, step 2) |
 | root AGENTS.md | Personal data and consents handled explicitly | Compliant | consents with their proof on the page request; the contact fields are the only copy of what the customer typed and are cleared by a delayed job after the page's retention, scheduler or not; audit entries, notifications and events of a request carry identifiers only (section 19) |
 | platform convention (`catalog`, `customers`, … `extension-points.ts`) | Extension hosts declared with `defineModuleExtensionPoints` | Compliant | section 20 |
@@ -5146,7 +5394,7 @@ Rows marked ↻ were re-checked or changed on 17 December; the others carry over
 ### Non-compliant and pending items
 
 Nothing in the design of phase 1 is non-compliant. Decisions 1–10 of section 21 are pending a
-maintainer's answer; the three below are the ones a repository rule requires approval for. Decisions
+maintainer's answer; the first four below are the ones a repository rule requires approval for. Decisions
 7 (the module id) and 10 (the dependency on `@open-mercato/core`) are confirmations the skeleton
 step needs and are not rule violations. One more item is pending for later phases:
 
@@ -5158,7 +5406,13 @@ step needs and are not rule violations. One more item is pending for later phase
   AGENTS.md → Ask First; the review of #8063. **Gap**: the planner read method and the staff
   directory service are proposals. **Recommendation**: decisions 1–5 and 8 of section 21.
 - **Rule**: CI and PR automation change only with approval. **Source**: root AGENTS.md → Ask First.
-  **Gap**: two CI configuration entries in the module skeleton. **Recommendation**: decision 9.
+  **Gap**: two CI configuration entries and one CI workflow step in the module skeleton.
+  **Recommendation**: decision 9.
+- **Rule**: another module's data is shown under its own access rule. **Source**: planner's and
+  `staff`'s availability routes, which gate the reason of a leave differently. **Gap**: the gate
+  for an unavailability reason is a proposal, not confirmed by the maintainers or by the
+  proposal's owner. **Recommendation**: decision 1c; no response of steps 6 and 7 returns a reason
+  before it is answered.
 - **Rule**: a spec covers one independently deployable capability, and API contracts are at schema
   level. **Source**: `om-spec-writing`. **Gap**: phases 2–4 are capabilities of their own with
   routes named and shapes pending. **Recommendation**: decision 13 of section 21 — each phase gets
@@ -5167,8 +5421,9 @@ step needs and are not rule violations. One more item is pending for later phase
 ### Verdict
 
 Ready for the maintainers' decisions on phase 1. With decisions 1–5, 7, 9 and 10 of section 21
-answered, steps 1–8 and 11 can start; step 9, and the parts of steps 10, 12 and 13 that sit on the
-timeline screen, also need decision 6. The document's status stays `Proposed` until the
+answered — decision 1 in its three parts, and decision 5 together with the agreement and the
+admission #4350 asks for — steps 1–8 and 11 can start; step 9, and the parts of steps 10, 12 and 13
+that sit on the timeline screen, also need decision 6. The document's status stays `Proposed` until the
 maintainers change it. Each phase re-runs this report against its code.
 
 ## Changelog
@@ -5204,19 +5459,48 @@ maintainers change it. Each phase re-runs this report against its code.
   specification to `.ai/specs/README.md`.
 - Scope, data model, API contracts and phases 2–4 are unchanged. The status stays `Proposed`. No
   runtime implementation.
+- Corrections after a second, independent pre-implementation audit of this update, the same day.
+  Each was checked against `main` before the text changed:
+  - #6688 is on `main`, not on `develop` (1, 20). "One store of occupancy" is narrowed to the
+    subjects the module reserves, so that section 1, decision 16 and the risk "Two occupancy
+    engines" say the same thing; the risk now names #11503 (1, 21, 25).
+  - The cross-check test between the planner method and `staff` moves to core, to
+    `staff/lib/__tests__`: it could not be built in this package. It compares windows, and the
+    text states how the fixtures of the two sides differ, including leaves (5, 13, 21, 22, 25).
+  - The `vis-timeline` sizes are marked as an estimate and the method is written down — tarball,
+    file, compression, date; the 170 KB budget is provisional until step 9 builds the chunk.
+    `react-big-schedule` 10.2.1 was read from the registry: it does not depend on `antd`, and its
+    tree is about the size of the requested one, not smaller (11, 21, 24, 25).
+  - The module skeleton adds a real-Postgres step to `.github/workflows/ci.yml`, and four more
+    files are listed with the reason the module needs no entry in them (21, 22).
+  - New fact from `main`: the module-coupling check requires every referenced module to be
+    declared, so the optional modules are listed in `optionalRequires` instead of "never
+    declared" (5, 22, 26).
+  - Decision 1 is split into three answers. Who sees an unavailability reason is written as a
+    proposal with three alternatives and is marked as not settled wherever it appears; the
+    `staff` calendar's stricter rule for leaves is stated (5, 12, 13, 21, 26).
+  - Decision 5 quotes the two conditions of #4350 and names who opened it; option A of the staff
+    directory waits for both (6, 21). Decision 15 becomes a choice between two options with an
+    owner and a phase, and names the example's mirror in the application template (21).
+  - The subject provider registry gets its names; it has no DI key (6, 23).
 
 ### Review — 2026-12-17
 - **Reviewer**: Agent, with a fresh-context review of scope cohesion and of the changed sections.
 - **Security**: No new sensitive field. The planner read method returns a rule's reason and no
-  note; the module shows the reason only to holders of `planner.view`, because HR leaves copy
-  their reason onto planner rules. The staff directory methods are scoped by tenant and
+  note. HR leaves copy their reason onto planner rules, so who sees that reason matters: the
+  proposal is holders of `planner.view`, planner's own rule, which is looser than the `staff`
+  calendar's rule for a leave (`staff.leave_requests.manage`). It is open — decision 1c of
+  section 21 and a question to the proposal's owner. The staff directory methods are scoped by tenant and
   organization and leave authorization to the consumer, which checks `staff.view`.
 - **Performance**: The planner read method is one statement per 500 subjects; the directory lookups
   one per 500 ids; lists are paged at no more than 100.
 - **Cache**: Unchanged; no cache.
 - **Commands**: Unchanged; guards now ship with each hand-written route.
 - **Risks**: Two calculations of a person's unavailability are named and bounded by a cross-check
-  test (5); the timeline chunk is above the earlier budget and the budget is corrected (11, 24).
+  test in core (5); the timeline chunk is estimated above the earlier budget, and the corrected
+  budget is provisional until the screen is built (11, 24).
+- **Second pass**: an independent pre-implementation audit of this update returned a conditional
+  verdict with seven errors; all seven are corrected in the entry above.
 - **Verdict**: Needs maintainer decisions (section 21) before implementation; no revision of the
   design is outstanding.
 
