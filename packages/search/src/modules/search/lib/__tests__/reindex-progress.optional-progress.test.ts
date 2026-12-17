@@ -27,6 +27,7 @@ function makeProgressService() {
     completeJob: jest.fn().mockResolvedValue(undefined),
     failJob: jest.fn().mockResolvedValue(undefined),
     cancelJob: jest.fn().mockResolvedValue(undefined),
+    markCancelled: jest.fn().mockResolvedValue(undefined),
   }
 }
 
@@ -78,16 +79,35 @@ describe('reindex progress helpers with a progress service', () => {
     expect(service.startJob).toHaveBeenCalledWith('job-new', expect.objectContaining({ tenantId: 'tenant-123' }))
   })
 
-  test('completes, fails and cancels the active progress job', async () => {
+  test('completes and fails active jobs and requests vector cancellation', async () => {
     const em = makeEm({ id: 'job-1' })
     const service = makeProgressService()
 
     await completeReindexProgress({ em: asEm(em), progressService: asService(service), ...scope, resultSummary: { recordsIndexed: 3 } })
     await failReindexProgress({ em: asEm(em), progressService: asService(service), ...scope, errorMessage: 'boom' })
-    await cancelReindexProgress({ em: asEm(em), progressService: asService(service), ...scope, userId: 'user-789' })
+    await cancelReindexProgress({ em: asEm(em), progressService: asService(service), ...scope, type: 'vector', userId: 'user-789' })
 
     expect(service.completeJob).toHaveBeenCalledWith('job-1', { resultSummary: { recordsIndexed: 3 } }, expect.anything())
     expect(service.failJob).toHaveBeenCalledWith('job-1', { errorMessage: 'boom' }, expect.anything())
     expect(service.cancelJob).toHaveBeenCalledWith('job-1', expect.objectContaining({ userId: 'user-789' }))
+    expect(service.markCancelled).not.toHaveBeenCalled()
+  })
+
+  test('settles only the captured fulltext job with the requester as actor', async () => {
+    const em = makeEm({ id: 'replacement' })
+    const service = makeProgressService()
+
+    const cancellation = {
+      em: asEm(em), progressService: asService(service), ...scope, userId: 'user-789',
+    }
+    await cancelReindexProgress({ ...cancellation, progressJobId: 'original' })
+    await cancelReindexProgress({ ...cancellation, progressJobId: null })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(service.cancelJob).not.toHaveBeenCalled()
+    expect(service.markCancelled).toHaveBeenCalledTimes(1)
+    expect(service.markCancelled).toHaveBeenCalledWith('original', {
+      tenantId: 'tenant-123', organizationId: 'org-456', userId: 'user-789',
+    })
   })
 })

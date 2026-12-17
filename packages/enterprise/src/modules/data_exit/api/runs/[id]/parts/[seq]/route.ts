@@ -32,7 +32,13 @@ export async function GET(req: Request, route: RouteContext) {
   if (!run) return apiError('not_found', 404)
   const scope = runScope(run)
   if (!(await hasScopeFeatures(ctx, scope, ['data_exit.download']))) return apiError('forbidden', 403)
-  if (run.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) return apiError('plain_forbidden', 403)
+  if (run.kind === 'subject') {
+    if (!(await hasScopeFeatures(ctx, scope, ['data_exit.subject_export']))) {
+      return apiError('subject_forbidden', 403)
+    }
+  } else if (run.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
+    return apiError('plain_forbidden', 403)
+  }
   const part = await ctx.em.findOne(DataExitPart, { runId: run.id, seq: seq.data })
   if (!part) return apiError('not_found', 404)
   if (part.deletedAt || run.status === 'expired') return apiError('part_expired', 410)

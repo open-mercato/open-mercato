@@ -1,0 +1,12 @@
+{
+  "customers/api/customer-dictionary-entries/route.ts": "Tenant dictionary configuration; no governed record data.",
+  "customers/api/dictionaries/[kind]/route.ts": "Tenant dictionary configuration; no governed record data.",
+  "customers/api/dictionaries/currency/route.ts": "Tenant dictionary configuration; no governed record data.",
+  "customers/api/dictionaries/kind-settings/route.ts": "Tenant dictionary settings; no governed record data.",
+  "customers/api/labels/route.ts": "Returns only the caller's own private labels and the label ids the caller assigned; no governed record fields.",
+  "customers/api/pipeline-stages/route.ts": "Pipeline stage configuration; no governed record data.",
+  "customers/api/pipelines/route.ts": "Pipeline configuration; no governed record data.",
+  "sales/api/settings/order-editing/route.ts": "Module settings; no governed record data.",
+  "catalog/api/dictionaries/[key]/route.ts": "Tenant dictionary configuration; no governed record data.",
+  "catalog/api/tags/route.ts": "Product tag master data (labels and slugs), not product records."
+}

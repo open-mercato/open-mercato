@@ -1,5 +1,10 @@
 'use strict'
 
+// @deprecated Legacy New Relic host-agent config; earliest-removal=0.12.0.
+// Loaded only when NEW_RELIC_LICENSE_KEY makes `mercato server` preload `-r newrelic`.
+// Migrate to TELEMETRY_BACKEND=newrelic (OTLP via @open-mercato/telemetry) or keep
+// your own copy of this file with a self-installed `newrelic` package. See UPGRADE_NOTES.md.
+
 // Request headers that carry credentials or signing secrets and must never reach
 // New Relic transaction traces or forwarded logs. `allow_all_headers` is deliberately
 // NOT enabled: with it off the agent only records its built-in safe header set, so any

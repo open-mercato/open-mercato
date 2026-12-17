@@ -53,7 +53,7 @@ function matchesFilter(row: ActionLogQueryRow, filter: Record<PropertyKey, unkno
       continue
     }
 
-    const actual = row[key]
+    const actual = key === 'strippedAt' && row[key] === undefined ? null : row[key]
     if (expected !== null && typeof expected === 'object') {
       if ('$ne' in expected) {
         if (actual === (expected as { $ne: unknown }).$ne) return false

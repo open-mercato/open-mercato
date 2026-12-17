@@ -2,14 +2,52 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { NoResultsActions, shouldShowWonAmounts } from '../DealsTimelineBoard'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { fetchAssignableStaffMembers } from '../../../../../../components/detail/assignableStaff'
+import { DealsTimelineBoard, NoResultsActions, shouldShowWonAmounts } from '../DealsTimelineBoard'
+import { emptyTimelineFilters } from '../useTimelineUrlState'
 
 jest.mock('next/navigation', () => ({
   usePathname: jest.fn(),
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
 }))
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => null }))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
+  readApiResultOrThrow: jest.fn(() => new Promise(() => {})),
+}))
+jest.mock('../../../../../../components/detail/assignableStaff', () => ({ fetchAssignableStaffMembers: jest.fn() }))
+
+describe('DealsTimelineBoard roster', () => {
+  it('uses the auth roster until Staff is confirmed enabled', async () => {
+    const fetchRoster = jest.mocked(fetchAssignableStaffMembers).mockResolvedValue([])
+    jest.mocked(useModuleEnabled).mockReturnValue(null)
+    const queryClient = new QueryClient()
+    const board = () => (
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider locale="en" dict={{}}>
+          <DealsTimelineBoard
+            state={{ bucket: 'week', groupBy: 'owner', from: null, filters: emptyTimelineFilters(), dealId: null }}
+            update={jest.fn()}
+            permissions={{ loaded: true, canManage: false, canViewPipelines: false, canUsePerspectives: false }}
+          />
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(board())
+    await waitFor(() => expect(fetchRoster).toHaveBeenLastCalledWith('', expect.objectContaining({ staffEnabled: false })))
+
+    jest.mocked(useModuleEnabled).mockReturnValue(true)
+    rerender(board())
+    await waitFor(() => expect(fetchRoster).toHaveBeenLastCalledWith('', expect.objectContaining({ staffEnabled: true })))
+  })
+})
 
 describe('shouldShowWonAmounts', () => {
   it('shows won totals only when closed deals are on the board', () => {

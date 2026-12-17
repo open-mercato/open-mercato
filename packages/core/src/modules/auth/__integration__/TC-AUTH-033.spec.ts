@@ -5,7 +5,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import {
+  deleteGeneralEntityIfExists,
+  expectId,
+  getTokenScope,
+  readJsonSafe,
+} from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { createRoleFixture, deleteRoleIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/authFixtures'
 import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -258,7 +264,8 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
   })
 
   test('fails cleanly with an invalid --tenant value', async () => {
-    const { output } = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', '   '])
+    const { status, output } = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', '   '])
+    expect(status).toBe(1)
     expect(output).toContain('Invalid --tenant value')
   })
 
@@ -267,5 +274,94 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
     const { output } = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', missingTenantId])
     expect(output).toContain(`Tenant not found: ${missingTenantId}`)
     expect(output).not.toContain(`Synced role ACLs for tenant ${missingTenantId}`)
+  })
+
+  /**
+   * Creates its own two tenants, so the `--if-changed` run cannot be skipped by a
+   * fingerprint stored earlier: new roles change the provisioning watermark. The
+   * cold run syncs both tenants through the two-worker pool; a targeted retry then
+   * repairs one tenant and leaves the other one untouched.
+   */
+  test('syncs self-created tenants on a cold --if-changed --concurrency 2 run and keeps a --tenant retry scoped', async ({ request }) => {
+    test.setTimeout(300_000)
+    const employeeDefault = 'customers.people.view'
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const stamp = Date.now()
+    const tenantIds: string[] = []
+    const employeeRoleIds: string[] = []
+
+    const readRoleFeatures = async (roleId: string, tenantId: string): Promise<string[]> => {
+      const response = await apiRequest(
+        request,
+        'GET',
+        `/api/auth/roles/acl?roleId=${encodeURIComponent(roleId)}&tenantId=${encodeURIComponent(tenantId)}`,
+        { token: superadminToken },
+      )
+      expect(response.status()).toBe(200)
+      const body = await readJsonSafe<RoleAclResponse>(response)
+      return Array.isArray(body?.features) ? body!.features! : []
+    }
+
+    const clearRoleFeatures = async (roleId: string, tenantId: string): Promise<void> => {
+      const response = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: { roleId, tenantId, features: [], isSuperAdmin: false },
+      })
+      expect(response.status(), 'clearing the employee ACL must succeed').toBe(200)
+    }
+
+    try {
+      const baseline = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed'])
+      expect(baseline.status, `baseline --if-changed failed:\n${baseline.output}`).toBe(0)
+
+      for (const suffix of ['a', 'b']) {
+        const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
+          token: superadminToken,
+          data: { name: `TC-AUTH-033 ${suffix} ${stamp}` },
+        })
+        expect(tenantResponse.status(), 'POST /api/directory/tenants should return 201').toBe(201)
+        const tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'tenant id')
+        tenantIds.push(tenantId)
+        employeeRoleIds.push(await createRoleFixture(request, superadminToken, { name: 'employee', tenantId }))
+      }
+      const [tenantA, tenantB] = tenantIds
+      const [roleA, roleB] = employeeRoleIds
+
+      const cold = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed', '--concurrency', '2'])
+      expect(cold.status, `cold --if-changed --concurrency 2 failed:\n${cold.output}`).toBe(0)
+      expect(cold.output).not.toContain('Role ACLs already up to date')
+      expect(cold.output).toContain(`Synced role ACLs for tenant ${tenantA}`)
+      expect(cold.output).toContain(`Synced role ACLs for tenant ${tenantB}`)
+      expect(await readRoleFeatures(roleA, tenantA)).toContain(employeeDefault)
+      expect(await readRoleFeatures(roleB, tenantB)).toContain(employeeDefault)
+
+      const steady = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed'])
+      expect(steady.status, `steady-state --if-changed failed:\n${steady.output}`).toBe(0)
+      expect(steady.output).toContain('Role ACLs already up to date for current module defaults')
+      expect(steady.output).not.toContain(`Synced role ACLs for tenant ${tenantA}`)
+
+      await clearRoleFeatures(roleA, tenantA)
+      await clearRoleFeatures(roleB, tenantB)
+
+      const targeted = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', tenantA, '--if-changed'])
+      expect(targeted.status, `targeted --tenant --if-changed failed:\n${targeted.output}`).toBe(0)
+      expect(targeted.output).toContain(`Synced role ACLs for tenant ${tenantA}`)
+      expect(targeted.output).not.toContain(`Synced role ACLs for tenant ${tenantB}`)
+      expect(await readRoleFeatures(roleA, tenantA)).toContain(employeeDefault)
+      expect(await readRoleFeatures(roleB, tenantB), 'a --tenant retry must not touch another tenant').toEqual([])
+    } finally {
+      for (const roleId of employeeRoleIds) {
+        await deleteRoleIfExists(request, superadminToken, roleId)
+      }
+      for (const tenantId of tenantIds) {
+        await deleteGeneralEntityIfExists(request, superadminToken, '/api/directory/tenants', tenantId)
+      }
+    }
+  })
+
+  test('rejects an invalid --concurrency value cleanly', async () => {
+    const { status, output } = runMercatoCapture(['auth', 'sync-role-acls', '--concurrency', '0'])
+    expect(status).toBe(1)
+    expect(output).toContain('Invalid --concurrency value: 0')
   })
 })

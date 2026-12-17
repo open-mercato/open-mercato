@@ -24,6 +24,7 @@ import { color, createSpinner, formatDuration, guideBox, statusLine, stepHeader 
 
 const INIT_OUTPUT_TAIL = 256 * 1024
 const OPENCODE_RECONCILE_PENDING = 'opencode-reconcile.pending'
+const LOGIN_DEMO_ENV_KEYS = ['OM_LOGIN_DEMO_ACCOUNTS', 'OM_LOGIN_DEMO_TENANT_ID', 'OM_LOGIN_DEMO_ORGANIZATION_ID']
 
 // The idempotent convergence pipeline behind `up`. Every step follows the same
 // contract so re-running is always safe and always cheap when nothing changed:
@@ -773,6 +774,8 @@ export const databaseStep = {
         // has no users, so it seeds either way; the flag is left off there.
         const initArgs = ctx.dbReinitialize ? ['initialize'] : ['initialize', '--', '--skip-if-initialized']
         await authorizeWrites()
+        const appEnvPath = path.join(ctx.repoRoot, 'apps', 'mercato', '.env')
+        const previousDemoEnv = LOGIN_DEMO_ENV_KEYS.map((key) => readEnvValue(appEnvPath, key))
         let initOutput = ''
         const initLogs = ctx.logs && Object.create(ctx.logs, {
           raw: {
@@ -792,6 +795,12 @@ export const databaseStep = {
             OM_INIT_SUMMARY_COLOR: process.stdout.isTTY && ctx.env.NO_COLOR === undefined ? '1' : '0',
           },
         }, initArgs)
+        const initializedDemoEnv = LOGIN_DEMO_ENV_KEYS.map((key) => readEnvValue(appEnvPath, key))
+        if (initializedDemoEnv.every(Boolean) && initializedDemoEnv.some((value, index) => value !== previousDemoEnv[index])) {
+          LOGIN_DEMO_ENV_KEYS.forEach((key, index) => {
+            ctx.env[key] = initializedDemoEnv[index]
+          })
+        }
         if (ctx.logs?.interactive) {
           const summary = extractInitSummaryLines(initOutput.split(/\r?\n/))
           if (summary.length > 0) {

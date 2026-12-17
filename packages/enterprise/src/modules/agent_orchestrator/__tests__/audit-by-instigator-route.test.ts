@@ -14,6 +14,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 
+jest.mock('../lib/identity/userDisplayNames', () => ({
+  ...jest.requireActual('../lib/identity/userDisplayNames'),
+  loadUserDisplayNames: jest.fn(async () => ({})),
+}))
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveFeatureCheckContext: jest.fn(async ({ auth }: { auth: { tenantId: string; orgId: string | null } }) => ({
     organizationId: auth.orgId,
@@ -199,12 +204,14 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/:humanUserId', () => {
 
   it('returns 403 for another user\'s chain when the caller lacks audit_logs.view_tenant', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: OTHER_HUMAN, tenantId: TENANT_A, orgId: ORG_A })
     await setup([seedRow({ id: 'direct-1', actor_user_id: HUMAN })])
 
     const res = await GET(makeRequest(), { params })
 
     expect(res.status).toBe(403)
+    expect(loadUserDisplayNames).not.toHaveBeenCalled()
     expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(OTHER_HUMAN, ['audit_logs.view_tenant'], {
       tenantId: TENANT_A,
       organizationId: ORG_A,
@@ -439,6 +446,53 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/:humanUserId', () => {
       undefined,
       { tenantId: TENANT_A, organizationId: ORG_A },
     )
+  })
+
+  it('resolves instigator, actor and on-behalf-of display names server-side in the caller tenant scope', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({
+      [HUMAN]: 'Taylor Auditor',
+      [AGENT_USER]: 'agent@example.test',
+    })
+    await setup([
+      seedRow({ id: 'direct-1', actor_user_id: HUMAN, on_behalf_of_user_id: null }),
+      seedRow({ id: 'agent-1', actor_user_id: AGENT_USER, on_behalf_of_user_id: HUMAN, source_key: 'agent' }),
+    ])
+
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+
+    expect(body.humanUserName).toBe('Taylor Auditor')
+    const byId = new Map(body.items.map((item: { id: string }) => [item.id, item]))
+    expect(byId.get('direct-1')).toMatchObject({
+      actorUserName: 'Taylor Auditor',
+      onBehalfOfUserName: null,
+    })
+    expect(byId.get('agent-1')).toMatchObject({
+      actorUserName: 'agent@example.test',
+      onBehalfOfUserName: 'Taylor Auditor',
+    })
+    expect(loadUserDisplayNames).toHaveBeenCalledTimes(1)
+    const [, scope, ids] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
+    expect(scope).toEqual({ tenantId: TENANT_A, organizationId: ORG_A })
+    expect([...ids]).toEqual([HUMAN, HUMAN, null, AGENT_USER, HUMAN])
+  })
+
+  it('returns null display names when server-side resolution finds no matching user', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    await setup([seedRow({ id: 'agent-1', actor_user_id: AGENT_USER, on_behalf_of_user_id: HUMAN })])
+
+    const body = await (await GET(makeRequest(), { params })).json()
+
+    expect(body.humanUserName).toBeNull()
+    expect(body.items[0]).toMatchObject({
+      actorUserName: null,
+      onBehalfOfUserName: null,
+    })
   })
 
   it('returns 401 when unauthenticated', async () => {

@@ -209,6 +209,15 @@ describe('defineAgentTool', () => {
     expect(runAiAgentObjectMock).not.toHaveBeenCalled()
   })
 
+  it('refuses to start a nested agent run on the external-runtime channel', async () => {
+    seedAgent()
+    const error = await buildTool()
+      .handler({ input: 'x' }, buildContext({ channel: 'external-runtime' }))
+      .catch((caught) => caught)
+    expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'execution_mode_not_supported' })
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+  })
+
   it('maps a runtime AgentPolicyError to AGENT_POLICY_DENIED', async () => {
     seedAgent()
     runAiAgentObjectMock.mockRejectedValue(new AgentPolicyError('execution_mode_not_supported', 'nope'))
@@ -322,6 +331,47 @@ describe('defineAgentTool', () => {
     })
     const tool = buildTool({ timeoutMs: 5 })
     await expect(tool.handler({ input: 'x' }, buildContext({}, dispatcher))).rejects.toThrow(/timed out/)
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('aborts a dispatcher run when the caller signal aborts', async () => {
+    let capturedSignal: AbortSignal | undefined
+    const dispatcher = buildDispatcher()
+    dispatcher.runObject.mockImplementation(({ signal }: { signal: AbortSignal }) => {
+      capturedSignal = signal
+      return new Promise(() => undefined)
+    })
+    const caller = new AbortController()
+    const pending = buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }, dispatcher))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(capturedSignal?.aborted).toBe(false)
+    caller.abort()
+    await expect(pending).rejects.toThrow(/cancelled by the caller/)
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('does not start a dispatcher run when the caller signal is already aborted', async () => {
+    const dispatcher = buildDispatcher()
+    const caller = new AbortController()
+    caller.abort()
+    await expect(
+      buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }, dispatcher)),
+    ).rejects.toThrow(/cancelled by the caller/)
+    expect(dispatcher.runObject).not.toHaveBeenCalled()
+  })
+
+  it('aborts a local run when the caller signal aborts', async () => {
+    seedAgent()
+    let capturedSignal: AbortSignal | undefined
+    runAiAgentObjectMock.mockImplementation(({ abortSignal }: { abortSignal: AbortSignal }) => {
+      capturedSignal = abortSignal
+      return new Promise(() => undefined)
+    })
+    const caller = new AbortController()
+    const pending = buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }))
+    await new Promise((resolve) => setImmediate(resolve))
+    caller.abort()
+    await expect(pending).rejects.toThrow(/cancelled by the caller/)
     expect(capturedSignal?.aborted).toBe(true)
   })
 

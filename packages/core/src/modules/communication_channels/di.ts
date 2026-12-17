@@ -1,7 +1,7 @@
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
+import { asScopedService, defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { registerEmailTransport } from '@open-mercato/shared/lib/email/transport'
 import {
@@ -19,6 +19,10 @@ import { isSystemEmailTransportConfigured, sendSystemEmail } from './lib/system-
 import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
 import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
+import {
+  createCommunicationChannelsPrivacyHandler,
+  type IntegrationCredentialsDeleter,
+} from './lib/privacy'
 
 function registerLegacy(container: AppContainer) {
   // Test-only: register the network-free stub channel adapter when
@@ -69,6 +73,12 @@ function registerServices(container: AppContainer) {
     // module owns. Absent module or failed lookup reads as "internal thread",
     // which leaves the participant rule in force.
     communicationChannelsResolveChannelThreadAccess: asValue(resolveChannelThreadAccessSafely),
+    communicationChannelsPrivacyHandler: asScopedService((scope) =>
+      createCommunicationChannelsPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        scope.resolve<IntegrationCredentialsDeleter>('integrationCredentialsService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
 }
 

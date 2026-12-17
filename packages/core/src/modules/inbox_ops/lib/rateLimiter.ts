@@ -24,17 +24,16 @@ export type RateLimitResult = { allowed: boolean; retryAfterSeconds?: number }
 // is pruned opportunistically so it cannot grow without bound.
 const fallbackBuckets = new Map<string, number[]>()
 const FALLBACK_MAX_KEYS = 10000
+let nextFallbackPruneAt = 0
 
 function pruneFallbackBuckets(now: number): void {
-  if (fallbackBuckets.size <= FALLBACK_MAX_KEYS) return
+  if (now < nextFallbackPruneAt) return
+  nextFallbackPruneAt = now + MINUTE_MS
+  const cutoffDay = now - DAY_MS
   for (const [key, timestamps] of fallbackBuckets) {
-    const recent = timestamps.filter((timestamp) => timestamp > now - DAY_MS)
-    if (recent.length === 0) {
+    if (!timestamps.some((timestamp) => timestamp > cutoffDay)) {
       fallbackBuckets.delete(key)
-    } else {
-      fallbackBuckets.set(key, recent)
     }
-    if (fallbackBuckets.size <= FALLBACK_MAX_KEYS) break
   }
 }
 
@@ -72,10 +71,15 @@ function evaluate(
 
 function checkFallback(key: string, now: number, config: RateLimitConfig): RateLimitResult {
   const cacheKey = `inbox_ops:rate_limit:${key}`
+  if (!fallbackBuckets.has(cacheKey) && fallbackBuckets.size >= FALLBACK_MAX_KEYS) {
+    pruneFallbackBuckets(now)
+    if (fallbackBuckets.size >= FALLBACK_MAX_KEYS) {
+      return { allowed: false, retryAfterSeconds: Math.ceil((nextFallbackPruneAt - now) / 1000) }
+    }
+  }
   const existing = fallbackBuckets.get(cacheKey) ?? []
   const { result, nextTimestamps } = evaluate(existing, now, config)
   fallbackBuckets.set(cacheKey, nextTimestamps)
-  pruneFallbackBuckets(now)
   return result
 }
 
@@ -118,4 +122,5 @@ export async function checkRateLimit(
 // Exposed for tests to reset process-local state between cases.
 export function __resetRateLimiterFallback(): void {
   fallbackBuckets.clear()
+  nextFallbackPruneAt = 0
 }

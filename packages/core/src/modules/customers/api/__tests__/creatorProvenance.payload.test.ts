@@ -9,7 +9,7 @@ type ListPayload = {
 }
 
 type ListHookContext = {
-  auth: { tenantId: string; orgId: string }
+  auth: { sub: string; tenantId: string; orgId: string }
   selectedOrganizationId: string
   container: { resolve: (token: string) => unknown }
 }
@@ -75,11 +75,12 @@ const SECOND_COMPANY_ID = '77777777-7777-4777-8777-777777777777'
 const DEAL_ID = '88888888-8888-4888-8888-888888888888'
 const SECOND_DEAL_ID = '99999999-9999-4999-8999-999999999999'
 const CREATOR_DESCRIPTION = 'Read-only server-assigned creator attribution.'
+const CREATOR_NAME_DESCRIPTION = 'Read-only server-resolved display name of the creator.'
 
 const listHookContext: ListHookContext = {
-  auth: { tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
+  auth: { sub: CREATOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
   selectedOrganizationId: ORGANIZATION_ID,
-  container: { resolve: () => ({}) },
+  container: { resolve: (token) => token === 'rbacService' ? { userHasAllFeatures: async () => true } : {} },
 }
 
 function requireObjectSchema(schema: ZodTypeAny | undefined, label: string): ZodObject<ZodRawShape> {
@@ -131,17 +132,20 @@ async function runAfterList(commandId: string, payload: ListPayload): Promise<vo
 function expectCreatorKeysStripped(schema: ZodObject<ZodRawShape>, payload: Record<string, unknown>): void {
   expect(Object.keys(schema.shape)).not.toContain('createdByUserId')
   expect(Object.keys(schema.shape)).not.toContain('created_by_user_id')
+  expect(Object.keys(schema.shape)).not.toContain('createdByName')
 
   const result = schema.safeParse({
     ...payload,
     createdByUserId: CREATOR_ID,
     created_by_user_id: CREATOR_ID,
+    createdByName: 'Forged Creator',
   })
 
   expect(result.success).toBe(true)
   if (!result.success) throw new Error('[internal] creator round-trip payload did not parse')
   expect(result.data).not.toHaveProperty('createdByUserId')
   expect(result.data).not.toHaveProperty('created_by_user_id')
+  expect(result.data).not.toHaveProperty('createdByName')
 }
 
 describe.each([
@@ -176,6 +180,16 @@ describe.each([
     expect(schema.safeParse(undefined).success).toBe(false)
     expect(schema.safeParse('not-a-uuid').success).toBe(false)
     expect(schema.description).toBe(CREATOR_DESCRIPTION)
+  })
+
+  it('allows an optional nullable creator display name', () => {
+    const schema = requireCreatorSchema(detailRecordSchema(openApi, recordKey), 'createdByName')
+
+    expect(schema.safeParse('Ada Lovelace').success).toBe(true)
+    expect(schema.safeParse(null).success).toBe(true)
+    expect(schema.safeParse(undefined).success).toBe(true)
+    expect(schema.safeParse(123).success).toBe(false)
+    expect(schema.description).toBe(CREATOR_NAME_DESCRIPTION)
   })
 })
 
@@ -242,10 +256,12 @@ describe('creator provenance list shaping', () => {
   })
 
   it('normalizes company creator ids while decorating profiles', async () => {
-    mockFindWithDecryption.mockResolvedValueOnce([
-      { entity: { id: COMPANY_ID } },
-      { entity: { id: SECOND_COMPANY_ID } },
-    ])
+    mockFindWithDecryption
+      .mockResolvedValueOnce([
+        { entity: { id: COMPANY_ID } },
+        { entity: { id: SECOND_COMPANY_ID } },
+      ])
+      .mockResolvedValueOnce([])
     const payload: ListPayload = {
       items: [
         { id: COMPANY_ID },
@@ -263,8 +279,8 @@ describe('creator provenance list shaping', () => {
     mockFindWithDecryption.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     const payload: ListPayload = {
       items: [
-        { id: DEAL_ID },
-        { id: SECOND_DEAL_ID, created_by_user_id: CREATOR_ID },
+        { id: DEAL_ID, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID },
+        { id: SECOND_DEAL_ID, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID, created_by_user_id: CREATOR_ID },
       ],
     }
 
@@ -276,10 +292,11 @@ describe('creator provenance list shaping', () => {
 
   it('normalizes deal creator ids when association decoration degrades', async () => {
     mockFindWithDecryption.mockRejectedValueOnce(new Error('association lookup failed'))
-    const payload: ListPayload = { items: [{ id: DEAL_ID }] }
+    const payload: ListPayload = { items: [{ id: DEAL_ID, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID }] }
 
     await runAfterList('customers.deals.create', payload)
 
+    expect(mockFindWithDecryption).toHaveBeenCalled()
     expect(payload.items[0]).toMatchObject({
       created_by_user_id: null,
       _associations: { ok: false },

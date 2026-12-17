@@ -21,6 +21,7 @@ const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
@@ -54,7 +55,8 @@ jest.mock('../lib/guardrails/syncGroundingSets', () => ({
 }))
 
 import { z } from 'zod'
-import { AgentCallSettingsUnsupportedError, AgentRuntimeService, AgentRunTimeoutError } from '../lib/runtime/agentRuntime'
+import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
+import { AgentCallSettingsUnsupportedError, AgentRunTimeoutError } from '../lib/runtime/errors'
 import { registerFileAgent, getAgentEntry, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { resetAgentAdmissionForTests, isAgentCapacityError } from '../lib/runtime/admission'
 
@@ -80,7 +82,7 @@ function registerInProcessAgent(id: string): AgentRegistryEntry {
     label: 'Protection test agent',
     description: 'Researcher agent for runtime-protection tests.',
     instructions: 'inform',
-    runtime: 'in-process',
+    runtime: 'native',
   }
   registerFileAgent(entry)
   return entry

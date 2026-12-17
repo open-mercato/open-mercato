@@ -1,6 +1,7 @@
 import { TokenSearchStrategy } from '../strategies/token.strategy'
 import { DEFAULT_SEARCH_MAX_QUERY_TERMS, resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { hashToken, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 
 /**
  * #11484: global token search looks up one full-word hash per query word and requires every word,
@@ -27,10 +28,12 @@ function createMockDb(rows: unknown[] = []) {
     }),
     orderBy: jest.fn(() => builder),
     limit: jest.fn(() => builder),
+    offset: jest.fn(() => builder),
+    as: jest.fn(() => builder),
     execute: jest.fn().mockResolvedValue(rows),
   }
   const db = { selectFrom: jest.fn(() => builder) }
-  return { db, wheres, havings }
+  return { db, builder, wheres, havings }
 }
 
 const hashPredicate = (wheres: RecordedWhere[]) =>
@@ -47,17 +50,28 @@ describe('TokenSearchStrategy query hashes (#11484)', () => {
   const config = resolveSearchConfig()
   const originalMaxQueryTerms = process.env.OM_SEARCH_MAX_QUERY_TERMS
 
+  beforeEach(() => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
   afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
     if (originalMaxQueryTerms === undefined) delete process.env.OM_SEARCH_MAX_QUERY_TERMS
     else process.env.OM_SEARCH_MAX_QUERY_TERMS = originalMaxQueryTerms
   })
 
   it('sends a single full-word hash for a one-word query', async () => {
-    const { db, wheres, havings } = createMockDb()
+    const { db, builder, wheres, havings } = createMockDb()
 
     await new TokenSearchStrategy(db as never).search('Lina', { tenantId: 'tenant-1' })
 
     expect(hashPredicate(wheres)).toEqual([hashToken('lina', config)])
+    expect(builder.groupBy).toHaveBeenCalledWith(['entity_type', 'entity_id', 'organization_id'])
+    expect(builder.offset).toHaveBeenCalledWith(0)
+    expect(builder.as).toHaveBeenCalledWith('matching_records')
+    expect((builder.orderBy as jest.Mock).mock.calls).toEqual([
+      ['entity_type'], ['entity_id'], ['organization_id'],
+    ])
     expect(tokenizeText('Lina', config).hashes.length).toBeGreaterThan(1)
     expect(havings).toEqual([])
   })
