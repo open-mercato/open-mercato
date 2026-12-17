@@ -2511,6 +2511,44 @@ export async function seedTandemPrivacyFixtures(
   if (enabledSet.has('security')) {
     optInPromises.push(
       (async () => {
+        const mfaSelfManageRequest = async (
+          identity: TandemSubjectIdentity,
+          method: 'PUT' | 'POST',
+          path: string,
+          data: unknown,
+        ) => {
+          const orgHeaders = { Cookie: `om_selected_org=${org.id}` }
+          const first = await apiRequest(request, method, path, { token: identity.staffToken, data, headers: orgHeaders })
+          if (first.status() !== 403) return first
+          const firstBody = await readJsonSafe<{ error?: string }>(first)
+          if (firstBody?.error !== 'sudo_required') return first
+          const challengeRes = await apiRequest(request, 'POST', '/api/security/sudo', {
+            token: identity.staffToken,
+            data: { targetIdentifier: 'security.mfa.self.manage' },
+            headers: orgHeaders,
+          })
+          expect(challengeRes.status(), 'POST /api/security/sudo failed').toBe(200)
+          const challenge = await readJsonSafe<{ sessionId?: string }>(challengeRes)
+          const verifyRes = await apiRequest(request, 'POST', '/api/security/sudo/verify', {
+            token: identity.staffToken,
+            data: {
+              sessionId: challenge?.sessionId,
+              targetIdentifier: 'security.mfa.self.manage',
+              methodType: 'password',
+              payload: { password: identity.staffPassword },
+            },
+            headers: orgHeaders,
+          })
+          expect(verifyRes.status(), 'POST /api/security/sudo/verify failed').toBe(200)
+          const verified = await readJsonSafe<{ sudoToken?: string }>(verifyRes)
+          expect(verified?.sudoToken, 'sudo verification must return a token').toBeTruthy()
+          return apiRequest(request, method, path, {
+            token: identity.staffToken,
+            data,
+            headers: { ...orgHeaders, 'x-sudo-token': verified?.sudoToken ?? '' },
+          })
+        }
+
         const enrollTotpForIdentity = async (identity: TandemSubjectIdentity): Promise<'api' | 'sql_fallback'> => {
           const prepRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/security/mfa/provider/totp', {
             token: identity.staffToken,
@@ -2524,22 +2562,12 @@ export async function seedTandemPrivacyFixtures(
             expect(setupId).toBeTruthy()
             expect(secret).toBeTruthy()
             const totpCode = generateTotpCode(secret)
-            const verifyRes = await apiRequestWithSelectedOrg(request, 'PUT', '/api/security/mfa/provider/totp', {
-              token: identity.staffToken,
-              selectedOrgId: org.id,
-              data: { setupId, payload: { code: totpCode } },
+            const verifyRes = await mfaSelfManageRequest(identity, 'PUT', '/api/security/mfa/provider/totp', {
+              setupId,
+              payload: { code: totpCode },
             })
             expect(verifyRes.status(), `PUT /api/security/mfa/provider/totp failed`).toBe(200)
-            const regenRes = await apiRequestWithSelectedOrg(
-              request,
-              'POST',
-              '/api/security/mfa/recovery-codes/regenerate',
-              {
-                token: identity.staffToken,
-                selectedOrgId: org.id,
-                data: {},
-              },
-            )
+            const regenRes = await mfaSelfManageRequest(identity, 'POST', '/api/security/mfa/recovery-codes/regenerate', {})
             expect(regenRes.status(), `POST /api/security/mfa/recovery-codes/regenerate failed`).toBe(200)
             return 'api'
           }
