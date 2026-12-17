@@ -55,3 +55,29 @@ PR: #12866
 - Task-owned disposable containers/anonymous image volumes are removed before settle; exact cleanup evidence in parent report. No developer services or .env touched. Source #12629 and issue #11154 stay open; #12712 excluded. Parent owns final compatibility decision, independent review, human QA and ready/closure transitions.
 
 All checked Progress items record work performed, not readiness. Status remains in-progress due the unresolved gates above.
+
+## Autonomous continuation — 2026-12-17
+
+Operator explicitly authorizes revising the original immediate mandatory-consent design to use the ordinary compatibility protocol. This supersedes the unresolved waiver/draft-only instructions above for this continuation; no emergency exception is claimed.
+
+Claim-Run: e807cfa8-cccb-4213-9d58-73255ba1cc1e
+Claim-Comment: 7806699932
+Claim-Lock-SHA: 3c47265b65b5eb9d6a4dc3db82568ce067ff6e8f
+Starting exact PR head: 0b171f95f1558992f56398ac56801fdd0c6cae8e
+
+### Decisions and timeline
+
+- Keep legacy non-TTY `mercato init --reinstall` working throughout 0.12.x, with a localized deprecation warning printed before mutation. The CLI package currently targets 0.12.0. Earliest removal is 0.13.0, after at least one minor bridge release; a future removal change must verify that release happened and include its own removal note. No version/time switch silently removes support.
+- Keep exact-name interactive consent and explicit `--yes` unchanged. Keep encryption/ephemeral ownership checks, active npm queue guard, schema-qualified PostgreSQL reset and selected logical Redis database/prefix safeguards. Greenfield's existing `--yes` / `-y` requirement remains.
+- Deprecate the narrow legacy helper with `@deprecated` / `earliest-removal=0.13.0`; document operator/client migration, residual unattended reset risk, and the authorized spec revision. Do not waive compatibility, review, CI or human QA.
+- Preserve all source and later commits. Retain issue #11154 relationship and defer per-app defaults per existing spec. Do not backport this minor-cycle behavior revision automatically.
+- Use current-head GitHub checks; commissioned focused units/strict affected-source types and three actual isolated service/PTY QA rounds supply fresh change-specific evidence. No broad local gates. Full app/artifact coverage is either exercised or precisely disclosed.
+
+### Phase 4: Compatible continuation
+
+- [ ] 4.1 Land deprecation bridge, source regressions, docs/spec/upgrade migration and inherited review fixes.
+- [ ] 4.2 Run focused units and strict source types with exact commands/results.
+- [ ] 4.3 Complete substantive review/autofix and real CLI/service QA round one.
+- [ ] 4.4 Complete substantive review/autofix and real CLI/service QA round two.
+- [ ] 4.5 Complete substantive review/autofix and real CLI/service QA round three.
+- [ ] 4.6 Publish current evidence, normalize labels/body, account for and close superseded #12629 when justified; stop own resources and release claim last.
