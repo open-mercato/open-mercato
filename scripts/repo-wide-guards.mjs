@@ -459,6 +459,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
         scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
       },
+      {
+        path: 'src/__tests__/product-configurator-opt-in.test.ts',
+        scans: 'packages/create-app/template/src/modules.ts — product_configurator is registered only behind OM_ENABLE_PRODUCT_CONFIGURATOR',
+      },
     ],
   },
 ]

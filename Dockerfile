@@ -191,6 +191,7 @@ COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
+COPY packages/product-configurator/package.json ./packages/product-configurator/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
@@ -413,6 +414,7 @@ COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
+COPY packages/product-configurator/package.json ./packages/product-configurator/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/

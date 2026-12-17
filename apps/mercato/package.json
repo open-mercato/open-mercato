@@ -76,6 +76,7 @@
     "@open-mercato/ledger": "workspace:*",
     "@open-mercato/ocr-provider-openai": "workspace:*",
     "@open-mercato/onboarding": "workspace:*",
+    "@open-mercato/product-configurator": "workspace:*",
     "@open-mercato/promotions": "workspace:*",
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/queue-provider-bullmq": "workspace:*",

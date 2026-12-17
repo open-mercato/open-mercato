@@ -19,6 +19,7 @@ const serverRuntimeRoots = [
   'packages/customer-groups/src/modules',
   'packages/availability/src/modules',
   'packages/assisted-selling/src/modules',
+  'packages/product-configurator/src/modules',
 ]
 
 const sharedAuthorizationRunners = [
