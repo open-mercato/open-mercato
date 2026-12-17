@@ -35,6 +35,7 @@ export function register(container: AppContainer) {
       .inject((scope) => ({
         resolveRecordAccess: (em: EntityManager) => createRecordAccess({
           queryHook: getRecordAccess(scope).queryHook,
+          fieldHook: getRecordAccess(scope).fieldHook,
           runIdQuery: createKyselyIdQueryRunner(() => em),
         }),
         moduleConfigService: scope.resolve('moduleConfigService', { allowUnregistered: true }) ?? null,

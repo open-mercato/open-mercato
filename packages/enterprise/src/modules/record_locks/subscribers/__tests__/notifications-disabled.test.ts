@@ -45,6 +45,7 @@ function contextWithNotifications(enabled: boolean): Context {
     recordLockService: {
       canReadTarget: jest.fn().mockResolvedValue(true),
       filterTargetReaders: jest.fn(async (_input, ids: string[]) => ids),
+      projectTargetNotificationChanges: jest.fn(async (_input, ids: string[], changes) => new Map(ids.map((id) => [id, changes]))),
     },
   }
   return { resolve: <Value,>(name: string) => services[name] as Value }

@@ -1,3 +1,7 @@
+import { createQueue } from '@open-mercato/queue'
+import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordLocks'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
@@ -5,7 +9,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { getTokenContext, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-export const integrationMeta = { dependsOnModules: ['record_locks', 'staff', 'business_rules', 'data_sync'] }
+export const integrationMeta = { dependsOnModules: ['record_locks', 'staff', 'business_rules', 'data_sync', 'resources', 'dictionaries', 'notifications'] }
 
 test('existing lock hosts retain read access and staff self-service remains owner scoped', async ({ request }) => {
   test.setTimeout(180_000)
@@ -15,12 +19,14 @@ test('existing lock hosts retain read access and staff self-service remains owne
   const scope = getTokenContext(adminToken)
   const manager = await createMinimalRoleUser(request, {
     label: 'lock-host-manager',
-    features: ['record_locks.view', 'business_rules.view', 'data_sync.configure', 'staff.view', 'staff.leave_requests.manage'],
+    features: ['record_locks.view', 'business_rules.view', 'data_sync.configure', 'staff.view', 'staff.leave_requests.manage', 'resources.view', 'dictionaries.view'],
   })
   const lockOnly = await createMinimalRoleUser(request, { label: 'lock-host-denied', features: ['record_locks.view'] })
   const owner = await createMinimalRoleUser(request, {
     label: 'lock-host-owner', features: ['record_locks.view', 'staff.my_leave_requests.view'],
   })
+  const queue = createQueue('events', 'local', { baseDir: process.env.QUEUE_BASE_DIR })
+  const notificationMarkers: string[] = []
   const cleanup: Array<() => Promise<void>> = []
   const create = async (path: string, data: Record<string, unknown>, idPath?: (id: string) => string) => {
     const response = await apiRequest(request, 'POST', path, { token: adminToken, data })
@@ -79,12 +85,35 @@ test('existing lock hosts retain read access and staff self-service remains owne
     const ownLeaveId = await createLeave(memberId)
     const otherLeaveId = await createLeave(otherMemberId)
 
+    const resourceTypeId = await create('/api/resources/resource-types', {
+      tenantId: scope.tenantId, organizationId: scope.organizationId, name: `QA lock resource type ${randomUUID()}`,
+    })
+    const dictionaryId = await create('/api/dictionaries', {
+      key: `qa-lock-host-${randomUUID()}`, name: 'QA lock dictionary',
+    }, (id) => `/api/dictionaries/${id}`)
     for (const [resourceKind, resourceId] of [
       ['business_rules.ruleSet', ruleSetId], ['data_sync.schedule', scheduleId],
       ['staff.teamMember', memberId], ['staff.teamRole', roleId], ['staff.leaveRequest', ownLeaveId],
+      ['resources.resourceType', resourceTypeId], ['resources.resource_type', resourceTypeId], ['dictionaries.dictionary', dictionaryId],
     ]) {
       await checkReader(resourceKind, resourceId, manager.token, true)
       await checkReader(resourceKind, resourceId, lockOnly.token, false)
+      const marker = randomUUID()
+      notificationMarkers.push(marker)
+      await queue.enqueue({
+        event: 'record_locks.incoming_changes.available',
+        payload: { tenantId: scope.tenantId, organizationId: scope.organizationId, resourceKind, resourceId,
+          recipientUserIds: [manager.userId, lockOnly.userId], incomingActionLogId: marker },
+        options: scope, scopeProvenance: eventScopeProvenanceVersion,
+        targetSubscriberIds: ['record_locks:incoming-changes-notification'],
+      })
+      await drainIntegrationQueue('events')
+      const recipients = await withClient(async (client) => {
+        const result = await client.query<{ recipient_user_id: string }>(
+          'select recipient_user_id from notifications where tenant_id=$1 and source_entity_id=$2', [scope.tenantId, marker])
+        return result.rows.map((row) => row.recipient_user_id)
+      })
+      expect(recipients, `${resourceKind} real recipient delivery`).toEqual([manager.userId])
     }
     for (const resourceKind of ['staff.leaveRequest', 'staff.leave_request']) {
       await checkReader(resourceKind, ownLeaveId, owner.token, true)
@@ -93,6 +122,8 @@ test('existing lock hosts retain read access and staff self-service remains owne
     }
     await checkReader('unregistered.target', randomUUID(), manager.token, false)
   } finally {
+    await queue.close()
+    await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::text[])', [scope.tenantId, notificationMarkers]))
     try {
       for (const remove of cleanup) await remove()
     } finally {

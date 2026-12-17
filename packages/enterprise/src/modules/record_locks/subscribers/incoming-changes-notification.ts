@@ -53,13 +53,22 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
     organizationId: payload.organizationId ?? null,
   }, recipientUserIds)
 
+  const recipientChanges = await recordLockService.projectTargetNotificationChanges({
+    resourceKind: payload.resourceKind, resourceId: payload.resourceId,
+    tenantId: payload.tenantId, organizationId: payload.organizationId ?? null,
+  }, authorizedRecipientIds, {
+    changedFields,
+    changedRowsJson: typeof payload.changedRowsJson === 'string' ? payload.changedRowsJson : '',
+  })
+
   for (const recipientUserId of authorizedRecipientIds) {
+    const changes = recipientChanges.get(recipientUserId) ?? { changedFields: '-', changedRowsJson: '' }
     const notificationInput = buildNotificationFromType(typeDef, {
       recipientUserId,
       bodyVariables: {
         resourceKind: payload.resourceKind,
-        changedFields,
-        changedRowsJson: typeof payload.changedRowsJson === 'string' ? payload.changedRowsJson : '',
+        changedFields: changes.changedFields,
+        changedRowsJson: changes.changedRowsJson,
       },
       sourceEntityType: 'record_locks:incoming_change',
       sourceEntityId: payload.incomingActionLogId ?? undefined,

@@ -7,7 +7,7 @@ import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/u
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
-import { canReadRecordLockTarget, filterRecordLockTargetReaders } from '../lib/recordReadAccess'
+import { canReadRecordLockTarget, filterRecordLockTargetReaders, projectRecordLockNotificationChanges } from '../lib/recordReadAccess'
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScope: jest.fn(),
@@ -208,6 +208,8 @@ test.each([
   ['data_sync.schedule', 'SyncSchedule', 'data_sync.configure'],
   ['staff.teamMember', 'StaffTeamMember', 'staff.view'],
   ['staff.teamRole', 'StaffTeamRole', 'staff.view'],
+  ['resources.resourceType', 'ResourcesResourceType', 'resources.view'],
+  ['resources.resource_type', 'ResourcesResourceType', 'resources.view'],
 ])('preserves the live %s host and rejects lock-only access', async (resourceKind, entity, feature) => {
   const { em, rbac, findMetadata } = fixture(['record_locks.view', feature])
   findMetadata.mockReturnValue({ class: entity, properties: { deletedAt: {} } })
@@ -304,4 +306,99 @@ test('shares a protected role-ACL target lookup without conflating recipients ro
   } finally {
     protectedRole.mockRestore()
   }
+})
+
+
+test('dictionary hosts retain inherited organization reads and deny lock-only principals', async () => {
+  const { em, readEm, rbac, findMetadata } = fixture(['record_locks.view', 'dictionaries.view'])
+  const ancestorId = '70000000-0000-4000-8000-000000000002'
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  jest.mocked(findWithDecryption).mockResolvedValue([{ id: organizationId, ancestorIds: [ancestorId] }] as never)
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'dictionaries.dictionary' })).resolves.toBe(true)
+  expect(findOneWithDecryption).toHaveBeenLastCalledWith(readEm, 'Dictionary', {
+    id: resourceId, tenantId, organizationId: { $in: [organizationId, ancestorId] }, deletedAt: null,
+  }, { fields: ['id'] }, { tenantId, organizationId })
+  rbac.loadAclWithEntityManager.mockResolvedValue({ features: ['record_locks.view'], organizations: [organizationId], isSuperAdmin: false })
+  await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'dictionaries.dictionary' })).resolves.toBe(false)
+})
+
+test.each([false, true])('ambiguous staff membership preserves the single-reader decision, reversed rows=%s', async (reverse) => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', 'staff.my_leave_requests.view'])
+  const firstMember = '80000000-0000-4000-8000-000000000001'
+  const secondMember = '80000000-0000-4000-8000-000000000002'
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? [{ id: userId, organizationId }]
+      : entity === 'StaffTeamMember' ? (reverse ? [secondMember, firstMember] : [firstMember, secondMember]).map((id) => ({ id, userId }))
+        : [{ id: organizationId }]
+  ) as never)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, where) => {
+    if (entity === User) return { id: userId, organizationId } as never
+    if (entity === 'StaffTeamMember') return { id: firstMember } as never
+    const query = where as Record<string, unknown>
+    return query.member === firstMember && query.id === firstMember ? { id: firstMember } as never : null
+  })
+  const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(new Map([[userId, {
+    features: ['record_locks.view', 'staff.my_leave_requests.view'], organizations: [organizationId], isSuperAdmin: false,
+  }]])) }
+  for (const resourceId of [firstMember, secondMember]) {
+    const input = { ...target, resourceKind: 'staff.leaveRequest', resourceId }
+    const single = await canReadRecordLockTarget(em, rbac, input)
+    expect(await filterRecordLockTargetReaders(em, batchRbac, input, [userId])).toEqual(single ? [userId] : [])
+  }
+})
+
+
+test('projects notification fields for each recipient and suppresses legacy labelled-only values', async () => {
+  const { em } = fixture(['*'])
+  const otherUserId = '40000000-0000-4000-8000-000000000002'
+  const access = () => createRecordAccess({ fieldHook: {
+    governs: () => true,
+    validateQuery: async () => {},
+    projectRows: async (_entityId, subject, rows) => rows.map((row) => {
+      if (subject.kind !== 'principal' || subject.userId !== userId) return row
+      const result = { ...row, valueAmount: 'MASKED' }
+      delete (result as Record<string, unknown>).secret
+      return result
+    }),
+  } })
+  const changes = {
+    changedFields: 'Value Amount, Secret',
+    changedRowsJson: JSON.stringify([
+      { field: 'Value Amount', fieldKey: 'valueAmount', current: '400', incoming: '500' },
+      { field: 'Secret', fieldKey: 'secret', current: 'previous secret', incoming: 'new secret' },
+    ]),
+  }
+  const result = await projectRecordLockNotificationChanges(em, target, [userId, otherUserId], changes, access)
+  expect(JSON.parse(result.get(userId)!.changedRowsJson)).toEqual([{ field: 'Value Amount', current: 'MASKED', incoming: 'MASKED' }])
+  expect(result.get(userId)!.changedFields).toBe('Value Amount')
+  expect(JSON.parse(result.get(otherUserId)!.changedRowsJson)).toEqual([
+    { field: 'Value Amount', current: '400', incoming: '500' },
+    { field: 'Secret', current: 'previous secret', incoming: 'new secret' },
+  ])
+  const legacy = { ...changes, changedRowsJson: JSON.stringify([{ field: 'Value Amount', current: '400', incoming: '500' }]) }
+  expect((await projectRecordLockNotificationChanges(em, target, [userId], legacy, access)).get(userId))
+    .toEqual({ changedFields: '-', changedRowsJson: '' })
+  expect((await projectRecordLockNotificationChanges(em, target, [userId], legacy)).get(userId)).toEqual(legacy)
+})
+
+
+test('loads the interaction and sharing inputs once while preserving private owner and revoked recipient rules', async () => {
+  const { em, readEm, rbac, findMetadata } = fixture(['*'])
+  const otherId = '40000000-0000-4000-8000-000000000002'
+  const ids = [userId, otherId]
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  const execute = jest.fn().mockResolvedValue([])
+  Object.assign(readEm, { getConnection: () => ({ execute }), find: jest.fn().mockResolvedValue([]) })
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? ids.map((id) => ({ id, organizationId })) : [{ id: organizationId }]
+  ) as never)
+  jest.mocked(findOneWithDecryption).mockResolvedValue({ id: resourceId, interactionType: 'email', visibility: 'private', authorUserId: userId } as never)
+  const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(new Map(ids.map((id) => [id, {
+    features: ['*'], organizations: [organizationId], isSuperAdmin: false,
+  }]))) }
+  expect(await filterRecordLockTargetReaders(em, batchRbac, { ...target, resourceKind: 'customers.interaction' }, ids)).toEqual([userId])
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+  expect(readEm.find).toHaveBeenCalledTimes(1)
 })

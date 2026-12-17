@@ -4,7 +4,9 @@ import type { EntityName } from '@mikro-orm/core'
 import { z } from 'zod'
 import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import { createRecordAccess, type RecordAccess } from '@open-mercato/shared/lib/access/facade'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import type { ConversationVisibilityInputs } from '@open-mercato/core/modules/customers/lib/conversationShares'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { RoleAcl, User } from '@open-mercato/core/modules/auth/data/entities'
 import { isRoleEffectivelySuperAdmin, listSuperAdminUserIds } from '@open-mercato/core/modules/auth/lib/grantChecks'
@@ -30,6 +32,7 @@ type ReadPolicy = {
   feature: string
   filters?: Record<string, unknown>
   tenantOnly?: boolean
+  inheritedOrganizations?: boolean
   ownerFeatures?: string[]
 }
 
@@ -74,10 +77,13 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'customers.pipeline_stage': { entity: 'CustomerPipelineStage', feature: 'customers.pipelines.view' },
   'customers.tag': { entity: 'CustomerTag', feature: 'customers.activities.view' },
   'data_sync.schedule': { entity: 'SyncSchedule', feature: 'data_sync.configure' },
+  'dictionaries.dictionary': { entity: 'Dictionary', feature: 'dictionaries.view', inheritedOrganizations: true },
   'dictionaries.entry': { entity: 'DictionaryEntry', feature: 'dictionaries.view' },
   'directory.organization': { entity: 'Organization', feature: 'directory.organizations.view' },
   'entities.record': { entity: 'CustomEntityStorage', feature: 'entities.records.view' },
   'feature_toggles.feature_toggle_override': { entity: 'FeatureToggleOverride', feature: 'feature_toggles.view', tenantOnly: true },
+  'resources.resourceType': { entity: 'ResourcesResourceType', feature: 'resources.view' },
+  'resources.resource_type': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resource': { entity: 'ResourcesResource', feature: 'resources.view' },
   'sales.channel': { entity: 'SalesChannel', feature: 'sales.channels.view' },
   'sales.order': { entity: 'SalesOrder', feature: 'sales.orders.view' },
@@ -181,10 +187,14 @@ type ReadBatchContext = {
   access: RecordAccess
   scopeEm: EntityManager
   members: Map<string, string>
+  ambiguousMembers: Set<string>
+  organizations: Organization[]
   checks: Map<string, Promise<boolean>>
   superAdminUsers?: Promise<Set<string>>
   leaveTarget?: Promise<Record<string, unknown> | null>
   customTarget?: Promise<{ entityType: string; classification: Awaited<ReturnType<typeof classifyCustomEntity>> } | null>
+  conversationInputs?: Promise<Map<string, ConversationVisibilityInputs>>
+  interactionTarget?: Promise<Record<string, unknown> | null>
   roleAclTarget?: Promise<{ roleId: string } | null>
 }
 
@@ -240,6 +250,7 @@ async function filterTargetReaders(
       },
     })
     const members = new Map<string, string>()
+    const ambiguousMembers = new Set<string>()
     if (policies.get(input.resourceKind)?.ownerFeatures) {
       const metadata = readEm.getMetadata().getByClassName('StaffTeamMember', false)
       if (!metadata || !organizationId) return []
@@ -248,13 +259,16 @@ async function filterTargetReaders(
         tenantId: input.tenantId, organizationId, deletedAt: null,
       }, { fields: ['id', 'userId'] }, { tenantId: input.tenantId, organizationId })
       for (const member of rows) {
-        if (typeof member.id === 'string' && typeof member.userId === 'string') members.set(member.userId, member.id)
+        if (typeof member.id === 'string' && typeof member.userId === 'string') {
+          if (members.has(member.userId)) ambiguousMembers.add(member.userId)
+          else members.set(member.userId, member.id)
+        }
       }
     }
     const batch: ReadBatchContext = {
       em: readEm, principals: new Map(principals.map((principal) => [principal.id, principal])),
       acls, scopes: new Map(), targets: new Map(), access: resolveRecordAccess(readEm),
-      scopeEm, members, checks: new Map(),
+      scopeEm, members, ambiguousMembers, organizations, checks: new Map(),
     }
     const allowed = await Promise.all(ids.map(async (userId) => (
       await canReadTarget(em, rbac, { ...input, userId }, resolveRecordAccess, batch) ? userId : null
@@ -306,6 +320,9 @@ async function canReadTarget(
     const grants = { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }
     if (!authorizeFeatures(['record_locks.view'], grants)) return false
     const canManage = authorizeFeatures([policy.feature], grants)
+    if (!canManage && policy.ownerFeatures && batch?.ambiguousMembers.has(userId)) {
+      return canReadTarget(em, rbac, input, resolveRecordAccess)
+    }
     if (!canManage && !policy.ownerFeatures?.some((feature) => authorizeFeatures([feature], grants))) return false
 
     const resolveScope = (selectedId: string | null) => {
@@ -360,6 +377,18 @@ async function canReadTarget(
     }
     if (!policy.tenantOnly && policy.entity !== 'Organization') where.organizationId = organizationId
     if ('deletedAt' in metadata.properties) where.deletedAt = null
+    if (policy.inheritedOrganizations) {
+      const candidateIds = organizationId ? [organizationId] : scope.filterIds
+      const organizations = batch && candidateIds !== null
+        ? batch.organizations.filter((organization) => candidateIds.includes(organization.id))
+        : await findWithDecryption(readEm, Organization, {
+          tenant: tenantId, deletedAt: null, ...(candidateIds ? { id: { $in: candidateIds } } : {}),
+        }, { fields: ['id', 'ancestorIds'] }, { tenantId, organizationId: null })
+      const readableIds = [...new Set(organizations.flatMap((organization) => [organization.id, ...(organization.ancestorIds ?? [])]))]
+      if (!readableIds.length) return false
+      where.organizationId = { $in: readableIds }
+    }
+
     if (policy.ownerFeatures && !canManage) {
       const memberMetadata = readEm.getMetadata().getByClassName('StaffTeamMember', false)
       if (!memberMetadata || !organizationId) return false
@@ -380,17 +409,37 @@ async function canReadTarget(
     }
 
     if (policy.entity === 'CustomerInteraction') {
-      const [{ listGrantsForViewer, listSharedChannelIds }, { buildEmailVisibilityMikroFilter }] = await Promise.all([
+      const [{ listGrantsForViewer, listSharedChannelIds, loadConversationVisibilityForViewers }, { isEmailHiddenFrom }] = await Promise.all([
         import('@open-mercato/core/modules/customers/lib/conversationShares'),
         import('@open-mercato/core/modules/customers/lib/visibilityFilter'),
       ])
-      const [sharedConversations, sharedChannelIds] = await Promise.all([
-        listGrantsForViewer(readEm, targetScope, userId),
-        listSharedChannelIds(readEm, targetScope, userId),
-      ])
-      Object.assign(where, buildEmailVisibilityMikroFilter({
-        currentUserId: userId, userFeatures: acl.features, sharedConversations, sharedChannelIds,
-      }))
+      let visibility: ConversationVisibilityInputs | undefined
+      if (batch) {
+        batch.conversationInputs ??= loadConversationVisibilityForViewers(readEm, targetScope, [...batch.principals.keys()])
+        visibility = (await batch.conversationInputs).get(userId)
+        batch.interactionTarget ??= findOneWithDecryption(readEm, entity, where, {
+          fields: ['id', 'interactionType', 'visibility', 'authorUserId', 'channelId', 'entity'],
+        }, targetScope)
+      } else {
+        const [sharedConversations, sharedChannelIds] = await Promise.all([
+          listGrantsForViewer(readEm, targetScope, userId), listSharedChannelIds(readEm, targetScope, userId),
+        ])
+        visibility = { sharedConversations, sharedChannelIds }
+      }
+      const record = batch ? await batch.interactionTarget : await findOneWithDecryption(readEm, entity, where, {
+        fields: ['id', 'interactionType', 'visibility', 'authorUserId', 'channelId', 'entity'],
+      }, targetScope)
+      if (!record || typeof record.interactionType !== 'string') return false
+      const parent = record.entity
+      const personEntityId = typeof parent === 'string' ? parent
+        : parent && typeof parent === 'object' && 'id' in parent && typeof parent.id === 'string' ? parent.id : null
+      const textOrNull = (value: unknown) => typeof value === 'string' ? value : null
+      if (isEmailHiddenFrom({
+        interactionType: record.interactionType, visibility: textOrNull(record.visibility),
+        authorUserId: textOrNull(record.authorUserId), channelId: textOrNull(record.channelId),
+        currentUserId: userId, personEntityId, ...visibility,
+      })) return false
+      return recordAccess.assertReadable(entityId, subject, [resourceId])
     }
 
     if (!acl.isSuperAdmin && policy.entity === 'Role') {
@@ -436,4 +485,87 @@ async function canReadTarget(
     getTelemetryRuntime()?.reportError(error, { module: 'record_locks', code: 'record_locks.read_access_failed' })
     return false
   }
+}
+
+
+export type RecordLockNotificationChanges = { changedFields: string; changedRowsJson: string }
+
+const notificationChangeRows = z.array(z.object({
+  field: z.string(), fieldKey: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  current: z.string(), incoming: z.string(),
+})).max(12)
+
+export function projectRecordLockNotificationChanges(
+  em: EntityManager,
+  input: Omit<ReadTarget, 'userId'>,
+  userIds: readonly string[],
+  changes: RecordLockNotificationChanges,
+  resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
+): Promise<Map<string, RecordLockNotificationChanges>> {
+  return runOnPrimary(() => projectNotificationChanges(em, input, userIds, changes, resolveRecordAccess))
+}
+
+async function projectNotificationChanges(
+  em: EntityManager,
+  input: Omit<ReadTarget, 'userId'>,
+  userIds: readonly string[],
+  changes: RecordLockNotificationChanges,
+  resolveRecordAccess: RecordLockReadAccessFactory,
+): Promise<Map<string, RecordLockNotificationChanges>> {
+  const suppressed = { changedFields: '-', changedRowsJson: '' }
+  const result = new Map(userIds.map((id) => [id, suppressed]))
+  const policy = policies.get(input.resourceKind)
+  if (!policy) return result
+  try {
+    const readEm = em.fork()
+    const access = resolveRecordAccess(readEm)
+    if (!access.fieldHook) return new Map(userIds.map((id) => [id, changes]))
+    let entityId = `${input.resourceKind.split('.')[0]}:${policy.entity.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`
+    if (policy.entity === 'CustomEntityStorage') {
+      const metadata = readEm.getMetadata().getByClassName(policy.entity, false)
+      if (!metadata) return result
+      const record = await findOneWithDecryption(readEm, metadata.class as EntityName<Record<string, unknown>>, {
+        entityId: input.resourceId, tenantId: input.tenantId, organizationId: input.organizationId ?? null, deletedAt: null,
+      }, { fields: ['entityType'] }, { tenantId: input.tenantId, organizationId: input.organizationId ?? null })
+      if (typeof record?.entityType !== 'string') return result
+      entityId = record.entityType
+    }
+    if (!fieldHookAppliesTo(access.fieldHook, entityId)) return new Map(userIds.map((id) => [id, changes]))
+    const parsed = notificationChangeRows.safeParse(JSON.parse(changes.changedRowsJson || '[]'))
+    if (!parsed.success) return result
+    const metadata = readEm.getMetadata().getByClassName(policy.entity, false)
+    if (!metadata) return result
+    const context = await findOneWithDecryption(readEm, metadata.class as EntityName<Record<string, unknown>>, {
+      [policy.entity === 'CustomEntityStorage' ? 'entityId' : 'id']: input.resourceId,
+      [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: input.tenantId,
+      ...(!policy.tenantOnly && policy.entity !== 'Organization' ? { organizationId: input.organizationId ?? null } : {}),
+      ...('deletedAt' in metadata.properties ? { deletedAt: null } : {}),
+      ...policy.filters,
+    }, {}, { tenantId: input.tenantId, organizationId: input.organizationId ?? null })
+    if (!context) return result
+    const before = { ...context, ...Object.fromEntries(parsed.data.map((row) => [row.fieldKey, row.current])) }
+    const after = { ...context, ...Object.fromEntries(parsed.data.map((row) => [row.fieldKey, row.incoming])) }
+    for (const userId of userIds) {
+      const subject = buildAccessSubject({
+        auth: { sub: userId, tenantId: input.tenantId },
+        effectiveOrganizationId: input.organizationId ?? null,
+        requiredFeatures: policy.ownerFeatures ? [] : [policy.feature],
+      })
+      const [current, incoming] = await access.projectRows(entityId, subject, [{ ...before }, { ...after }])
+      const rows = parsed.data.flatMap((row) => {
+        if (!current || !incoming || !Object.hasOwn(current, row.fieldKey) || !Object.hasOwn(incoming, row.fieldKey)) return []
+        const currentValue = current[row.fieldKey]
+        const incomingValue = incoming[row.fieldKey]
+        if (typeof currentValue !== 'string' || typeof incomingValue !== 'string') return []
+        return [{ field: row.field, current: currentValue, incoming: incomingValue }]
+      })
+      result.set(userId, {
+        changedFields: rows.map((row) => row.field).join(', ') || '-',
+        changedRowsJson: rows.length ? JSON.stringify(rows) : '',
+      })
+    }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'record_locks', code: 'record_locks.notification_projection_failed' })
+  }
+  return result
 }

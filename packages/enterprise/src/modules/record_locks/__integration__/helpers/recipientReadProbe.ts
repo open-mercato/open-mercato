@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { readRequestCost } from '@open-mercato/shared/lib/db/requestCost'
 import { getOrm } from '@open-mercato/shared/lib/db/mikro'
 import { createRecordAccess, createKyselyIdQueryRunner, getRecordAccess } from '@open-mercato/shared/lib/access/facade'
@@ -14,7 +14,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 
 const schema = z.object({
   appRoot: z.string().min(1), tenantId: z.string().uuid(), organizationId: z.string().uuid(),
-  resourceKind: z.string().min(1), resourceId: z.string().uuid(), userIds: z.array(z.string().uuid()).min(2),
+  resourceKind: z.string().min(1), resourceId: z.string().uuid(), hiddenResourceId: z.string().uuid(), userIds: z.array(z.string().uuid()).min(2),
 })
 const input = schema.parse(JSON.parse(process.env.OM_LOCK_RECIPIENT_PROBE ?? '{}'))
 if (process.env.OM_INTEGRATION_TEST !== 'true' || !process.env.DATABASE_URL) {
@@ -27,15 +27,22 @@ const em = container.resolve<EntityManager>('em')
 const rbac = container.resolve<RbacService>('rbacService')
 const target = { tenantId: input.tenantId, organizationId: input.organizationId, resourceKind: input.resourceKind, resourceId: input.resourceId }
 const hook = getRecordAccess(container).queryHook
+const entityId = 'customers:customer_deal'
+if (!hook || !hook.governs(entityId)) throw new Error('[internal] Probe requires the actual governing row provider')
 
-async function measure(ids: string[], withProvider: boolean) {
-  return runInRequestScope(async () => {
-    const allowed = await filterRecordLockTargetReaders(em, rbac, target, ids, withProvider ? (readEm) => createRecordAccess({
-      queryHook: hook, runIdQuery: createKyselyIdQueryRunner(() => readEm),
+async function measure(ids: string[], withProvider: boolean, resourceId = input.resourceId) {
+  const decisions: string[] = []
+  return runInOwnedRequestScope(async () => {
+    const allowed = await filterRecordLockTargetReaders(em, rbac, { ...target, resourceId }, ids, withProvider ? (readEm) => createRecordAccess({
+      queryHook: { governs: (entity) => hook.governs(entity), decide: async (entity, subject) => {
+        const decision = await hook.decide(entity, subject)
+        decisions.push(decision.kind)
+        return decision
+      } }, runIdQuery: createKyselyIdQueryRunner(() => readEm),
     }) : undefined)
     const cost = readRequestCost()
     if (!cost) throw new Error('[internal] Actual recipient SQL accounting is unavailable')
-    return { allowed: allowed.length, statements: cost.statements - (cost.byTable.encryption_maps ?? 0), byTable: cost.byTable }
+    return { allowed: allowed.length, decisions, statements: cost.statements - (cost.byTable.encryption_maps ?? 0), byTable: cost.byTable }
   })
 }
 try {
@@ -46,7 +53,8 @@ try {
   const requireFromApp = createRequire(path.join(input.appRoot, 'package.json'))
   const sources = ['@open-mercato/enterprise/modules/record_locks/lib/recordReadAccess', '@open-mercato/core/modules/auth/services/rbacService']
     .map((entry) => requireFromApp.resolve(entry))
-  process.stdout.write('LOCK_PROBE=' + JSON.stringify({ absent, registered, sources }) + '\n')
+  const denied = await measure(input.userIds, true, input.hiddenResourceId)
+  process.stdout.write('LOCK_PROBE=' + JSON.stringify({ absent, registered, denied, sources }) + '\n')
 } finally {
   await container.dispose()
   await (await getOrm()).close(true)

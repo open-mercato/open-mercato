@@ -46,7 +46,7 @@ import {
   type RecordLockStrategy,
 } from './config'
 import { isRecordValue, valuesEqual } from './conflictValues'
-import { canReadRecordLockTarget, filterRecordLockTargetReaders, type RecordLockReadAccessFactory } from './recordReadAccess'
+import { canReadRecordLockTarget, filterRecordLockTargetReaders, projectRecordLockNotificationChanges, type RecordLockNotificationChanges, type RecordLockReadAccessFactory } from './recordReadAccess'
 
 const ACTIVE_LOCK_STATUS: RecordLockStatus = 'active'
 const ACTIVE_SCOPE_UNIQUE_CONSTRAINTS = new Set([
@@ -1315,6 +1315,14 @@ export class RecordLockService {
     return filterRecordLockTargetReaders(this.em, this.rbacService, input, userIds, this.resolveRecordAccess)
   }
 
+  projectTargetNotificationChanges(
+    input: Omit<RecordLockScope, 'userId'> & RecordLockResource,
+    userIds: readonly string[],
+    changes: RecordLockNotificationChanges,
+  ): Promise<Map<string, RecordLockNotificationChanges>> {
+    return projectRecordLockNotificationChanges(this.em, input, userIds, changes, this.resolveRecordAccess)
+  }
+
   async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {
     method: 'PUT' | 'DELETE'
   }): Promise<void> {
@@ -1952,13 +1960,14 @@ export class RecordLockService {
 
   private buildIncomingChangeRowsFromActionLog(log: AuditHistoryEntry | null): Array<{
     field: string
+    fieldKey: string
     incoming: string
     current: string
   }> {
     const changesJson = log?.changesJson
     if (!changesJson) return []
 
-    const rows: Array<{ field: string; incoming: string; current: string }> = []
+    const rows: Array<{ field: string; fieldKey: string; incoming: string; current: string }> = []
     for (const [rawField, rawChange] of Object.entries(changesJson)) {
       if (rows.length >= 12) break
       if (shouldSkipConflictField(rawField)) continue
@@ -1973,6 +1982,7 @@ export class RecordLockService {
 
       rows.push({
         field: formatChangedFieldLabel(rawField),
+        fieldKey: rawField,
         incoming,
         current,
       })

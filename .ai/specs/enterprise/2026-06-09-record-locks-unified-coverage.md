@@ -746,3 +746,8 @@ When scoped audit history is found through the authorized tenant-level lookup, t
 ### 2026-06-09
 - Initial specification. Open Questions resolved at the time: single-guard via DI seam (Q1, later replaced by the layered async-seam plan above), full Phase-1 experience (Q2), guard Deal form + command endpoints (Q3), customers-first Phase 2+ ordering (Q4).
 - Tracking issue: #2187 (CRM ↔ enterprise record-locking). Related: #2232 (command-level pessimistic locking seam), SPEC-ENT-003 (record-locking module), SPEC-035 (mutation-guard mechanism), `2026-05-25/28/29` OSS optimistic-locking specs.
+
+
+### Authorization repair review, 2026-12-17
+
+Delivery uses a fresh canonical row decision and recipient-specific canonical field projection. Changed-row payloads include the original source field key; historical labelled-only or unmappable nested keys are suppressed when a field hook governs the target. Current record context accompanies historical values during projection. Host policy coverage includes resource-type aliases and inherited dictionaries. Ambiguous staff membership falls back to the canonical single-owner lookup. Interaction recipient batches load per-viewer bounded conversation grants, shared channels and the scoped target once, then use the existing email visibility row predicate and independent row-provider decisions. Governing native SQL probes distinguish fixed shared authorization work from required per-principal provider queries. The dated human security exception remains pending.

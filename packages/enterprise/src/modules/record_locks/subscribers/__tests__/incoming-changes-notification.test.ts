@@ -12,6 +12,7 @@ jest.mock('../../lib/notificationsAvailability', () => ({
 
 test('rechecks each distinct recipient before persisting queued field changes', async () => {
   const filterTargetReaders = jest.fn().mockResolvedValue(['reader-current'])
+  const projectTargetNotificationChanges = jest.fn(async (_input, ids: string[], changes) => new Map(ids.map((id) => [id, changes])))
   const payload = {
     resourceKind: 'customers.person',
     resourceId: 'person-id',
@@ -23,7 +24,7 @@ test('rechecks each distinct recipient before persisting queued field changes', 
   }
 
   await handle(payload, {
-    resolve: <Value>() => ({ filterTargetReaders }) as Value,
+    resolve: <Value>() => ({ filterTargetReaders, projectTargetNotificationChanges }) as Value,
   })
 
   const scope = {
