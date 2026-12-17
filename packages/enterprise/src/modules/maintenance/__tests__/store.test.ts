@@ -151,6 +151,53 @@ describe('redis maintenance store', () => {
   })
 })
 
+describe('redis maintenance store REDIS_KEY_PREFIX', () => {
+  const previousPrefix = process.env.REDIS_KEY_PREFIX
+
+  afterEach(() => {
+    if (previousPrefix === undefined) delete process.env.REDIS_KEY_PREFIX
+    else process.env.REDIS_KEY_PREFIX = previousPrefix
+  })
+
+  async function recordKeys(): Promise<string[]> {
+    const keys: string[] = []
+    const fake = createWatchingRedisFake()
+    const client = {
+      ...fake,
+      get: async (key: string) => { keys.push(`get ${key}`); return null },
+      set: async (key: string) => { keys.push(`set ${key}`); return 'OK' },
+      del: async (key: string) => { keys.push(`del ${key}`); return 1 },
+      scan: async (_cursor: string, _match: 'MATCH', pattern: string) => {
+        keys.push(`scan ${pattern}`)
+        return ['0', []] as [string, string[]]
+      },
+    }
+    const store = createRedisMaintenanceStore(client)
+    await store.readState()
+    await store.removeProcess('host:1:abc')
+    await store.listProcesses()
+    return keys
+  }
+
+  it('keeps the om:maintenance keys unchanged when the prefix is unset', async () => {
+    delete process.env.REDIS_KEY_PREFIX
+    expect(await recordKeys()).toEqual([
+      'get om:maintenance:state',
+      'del om:maintenance:proc:host:1:abc',
+      'scan om:maintenance:proc:*',
+    ])
+  })
+
+  it('nests state, process keys and the scan pattern under the prefix', async () => {
+    process.env.REDIS_KEY_PREFIX = 'om-stg'
+    expect(await recordKeys()).toEqual([
+      'get om-stg:om:maintenance:state',
+      'del om-stg:om:maintenance:proc:host:1:abc',
+      'scan om-stg:om:maintenance:proc:*',
+    ])
+  })
+})
+
 describe('redis durability detection', () => {
   it('accepts AOF or a configured RDB save policy', () => {
     expect(parseRedisDurability('aof_enabled:1\r\n', null)).toBe(true)

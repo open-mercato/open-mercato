@@ -4,6 +4,7 @@ Open Mercato `0.5.0` was our first major upgrade ledger, and this repository tra
 
 - **Public contract guarantees:** [`BACKWARD_COMPATIBILITY.md`](BACKWARD_COMPATIBILITY.md)
 - **Compatibility change records:** [`upgrade-notes/compatibility-records/`](upgrade-notes/compatibility-records/0000-legacy-records.md)
+- **Emergency security exception records:** [`upgrade-notes/security-exceptions/`](upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md)
 - **User-facing release highlights:** [`CHANGELOG.md`](CHANGELOG.md)
 - **Pending (unreleased) upgrade notes:** [`upgrade-notes/unreleased/`](upgrade-notes/unreleased/)
 
@@ -13,10 +14,11 @@ Companion AI skills (one per minor upgrade window) live in [`.ai/skills/om-auto-
 
 ## Adding Upgrade Notes in a PR
 
-Do **not** edit `UPGRADE_NOTES.md` directly in feature or bugfix PRs (CI rejects direct edits outside release PRs). Instead:
+Do **not** edit `UPGRADE_NOTES.md` directly in feature or bugfix PRs (CI rejects direct edits outside release PRs), and do **not** append dated entries or manual index lines to `BACKWARD_COMPATIBILITY.md`. Instead:
 
 1. **Upgrade note:** create a new file `upgrade-notes/unreleased/{YYYY-MM-DD}-{kebab-case-slug}.md` with optional YAML frontmatter (`pr`, `spec`) and a `## <Title> (#PR)` heading.
-2. **Compatibility change record:** create a permanent file `upgrade-notes/compatibility-records/{YYYY-MM-DD}-{kebab-case-slug}.md` and link to it from [`BACKWARD_COMPATIBILITY.md`](BACKWARD_COMPATIBILITY.md#change-records).
+2. **Compatibility change record:** create a permanent file `upgrade-notes/compatibility-records/{YYYY-MM-DD}-{kebab-case-slug}.md` with a `## <Title> (<YYYY-MM-DD>)` heading (no index line in `BACKWARD_COMPATIBILITY.md` is needed; state lasting contract rules directly in the numbered categories of `BACKWARD_COMPATIBILITY.md` only when a public contract category itself changes).
+3. **Emergency Security Exception record:** create a permanent file `upgrade-notes/security-exceptions/{YYYY-MM-DD}-{kebab-case-slug}.md` with YAML frontmatter (`surface`, `classification`, and optional `pr`, `waiver_by`, `spec`) and a `## <Title> (<YYYY-MM-DD>)` heading.
 
 During minor release preparation (`om-auto-update-changelog`), fragments in `upgrade-notes/unreleased/` are compiled into `upgrade-notes/versions/<from>-to-<version>.md` and deleted.
 

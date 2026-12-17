@@ -93,7 +93,7 @@ const moduleEntities: Record<string, string[]> = {
   messages: ['Message'],
   notifications: ['NotificationTypeOverride', 'NotificationPreference'],
   availability: ['AvailabilityPolicy'],
-  customer_groups: ['CustomerGroup', 'CustomerGroupTerms'],
+  customer_groups: ['CustomerGroup', 'CustomerGroupTerms', 'CustomerCreditAccount'],
 }
 
 function readEntitySource(moduleId: string): string {

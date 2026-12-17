@@ -24,7 +24,9 @@ describe('parseExportArgs', () => {
     expect(parseExportArgs(['--tenant', TENANT, '--out', '/tmp/x'])).toEqual({
       tenantId: TENANT,
       organizationId: null,
+      actorUserId: null,
       mode: 'encrypted',
+      profile: 'standard',
       includeFiles: true,
       partSizeBytes: DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
       moduleIds: null,

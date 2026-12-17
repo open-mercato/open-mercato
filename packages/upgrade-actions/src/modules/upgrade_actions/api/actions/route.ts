@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -150,9 +151,16 @@ export async function POST(req: Request) {
       })
     }
     logger.error('failed to execute upgrade action', { component: 'upgrade-actions', err: error })
-    const message = translate('upgrades.runFailed', 'We could not run this upgrade action.')
-    const details = error instanceof Error ? error.message : null
-    return Response.json({ error: message, details }, { status: 500 })
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'upgrade_actions',
+      code: 'upgrade_actions.execute_failed',
+      translate,
+      body: () => ({
+        error: translate('upgrades.runFailed', 'We could not run this upgrade action.'),
+        details: null,
+      }),
+    })
   }
 }
 

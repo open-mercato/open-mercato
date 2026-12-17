@@ -59,7 +59,7 @@ export default async function handleSubmissionSubmitted(
     em, FormSubmission, { id: payload.submissionId, tenantId, organizationId, deletedAt: null },
     undefined, { tenantId, organizationId },
   )
-  if (!submission || submission.status !== 'submitted') return
+  if (!submission || submission.status !== 'submitted' || submission.erasedAt) return
   if (submission.pdfSnapshotAttachmentId) return
 
   const job: PdfSnapshotJob = {

@@ -78,3 +78,29 @@ export function recordJobExecution(input: RecordJobExecutionInput): void {
     })
   }
 }
+
+/**
+ * Record that a job exhausted all retry attempts on `queueName`.
+ *
+ * Cheap no-op when telemetry is off (`recordTelemetryMetric` returns `false`),
+ * and swallows telemetry sink errors with a warning so queue failure handling
+ * is never disrupted.
+ */
+export function recordJobExhausted(queueName: string): void {
+  try {
+    recordTelemetryMetric({
+      kind: 'counter',
+      name: 'om.queue.job.exhausted',
+      value: 1,
+      labels: { 'queue.name': queueName },
+      unit: '{job}',
+    })
+  } catch (error) {
+    // Do not call reportError here: re-entering the telemetry sink after a
+    // metric recording failure can cascade or recurse.
+    logger.warn('Failed to record queue exhausted metric to telemetry', {
+      queueName,
+      err: error instanceof Error ? error : new Error(String(error)),
+    })
+  }
+}

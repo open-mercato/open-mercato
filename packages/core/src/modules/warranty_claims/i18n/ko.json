@@ -290,6 +290,7 @@
   "warranty_claims.errors.dispositionGradeConflict": "재입고는 등급 A 또는 B 품목에만 허용됩니다.",
   "warranty_claims.errors.dispositionTypeConflict": "이 처리 방식은 해당 클레임 유형에서 사용할 수 없습니다.",
   "warranty_claims.errors.duplicateLineNo": "이 청구의 다른 항목에서 이미 이 항목 번호를 사용하고 있습니다. 해당 번호를 사용하는 항목을 삭제한 다음 다시 시도하세요.",
+  "warranty_claims.errors.duplicateLineNoRestore": "삭제된 이 청구에 중복된 항목 번호가 있습니다. 관리자에게 저장된 항목 번호 수정을 요청한 다음 실행 취소를 다시 시도하세요.",
   "warranty_claims.errors.duplicateSerial": "이 일련번호로 등록된 항목이 이미 있습니다.",
   "warranty_claims.errors.fieldLocked": "현재 클레임 상태에서는 이 항목을 수정할 수 없습니다.",
   "warranty_claims.errors.invalidAssignee": "선택한 담당자를 찾을 수 없습니다.",

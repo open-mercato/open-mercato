@@ -103,6 +103,19 @@ describe('removeAttachmentRecord', () => {
     expect(purgeMock).not.toHaveBeenCalled()
   })
 
+  it('keeps storage when a fresh read finds a copy committed during the lock wait', async () => {
+    const { em, query } = createEntityManager(['attachment-1', 'attachment-copy'])
+    query.execute.mockResolvedValueOnce([{ id: attachment.id }])
+
+    const removal = await removeAttachmentRecord(em as unknown as EntityManager, attachment)
+
+    expect(removal).toEqual({ removed: true, releaseStorage: false })
+    expect(query.forUpdate).toHaveBeenCalledTimes(1)
+    expect(query.execute).toHaveBeenCalledTimes(2)
+    expect(query.execute.mock.invocationCallOrder[1]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
+    expect(em.remove).toHaveBeenCalledWith(attachment)
+  })
+
   it('purges the document structure of the removed row inside its transaction for every caller', async () => {
     const { em } = createEntityManager(['attachment-1'])
 
@@ -140,6 +153,38 @@ describe('removeAttachmentRecord', () => {
     expect(beforeRemove).toHaveBeenCalledTimes(1)
     expect(beforeRemove.mock.invocationCallOrder[0]).toBeGreaterThan(purgeMock.mock.invocationCallOrder[0])
     expect(beforeRemove.mock.invocationCallOrder[0]).toBeLessThan(em.commit.mock.invocationCallOrder[0])
+  })
+
+  it('runs beforeLock inside the transaction before locking attachment storage rows', async () => {
+    const { em, query } = createEntityManager(['attachment-1'])
+    const beforeLock = jest.fn(async () => {
+      expect(em.isInTransaction()).toBe(true)
+    })
+
+    const removal = await removeAttachmentRecord(em as unknown as EntityManager, attachment, { beforeLock })
+
+    expect(removal).toEqual({ removed: true, releaseStorage: true })
+    expect(beforeLock).toHaveBeenCalledTimes(1)
+    expect(beforeLock.mock.invocationCallOrder[0]).toBeGreaterThan(em.begin.mock.invocationCallOrder[0])
+    expect(beforeLock.mock.invocationCallOrder[0]).toBeLessThan(query.execute.mock.invocationCallOrder[0])
+    expect(beforeLock.mock.invocationCallOrder[0]).toBeLessThan(em.commit.mock.invocationCallOrder[0])
+  })
+
+  it('rolls back without locking storage rows or purging when beforeLock throws', async () => {
+    const { em, query } = createEntityManager(['attachment-1'])
+    const beforeLock = jest.fn(async () => {
+      throw new Error('parent locked out of editable state')
+    })
+
+    await expect(removeAttachmentRecord(em as unknown as EntityManager, attachment, { beforeLock }))
+      .rejects.toThrow('parent locked out of editable state')
+
+    expect(em.begin).toHaveBeenCalledTimes(1)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(query.execute).not.toHaveBeenCalled()
+    expect(purgeMock).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
   })
 
   it('does not purge when the transaction refuses an ambient one', async () => {

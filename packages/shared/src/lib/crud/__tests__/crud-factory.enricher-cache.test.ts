@@ -407,17 +407,19 @@ describe('CRUD Factory — record organization enrichment', () => {
     expect(enrichMany).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps resolved all-organization cache entries separate from an unresolved scope', async () => {
+  it('fails closed on an unresolved scope without poisoning subsequent resolved all-organization cache entries', async () => {
     mockAuthOrganizationId = null
     jest.mocked(resolveOrganizationScopeForRequest)
       .mockRejectedValueOnce(new Error('[internal] scope resolver unavailable'))
       .mockResolvedValue({ ...defaultScope, selectedId: null, filterIds: null, allowedIds: null })
     const result = { items: [makeRow('child', childOrganizationId)], total: 1 }
-    queryEngine.query.mockResolvedValueOnce(result).mockResolvedValueOnce(result)
+    queryEngine.query.mockResolvedValueOnce(result)
 
     const unresolved = await route.GET(new Request(url))
-    expect((await unresolved.json()).items).toEqual([{ id: 'child', title: 'child' }])
+    expect(unresolved.status).toBe(500)
+    expect(queryEngine.query).not.toHaveBeenCalled()
     const resolved = await route.GET(new Request(url))
+    expect(resolved.status).toBe(200)
     expect(resolved.headers.get('x-om-cache')).toBe('miss')
     expect((await resolved.json()).items).toEqual([{ id: 'child', title: 'child', _example: childOrganizationId }])
     expect(enrichMany).toHaveBeenCalledTimes(1)

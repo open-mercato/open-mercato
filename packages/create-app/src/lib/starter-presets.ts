@@ -1,4 +1,4 @@
-export type StarterPresetId = 'classic' | 'empty' | 'crm' | 'wms' | (string & {})
+export type StarterPresetId = 'classic' | 'empty' | 'crm' | 'wms' | 'wms-inventory' | (string & {})
 
 export type ModuleEntry = { id: string; from: string }
 
@@ -45,14 +45,6 @@ const EMPTY_MODULES: ModuleEntry[] = [
   // table the token strategy reads, so the palette works with no Meilisearch and no
   // embedding provider configured.
   { id: 'search', from: SEARCH },
-  // `directory` above ships the organization branding page, whose logo picker uploads
-  // through `POST /api/attachments` — a route only the `attachments` module registers.
-  // Without it the upload 404s silently instead of failing visibly, so `attachments`
-  // belongs in the baseline rather than in a single preset's extras (issue #5897).
-  // It costs nothing to enable: it lives in `@open-mercato/core`, already pinned in the
-  // template's package.json, and every `OM_ATTACHMENT_*` / OCR / S3 setting defaults to
-  // a working local-filestore configuration.
-  { id: 'attachments', from: CORE },
   // `auth` locks the `ApiKey` rows that reference a role whenever it writes roles or
   // ACLs — `mercato init` included — so the `ApiKey` entity must be registered or
   // setup aborts with "Metadata for entity ApiKey not found". Only `api_keys`
@@ -90,8 +82,7 @@ export const STARTER_PRESETS: Record<string, StarterPreset> = {
       mode: 'patch',
       add: [
         { id: 'customers', from: CORE },
-        // `attachments` is inherited from EMPTY_MODULES; re-adding it here would make
-        // `resolvePreset` throw on duplicate module ids.
+        { id: 'attachments', from: CORE },
         { id: 'messages', from: CORE },
         { id: 'dictionaries', from: CORE },
         { id: 'feature_toggles', from: CORE },
@@ -125,7 +116,7 @@ export const STARTER_PRESETS: Record<string, StarterPreset> = {
   wms: {
     id: 'wms',
     label: 'WMS',
-    description: 'Empty preset plus warehouse and inventory capabilities',
+    description: 'Warehouses, inventory, and sales order fulfillment',
     extends: 'empty',
     modules: {
       mode: 'patch',
@@ -136,10 +127,34 @@ export const STARTER_PRESETS: Record<string, StarterPreset> = {
         { id: 'progress', from: CORE },
         { id: 'dictionaries', from: CORE },
         { id: 'feature_toggles', from: CORE },
+        // `catalog` declares a hard dependency on `attachments` for product media.
+        { id: 'attachments', from: CORE },
         { id: 'catalog', from: CORE },
         { id: 'sales', from: CORE },
         { id: 'wms', from: CORE },
+        { id: 'wms_sales', from: CORE },
+        { id: 'wms_customers', from: CORE },
         { id: 'currencies', from: CORE },
+      ],
+    },
+    ui: { startPageVariant: 'minimal', hideDemoLinks: true },
+    constraints: { rejectWithReadyApps: true },
+  },
+
+  'wms-inventory': {
+    id: 'wms-inventory',
+    label: 'WMS Inventory',
+    description: 'Warehouses and inventory with Catalog',
+    extends: 'empty',
+    modules: {
+      mode: 'patch',
+      add: [
+        { id: 'dictionaries', from: CORE },
+        { id: 'currencies', from: CORE },
+        // `catalog` declares a hard dependency on `attachments` for product media.
+        { id: 'attachments', from: CORE },
+        { id: 'catalog', from: CORE },
+        { id: 'wms', from: CORE },
       ],
     },
     ui: { startPageVariant: 'minimal', hideDemoLinks: true },

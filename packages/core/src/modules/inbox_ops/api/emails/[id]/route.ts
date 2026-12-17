@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -9,7 +10,7 @@ import {
   UnauthorizedError,
 } from '../../routeHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { canViewEmailContent, serializeInboxEmail } from '../response'
+import { canViewEmailContent, EMAIL_LOG_FIELDS, serializeInboxEmail } from '../response'
 
 const logger = createLogger('inbox_ops').child({ component: 'emails' })
 
@@ -28,6 +29,7 @@ export async function GET(req: Request) {
     }
 
     const ctx = await resolveRequestContext(req)
+    const includeContent = await canViewEmailContent(ctx)
 
     const email = await findOneWithDecryption(
       ctx.em,
@@ -38,7 +40,7 @@ export async function GET(req: Request) {
         tenantId: ctx.tenantId,
         deletedAt: null,
       },
-      undefined,
+      includeContent ? undefined : { fields: EMAIL_LOG_FIELDS },
       ctx.scope,
     )
 
@@ -46,11 +48,13 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Email not found' }, { status: 404 })
     }
 
-    const includeContent = await canViewEmailContent(ctx)
     return NextResponse.json({ email: serializeInboxEmail(email, includeContent) })
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to load email detail', { err })
     return NextResponse.json({ error: 'Failed to load email' }, { status: 500 })
@@ -107,6 +111,9 @@ export async function DELETE(req: Request) {
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to delete email', { err })
     return NextResponse.json({ error: 'Failed to delete email' }, { status: 500 })

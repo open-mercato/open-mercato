@@ -11,6 +11,7 @@ import { getAgent, loadAgentRegistry } from '../../../lib/agent-registry'
 import { checkAgentPolicy, type AgentPolicyDenyCode } from '../../../lib/agent-policy'
 import { runAiAgentObject } from '../../../lib/agent-runtime'
 import { AgentPolicyError } from '../../../lib/agent-tools'
+import { StoredAiBaseUrlNotAllowlistedError } from '../../../lib/baseurl-allowlist'
 import { AiModelFactoryError } from '../../../lib/model-factory'
 import { aiAgentHttpCallSettingsSchema } from '../../../lib/agent-call-contract'
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
@@ -109,7 +110,12 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 400, description: 'Malformed payload or message cap exceeded, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`runtime_override_disabled`).' },
+        {
+          status: 400,
+          description: 'Malformed payload, message cap exceeded, `callSettings` sent to an agent declaring ' +
+            '`allowRuntimeOverride: false` (`runtime_override_disabled`), or a selected saved endpoint outside ' +
+            'the allowlist (`baseurl_not_allowlisted`).',
+        },
         { status: 401, description: 'Unauthenticated caller.' },
         { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
         { status: 404, description: 'Unknown agent id.' },
@@ -220,8 +226,9 @@ async function dispatchRunObject(params: {
   acl: { features: string[]; isSuperAdmin: boolean }
   knownLocally: boolean
   correlationId: string
+  signal: AbortSignal
 }): Promise<NextResponse> {
-  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId } = params
+  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId, signal } = params
   if (knownLocally) {
     const decision = checkAgentPolicy({
       agentId,
@@ -251,6 +258,7 @@ async function dispatchRunObject(params: {
       correlationId,
       ...(body.callSettings ? { callSettings: body.callSettings } : {}),
       timeoutMs: DISPATCH_TIMEOUT_MS,
+      signal,
     })
     return NextResponse.json({
       runId: null,
@@ -312,6 +320,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         acl,
         knownLocally,
         correlationId,
+        signal: req.signal,
       })
     }
 
@@ -368,6 +377,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   } catch (error) {
     if (error instanceof AgentPolicyError) {
       return jsonError(statusForDenyCode(error.code), error.message, error.code)
+    }
+    if (error instanceof StoredAiBaseUrlNotAllowlistedError) {
+      const { t } = await resolveTranslations()
+      return jsonError(400, t('ai_assistant.errors.savedBaseUrlNotAllowed'), error.code)
     }
     if (error instanceof AiModelFactoryError) {
       return jsonError(503, 'No LLM provider is configured for this deployment.', error.code)

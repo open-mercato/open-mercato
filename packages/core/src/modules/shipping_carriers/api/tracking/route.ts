@@ -1,6 +1,8 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCarrierShipmentNotFoundError, type ShippingCarrierService } from '../../lib/shipping-service'
 import { shippingCarrierUpstreamErrorResponse } from '../../lib/upstream-error-response'
 import { trackingQuerySchema } from '../../data/validators'
@@ -26,11 +28,16 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid query', details: parsed.error.flatten() }, { status: 422 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const service = container.resolve('shippingCarrierService') as ShippingCarrierService
   try {
     const tracking = await service.getTracking({
       ...parsed.data,
-      organizationId: auth.orgId as string,
+      organizationId,
       tenantId: auth.tenantId,
     })
     return NextResponse.json(tracking)

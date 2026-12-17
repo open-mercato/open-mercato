@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { assertExemptionCount } from '../../../../scripts/lib/guard-allowlist.cjs'
 
 /**
  * Workspace-wide optimistic-lock UI-coverage guard (record_locks Phase 6b Step 5).
@@ -52,15 +53,16 @@ const MUTATION = /\b(deleteCrud|updateCrud)\s*\(|method:\s*['"](PUT|PATCH|DELETE
 // a genuine call site still matches through `HEADER_WITH_TOKEN` below.
 // Measured when this was tightened: zero repo files relied on the bare mention.
 const COVERED_PRIMITIVE =
-  /buildOptimisticLockHeader|withOptimisticLockFor|optimisticLockUpdatedAt|disableOptimisticLock|<CrudForm|optimistic-lock-exempt/
+  /buildOptimisticLockHeader|buildUpsertOptimisticLockHeader|withOptimisticLockFor|optimisticLockUpdatedAt|disableOptimisticLock|<CrudForm|optimistic-lock-exempt/
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
+const INLINE_EXEMPT_CEILING = 50
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/
 const OTHER_LOCK_PRIMITIVE =
-  /withOptimisticLockFor|optimisticLockUpdatedAt|disableOptimisticLock|<CrudForm/
+  /buildUpsertOptimisticLockHeader|withOptimisticLockFor|optimisticLockUpdatedAt|disableOptimisticLock|<CrudForm/
 
 /**
  * Repo-relative (POSIX) path → record_locks decision. These are mutating UI
@@ -73,6 +75,9 @@ const OTHER_LOCK_PRIMITIVE =
  * are valid.
  */
 const WORKSPACE_ALLOWLIST: Record<string, string> = {
+  // --- agent_orchestrator model pricing (immutable price versions + global sync) ---
+  'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/page.tsx':
+    'exempt — queues the global price sync job (deduplicated) and toggles a watched-model set membership (idempotent add/remove); neither edits a versioned record.',
   // --- ai_assistant per-tenant config surfaces (single-admin settings) ---
   'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/agents/AiAgentSettingsPageClient.tsx':
     'exempt — per-tenant AI agent enablement/override config (single-admin settings toggles), not a collaborative-edit record surface. Outside Step-5 named scope.',
@@ -241,6 +246,15 @@ describe('optimistic locking (workspace) — mutating UI calls send the version 
     const appCandidates = candidates.map(toRepoRelative).filter((rel) => rel.startsWith('apps/'))
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodosTable.tsx')
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodoForm.tsx')
+  })
+
+  it('keeps the number of source files with an inline exemption at the committed ceiling', () => {
+    const templateFiles: string[] = []
+    collectSources(join(packagesRoot, 'create-app', 'template', 'src', 'modules'), templateFiles)
+    const exemptFiles = [...files, ...templateFiles]
+      .filter((file) => INLINE_EXEMPT.test(readFileSync(file, 'utf8')))
+
+    assertExemptionCount('optimistic-lock-exempt files', exemptFiles.length, INLINE_EXEMPT_CEILING)
   })
 
   it('every mutating UI file across packages is covered, inline-exempt, or allowlisted', () => {

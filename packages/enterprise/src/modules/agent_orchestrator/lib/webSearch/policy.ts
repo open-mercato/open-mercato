@@ -179,6 +179,8 @@ export const storedSettingsSchema = searchPolicySchema.extend({
   adapterOptions: z.record(z.string(), z.unknown()).optional(),
 })
 
+export type StoredWebSearchSettingsPatch = z.infer<typeof storedSettingsSchema>
+
 type ModuleConfigServiceLike = {
   getRecord(
     moduleId: string,
@@ -205,7 +207,6 @@ export async function resolveWebSearchSettings(
   tenantId: string | null,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<WebSearchSettings> {
-  const base = resolveEnvSettings(env)
   const service = resolveModuleConfig(container)
 
   let stored: Record<string, unknown> | null = null
@@ -215,15 +216,39 @@ export async function resolveWebSearchSettings(
       const record = await service.getRecord(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, {
         tenantId,
       })
-      if (record && typeof record.value === 'object' && record.value !== null) {
-        stored = record.value as Record<string, unknown>
+      if (record && isStoredDocument(record.value)) {
+        stored = record.value
         if (record.source === 'tenant') source = 'tenant'
+      } else if (record?.source === 'tenant') {
+        const instance = await service.getRecord(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId: null })
+        stored = instance && isStoredDocument(instance.value) ? instance.value : null
       }
     } catch {
       stored = null
     }
   }
 
+  return resolveWebSearchSettingsFromStored(container, tenantId, stored, source, env)
+}
+
+export function isStoredDocument(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * The settings `resolveWebSearchSettings` would answer for an already-read
+ * stored document (the tenant row, or the inherited instance row). A save
+ * resolves from the row it read under the write lock, so the merge never works
+ * on a value another save has since replaced.
+ */
+export async function resolveWebSearchSettingsFromStored(
+  container: AwilixContainer,
+  tenantId: string | null,
+  stored: Record<string, unknown> | null,
+  source: 'tenant' | 'instance',
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<WebSearchSettings> {
+  const base = resolveEnvSettings(env)
   const storedPolicy = stored ? searchPolicySchema.safeParse(stored) : null
   const merged = resolvePolicy({
     ...base.policy,

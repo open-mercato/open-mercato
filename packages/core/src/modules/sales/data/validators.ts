@@ -105,6 +105,21 @@ export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponse
 export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
 export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
 
+export const buyerPriceQuerySchema = z.object({
+  kind: z.enum(['order', 'quote']),
+  customerId: uuid(),
+  channelId: uuid().optional(),
+  currencyCode,
+  productId: uuid(),
+  variantId: uuid().optional(),
+  quantity: z.coerce.number().positive().max(1_000_000_000),
+})
+export type BuyerPriceQuery = z.infer<typeof buyerPriceQuerySchema>
+export const buyerPriceResponseSchema = z.object({
+  price: z.object({ priceId: z.string().uuid(), priceMode: z.enum(['net', 'gross']) }).nullable(),
+})
+export type BuyerPriceResponse = z.infer<typeof buyerPriceResponseSchema>
+
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
   quoteNumberFormat: numberFormatSchema,
@@ -314,6 +329,7 @@ export const taxRateUpdateSchema = z
     id: uuid(),
   })
   .merge(taxRateCreateSchema.partial())
+  .extend({ customerGroupId: taxRateCreateSchema.shape.customerGroupId.nullable() })
 
 const statusDictionaryEntryCreateSchema = z.object({
   value: createDictionaryEntrySchema.shape.value,
@@ -1232,6 +1248,7 @@ export const paymentCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   paymentMethodId: uuid().optional(),
   paymentReference: z.string().trim().max(191).optional(),
+  operationKey: z.string().trim().min(1).max(191).nullish(),
   statusEntryId: uuid().optional(),
   documentStatusEntryId: uuid().optional(),
   lineStatusEntryId: uuid().optional(),
@@ -1261,11 +1278,12 @@ export const paymentCreateSchema = scoped.extend({
     .optional(),
 })
 
+// A payment's operation key is set once, at create, and never changes.
 export const paymentUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(paymentCreateSchema.partial())
+  .merge(paymentCreateSchema.omit({ operationKey: true }).partial())
 
 export const noteCreateSchema = scoped.extend({
   contextType: z.enum(['order', 'quote', 'invoice', 'credit_memo']),

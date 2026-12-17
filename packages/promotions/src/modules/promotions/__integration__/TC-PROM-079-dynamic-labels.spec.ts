@@ -41,6 +41,7 @@ test.describe('TC-PROM-079: GET /api/promotions/dynamic-labels', () => {
                 ruleType: 'order_value',
                 config: { value: '10.00', operator: 'gte', taxInclusive: false, limitToCategory: null },
               },
+              { ruleType: 'delivery_method', config: { deliveryMethodCode: 'standard' } },
             ],
             benefits: [
               {
@@ -64,8 +65,13 @@ test.describe('TC-PROM-079: GET /api/promotions/dynamic-labels', () => {
       expect(body?.promotions.length ?? 0, 'dynamic-labels should return a non-empty list').toBeGreaterThan(0);
       const match = body?.promotions.find((entry) => entry.promotionId === promotionId);
       expect(match, 'the fixture promotion should be present in the response').toBeTruthy();
-      expect(match?.conditions).toHaveLength(1);
-      expect(match?.conditions[0]).toMatchObject({ type: 'order_value' });
+      expect(match?.conditions).toHaveLength(2);
+      expect(match?.conditions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: 'order_value' }),
+          expect.objectContaining({ type: 'delivery_method', config: { deliveryMethodCode: 'standard' } }),
+        ]),
+      );
     } finally {
       await deletePromotionIfExists(request, token, promotionId);
     }

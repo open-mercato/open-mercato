@@ -73,7 +73,7 @@ describe('payment gateway provider routes with unreadable credentials', () => {
     clearPaymentGatewayDescriptors()
     registerGateway('stripe')
     registerGateway('autopay')
-    mockGetAuth.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1' })
+    mockGetAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
   })
 
   afterEach(() => {

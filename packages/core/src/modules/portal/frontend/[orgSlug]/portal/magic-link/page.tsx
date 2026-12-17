@@ -42,6 +42,10 @@ export default function PortalMagicLinkPage({ params }: Props) {
         replaceWithPageReload(`/${orgSlug}/portal/dashboard`)
         return
       }
+      if (result.status === 503) {
+        setError(result.result?.error || t('portal.magicLink.error.generic', 'Sign-in failed. Please try again.'))
+        return
+      }
       setError(t('portal.magicLink.error.invalidToken', 'This sign-in link is invalid or has expired. Request a new one.'))
     } catch {
       setError(t('portal.magicLink.error.generic', 'Sign-in failed. Please try again.'))

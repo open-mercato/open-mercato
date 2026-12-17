@@ -370,7 +370,7 @@ test('both standalone roots route infrastructure provider registration to the sh
     const instructions = read()
     assert.match(
       instructions,
-      /`src\/providers\/` for \[cache, queue, and KMS\]\(\.ai\/guides\/infrastructure-providers\.md\)/,
+      /`src\/providers\/` for \[cache, queue, KMS, and storage\]\(\.ai\/guides\/infrastructure-providers\.md\)/,
       `${label} must identify the infrastructure provider directory and link the provider guide`,
     )
   }

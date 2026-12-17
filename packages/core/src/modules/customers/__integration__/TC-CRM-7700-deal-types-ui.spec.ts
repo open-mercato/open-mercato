@@ -82,11 +82,11 @@ const test = base.extend<{
   dealType: z.infer<typeof entrySchema>
   adminPage: Page
 }>({
-  adminToken: async ({ request }, use) => { await use(await getAuthToken(request, 'admin')) },
-  records: async ({ request, adminToken }, use) => {
+  adminToken: async ({ request }, provideFixture) => { await provideFixture(await getAuthToken(request, 'admin')) },
+  records: async ({ request, adminToken }, provideFixture) => {
     const cleanups: Array<() => Promise<void>> = []
     try {
-      await use(makeRecords(request, adminToken, (remove) => cleanups.push(remove)))
+      await provideFixture(makeRecords(request, adminToken, (remove) => cleanups.push(remove)))
     } finally {
       const failures: unknown[] = []
       for (const remove of cleanups.reverse()) {
@@ -99,8 +99,8 @@ const test = base.extend<{
       expect(failures, 'Fixture cleanup failures').toEqual([])
     }
   },
-  dealType: async ({ records }, use) => { await use(await records.entry()) },
-  page: async ({ page }, use) => {
+  dealType: async ({ records }, provideFixture) => { await provideFixture(await records.entry()) },
+  page: async ({ page }, provideFixture) => {
     const hydrationErrors: string[] = []
     const recordHydrationError = (message: string) => {
       if (/hydrat(?:ion|ing)|(?:Minified React error #|react\.dev\/errors\/)(?:418|419|421|422|423|425)\b/i.test(message)) {
@@ -111,13 +111,13 @@ const test = base.extend<{
     page.on('console', (message) => {
       if (message.type() === 'error') recordHydrationError(message.text())
     })
-    await use(page)
+    await provideFixture(page)
     expect(hydrationErrors, 'CRM pages should hydrate without errors').toEqual([])
   },
-  adminPage: async ({ page }, use) => {
+  adminPage: async ({ page }, provideFixture) => {
     await login(page, 'admin')
     await page.context().addCookies([{ name: 'locale', value: 'en', url: new URL(page.url()).origin }])
-    await use(page)
+    await provideFixture(page)
   },
 })
 

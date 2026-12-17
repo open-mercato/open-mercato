@@ -6,7 +6,9 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
-import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
+import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheSealingIssue, CacheStrategy } from '@open-mercato/cache'
 import {
   formatCacheProviderStrategyLabel,
   isCacheProviderError,
@@ -31,6 +33,7 @@ import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } fro
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareFulltextProvider, prepareLegacyFulltextProvider, registerFulltextProviderLifecycle } from '@open-mercato/search/fulltext/provider'
 import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
@@ -40,12 +43,24 @@ import {
 } from '@open-mercato/search'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  closePreparedRateLimitAdmissionProvider,
+  prepareRateLimitAdmissionProvider,
+} from '@open-mercato/shared/lib/ratelimit/admission'
+import {
+  closePreparedRateLimitProvider,
+  getPreparedRateLimitProvider,
+  isRateLimitProviderError,
+  prepareRateLimitProviderSelection,
+} from '@open-mercato/shared/lib/ratelimit/provider'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   getTelemetryRuntime,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
+  reportTelemetryError,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
@@ -60,9 +75,13 @@ const logger = createLogger('core')
 // Use globalThis to survive tsx/webpack module duplication (same pattern as container.ts DI registrars)
 const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const RL_SHUTDOWN_KEY = '__openMercatoRateLimiterShutdown__'
+const RL_SHUTDOWN_HOOK_ID = 'core:rate-limiter'
+const RL_ADMISSION_SHUTDOWN_KEY = '__openMercatoRateLimitAdmissionShutdown__'
+const RL_ADMISSION_SHUTDOWN_HOOK_ID = 'core:rate-limit-admission'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
+const CACHE_SHUTDOWN_HOOK_ID = 'core:cache'
 const CACHE_FALLBACK_STATE_KEY = Symbol.for('@open-mercato/core.cacheFallbackTelemetryState')
 
 const STOCK_CACHE_STRATEGY_LABELS = new Set<string>(['memory', 'redis', 'sqlite', 'jsonfile'])
@@ -182,10 +201,81 @@ function createMemoryFallbackObserver(
   }
 }
 
+const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
+  'content:legal-documents:*',
+  'content:legal-document-domains:*',
+  'domain_routing:*',
+  'sso:scim-admission:*',
+  'database_usage:*',
+  'module-config:*',
+  'rbac:*',
+  'customer_rbac:*',
+  'org-scope:*',
+  'nav:sidebar:*',
+  'crud:cf-def-index:*',
+  'query_index:cf-defs:*',
+  'query_index:cf-kinds:*',
+  'communication_channels:poll-lease:*',
+  'inbox_ops:rate_limit:*',
+]
+const CACHE_SEALING_LOG_INTERVAL_MS = 60_000
+const cacheSealingLoggedAt = new Map<string, number>()
+let cacheSealingWithoutEncryptionWarned = false
+
+function reportCacheSealingIssue(issue: CacheSealingIssue): void {
+  const labels = { operation: issue.operation, reason: issue.reason, strategy: issue.strategy }
+  try {
+    recordTelemetryMetric({ kind: 'counter', name: 'om.cache.sealing_issues', value: 1, unit: '{issue}', labels })
+    if (issue.error !== undefined) {
+      reportTelemetryError(issue.error, {
+        module: 'cache',
+        code: issue.operation === 'seal' ? 'cache.seal_failed' : 'cache.open_failed',
+        attributes: labels,
+      })
+    }
+    if (issue.reason === 'unscoped') return
+    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
+    const now = Date.now()
+    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
+    cacheSealingLoggedAt.set(throttleKey, now)
+    const message = issue.operation === 'seal'
+      ? 'Persistent cache fill skipped because the record could not be sealed'
+      : 'Sealed persistent cache record could not be opened; serving a miss'
+    logger.warn(message, issue.error === undefined ? labels : { ...labels, err: issue.error })
+  } catch {
+    // Observability must never break cache operations.
+  }
+}
+
+function createTenantCacheRecordSealerForApp() {
+  return createTenantCacheRecordSealer(async () => {
+    await prepareSelectedKmsDriver()
+    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+    const orm = await getOrm()
+    return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
+  })
+}
+
+function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): void {
+  if (sealingMode !== 'write' || cacheSealingWithoutEncryptionWarned || isTenantDataEncryptionEnabled()) return
+  cacheSealingWithoutEncryptionWarned = true
+  logger.warn(
+    'CACHE_PERSISTENCE_ENCRYPTION_MODE=write needs TENANT_DATA_ENCRYPTION; tenant cache fills are skipped until it is enabled',
+  )
+}
+
 function createObservedCacheService(): CacheStrategy {
   const observer = createCacheTelemetryObserver()
+  const sealingMode = readCacheSealingMode()
   try {
-    return createCacheService({ observer })
+    if (sealingMode === 'off') return createCacheService({ observer })
+    warnOnSealingWithoutEncryption(sealingMode)
+    return createCacheService({
+      observer,
+      recordSealer: createTenantCacheRecordSealerForApp(),
+      onSealingIssue: reportCacheSealingIssue,
+      unsealedGlobalKeyPatterns: UNSEALED_GLOBAL_CACHE_KEY_PATTERNS,
+    })
   } catch (err) {
     if (isCacheProviderError(err)) throw err
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
@@ -269,11 +359,21 @@ export function getCachedCacheService(): CacheStrategy | null {
       ;(globalThis as any)[CACHE_GLOBAL_KEY] = service
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
-      if (!(globalThis as any)[CACHE_SHUTDOWN_KEY]) {
-        const shutdown = () => { service?.close?.().catch(() => {}) }
-        process.once('SIGTERM', shutdown)
-        process.once('SIGINT', shutdown)
-        ;(globalThis as any)[CACHE_SHUTDOWN_KEY] = true
+      const cacheGlobals = globalThis as Record<string, unknown>
+      if (!cacheGlobals[CACHE_SHUTDOWN_KEY]) {
+        const shutdown = async () => {
+          const current = cacheGlobals[CACHE_GLOBAL_KEY] as CacheStrategy | null | undefined
+          delete cacheGlobals[CACHE_GLOBAL_KEY]
+          delete cacheGlobals[CACHE_SHUTDOWN_KEY]
+          if (!current?.close) return
+          try {
+            await current.close()
+          } catch {
+            // Ignore cache teardown errors during process shutdown
+          }
+        }
+        registerDeferredShutdownHook(CACHE_SHUTDOWN_HOOK_ID, shutdown)
+        cacheGlobals[CACHE_SHUTDOWN_KEY] = true
       }
     } catch (err) {
       if (isCacheProviderError(err)) throw err
@@ -288,31 +388,80 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   if (!service) {
     try {
       const rateLimitConfig = readRateLimitConfig()
-      service = new RateLimiterService(rateLimitConfig)
-      // Fire-and-forget async init (only needed for Redis strategy;
-      // memory strategy works synchronously, and Redis has an in-memory
-      // insurance limiter so the first few requests are still protected)
-      service.initialize().catch((err) => {
-        logger.warn('Async initialization failed', { component: 'ratelimit', err })
+      const prepared = getPreparedRateLimitProvider()
+      service = new RateLimiterService(
+        rateLimitConfig,
+        prepared
+          ? {
+            store: prepared.store,
+            providerId: prepared.id,
+            placement: prepared.placement,
+            namespace: prepared.namespace,
+            digestKey: prepared.digestKey,
+            ownsStore: false,
+          }
+          : undefined,
+      )
+      // Fire-and-forget async init (only needed for stock Redis strategy;
+      // memory strategy works synchronously, and opt-in providers are already
+      // prepared by prepareRateLimitProviderSelection()).
+      service.initialize().catch(() => {
+        logger.warn('Async initialization failed', { component: 'ratelimit' })
+        reportTelemetryError(new Error('[internal] Async initialization failed'), { module: 'core', code: 'core.rate_limiter_init_failed' })
       })
       ;(globalThis as any)[RL_GLOBAL_KEY] = service
 
-      // Register shutdown hook once to disconnect Redis on process exit
-      if (!(globalThis as any)[RL_SHUTDOWN_KEY]) {
-        const shutdown = () => { service?.destroy().catch(() => {}) }
-        process.once('SIGTERM', shutdown)
-        process.once('SIGINT', shutdown)
-        ;(globalThis as any)[RL_SHUTDOWN_KEY] = true
+      // Register shutdown hook once to disconnect Redis / close provider store on process exit
+      const rateLimiterGlobals = globalThis as Record<string, unknown>
+      if (!rateLimiterGlobals[RL_SHUTDOWN_KEY]) {
+        const shutdown = async () => {
+          const current = rateLimiterGlobals[RL_GLOBAL_KEY] as RateLimiterService | null | undefined
+          delete rateLimiterGlobals[RL_GLOBAL_KEY]
+          delete rateLimiterGlobals[RL_SHUTDOWN_KEY]
+          if (current) {
+            try {
+              await current.destroy()
+            } catch {
+              // Ignore rate limiter teardown errors during process shutdown
+            }
+          }
+          try {
+            await closePreparedRateLimitProvider()
+          } catch {
+            // Ignore provider teardown errors during process shutdown
+          }
+        }
+        registerDeferredShutdownHook(RL_SHUTDOWN_HOOK_ID, shutdown)
+        rateLimiterGlobals[RL_SHUTDOWN_KEY] = true
       }
     } catch (err) {
-      logger.warn('Failed to create rate limiter service', { component: 'ratelimit', err })
+      if (isRateLimitProviderError(err)) throw err
+      logger.warn('Failed to create rate limiter service', { component: 'ratelimit' })
+      reportTelemetryError(new Error('[internal] Failed to create rate limiter service'), { module: 'core', code: 'core.rate_limiter_create_failed' })
     }
   }
   return service
 }
 
+async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
+  const prepared = await prepareRateLimitAdmissionProvider()
+  if (prepared.kind !== 'provider') return
+  const globals = globalThis as Record<string, unknown>
+  if (globals[RL_ADMISSION_SHUTDOWN_KEY]) return
+  globals[RL_ADMISSION_SHUTDOWN_KEY] = true
+  registerDeferredShutdownHook(RL_ADMISSION_SHUTDOWN_HOOK_ID, async () => {
+    delete globals[RL_ADMISSION_SHUTDOWN_KEY]
+    try {
+      await closePreparedRateLimitAdmissionProvider()
+    } catch {
+      // Ignore admission provider teardown errors during process shutdown
+    }
+  })
+}
+
 export async function bootstrap(container: AwilixContainer) {
   await prepareCacheProviderSelection()
+  await prepareSelectedRateLimitAdmissionProvider()
   runDeferredOAuthStateCacheWarningCheck()
   // Register the cache service. Prefer the process-wide singleton so caches
   // survive across request containers; fall back to a per-request instance
@@ -459,18 +608,22 @@ export async function bootstrap(container: AwilixContainer) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
   }
 
-  // Register rate limiter service (singleton via globalThis — reused across request containers)
-  // getCachedRateLimiterService() never throws; returns null on failure
+  // Register rate limiter service (singleton via globalThis — reused across request containers).
+  // Explicit OM_RATE_LIMIT_PROVIDER configuration is prepared first and throws loudly on error
+  // rather than silently degrading to per-process memory.
+  await prepareRateLimitProviderSelection()
   const rateLimiterService = getCachedRateLimiterService()
   if (rateLimiterService) {
     container.register({ rateLimiterService: asValue(rateLimiterService) })
   }
 
   // Register search module
+  const fulltextProvider = await prepareLegacyFulltextProvider()
+  if (fulltextProvider) container.register({ activeFulltextProvider: asValue(fulltextProvider) })
   try {
     // Get configs from global registry (registered during app bootstrap)
     const searchModuleConfigs = getSearchModuleConfigs()
-    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs })
+    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs, fulltextProvider })
 
     // Register searchModuleConfigs in container so status API can access vector-enabled entities
     container.register({
@@ -563,6 +716,7 @@ async function prepareSelectedKmsDriver(): Promise<void> {
 
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
+  await prepareSelectedRateLimitAdmissionProvider()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
@@ -618,8 +772,8 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
         ...bus,
         emit,
         emitEvent: emit,
-        dispatchQueued: (event, payload, options, resolve, container) => {
-          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container)
+        dispatchQueued: (event, payload, options, resolve, container, targetSubscriberIds) => {
+          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container, targetSubscriberIds)
           if (container) return runWithRequestScopeContainer(container, dispatch)
           return resolve ? dispatch() : runWithRequestScopeContainer(caller, dispatch)
         },
@@ -627,7 +781,9 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
     }),
   })
   if (rateLimiterService) root.register({ rateLimiterService: asValue(rateLimiterService) })
-  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs })
+  const fulltextProvider = await prepareFulltextProvider()
+  if (fulltextProvider) registerFulltextProviderLifecycle(root, fulltextProvider)
+  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs, fulltextProvider })
   processEventSetupBuses.set(root, definitions)
 
   return () => {

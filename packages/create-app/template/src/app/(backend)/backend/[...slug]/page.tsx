@@ -5,6 +5,7 @@ import { findRouteManifestMatch, getBackendRouteManifests, registerBackendRouteM
 import { backendRouteFacades } from '@/.mercato/generated/backend-route-shards.generated'
 import { bootstrap } from '@/bootstrap'
 import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { ApplyBreadcrumb } from '@open-mercato/ui/backend/AppShell'
 import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail'
@@ -20,6 +21,7 @@ import { resolveLocalizedTitleMetadata } from '@/lib/metadata'
 import { resolvePageMiddlewareRedirect } from '@open-mercato/shared/lib/middleware/page-executor'
 import { getCrudFormSectionManifest } from '@open-mercato/shared/lib/crud/form-sections/manifest'
 import { CrudFormSectionLedgerProvider } from '@open-mercato/ui/backend/injection/crud-form-section-ledger'
+import { PageAccessProvider, type PageAccessContextValue } from '@open-mercato/ui/backend/access/PageAccessContext'
 import { backendMiddlewareEntries } from '@/.mercato/generated/backend-middleware.generated'
 
 bootstrap()
@@ -69,6 +71,8 @@ async function renderBackendCatchAll(props: BackendParams) {
   const match = findRouteManifestMatch(getBackendRouteManifests(), pathname)
   if (!match) return notFound()
   let auth: AuthContext = null
+  let publishedEffectiveOrganizationId: string | null = null
+  let organizationAdjusted = false
   let container: Awaited<ReturnType<typeof createRequestContainer>> | null = null
   const ensureContainer = async () => {
     if (!container) {
@@ -92,13 +96,17 @@ async function renderBackendCatchAll(props: BackendParams) {
       const rbac = scopeContainer.resolve('rbacService') as RbacService
       let organizationIdForCheck: string | null = auth.orgId ?? null
       const cookieStore = await cookies()
-      const cookieSelected = cookieStore.get('om_selected_org')?.value ?? null
+      const cookieSelected = cookieStore.get(SELECTED_ORGANIZATION_COOKIE)?.value ?? null
       let tenantIdForCheck: string | null = auth.tenantId ?? null
       try {
-        const { organizationId, allowedOrganizationIds, scope } = await resolveFeatureCheckContext({ container: scopeContainer, auth, selectedId: cookieSelected })
+        const { organizationId, allowedOrganizationIds, scope, outsideScope, adjusted } = await resolveFeatureCheckContext({ container: scopeContainer, auth, selectedId: cookieSelected, requiredFeatures: features })
         organizationIdForCheck = organizationId
+        if (typeof (rbac as { resolveEffectiveOrganization?: unknown }).resolveEffectiveOrganization === 'function') {
+          publishedEffectiveOrganizationId = organizationId
+          organizationAdjusted = adjusted === true
+        }
         tenantIdForCheck = scope.tenantId ?? auth.tenantId ?? null
-        if (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0) {
+        if (outsideScope || (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0)) {
           return renderAccessDenied()
         }
       } catch {
@@ -141,13 +149,22 @@ async function renderBackendCatchAll(props: BackendParams) {
   const pageHandle = ComponentReplacementHandles.page(pathname)
   const LoadedComponent = await match.route.load()
   const Component = resolveRegisteredComponent(pageHandle, LoadedComponent)
+  const pageAccess: PageAccessContextValue = {
+    effectiveOrganizationId: publishedEffectiveOrganizationId,
+    requiredFeatures: match.route.requireFeatures ?? [],
+    ...(organizationAdjusted ? { adjusted: true } : {}),
+    ...(match.route.title ? { pageTitle: match.route.title } : {}),
+    ...(match.route.titleKey ? { pageTitleKey: match.route.titleKey } : {}),
+  }
 
   return (
     <CrudFormSectionLedgerProvider value={getCrudFormSectionManifest().ledger}>
       <ApplyBreadcrumb breadcrumb={match.route.breadcrumb} title={match.route.title} titleKey={match.route.titleKey} />
-      <div data-component-handle={pageHandle}>
-        <Component params={match.params} />
-      </div>
+      <PageAccessProvider value={pageAccess}>
+        <div data-component-handle={pageHandle}>
+          <Component params={match.params} />
+        </div>
+      </PageAccessProvider>
     </CrudFormSectionLedgerProvider>
   )
 }

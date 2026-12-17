@@ -8,7 +8,7 @@ export const metadata: ModuleInfo = {
   author: 'Open Mercato Team',
   license: 'MIT',
   ejectable: true,
-  requires: ['catalog', 'sales'],
+  requires: ['catalog', 'sales', 'customers'],
   optionalRequires: ['customer_accounts', 'customer_groups'],
 }
 

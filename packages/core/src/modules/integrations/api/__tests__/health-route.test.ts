@@ -232,7 +232,14 @@ describe('integrations health POST route — OAuth readiness consumer', () => {
     )
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
     ;(getIntegration as jest.Mock).mockReturnValue({ id: 'test_provider', healthCheck: { service: 'testProviderHealthCheck' } })
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: () => healthService })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationHealthService') return healthService
+        if (key === 'rbacService') return { loadAcl: async () => ({ organizations: [scope.organizationId] }) }
+        if (key === 'em') return { find: async () => [{ id: scope.organizationId }] }
+        throw new Error(`[internal] Unexpected service ${key}`)
+      },
+    })
     ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
 
     const response = await POST(buildRequest(), { params: { id: 'test_provider' } })

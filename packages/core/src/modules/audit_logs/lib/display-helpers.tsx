@@ -7,6 +7,7 @@ import {
   AccordionTrigger,
 } from '@open-mercato/ui/primitives/accordion'
 import type { ChangeRow } from './changeRows'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { formatChangeFieldValue, isRecord } from './changeRows'
 export {
   extractChangeRows,
@@ -60,6 +61,20 @@ export function formatResourceKind(resourceKind: string | null, t?: TranslateFn)
   return prefix && t && resourceKind ? t(`${prefix}.label`, resourceKind) : resourceKind
 }
 
+const LABELED_CONTEXT_KEYS = new Set(['channel', 'principal'])
+const CONTEXT_VALUE_TOKEN = /^[a-z][a-z0-9_-]*$/
+
+export function formatAccessContextValue(
+  resourceKind: string | null,
+  key: string,
+  value: string,
+  t?: TranslateFn,
+) {
+  const prefix = auditLabelPrefix(resourceKind)
+  if (!prefix || !t || !LABELED_CONTEXT_KEYS.has(key) || !CONTEXT_VALUE_TOKEN.test(value)) return value
+  return t(`${prefix}.context.${key}.${value}`, value)
+}
+
 export function formatResource(
   item: { resourceKind: string | null; resourceId: string | null },
   fallback: string,
@@ -86,13 +101,8 @@ function changeFieldLabel(field: string, kind: string | null, t: TranslateFn) {
   return t(`${prefix}.fields.${key}`, fallback)
 }
 
-export function formatDate(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date)
+export function formatDate(value: string, locale?: string) {
+  return formatDisplayDateTime(value, locale) ?? value
 }
 
 export type ChangedFieldsTableProps = {

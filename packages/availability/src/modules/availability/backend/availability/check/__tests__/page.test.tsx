@@ -27,14 +27,32 @@ function renderPage() {
   return renderWithProviders(<AvailabilityCheckPage />, { dict: enDict as Record<string, string> })
 }
 
-function submitCheck(productId: string) {
+function submitCheck(productId: string, quantity = 1) {
   fireEvent.change(screen.getByLabelText(enDict['availability.policies.form.field.productId']), {
     target: { value: productId },
+  })
+  fireEvent.change(screen.getByRole('spinbutton', { name: enDict['availability.check.field.quantity'] }), {
+    target: { value: String(quantity) },
   })
   fireEvent.click(screen.getByRole('button', { name: enDict['availability.check.action.run'] }))
 }
 
-describe('AvailabilityCheckPage live regions', () => {
+const untrackedAvailability = {
+  state: 'not_tracked',
+  availableQuantity: null,
+  leadTimeDays: null,
+  releaseAt: null,
+  isAuthoritative: true,
+  policySourceId: null,
+}
+
+const orderQuantityPolicy = {
+  minOrderQuantity: { value: 2, policySourceId: 'policy-1' },
+  maxOrderQuantity: { value: 10, policySourceId: 'policy-1' },
+  quantityIncrement: { value: 2, policySourceId: 'policy-1' },
+}
+
+describe('AvailabilityCheckPage', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
   })
@@ -84,5 +102,47 @@ describe('AvailabilityCheckPage live regions', () => {
     const result = await screen.findByTestId('availability-check-result')
     await waitFor(() => expect(closestLiveRegion(result)).toBe(region))
     expect(region).toHaveTextContent(enDict['availability.states.in_stock'])
+  })
+
+  it.each([
+    [1, 'The requested quantity must be at least 2.'],
+    [12, 'The requested quantity must be at most 10.'],
+    [3, 'The requested quantity must be a multiple of 2.'],
+  ])('explains why quantity %i was refused for an untracked item', async (quantity, explanation) => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      result: {
+        availability: { ...untrackedAvailability, canFulfil: false },
+        policyTrace: orderQuantityPolicy,
+      },
+    })
+    renderPage()
+    submitCheck('product-1', quantity)
+
+    const result = await screen.findByTestId('availability-check-result')
+    expect(closestLiveRegion(result)).toHaveTextContent(explanation)
+    expect(result).toHaveTextContent('Stock levels are untracked for this item.')
+    expect(result).not.toHaveTextContent('always purchasable')
+
+    fireEvent.change(screen.getByRole('spinbutton', { name: enDict['availability.check.field.quantity'] }), {
+      target: { value: '4' },
+    })
+    expect(result).toHaveTextContent(explanation)
+  })
+
+  it('shows only the stock-tracking explanation when the checked quantity can be fulfilled', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      result: {
+        availability: { ...untrackedAvailability, canFulfil: true },
+        policyTrace: orderQuantityPolicy,
+      },
+    })
+    renderPage()
+    submitCheck('product-1', 4)
+
+    const result = await screen.findByTestId('availability-check-result')
+    expect(result).toHaveTextContent('Stock levels are untracked for this item.')
+    expect(result).not.toHaveTextContent('The requested quantity must')
   })
 })

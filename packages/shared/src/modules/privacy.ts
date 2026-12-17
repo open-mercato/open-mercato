@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 
 const SNAKE_SEGMENT = /^[a-z][a-z0-9_]*$/
@@ -99,12 +100,134 @@ export type PrivacyCountResult = {
   bytes?: number
 }
 
+export const PRIVACY_ERASE_PHASES = ['dependant', 'root', 'post_erase'] as const
+export type PrivacyErasePhase = (typeof PRIVACY_ERASE_PHASES)[number]
+
+export const PRIVACY_ERASE_MODES = ['anonymize', 'hard_delete'] as const
+export type PrivacyEraseMode = (typeof PRIVACY_ERASE_MODES)[number]
+
+export const PRIVACY_HARD_DELETE_POLICIES = ['strict', 'fallback_anonymize'] as const
+export type PrivacyHardDeletePolicy = (typeof PRIVACY_HARD_DELETE_POLICIES)[number]
+
+export const PRIVACY_CAPABILITIES = ['export', 'erase', 'post_erase', 'retention'] as const
+export type PrivacyCapability = (typeof PRIVACY_CAPABILITIES)[number]
+
+export const PRIVACY_ERASE_BLOCKER_REASONS = [
+  'legal_retention',
+  'open_case',
+  'other_party',
+  'referential_integrity',
+  'protected_role_floor',
+  'protected_principal',
+  'handler_unsupported',
+  'coverage_unknown',
+  'subject_unresolved',
+] as const
+export type PrivacyEraseBlockerReason = (typeof PRIVACY_ERASE_BLOCKER_REASONS)[number]
+
+export type PrivacyEraseBlocker = {
+  table: string
+  count: number
+  reason: PrivacyEraseBlockerReason
+  /** Additive: identifies which subject in a multi-subject run is blocked. */
+  subject?: PrivacySubject
+  retainedUntil?: string | null
+  canFallbackAnonymize: boolean
+  requiresRootRef?: PrivacySubject
+  detailKey?: string
+}
+
+export type PrivacyEraseTableBreakdown = {
+  table: string
+  action: 'delete' | 'anonymize' | 'retain' | 'blocked'
+  count: number
+  reason?: PrivacyRetainReason | PrivacyEraseBlockerReason
+}
+
+export type PrivacyErasureRecordRef = PrivacyRecordRef & {
+  organizationId: string | null
+}
+
+export type PrivacyErasePending = {
+  refs?: PrivacyErasureRecordRef[]
+  fileIds?: string[]
+  cursor?: string
+}
+
+export type PrivacyEraseExecutionContext = {
+  runId: string
+  receiptId: string
+  leaseToken: string
+  withReceipt?: PrivacyEraseReceiptTransaction
+}
+
+export type PrivacyEraseReceiptResults = {
+  lock: { locked: boolean; blockers?: PrivacyEraseBlocker[] }
+  erase: PrivacyEraseResult
+}
+
+/**
+ * Run a one-shot owner mutation under the current lease and commit its result
+ * in the same transaction. On replay the callback is skipped and the prior result returned.
+ */
+export type PrivacyEraseReceiptTransaction = <Kind extends keyof PrivacyEraseReceiptResults>(
+  kind: Kind,
+  mutate: (tx: EntityManager) => Promise<PrivacyEraseReceiptResults[Kind]>,
+) => Promise<PrivacyEraseReceiptResults[Kind]>
+
+export type PrivacyEraseOptions = {
+  dryRun: boolean
+  /** @deprecated Prefer `mode` ('anonymize' | 'hard_delete'). Bridge: 'delete' -> 'hard_delete', 'anonymize' -> 'anonymize'. earliest-removal=0.14.0 */
+  prefer?: 'delete' | 'anonymize'
+  mode?: PrivacyEraseMode
+  fallbackToAnonymize?: boolean
+  classId?: string
+  execution?: PrivacyEraseExecutionContext
+  previousPending?: PrivacyErasePending | null
+}
+
+/**
+ * Context passed by the Enterprise runner to `erasePhase: 'post_erase'` module drivers
+ * (e.g. `entities`, `attachments`, `audit_logs`, `query_index`, `search`, future `backups`).
+ * Contains scoped record/file references accumulated from dependant + root drivers.
+ */
+export type PrivacyPostEraseContext = {
+  scope: PrivacyScope
+  mode: PrivacyEraseMode
+  subjects: PrivacySubject[]
+  touchedRefs: PrivacyErasureRecordRef[]
+  deletedRefs: PrivacyErasureRecordRef[]
+  anonymizedRefs: PrivacyErasureRecordRef[]
+  filesToDelete: string[]
+}
+
+export type PrivacyRetainedEntry = {
+  table: string
+  count: number
+  reason: PrivacyRetainReason
+  retainedUntil: string | null
+  /** Additive: subject owning the retained rows for selective root escalation. */
+  subject?: PrivacySubject
+  disposition?: 'retained_personal_data' | 'independent_evidence'
+  requiresRootRef?: PrivacySubject
+}
+
 export type PrivacyEraseResult = {
   deleted: number
   anonymized: number
-  retained: Array<{ table: string; count: number; reason: PrivacyRetainReason; retainedUntil: string | null }>
+  retained: PrivacyRetainedEntry[]
   touched: PrivacyRecordRef[]
   filesToDelete: string[]
+  /** Additive: refs physically deleted (excluded from search/query index rebuild). */
+  deletedRefs?: PrivacyRecordRef[]
+  /** Additive: refs anonymized in place (eligible for search/query index rebuild). */
+  anonymizedRefs?: PrivacyRecordRef[]
+  /** Additive: concrete blockers preventing hard_delete or any erasure. */
+  blockers?: PrivacyEraseBlocker[]
+  /** Additive: per-table action summary for preview UI and erasure certificate. */
+  tableBreakdown?: PrivacyEraseTableBreakdown[]
+  /** Additive: opaque, minimized ID/cursor state if this driver finished partially and requires retry. */
+  pending?: PrivacyErasePending | null
 }
 
 export type PrivacyFindSubjectsOptions = {
@@ -116,7 +239,12 @@ export type PrivacyHandler = {
   findSubjects?(scope: PrivacyScope, lookup: PrivacyLookup, opts?: PrivacyFindSubjectsOptions): Promise<PrivacySubject[]>
   countSubject?(request: PrivacyRequest): Promise<PrivacyCountResult>
   exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult>
-  eraseSubject?(request: PrivacyRequest, opts: { dryRun: boolean; prefer?: 'delete' | 'anonymize' }): Promise<PrivacyEraseResult>
+  /** Additive: Step 2 fail-safe lock (revoke sessions & block login) before dependant writes. */
+  lockSubject?(request: PrivacyRequest, execution: PrivacyEraseExecutionContext): Promise<{ locked: boolean; blockers?: PrivacyEraseBlocker[] }>
+  /** Per-module erase logic for `erasePhase: 'dependant' | 'root'` drivers. */
+  eraseSubject?(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
+  /** Per-module cleanup logic for `erasePhase: 'post_erase'` drivers. */
+  postErase?(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
   pruneExpired?(
     scope: PrivacyScope,
     olderThan: Date,
@@ -124,18 +252,121 @@ export type PrivacyHandler = {
   ): Promise<{ deleted: number; anonymized: number; done: boolean }>
 }
 
+export type PrivacyErasureHandler = Pick<PrivacyHandler, 'findSubjects' | 'countSubject' | 'lockSubject'> & {
+  eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
+}
+
+export type PrivacyPostEraseHandler = {
+  postErase(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
+}
+
+const nonEmptyString = z.string().refine((value) => value.trim().length > 0, 'Must not be blank')
+const retentionDays = z.number().int().min(1).max(36500)
+const sqlIdentifier = z.string().regex(TABLE_NAME, 'Expected a snake_case SQL identifier')
+
+export const privacyClassRetentionPolicySchema = z.union([
+  z.object({ mode: z.literal('configurable') }),
+  z.object({
+    mode: z.literal('operational'),
+    scheduleKeys: z.tuple([nonEmptyString]).rest(nonEmptyString),
+    reason: nonEmptyString.optional(),
+  }),
+  z.object({
+    mode: z.literal('operational'),
+    scheduleKeys: z.undefined().optional(),
+    reason: nonEmptyString,
+  }),
+  z.object({ mode: z.literal('controller_managed'), reason: nonEmptyString }),
+  z.object({ mode: z.literal('derived_cleanup'), reason: nonEmptyString }),
+])
+
+export const privacyOperationalRetentionScheduleSchema = z.object({
+  key: nonEmptyString,
+  queue: nonEmptyString.optional(),
+  name: nonEmptyString,
+  description: z.string().optional(),
+  cron: nonEmptyString.optional(),
+  timezone: nonEmptyString.optional(),
+  targetPayload: z.record(z.string(), z.unknown()).optional(),
+  tables: z.array(sqlIdentifier).min(1),
+  envVars: z.array(nonEmptyString).optional(),
+})
+
+const privacyTenantPurgeParentLinkSchema = z.object({
+  column: sqlIdentifier,
+  parentTable: sqlIdentifier,
+  parentColumn: sqlIdentifier,
+})
+
+export const privacyTableTenantPurgeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('global'), reason: nonEmptyString }),
+  z.object({ kind: z.literal('retained_evidence'), reason: nonEmptyString }),
+  z.object({
+    kind: z.literal('parent_links'),
+    links: z.tuple([privacyTenantPurgeParentLinkSchema]).rest(privacyTenantPurgeParentLinkSchema),
+  }),
+  z.object({
+    kind: z.literal('nullable_tenant_fallback'),
+    links: z.tuple([privacyTenantPurgeParentLinkSchema]).rest(privacyTenantPurgeParentLinkSchema),
+  }),
+  z.object({
+    kind: z.literal('discriminator_scope'),
+    discriminatorColumn: sqlIdentifier,
+    discriminatorValue: nonEmptyString,
+    tenantColumn: sqlIdentifier,
+    extraParentLinks: z.array(privacyTenantPurgeParentLinkSchema).optional(),
+  }),
+])
+
+export type PrivacyClassRetentionPolicy = z.infer<typeof privacyClassRetentionPolicySchema>
+export type PrivacyOperationalRetentionScheduleDeclaration = z.infer<typeof privacyOperationalRetentionScheduleSchema>
+export type PrivacyTenantPurgeParentLink = z.infer<typeof privacyTenantPurgeParentLinkSchema>
+export type PrivacyTableTenantPurgeDeclaration = z.infer<typeof privacyTableTenantPurgeSchema>
+
 export type PrivacyDataClass = {
   id: string
   subjectKinds: string[]
   tables: string[]
   handler: string
   eraseMode: 'delete' | 'anonymize'
+  /** Additive: driver execution phase (defaults to 'dependant'). */
+  erasePhase?: PrivacyErasePhase
+  /** Additive: deterministic tie-breaker within an erasePhase (defaults to 100; lower runs earlier). */
+  eraseOrder?: number
+  /** Explicit owner-tested apply modes. Legacy eraseMode is a default only. */
+  supportedEraseModes?: PrivacyEraseMode[]
+  capabilities?: PrivacyCapability[]
+  derivedStores?: string[]
   retentionSetting?: string
+  labelKey?: string
+  retentionMinDays?: number
+  retentionRecommendedDays?: number | null
+  retentionPolicy?: PrivacyClassRetentionPolicy
   identifierKinds?: string[]
+  /**
+   * Additive: when true, erasure planning and execution always invoke this class
+   * (even on identifier-only erasures or subjects outside `subjectKinds`) so
+   * dynamic/runtime storage can verify classification coverage fail-closed.
+   */
+  alwaysEvaluateOnErasure?: boolean
+}
+
+export function resolveEffectiveEraseMode(
+  opts: PrivacyEraseOptions,
+  defaultMode: 'delete' | 'anonymize' = 'anonymize',
+): PrivacyEraseMode {
+  if (opts.mode === 'anonymize' || opts.mode === 'hard_delete') {
+    return opts.mode
+  }
+  if (opts.prefer === 'delete') return 'hard_delete'
+  if (opts.prefer === 'anonymize') return 'anonymize'
+  return defaultMode === 'delete' ? 'hard_delete' : 'anonymize'
 }
 
 export type PrivacyModuleDeclaration = {
   dataClasses: PrivacyDataClass[]
+  operationalRetention?: PrivacyOperationalRetentionScheduleDeclaration[]
+  tenantPurge?: Record<string, PrivacyTableTenantPurgeDeclaration>
   exemptTables?: Record<string, { reason: string }>
   identifierKinds?: PrivacyIdentifierKindDeclaration[]
 }
@@ -200,18 +431,89 @@ export const privacyIdentifierKindDeclarationSchema = z.object({
   subjectKind: z.string().regex(SUBJECT_KIND, 'subjectKind must look like "<module>:<name>"').optional(),
 })
 
-export const privacyDataClassSchema = z.object({
-  id: z.string().regex(CLASS_ID, 'class id must look like "<moduleId>.<snake_name>"'),
-  subjectKinds: z.array(z.string().regex(SUBJECT_KIND, 'subject kind must look like "<module>:<name>"')),
-  tables: z.array(z.string().regex(TABLE_NAME, 'table name must be snake_case')).min(1),
-  handler: z.string().min(1).max(200),
-  eraseMode: z.enum(['delete', 'anonymize']),
-  retentionSetting: z.string().min(1).max(200).optional(),
-  identifierKinds: z.array(privacyIdentifierKindValueSchema).optional(),
+export const privacyErasureRecordRefSchema = z.object({
+  entityType: z.string().trim().min(1).max(200),
+  recordId: z.string().trim().min(1).max(200),
+  organizationId: z.string().uuid().nullable(),
 })
+
+export const privacyErasePendingSchema = z.object({
+  refs: z.array(privacyErasureRecordRefSchema).max(5000).optional(),
+  fileIds: z.array(z.string().trim().min(1).max(200)).max(5000).optional(),
+  cursor: z.string().min(1).max(500).optional(),
+})
+
+export const privacyDataClassSchema = z
+  .object({
+    id: z.string().regex(CLASS_ID, 'class id must look like "<moduleId>.<snake_name>"'),
+    subjectKinds: z.array(z.string().regex(SUBJECT_KIND, 'subject kind must look like "<module>:<name>"')),
+    tables: z.array(z.string().regex(TABLE_NAME, 'table name must be snake_case')),
+    handler: z.string().min(1).max(200),
+    eraseMode: z.enum(['delete', 'anonymize']),
+    erasePhase: z.enum(PRIVACY_ERASE_PHASES).optional(),
+    eraseOrder: z.number().int().min(0).max(10_000).optional(),
+    supportedEraseModes: z.array(z.enum(PRIVACY_ERASE_MODES)).min(1).optional(),
+    capabilities: z.array(z.enum(PRIVACY_CAPABILITIES)).min(1).optional(),
+    derivedStores: z.array(z.string().trim().min(1).max(120)).optional(),
+    retentionSetting: z.string().min(1).max(200).optional(),
+    labelKey: nonEmptyString.optional(),
+    retentionMinDays: retentionDays.optional(),
+    retentionRecommendedDays: retentionDays.nullable().optional(),
+    retentionPolicy: privacyClassRetentionPolicySchema.optional(),
+    identifierKinds: z.array(privacyIdentifierKindValueSchema).optional(),
+    alwaysEvaluateOnErasure: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.retentionSetting && !value.capabilities?.includes('retention')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionSetting'],
+        message: 'A retention setting requires the "retention" capability',
+      })
+    }
+    if (value.retentionPolicy && (value.retentionPolicy.mode === 'configurable') !== Boolean(value.retentionSetting)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionPolicy'],
+        message: 'Only configurable retention policies may have a retention setting, and they require one',
+      })
+    }
+    if (!value.retentionSetting && (value.retentionMinDays !== undefined || value.retentionRecommendedDays !== undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionMinDays'],
+        message: 'Retention bounds require a retention setting',
+      })
+    }
+    if (typeof value.retentionRecommendedDays === 'number' && value.retentionRecommendedDays < (value.retentionMinDays ?? 1)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionRecommendedDays'],
+        message: 'Recommended retention must meet the minimum retention period',
+      })
+    }
+    const hasTables = value.tables.length > 0
+    const hasDerivedStores = Array.isArray(value.derivedStores) && value.derivedStores.length > 0
+    if (!hasTables && !hasDerivedStores) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['tables'],
+        message: 'Data class must declare at least one table or derivedStores entry',
+      })
+    }
+    if (value.erasePhase === 'post_erase' && value.capabilities && !value.capabilities.includes('post_erase')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['capabilities'],
+        message: 'post_erase data classes that declare capabilities must include "post_erase"',
+      })
+    }
+  })
 
 export const privacyModuleDeclarationSchema = z.object({
   dataClasses: z.array(privacyDataClassSchema),
+  operationalRetention: z.array(privacyOperationalRetentionScheduleSchema).optional(),
+  tenantPurge: z.record(sqlIdentifier, privacyTableTenantPurgeSchema).optional(),
   exemptTables: z
     .record(z.string().regex(TABLE_NAME, 'table name must be snake_case'), z.object({ reason: z.string().trim().min(1) }))
     .optional(),
@@ -304,9 +606,20 @@ export function validatePrivacyDeclaration(moduleId: string, declaration: unknow
     const issue = parsed.error.issues[0]
     throw new Error(
       `[privacy] Invalid declaration in module "${moduleId}": ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim(),
+      { cause: parsed.error },
     )
   }
   const value = parsed.data as PrivacyModuleDeclaration
+  const scheduleKeys = new Set<string>()
+  for (const { key } of value.operationalRetention ?? []) {
+    if (!key.startsWith(`${moduleId}:`) || !key.slice(moduleId.length + 1).trim()) {
+      throw new Error(`[privacy] Retention schedule key "${key}" must start with "${moduleId}:" and have a non-empty suffix`)
+    }
+    if (scheduleKeys.has(key)) {
+      throw new Error(`[privacy] Duplicate retention schedule key "${key}" in module "${moduleId}"`)
+    }
+    scheduleKeys.add(key)
+  }
   const claimedTables = new Map<string, string>()
   const seenClassIds = new Set<string>()
 
@@ -354,11 +667,19 @@ export function collectPrivacyDeclarations(
 ): ModulePrivacyDeclaration[] {
   const classOwners = new Map<string, string>()
   const tableOwners = new Map<string, string>()
+  const scheduleOwners = new Map<string, string>()
   const kindOwners = new Map<string, string>()
   const result: ModulePrivacyDeclaration[] = []
 
   for (const entry of entries) {
     const declaration = validatePrivacyDeclaration(entry.moduleId, entry.declaration)
+    for (const { key } of declaration.operationalRetention ?? []) {
+      const previousOwner = scheduleOwners.get(key)
+      if (previousOwner) {
+        throw new Error(`[privacy] Duplicate retention schedule key "${key}" declared by "${previousOwner}" and "${entry.moduleId}"`)
+      }
+      scheduleOwners.set(key, entry.moduleId)
+    }
     for (const dataClass of declaration.dataClasses) {
       const previousClassOwner = classOwners.get(dataClass.id)
       if (previousClassOwner) {

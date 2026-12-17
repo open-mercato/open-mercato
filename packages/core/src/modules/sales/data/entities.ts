@@ -1,6 +1,7 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT, type SalesDocumentNumberKind } from '../lib/documentNumberTokens'
 import type { ShipmentItemSnapshot } from '../lib/shipments/types'
@@ -695,6 +696,24 @@ export class SalesOrderLine {
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
 
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
+
+  @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
+  omnibusPromotionAnchorAt?: Date | null
+
+  @Property({ name: 'omnibus_applicability_reason', type: 'text', nullable: true })
+  omnibusApplicabilityReason?: string | null
+
+  @Property({ name: 'is_personalized', type: 'boolean', nullable: true })
+  isPersonalized?: boolean | null
+
+  @Property({ name: 'personalization_reason', type: 'text', nullable: true })
+  personalizationReason?: string | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
@@ -1150,6 +1169,24 @@ export class SalesQuoteLine {
 
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
+
+  @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
+  omnibusPromotionAnchorAt?: Date | null
+
+  @Property({ name: 'omnibus_applicability_reason', type: 'text', nullable: true })
+  omnibusApplicabilityReason?: string | null
+
+  @Property({ name: 'is_personalized', type: 'boolean', nullable: true })
+  isPersonalized?: boolean | null
+
+  @Property({ name: 'personalization_reason', type: 'text', nullable: true })
+  personalizationReason?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -1754,6 +1791,11 @@ export class SalesCreditMemoLine {
 @Entity({ tableName: 'sales_payments' })
 @Index({ name: 'sales_payments_scope_idx', properties: ['order', 'organizationId', 'tenantId'] })
 @Index({ name: 'sales_payments_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
+@Index({
+  name: 'sales_payments_order_operation_key_unique',
+  expression:
+    'create unique index "sales_payments_order_operation_key_unique" on "sales_payments" ("order_id", "operation_key") where "operation_key" is not null',
+})
 export class SalesPayment {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1772,6 +1814,9 @@ export class SalesPayment {
 
   @Property({ name: 'payment_reference', type: 'text', nullable: true })
   paymentReference?: string | null
+
+  @Property({ name: 'operation_key', type: 'text', nullable: true })
+  operationKey?: string | null
 
   @Property({ name: 'status_entry_id', type: 'uuid', nullable: true })
   statusEntryId?: string | null
@@ -1814,6 +1859,47 @@ export class SalesPayment {
 
   @OneToMany(() => SalesPaymentAllocation, (allocation) => allocation.payment)
   allocations = new Collection<SalesPaymentAllocation>(this)
+}
+
+// Reserves a payment operation key for life. Rows are never deleted: removing the
+// payment only clears payment_id. Plain uuid columns, because orders and payments
+// are hard-deleted while the ledger outlives both.
+@Entity({ tableName: 'sales_payment_operation_keys' })
+@Index({ name: 'sales_payment_operation_keys_scope_idx', properties: ['tenantId', 'organizationId', 'orderId'] })
+@Unique({ name: 'sales_payment_operation_keys_order_key_unique', properties: ['orderId', 'operationKey'] })
+@Unique({ name: 'sales_payment_operation_keys_original_payment_unique', properties: ['originalPaymentId'] })
+export class SalesPaymentOperationKey {
+  [OptionalProps]?: 'paymentId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'order_id', type: 'uuid' })
+  orderId!: string
+
+  @Property({ name: 'operation_key', type: 'text' })
+  operationKey!: string
+
+  @Property({ name: 'payment_id', type: 'uuid', nullable: true })
+  paymentId?: string | null
+
+  @Property({ name: 'original_payment_id', type: 'uuid' })
+  originalPaymentId!: string
+
+  @Embedded(() => MoneyColumns, { prefix: 'amount_' })
+  amount!: MoneyColumns
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }
 
 @Entity({ tableName: 'sales_payment_allocations' })
