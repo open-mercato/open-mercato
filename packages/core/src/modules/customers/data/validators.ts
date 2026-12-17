@@ -153,6 +153,10 @@ export const companyIdentifierCreateSchema = companyIdentifierDraftSchema.extend
 export const companyIdentifierUpdateSchema = companyIdentifierDraftSchema.partial().extend({ id: uuid() })
   .refine(({ id: _id, ...changes }) => Object.keys(changes).length > 0)
 export const companyIdentifierDeleteSchema = z.strictObject({ id: uuid() })
+export const companyConflictResolutionSchema = z.strictObject({
+  conflictId: uuid(),
+  resolution: z.enum(['accept_mine', 'merged']),
+})
 export const companyIdentifierPreviewSchema = companyIdentifierDraftSchema.extend({ companyEntityId: uuid().optional() })
 export const companyIdentifierListSchema = z.object({
   companyEntityId: uuid().optional(),

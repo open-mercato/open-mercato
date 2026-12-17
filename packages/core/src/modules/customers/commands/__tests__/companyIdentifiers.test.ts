@@ -275,6 +275,54 @@ describe('company identifier commands', () => {
     expect(effect).toHaveBeenCalledTimes(3)
   })
 
+  it.each(['update', 'delete'] as const)('uses only a verified child conflict for %s in the selected lock scope', async (operation) => {
+    const { execute, ctx, rows, enforce } = fixture()
+    const { id } = await execute('create', registration)
+    const reviewed = rows[0].updatedAt
+    const conflictId = randomUUID()
+    const method = operation === 'update' ? 'PUT' : 'DELETE'
+    ctx.selectedOrganizationId = null
+    ctx.auth = { ...ctx.auth!, orgId: null }
+    ctx.organizationScope = { tenantId: scope.tenantId, selectedId: null, allowedIds: [scope.organizationId], filterIds: [scope.organizationId] }
+    const verify = jest.fn(async () => true)
+    ctx.container.register({ recordLockService: asValue({ canKeepMineOverrideStaleVersion: verify }) })
+    ctx.request = new Request('https://example.test/api/customers/company-identifiers', { method, headers: {
+      [OPTIMISTIC_LOCK_HEADER_NAME]: originalVersion.toISOString(),
+      'x-om-record-lock-resolution': 'accept_mine', 'x-om-record-lock-conflict-id': conflictId,
+      'x-om-record-lock-kind': 'customers.company.identifier', 'x-om-record-lock-resource-id': id,
+    } })
+    await execute(operation, operation === 'update' ? { id, value: 'HRB20' } : { id })
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({
+      method, resourceKind: 'customers.company.identifier', resourceId: id, tenantId: scope.tenantId,
+      userId: ctx.auth.sub, organizationId: null, organizationScope: ctx.organizationScope,
+      headers: expect.objectContaining({ resolution: 'accept_mine', conflictId }),
+    }), reviewed.toISOString())
+    expect(enforce).toHaveBeenCalledWith(expect.objectContaining({ current: reviewed, expected: reviewed }))
+  })
+
+  it.each(['missing', 'denied', 'unavailable', 'parent', 'other row', 'invalid conflict'])('keeps stale child edits blocked for a %s override', async (scenario) => {
+    const { execute, ctx, rows, enforce } = fixture()
+    const { id } = await execute('create', registration)
+    const verify = jest.fn(async () => {
+      if (scenario === 'unavailable') throw new Error('[internal] Service unavailable')
+      return scenario !== 'denied'
+    })
+    if (scenario !== 'missing') ctx.container.register({ recordLockService: asValue({ canKeepMineOverrideStaleVersion: verify }) })
+    ctx.request = new Request('https://example.test/api/customers/company-identifiers', { method: 'PUT', headers: {
+      [OPTIMISTIC_LOCK_HEADER_NAME]: originalVersion.toISOString(),
+      'x-om-record-lock-resolution': 'merged',
+      'x-om-record-lock-conflict-id': scenario === 'invalid conflict' ? 'invalid' : randomUUID(),
+      'x-om-record-lock-kind': scenario === 'parent' ? 'customers.company' : 'customers.company.identifier',
+      'x-om-record-lock-resource-id': scenario === 'other row' ? randomUUID() : id,
+    } })
+    await expect(execute('update', { id, value: 'HRB20' })).rejects.toMatchObject({
+      status: 409, body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(verify).toHaveBeenCalledTimes(['denied', 'unavailable'].includes(scenario) ? 1 : 0)
+    expect(enforce).not.toHaveBeenCalled()
+    expect(rows[0].value).toBe('HRB42')
+  })
+
   it('rechecks the actual child edit policy under lock for direct commands and replay', async () => {
     const { ctx, logged, execute, rows, effect, enforce } = fixture()
     let restrictedId: string | null = null

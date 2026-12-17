@@ -43,6 +43,7 @@ import {
   restoreIdentifierValues,
   type IdentifierSnapshot,
 } from './companyIdentifierRecords'
+import { reviewedCompanyVersion } from './companyLock'
 import { afterCompanyCommit, companyCacheAliases as cacheAliases, emitCompanyIdentifierEffects } from './companyCommit'
 
 type IdentifierResult = { id: string; updatedAt: Date }
@@ -139,9 +140,12 @@ async function writeIdentifier(write: Write, ctx: CommandRuntimeContext): Promis
       const { identifier, scope } = access
       if (write.operation !== 'create') {
         row = assertFound(identifier, translate('customers.identifiers.errors.notFound'))
+        const expected = 'original' in write
+          ? (write.operation === 'undo' ? replay!.after.updatedAt : undefined)
+          : await reviewedCompanyVersion(ctx, COMPANY_IDENTIFIER_RESOURCE_KIND, row, write.operation === 'delete' ? 'DELETE' : 'PUT')
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: COMPANY_IDENTIFIER_RESOURCE_KIND, resourceId: row.id, current: row.updatedAt,
-          request: ctx.request, expected: write.operation === 'undo' ? replay!.after.updatedAt : undefined,
+          request: ctx.request, expected,
         })
         before = identifierSnapshot(row)
       }

@@ -291,6 +291,34 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     expect(emitted).toHaveBeenCalledTimes(delivered)
   })
 
+  it('updates and removes the identifier index once per committed VAT change', async () => {
+    await migrate('up')
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const { command, input, ctx, emitted } = companyCreation(scope)
+    const bus = new CommandBus()
+    await bus.execute(command.id, { input: { ...input, identifiers: [], taxId: 'DE 004' }, ctx })
+    const row = await findOneWithDecryption(orm.em.fork(), customers.CustomerCompanyIdentifier, scope,
+      { fields: ['id', 'companyEntityId'] }, scope)
+    expect(row).toBeDefined()
+    const { id, companyEntityId } = row!
+    emitted.mockClear()
+    const update = commandRegistry.get('customers.companies.update')!
+    for (const taxId of ['DE 005', 'DE 005', null]) {
+      await bus.execute(update.id, { input: { id: companyEntityId, taxId }, ctx })
+    }
+    const events = emitted.mock.calls.filter(([name]) => name.startsWith('customers.company_identifier.'))
+    expect(events.map(([name, payload]) => [name, payload])).toEqual([
+      ['customers.company_identifier.updated', { ...scope, id, companyEntityId }],
+      ['customers.company_identifier.deleted', { ...scope, id, companyEntityId }],
+    ])
+    const indexes = emitted.mock.calls.filter(([name, payload]) =>
+      (name === 'query_index.upsert_one' || name === 'query_index.delete_one') && payload.entityType === identifierEntity)
+    expect(indexes.map(([name, payload]) => [name, payload])).toEqual([
+      ['query_index.upsert_one', { ...scope, entityType: identifierEntity, recordId: id, crudAction: 'updated' }],
+      ['query_index.delete_one', { ...scope, entityType: identifierEntity, recordId: id, crudAction: 'deleted', coverageBaseDelta: -1 }],
+    ])
+  })
+
   it.each([false, true])('preserves verified and deleted rows across VAT writes and replay (keyed=%s)', async (keyed) => {
     if (keyed) process.env.LOOKUP_HASH_PEPPER = randomUUID()
     const translate = (key: string) => key

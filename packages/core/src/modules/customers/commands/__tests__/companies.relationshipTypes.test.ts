@@ -241,6 +241,12 @@ class CompanyStore {
   }
 }
 
+function recordIdentifierUndo(store: CompanyStore, logEntry: CommandUndoLogEntry) {
+  const [row] = store.identifiers
+  row.updatedAt = new Date(row.updatedAt.getTime() + 1)
+  logEntry.updatedAt = row.updatedAt
+}
+
 function fixture(store = new CompanyStore(), expected?: Date) {
   const guard = jest.fn(async (_input: EnforceCommandOptimisticLockInput) => {
     store.trace.push('guard')
@@ -275,7 +281,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     selectedOrganizationId: scope.organizationId, organizationIds: null, organizationScope: null,
     request: expected && new Request('http://localhost', { headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() } }),
   } as unknown as CommandRuntimeContext
-  return { ctx, store, guard, markUndone, markOrmEntityChange, identifierActions, bus: new CommandBus() }
+  return { ctx, store, services, guard, markUndone, markOrmEntityChange, identifierActions, bus: new CommandBus() }
 }
 
 describe('company relationship type commands', () => {
@@ -303,7 +309,20 @@ describe('company relationship type commands', () => {
     await update.execute({ id: companyId, taxId: 'DE 008' }, ctx)
     const cleared = await bus.execute(update.id, { ctx, input: { id: companyId, taxId: null } })
     await bus.undo(cleared.logEntry.undoToken, ctx)
-    expect(identifierActions()).toEqual([['created', id], ['updated', id], ['deleted', id], ['created', id]])
+    recordIdentifierUndo(store, cleared.logEntry)
+    await bus.execute(update.id, { ctx, input: { id: companyId, taxId: null }, redoLogEntry: cleared.logEntry })
+    expect(identifierActions()).toEqual([['created', id], ['updated', id], ['deleted', id], ['created', id], ['deleted', id]])
+  })
+
+  it('uses the original identifier id when undoing and redoing a first VAT assignment', async () => {
+    const { ctx, store, bus, identifierActions } = fixture(new CompanyStore().seed())
+    const input = { id: companyId, taxId: 'DE 007' }
+    const first = await bus.execute(update.id, { ctx, input })
+    const [{ id }] = store.identifiers
+    await bus.undo(first.logEntry.undoToken, ctx)
+    recordIdentifierUndo(store, first.logEntry)
+    await bus.execute(update.id, { ctx, input, redoLogEntry: first.logEntry })
+    expect(identifierActions()).toEqual([['created', id], ['deleted', id], ['created', id]])
   })
 
   it.each(['DE 008', null])('counts only active rows when a legacy VAT ID changes to %s before backfill', async (taxId) => {
@@ -407,6 +426,34 @@ describe('company relationship type commands', () => {
     expect(store.trace.indexOf('read assignments')).toBeGreaterThan(store.trace.indexOf('guard'))
     expect(store.profile).toMatchObject({ legalName: 'Changed', parentCompanyId: parentId })
     expect(store.rows.map(row => row.value)).toEqual(['supplier'])
+  })
+
+  it.each(['accept_mine', 'merged'])('rechecks the reviewed company version under lock for %s and rejects a later write', async (resolution) => {
+    const { ctx, store, guard, services } = fixture(new CompanyStore().seed(), originalVersion)
+    const reviewed = new Date('2026-02-01T00:00:00.000Z')
+    store.lockedVersion = reviewed
+    const conflictId = 'c0e0b327-ffb2-4c1b-83c4-8e5901320151'
+    const verify = jest.fn(async (_input: unknown, version: string) => version === reviewed.toISOString())
+    services.recordLockService = { canKeepMineOverrideStaleVersion: verify }
+    ctx.request = new Request('http://localhost/api/customers/companies', { method: 'PUT', headers: {
+      [OPTIMISTIC_LOCK_HEADER_NAME]: originalVersion.toISOString(),
+      'x-om-record-lock-resolution': resolution,
+      'x-om-record-lock-conflict-id': conflictId,
+      'x-om-record-lock-kind': 'customers.company',
+      'x-om-record-lock-resource-id': companyId,
+    } })
+    await update.execute({ id: companyId, legalName: 'Reviewed' }, ctx)
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({
+      ...scope, method: 'PUT', resourceKind: 'customers.company', resourceId: companyId,
+      userId: ctx.auth?.sub, headers: expect.objectContaining({ resolution, conflictId }),
+    }), reviewed.toISOString())
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ current: reviewed, expected: reviewed }))
+    store.lockedVersion = new Date(reviewed.getTime() + 1)
+    await expect(update.execute({ id: companyId, legalName: 'Stale' }, ctx)).rejects.toMatchObject({
+      status: 409, body: { currentUpdatedAt: store.lockedVersion.toISOString() },
+    })
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(store.profile?.legalName).toBe('Reviewed')
   })
 
   it.each(['vanished', 'stale header', 'guard conflict'] as const)('rejects %s before reading assignments or mutating the aggregate', async failure => {

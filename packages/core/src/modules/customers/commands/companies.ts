@@ -86,6 +86,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { reviewedCompanyVersion } from './companyLock'
 import { afterCompanyCommit, emitCompanyIdentifierEffects } from './companyCommit'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
@@ -1101,6 +1102,7 @@ const updateCompanyCommand = {
         }, { fields: ['*'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope), translate('customers.errors.company_not_found'))
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'customers.company', resourceId: record.id, current: record.updatedAt, request: ctx.request ?? null,
+          expected: replayTaxChange ? undefined : await reviewedCompanyVersion(ctx, 'customers.company', record, 'PUT'),
         })
         await ctx.beforeTransactionalWrite?.(em, rawInput)
         profile = assertFound(await findOneWithDecryption(em, CustomerCompanyProfile, {
@@ -1528,6 +1530,7 @@ const deleteCompanyCommand =
         }
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'customers.company', resourceId: record.id, current: record.updatedAt, request: ctx.request ?? null,
+          expected: replay ? undefined : await reviewedCompanyVersion(ctx, 'customers.company', record, 'DELETE'),
         })
         await assertCompanyHasNoBlockingDependents(em, record)
         await ctx.beforeTransactionalWrite?.(em, input)
