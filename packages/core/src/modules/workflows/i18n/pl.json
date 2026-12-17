@@ -655,6 +655,7 @@
   "workflows.errors.callApi.redirectRefused": "CALL_API odmówił podążenia za przekierowaniem {status} do {location}",
   "workflows.errors.createFailed": "Nie udało się utworzyć przepływu",
   "workflows.errors.fetchFailed": "Nie udało się pobrać przepływu",
+  "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT nie może rozpoznać odwołania wejściowego \"{reference}\". Sprawdź kontekst przepływu pracy i mapowanie danych wejściowych.",
   "workflows.errors.loadFailed": "Nie udało się załadować przepływu. Spróbuj ponownie.",
   "workflows.errors.notFound": "Nie znaleziono przepływu pracy.",
   "workflows.errors.updateFailed": "Nie udało się zaktualizować przepływu",

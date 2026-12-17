@@ -112,3 +112,9 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
   const password = suppliedPassword ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? 'secret'
   return { email, password, skipPasswordPolicy, isDemoOwner }
 }
+
+export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    ? initTranslator(env)('cli.init.passwordProvided')
+    : password
+}

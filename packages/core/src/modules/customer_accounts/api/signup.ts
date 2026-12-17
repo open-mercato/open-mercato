@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { NextResponse } from 'next/server'
 import { compare as bcryptCompare } from 'bcryptjs'
 import { z } from 'zod'
@@ -27,6 +28,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
 import { organizationCustomerRoleSlug } from '../lib/customerRoleSlugs'
 
@@ -157,31 +159,36 @@ export async function POST(req: Request) {
   }
 
   const signupScope = { tenantId, organizationId }
-  const defaultRoleFilter = { ...signupScope, isDefault: true, deletedAt: null }
-  let defaultRole = await em.findOne(CustomerRole, defaultRoleFilter)
-  if (!defaultRole) {
-    const buyer = await em.findOne(CustomerRole, {
-      ...signupScope,
-      slug: { $in: ['buyer', organizationCustomerRoleSlug('buyer', organizationId)] },
-    })
-    if (!buyer) {
-      await provisionDefaultCustomerRoles(em, signupScope)
-      defaultRole = await em.findOne(CustomerRole, defaultRoleFilter)
-    }
-  }
-
   const user = await customerUserService.createUser(email, password, displayName, signupScope)
 
-  if (defaultRole) {
-    const userRole = em.create(CustomerUserRole, {
-      user,
-      role: defaultRole,
-      createdAt: new Date(),
-    } as any)
-    em.persist(userRole)
-  }
+  // Lock the default role while assigning it so a concurrent role deletion cannot
+  // soft-delete it between the lookup and the user-role insert (#8736).
+  await em.transactional(async (tx) => {
+    const defaultRoleFilter = { ...signupScope, isDefault: true, deletedAt: null }
+    const roleLock = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+    let defaultRole = await findOneWithDecryption(tx, CustomerRole, defaultRoleFilter, roleLock, signupScope)
+    if (!defaultRole) {
+      const buyer = await tx.findOne(CustomerRole, {
+        ...signupScope,
+        slug: { $in: ['buyer', organizationCustomerRoleSlug('buyer', organizationId)] },
+      })
+      if (!buyer) {
+        await provisionDefaultCustomerRoles(tx, signupScope)
+        defaultRole = await findOneWithDecryption(tx, CustomerRole, defaultRoleFilter, roleLock, signupScope)
+      }
+    }
 
-  await em.persist(user).flush()
+    if (defaultRole) {
+      const userRole = tx.create(CustomerUserRole, {
+        user,
+        role: defaultRole,
+        createdAt: new Date(),
+      } as any)
+      tx.persist(userRole)
+    }
+
+    await tx.persist(user).flush()
+  })
 
   const verificationToken = await customerTokenService.createEmailVerification(user.id, tenantId)
   let verifyUrl = resolvePortalVerifyUrl(baseUrl, verificationToken, orgRow.slug)
