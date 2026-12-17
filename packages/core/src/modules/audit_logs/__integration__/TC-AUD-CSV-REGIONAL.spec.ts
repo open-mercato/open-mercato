@@ -1,0 +1,99 @@
+import { readFile } from 'node:fs/promises'
+import { expect, test } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { parseCsvText } from '@open-mercato/core/modules/wms/lib/inventoryImportCsv'
+import { DICTIONARY_ENTRY_RESOURCE_KIND, createAuditableDictionaryEntry, exportActionLogs, EXPORT_PATH } from './helpers/auditLogsApi'
+
+const payload = 'Łódź; "North", 東京\r\nsecond row;=1+1'
+const protectedPayload = 'Łódź; "North", 東京\r\nsecond row;\'=1+1'
+
+for (const locale of ['en', 'pl'] as const) {
+  test(`regional CSV API and native export menu preserve fields (${locale})`, async ({ page, request }, testInfo) => {
+    const token = await getAuthToken(request, 'admin')
+    const fixture = await createAuditableDictionaryEntry(request, token, { keyPrefix: `regional-${locale}`, label: 'Original' })
+    try {
+      const updated = await apiRequest(request, 'PATCH', `/api/dictionaries/${fixture.dictionaryId}/entries/${fixture.entryId}`, {
+        token, data: { label: payload },
+      })
+      expect(updated.status()).toBe(200)
+      const filters = { resourceKind: DICTIONARY_ENTRY_RESOURCE_KIND, resourceId: fixture.entryId, actionType: 'edit' }
+      for (const delimiter of ['comma', 'semicolon'] as const) {
+        const response = await exportActionLogs(request, token, { ...filters, csvDelimiter: delimiter })
+        expect(response.status()).toBe(200)
+        const bytes = await response.body()
+        expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(delimiter === 'semicolon')
+        const parsed = parseCsvText(bytes.toString('utf8'))
+        expect(parsed.headers).toEqual(['When', 'User', 'Action', 'Field', 'Old Value', 'New Value', 'Source'])
+        const labelRow = parsed.rows.find((row) => row[3] === 'label')
+        expect(labelRow?.[4]).toBe('Original')
+        expect(labelRow?.[5]).toBe(protectedPayload)
+        expect(parsed.rows.every((row) => row.length === 7)).toBe(true)
+      }
+      const defaultResponse = await exportActionLogs(request, token, filters)
+      const commaResponse = await exportActionLogs(request, token, { ...filters, csvDelimiter: 'comma' })
+      expect(await defaultResponse.body()).toEqual(await commaResponse.body())
+
+      await setAuthSessionCookies(page, token, { locale })
+      await page.goto('/backend/audit-logs')
+      const exportButton = page.getByRole('button', { name: locale === 'pl' ? 'Eksportuj' : 'Export', exact: true })
+      await expect(exportButton).toBeEnabled()
+      await exportButton.click()
+      const menu = page.getByRole('menu')
+      await expect(menu.getByText(locale === 'pl' ? 'CSV (przecinek)' : 'CSV (comma)', { exact: true })).toBeVisible()
+      await expect(menu.getByText(locale === 'pl' ? 'CSV (średnik — regionalny Excel)' : 'CSV (semicolon — regional Excel)', { exact: true })).toBeVisible()
+      const screenshot = testInfo.outputPath(`regional-menu-${locale}.png`)
+      await page.screenshot({ path: screenshot, fullPage: true })
+      await testInfo.attach(`regional-menu-${locale}`, { path: screenshot, contentType: 'image/png' })
+      for (const index of [0, 1]) {
+        if (index > 0) await exportButton.click()
+        const downloadPromise = page.waitForEvent('download')
+        await page.getByRole('menu').getByRole('button', { name: 'CSV', exact: true }).nth(index).click()
+        const download = await downloadPromise
+        expect(download.suggestedFilename()).toBe('changelog-export.csv')
+        const path = testInfo.outputPath(`regional-${locale}-${index === 0 ? 'comma' : 'semicolon'}.csv`)
+        await download.saveAs(path)
+        await testInfo.attach(`regional-${locale}-${index}`, { path, contentType: 'text/csv' })
+        const bytes = await readFile(path)
+        const parsed = parseCsvText(bytes.toString('utf8'))
+        expect(parsed.rows.some((row) => row[5] === protectedPayload)).toBe(true)
+        expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(index === 1)
+      }
+    } finally {
+      const deleted = await apiRequest(request, 'DELETE', `/api/dictionaries/${fixture.dictionaryId}`, { token })
+      expect(deleted.ok()).toBe(true)
+    }
+  })
+}
+
+test('CSV modes retain self-only authorization and reject missing grants and invalid delimiters', async ({ request }) => {
+  const adminToken = await getAuthToken(request, 'admin')
+  const fixture = await createAuditableDictionaryEntry(request, adminToken, { keyPrefix: 'regional-boundary' })
+  let viewer: Awaited<ReturnType<typeof createMinimalRoleUser>> | undefined
+  let denied: Awaited<ReturnType<typeof createMinimalRoleUser>> | undefined
+  try {
+    viewer = await createMinimalRoleUser(request, { label: 'csv-self-only', features: ['audit_logs.view_self'] })
+    denied = await createMinimalRoleUser(request, { label: 'csv-no-audit', features: ['dictionaries.view'] })
+    const filters = { resourceKind: DICTIONARY_ENTRY_RESOURCE_KIND, resourceId: fixture.entryId }
+    for (const csvDelimiter of ['comma', 'semicolon'] as const) {
+      const allowed = await exportActionLogs(request, adminToken, { ...filters, csvDelimiter })
+      expect(allowed.status()).toBe(200)
+      expect(parseCsvText(await allowed.text()).rows.length).toBeGreaterThan(0)
+      const ownOnly = await exportActionLogs(request, viewer.token, { ...filters, csvDelimiter })
+      expect(ownOnly.status()).toBe(200)
+      expect(parseCsvText(await ownOnly.text()).rows).toEqual([])
+      const noGrant = await exportActionLogs(request, denied.token, { ...filters, csvDelimiter })
+      expect(noGrant.status()).toBe(403)
+    }
+    expect((await request.get(EXPORT_PATH)).status()).toBe(401)
+    expect((await exportActionLogs(request, adminToken, { csvDelimiter: 'tab' })).status()).toBe(400)
+    const repeated = await apiRequest(request, 'GET', `${EXPORT_PATH}?csvDelimiter=comma&csvDelimiter=semicolon`, { token: adminToken })
+    expect(repeated.status()).toBe(400)
+  } finally {
+    if (denied) await denied.cleanup()
+    if (viewer) await viewer.cleanup()
+    const deleted = await apiRequest(request, 'DELETE', `/api/dictionaries/${fixture.dictionaryId}`, { token: adminToken })
+    expect(deleted.ok()).toBe(true)
+  }
+})
