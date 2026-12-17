@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readJsonSafe as readResponseJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { expect, test as base } from '@playwright/test'
 import type { MutationGuard, MutationGuardAfterInput, MutationGuardInput } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -100,7 +101,7 @@ for (const existing of [false, true]) {
           entityId, definitions: [], entityMetadata: { label: 'Restricted fixture', accessRestricted: true },
         }))
         expect(initial.status).toBe(200)
-        version = (await readJsonSafe<{ metadataVersion: string }>(initial))?.metadataVersion
+        version = (await readResponseJsonSafe<{ metadataVersion: string }>(initial))?.metadataVersion
       }
       await withGuard(runtime, {
         id: 'regression_11490.clear_restriction', targetEntity: 'entities.entity', operations: ['create', 'update'],
