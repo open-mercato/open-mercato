@@ -1,0 +1,26 @@
+{
+  "head": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+  "node": "v24.22.3",
+  "results": [
+    {
+      "mode": "src/lib/resolver.ts",
+      "root": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e",
+      "app": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/apps/mercato",
+      "output": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/apps/mercato/.mercato/generated",
+      "modules": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/apps/mercato/src/modules.ts",
+      "enterprise": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/packages/enterprise/src/modules/agent_orchestrator",
+      "customers": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/packages/core/src/modules/customers",
+      "groups": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/packages/customer-groups/src/modules/customer_groups"
+    },
+    {
+      "mode": "dist/lib/resolver.js",
+      "root": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e",
+      "app": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/apps/mercato",
+      "output": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/apps/mercato/.mercato/generated",
+      "modules": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/apps/mercato/src/modules.ts",
+      "enterprise": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/packages/enterprise/src/modules/agent_orchestrator",
+      "customers": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/packages/core/src/modules/customers",
+      "groups": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/7ed23759-a370-4fef-8c9f-73c89ef23b9e/packages/customer-groups/src/modules/customer_groups"
+    }
+  ]
+}
