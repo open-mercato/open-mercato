@@ -30,9 +30,6 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 
 import GuidedToursDialog from '../components/GuidedToursDialog'
-import profileMenuWidget from '../widgets/injection/profile-menu/widget'
-import injectionTable from '../widgets/injection-table'
-import { GUIDED_TOURS_OPEN_DIALOG_EVENT } from '../lib/dialog-event'
 
 function step(key: string) {
   return { key, anchor: `a.${key}`, titleKey: `t.${key}`, advanceOn: { type: 'next' as const } }
@@ -66,27 +63,6 @@ function savedState(status: 'in_progress' | 'completed' | 'dismissed', stepKey: 
 function ok(items: GuidedTourListItem[]) {
   return { ok: true, status: 200, result: { items } }
 }
-
-describe('guided tours profile menu item', () => {
-  it('registers a feature-gated item with the Map icon in the profile dropdown', () => {
-    const [item] = profileMenuWidget.menuItems
-    expect(item.labelKey).toBe('guided_tours.menu.label')
-    expect(item.icon).toBe('Map')
-    expect(item.features).toEqual(['guided_tours.view'])
-    expect(typeof item.onClick).toBe('function')
-    expect(injectionTable['menu:topbar:profile-dropdown']).toEqual([
-      expect.objectContaining({ widgetId: profileMenuWidget.metadata.id }),
-    ])
-  })
-
-  it('dispatches the open-dialog event on click', () => {
-    const listener = jest.fn()
-    window.addEventListener(GUIDED_TOURS_OPEN_DIALOG_EVENT, listener)
-    profileMenuWidget.menuItems[0].onClick?.()
-    window.removeEventListener(GUIDED_TOURS_OPEN_DIALOG_EVENT, listener)
-    expect(listener).toHaveBeenCalledTimes(1)
-  })
-})
 
 describe('GuidedToursDialog', () => {
   beforeEach(() => {

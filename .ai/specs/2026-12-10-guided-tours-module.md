@@ -647,8 +647,10 @@ Every test creates its own fixtures (users, toggle overrides, records) through t
   - Workflow definition anchors live on `/backend/definitions/visual-editor`, because the `:id` route redirects there.
   - `customers.person.call-notes` anchors the activity composer description.
   - Protocol messages from foreign origins are logged at `warn`.
-  - The help menu item is gated by the `guided_tours.view` feature only, not hidden by the tenant toggle; the dialog shows an empty state when the toggle is off.
+  - The initial help menu item was gated by the `guided_tours.view` feature only; corrected on 2026-12-17 (issue #13041) to hide it unless the effective config enables both the module and standalone tours.
   - `PUT /states/{tourId}` requires `tourVersion` to equal the tour's current version (`422` otherwise).
   - An in-progress tour auto-resumes on page load.
   - Generated registries are wired through a loader indirection, `registerGuidedTourRegistryLoader`.
   - Locales include `ko` in addition to `en`, `pl`, `de` and `es`.
+
+- 2026-12-17 — Fixed #13041: use the existing rendered profile-menu injection slot to gate the entry on the memoized effective config (hidden while loading, disabled, or unavailable); match account-menu row spacing, close the account menu when selecting a rendered menu item, and use “Przewodniki” consistently in Polish. Regression coverage includes disabled/standalone-off/access-denied/request-failure cases and the enabled dialog launcher; existing config, tours, dialog and bootstrap suites cover the related API/runtime behavior.
