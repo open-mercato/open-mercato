@@ -1,0 +1,20 @@
+{
+  "command": [
+    "timeout",
+    "--signal=TERM",
+    "--kill-after=15s",
+    "300",
+    "node",
+    "node_modules/jest/bin/jest.js",
+    "--config",
+    "packages/cli/jest.config.cjs",
+    "--runInBand",
+    "--runTestsByPath",
+    "packages/cli/src/lib/generators/__tests__/module-facts.example-fact-coverage.test.ts"
+  ],
+  "nodeOptions": "--max-old-space-size=1024",
+  "exitCode": 0,
+  "seconds": 20.12,
+  "maxRssKiB": 786216,
+  "head": "446ed630b056d3113f5cd73808d50d57dec0cc29"
+}
