@@ -63,8 +63,8 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 
 ### Phase 1: Agent Orchestrator deal facts (#12715 / Closes #12059)
 
-- [ ] 1.1 Port #12715 changes and fix tooltip/key review finding
-- [ ] 1.2 Add real-path scoped deal-lookup integration test and verify unit tests
+- [x] 1.1 Port #12715 changes and fix tooltip/key review finding — 44579b117a
+- [x] 1.2 Add real-path scoped deal-lookup integration test and verify unit tests — 44579b117a
 
 ### Phase 2: Customers label write scope (#12825 / Closes #12791)
 
