@@ -149,6 +149,7 @@ function buildCompanyDetailCacheKey(parts: {
   tenantId: string | null
   organizationId: string | null
   companyId: string
+  updatedAt: string
   selectedOrganizationId: string | null
   filterIds: string[] | null
   allowedIds: string[] | null
@@ -165,10 +166,11 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail:v3',
+    'customers:companies:detail:v4',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
+    `version:${parts.updatedAt}`,
     `selected:${parts.selectedOrganizationId ?? 'null'}`,
     `filter:${filterIds}`,
     `allowed:${allowedIds}`,
@@ -577,6 +579,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         tenantId: cacheTenantId,
         organizationId: companyScope.organizationId,
         companyId: company.id,
+        updatedAt: company.updatedAt.toISOString(),
         selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
         filterIds: scope?.filterIds ?? null,
         allowedIds: scope?.allowedIds ?? null,
@@ -590,7 +593,14 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) return respond(cached as Record<string, unknown>)
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile === null && !company.companyProfile) {
+      return respond(cached)
+    }
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile && typeof cached.profile === 'object' &&
+        'id' in cached.profile && company.companyProfile && cached.profile.id === company.companyProfile.id &&
+        company.companyProfile.tenantId === company.tenantId && company.companyProfile.organizationId === company.organizationId) {
+      return respond({ ...cached, profile: { ...cached.profile, taxId: company.companyProfile.taxId ?? null } })
+    }
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -1279,7 +1289,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   if (cache && cacheKey) {
     try {
       await runWithCacheTenant(cacheTenantId, () =>
-        cache.set(cacheKey, payload, {
+        cache.set(cacheKey, { ...payload, profile: payload.profile ? { ...payload.profile, taxId: null } : null }, {
           ttl: COMPANY_DETAIL_CACHE_TTL_MS,
           tags: buildCompanyDetailCacheTags(cacheTenantId, companyScope.organizationId),
         }),

@@ -33,6 +33,7 @@ export const privacy: PrivacyModuleDeclaration = {
   ],
   exemptTables: {
     customer_companies: { reason: 'Company entities; not a natural person' },
+    customer_company_identifiers: { reason: 'Identifiers belong to the company profile and are retained independently of linked people' },
     customer_company_billing: { reason: 'Company billing settings; no personal data' },
     customer_company_relationship_types: { reason: 'Company type assignments; not a natural person' },
     customer_deal_companies: { reason: 'Company-to-deal links; no personal data' },
