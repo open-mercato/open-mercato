@@ -265,14 +265,14 @@ describe('USER_TASK creation with deadlineAt', () => {
     const { result } = await runUserTask({ deadlineAt: '{{context.dueAt}}' }, { dueAt: 'soon' })
 
     expect(result.status).toBe('FAILED')
-    expect(result.error).toContain('resolved to "soon"')
+    expect(result.error).toContain('resolved to "[string]"')
     expect(result.details).toEqual({
       stepId: 'sign-deed',
       deadlineAt: '{{context.dueAt}}',
-      resolved: 'soon',
+      resolved: '[string]',
       i18n: {
         key: 'workflows.validation.taskDeadline.invalidResolvedAt',
-        params: { authored: '{{context.dueAt}}', resolved: 'soon' },
+        params: { authored: '{{context.dueAt}}', resolved: '[string]' },
       },
     })
   })
@@ -289,8 +289,8 @@ describe('USER_TASK creation with deadlineAt', () => {
     ['an object with a non-callable toString', { toString: 'invalid' }, '[object]'],
     ['an object with a throwing toString', { toString: () => { throw new Error('boom') } }, '[object]'],
     ['an array', ['2026-10-20'], '[array]'],
-    ['a number', 42, '42'],
-    ['a boolean', true, 'true'],
+    ['a number', 42, '[number]'],
+    ['a boolean', true, '[boolean]'],
   ])('%s keeps the INVALID_USER_TASK_DEADLINE diagnostic', async (_label, dueAt, rendered) => {
     const { result, task } = await runUserTask({ deadlineAt: '{{context.dueAt}}' }, { dueAt })
 
@@ -309,12 +309,21 @@ describe('USER_TASK creation with deadlineAt', () => {
     expect(scheduleMock).not.toHaveBeenCalled()
   })
 
-  test('a long resolved value is truncated in the step error', async () => {
-    const { result } = await runUserTask({ deadlineAt: '{{context.dueAt}}' }, { dueAt: 'x'.repeat(500) })
-
+  test('the diagnostic omits sensitive input even when interpolation throws', async () => {
+    const authored = 'prefix-{{context.dueAt}}'
+    const { result } = await runUserTask({ deadlineAt: authored }, { dueAt: { toString: 'private' } })
     expect(result.status).toBe('FAILED')
-    expect(result.error).toContain(`resolved to "${'x'.repeat(64)}…"`)
-    expect(result.error).not.toContain('x'.repeat(65))
+    expect(result.details).toMatchObject({
+      deadlineAt: authored,
+      i18n: { key: 'workflows.validation.taskDeadline.invalidResolvedAt' },
+    })
+    expect(JSON.stringify([result.error, result.details])).not.toContain('private')
+  })
+
+  test('a rejected string is absent from both the message and details', async () => {
+    const { result } = await runUserTask({ deadlineAt: '{{context.dueAt}}' }, { dueAt: 'private@example.test' })
+    expect(result.status).toBe('FAILED')
+    expect(JSON.stringify([result.error, result.details])).not.toContain('private')
   })
 
   test('a dry run with an unresolved context value fails like a real run', async () => {
@@ -331,14 +340,14 @@ describe('USER_TASK creation with deadlineAt', () => {
     const { result, simulated } = await runUserTask({ deadlineAt: '{{context.dueAt}}' }, { dueAt: 'soon' }, { isDryRun: true })
 
     expect(result.status).toBe('FAILED')
-    expect(result.error).toContain('resolved to "soon"')
+    expect(result.error).toContain('resolved to "[string]"')
     expect(result.details).toEqual({
       stepId: 'sign-deed',
       deadlineAt: '{{context.dueAt}}',
-      resolved: 'soon',
+      resolved: '[string]',
       i18n: {
         key: 'workflows.validation.taskDeadline.invalidResolvedAt',
-        params: { authored: '{{context.dueAt}}', resolved: 'soon' },
+        params: { authored: '{{context.dueAt}}', resolved: '[string]' },
       },
     })
     expect(simulated).toBeUndefined()

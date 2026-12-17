@@ -301,7 +301,12 @@ export function resolveTaskDeadline(
 ): ResolvedTaskDeadline | null {
   const authoredAt = config.deadlineAt
   if (typeof authoredAt === 'string' && authoredAt.length) {
-    const resolved = interpolate(authoredAt)
+    let resolved: unknown
+    try {
+      resolved = interpolate(authoredAt)
+    } catch {
+      return { kind: 'at', authored: authoredAt, resolved: undefined, dueDate: null }
+    }
     return { kind: 'at', authored: authoredAt, resolved, dueDate: parseAbsoluteDeadline(resolved) }
   }
   const duration = resolveTaskDeadlineDuration(config)

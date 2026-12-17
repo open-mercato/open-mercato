@@ -164,12 +164,12 @@ test.describe('TC-WF-069: absolute user-task deadline (deadlineAt) from the run 
 
       const naiveDateTime = `${isoDateInDays(5)}T17:00:00`
       const cases: Array<{ label: string; initialContext: Record<string, unknown>; resolved: string }> = [
-        { label: 'an unresolved template', initialContext: { stamp }, resolved: DEADLINE_TEMPLATE },
-        { label: 'free text', initialContext: { stamp, dueDate: 'soon' }, resolved: 'soon' },
+        { label: 'an unresolved template', initialContext: { stamp }, resolved: '[string]' },
+        { label: 'free text', initialContext: { stamp, dueDate: 'soon' }, resolved: '[string]' },
         {
           label: 'a naive datetime without an offset',
           initialContext: { stamp, dueDate: naiveDateTime },
-          resolved: naiveDateTime,
+          resolved: '[string]',
         },
       ]
 
@@ -369,7 +369,7 @@ test.describe('TC-WF-069: absolute user-task deadline (deadlineAt) from the run 
       expect(advanced.status(), `the advance keeps its 400 contract (got ${JSON.stringify(advancedBody)})`).toBe(400)
       expect(advancedBody?.error).toBe('Transition failed')
       expect(advancedBody?.reason ?? '').toContain(INVALID_DEADLINE_AT_MESSAGE)
-      expect(advancedBody?.details).toMatchObject({ stepId: 'review', deadlineAt: DEADLINE_TEMPLATE, resolved: 'soon' })
+      expect(advancedBody?.details).toMatchObject({ stepId: 'review', deadlineAt: DEADLINE_TEMPLATE, resolved: '[string]' })
 
       const failed = await pollWorkflowInstance(
         request,
@@ -467,7 +467,7 @@ test.describe('TC-WF-069: absolute user-task deadline (deadlineAt) from the run 
       const rerunFailure = rerunSettled as { errorDetails?: Record<string, unknown> | null } | null
       expect(rerunFailure?.errorDetails?.i18n, 'the rerun keeps the localizable diagnostic').toEqual({
         key: 'workflows.validation.taskDeadline.invalidResolvedAt',
-        params: { authored: DEADLINE_TEMPLATE, resolved: 'soon' },
+        params: { authored: DEADLINE_TEMPLATE, resolved: '[string]' },
       })
       expect(await listWorkflowInstanceTasks(request, token, instanceId)).toHaveLength(0)
 

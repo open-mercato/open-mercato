@@ -871,18 +871,11 @@ async function handleAutomatedStep(
  * the `INVALID_USER_TASK_DEADLINE` diagnostic with a generic failure.
  */
 export function formatResolvedDeadlineValue(value: unknown): string {
-  if (typeof value === 'string') return value
   if (value === null) return 'null'
   if (value === undefined) return 'undefined'
-  if (value instanceof Date) {
-    const time = Date.prototype.getTime.call(value)
-    return Number.isNaN(time) ? 'Invalid Date' : Date.prototype.toISOString.call(value)
-  }
+  if (value instanceof Date) return 'Invalid Date'
   if (Array.isArray(value)) return '[array]'
-  if (typeof value === 'object') return '[object]'
-  if (typeof value === 'function') return '[function]'
-  if (typeof value === 'symbol') return '[symbol]'
-  return String(value)
+  return `[${typeof value}]`
 }
 
 /**
@@ -895,8 +888,7 @@ export function formatResolvedDeadlineValue(value: unknown): string {
 function resolveUserTaskDeadline(stepId: string, deadline: ResolvedTaskDeadline): Date {
   if (deadline.kind === 'at') {
     if (deadline.dueDate) return deadline.dueDate
-    const rendered = formatResolvedDeadlineValue(deadline.resolved)
-    const resolved = rendered.length > 64 ? `${rendered.slice(0, 64)}…` : rendered
+    const resolved = formatResolvedDeadlineValue(deadline.resolved)
     const { key, fallback } = TASK_DEADLINE_MESSAGES.invalidResolvedAt
     const params = { authored: deadline.authored, resolved }
     throw new StepExecutionError(
