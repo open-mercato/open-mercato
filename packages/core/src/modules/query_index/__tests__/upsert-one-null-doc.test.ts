@@ -98,7 +98,7 @@ describe.each([false, true])('query_index upsert_one with a removed projection (
     const events = emittedEvents(emitEvent)
     expect(events).toContain('search.delete_record')
     expect(events).not.toContain('search.index_record')
-    expect(emitEvent).toHaveBeenCalledWith('search.delete_record', expect.objectContaining({ entityId: 'example:todo', recordId: 'todo-1' }), ...(alwaysConsistent ? [expect.anything()] : []))
+    expect(emitEvent).toHaveBeenCalledWith('search.delete_record', expect.objectContaining({ entityId: 'example:todo', recordId: 'todo-1' }), expect.objectContaining({ organizationId: 'org-1', tenantId: 'tenant-1' }))
   })
 
   it('does not decrement coverage when the projection was already soft-deleted', async () => {

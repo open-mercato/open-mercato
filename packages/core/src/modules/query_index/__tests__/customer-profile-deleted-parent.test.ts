@@ -283,6 +283,7 @@ describe('query index skips customer profiles whose parent entity is soft-delete
     const respondWith = (deletedAt: Date | null): Responder => (query) => {
       if (query.sql.includes('from "customer_people"')) return [profileRow]
       if (query.sql.includes('from "customer_entities"')) return [parentRow(deletedAt)]
+      if (query.sql.includes('from "search_token_entity_types"')) return [{ id: 1, name: PERSON_PROFILE }]
       return undefined
     }
     const args = { entityType: PERSON_PROFILE, recordId: PROFILE_ID, tenantId: TENANT, organizationId: ORG }
