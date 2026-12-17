@@ -173,6 +173,7 @@
   "ecommerce.backend.store.domains.failure.dnsLookup": "The DNS lookup for the {recordType} record failed",
   "ecommerce.backend.store.domains.failure.httpStatus": "The TLS health check returned HTTP {status}",
   "ecommerce.backend.store.domains.failure.noRecords": "No CNAME or A record was found",
+  "ecommerce.backend.store.domains.failure.ownershipUnverified": "Add the required TXT ownership verification record and try again",
   "ecommerce.backend.store.domains.failure.proxyUnreachable": "The domain is behind a proxy that does not forward traffic to this platform",
   "ecommerce.backend.store.domains.failure.tlsFailed": "The TLS health check failed",
   "ecommerce.backend.store.domains.failure.tlsTimeout": "The TLS health check timed out",
