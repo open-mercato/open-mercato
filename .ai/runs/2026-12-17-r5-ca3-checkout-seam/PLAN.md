@@ -29,7 +29,8 @@
 | 2 | 2.3 | Code release on conversion | inline | done | 00b255e800 |
 | 2 | 2.3b | Fix found by LOCK-06: a gift-code application row names its gift line and survives a later re-price | inline | done | c5927f719d |
 | 2 | 2.4 | Real-PostgreSQL conversion side: LOCK-06, LOCK-11, rest of LOCK-13 | inline | done | 6903c3dae0 |
-| 2 | 2.5 | Upgrade fragment | inline | done | |
+| 2 | 2.5 | Upgrade fragment | inline | done | 9d18e28d4d |
+| 2 | 2.5b | Gate fix: mirror the cart migration snapshot into core's moved-module compat copy | inline | done | |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session, and every Step edits the same three files (`commands/lock.ts`, `lib/cartService.ts`, `lock.test.ts`).
 
