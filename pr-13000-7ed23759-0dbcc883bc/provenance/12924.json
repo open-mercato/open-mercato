@@ -1,0 +1,42 @@
+{
+  "number": 12924,
+  "state": "closed",
+  "merged": false,
+  "closedAt": "2026-12-17T14:44:01Z",
+  "author": "open-mercato-maintenance[bot]",
+  "head": "edb8669ac9de83352dfa8341453d27803f1f8b88",
+  "headRef": "cez/22fad563",
+  "base": "main",
+  "commits": [
+    {
+      "sha": "bf741ddb2312db7bc1cc76be6a7c225c7053c384",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T00:01:29Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T00:01:29Z"
+      },
+      "message": "fix(customer-groups): reconcile order credit on delete and restore (#8406)",
+      "reachable": false
+    },
+    {
+      "sha": "edb8669ac9de83352dfa8341453d27803f1f8b88",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T01:14:05Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T01:14:05Z"
+      },
+      "message": "fix(customer-groups): declare optional notification service boundary",
+      "reachable": false
+    }
+  ]
+}
