@@ -72,7 +72,7 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 
 ### Phase 3: Catalog-WMS delete/stock synchronization (#12901 / Closes #12070)
 
-- [ ] 3.1 Port #12901 changes and verify catalog/WMS unit and concurrency tests
+- [x] 3.1 Port #12901 changes and verify catalog/WMS unit and concurrency tests — 04ad546eb5
 
 ### Phase 4: Customer Groups order credit lifecycle (#12924 / Closes #8406)
 
