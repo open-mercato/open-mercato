@@ -14,7 +14,12 @@ const findValidTransitions = jest.fn(async () => [
 const executeTransition = jest.fn()
 const handleTransitionFailure = jest.fn()
 const executeWorkflow = jest.fn()
-const transaction = { refresh: jest.fn(async () => undefined) }
+const validateMutation = jest.fn(async () => ({ ok: true }))
+const afterMutationSuccess = jest.fn(async () => undefined)
+const transaction = {
+  refresh: jest.fn(async () => undefined),
+  findOne: jest.fn(async () => ({ definition: { steps: [{ stepId: 'start', stepType: 'START' }] } })),
+}
 const manager = {
   transactional: jest.fn(async (work: (em: typeof transaction) => Promise<unknown>) => work(transaction)),
 }
@@ -22,6 +27,7 @@ const requestContainer = {
   resolve(key: string) {
     if (key === 'em') return manager
     if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+    if (key === 'crudMutationGuardService') return { validateMutation, afterMutationSuccess }
     if (key === 'workflowExecutor') {
       return { findReservedContextKeys: () => [], handleTransitionFailure, executeWorkflow }
     }
@@ -65,8 +71,10 @@ let instance: Record<string, unknown>
 
 beforeEach(() => {
   jest.clearAllMocks()
-  instance = { id: 'instance-1', status: 'RUNNING', currentStepId: 'start', context: {} }
+  instance = { id: 'instance-1', definitionId: 'definition-1', status: 'RUNNING', currentStepId: 'start', context: {} }
   findOneWithDecryption.mockResolvedValue(instance)
+  transaction.findOne.mockResolvedValue({ definition: { steps: [{ stepId: 'start', stepType: 'START' }] } })
+  validateMutation.mockResolvedValue({ ok: true })
 })
 
 test('localizes a keyed step failure and returns its details', async () => {

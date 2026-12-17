@@ -13,10 +13,17 @@ import { RunStepInspector } from '../run/RunStepInspector'
 
 const mockTranslate = createFallbackTranslator(pl as Record<string, string>)
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string, params?: Record<string, string>) =>
-    mockTranslate(key, fallback ?? key, params ?? {}),
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/i18n/context') as Record<string, unknown>
+  const translate = (key: string, fallback?: string, params?: Record<string, string>) =>
+    mockTranslate(key, fallback ?? key, params ?? {})
+  return {
+    ...actual,
+    useT: () => translate,
+    useOptionalT: () => translate,
+    useLocale: () => 'pl',
+  }
+})
 
 jest.mock('../WorkflowGraph', () => ({ WorkflowGraphReadOnly: () => null }))
 jest.mock('../mobile/MobileWorkflowTimeline', () => ({ MobileWorkflowTimeline: () => null }))
