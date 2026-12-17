@@ -66,7 +66,7 @@ export default function CreateCompanyPage() {
 
   return (
     <Page>
-      <PageBody onInputCapture={previews.cancelSubmission} onSubmitCapture={previews.onSubmitCapture}>
+      <PageBody onInputCapture={previews.onInputCapture} onSubmitCapture={previews.onSubmitCapture}>
         <CrudForm<CompanyFormValues>
           title={t('customers.companies.create.title')}
           titleHeadingLevel={1}

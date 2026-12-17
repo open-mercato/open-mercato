@@ -54,25 +54,6 @@ describe('Company identifier fields', () => {
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
   })
 
-  it('keeps the original request scope if the first switcher event reports a different organization', () => {
-    const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
-    document.cookie = 'om_selected_org=company-org'
-    document.cookie = 'om_selected_tenant=company-tenant'
-    try {
-      const { result, rerender } = renderHook(() => useIdentifierPreviews())
-      expect(result.current.previews.isScopeCurrent()).toBe(true)
-      document.cookie = 'om_selected_org=another-org'
-      act(() => emitOrganizationScopeChanged({ ...initial, organizationId: 'another-org' }, initial))
-      rerender()
-      expect(result.current.previews.isScopeCurrent()).toBe(false)
-      expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
-    } finally {
-      document.cookie = 'om_selected_org=; max-age=0'
-      document.cookie = 'om_selected_tenant=; max-age=0'
-      act(() => emitOrganizationScopeChanged(initial))
-    }
-  })
-
   it('accepts the initial organization when the switcher persists the server selection after the form mounts', () => {
     const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
     const version = getCurrentOrganizationScopeVersion()
@@ -96,6 +77,45 @@ describe('Company identifier fields', () => {
     } finally {
       document.cookie = 'om_selected_org=; max-age=0'
       document.cookie = 'om_selected_tenant=; max-age=0'
+    }
+  })
+
+  it('allows an untouched form to adopt the tenant resolved for its organization', () => {
+    const selection = { organizationId: 'company-org', tenantId: 'company-tenant' }
+    act(() => emitOrganizationScopeChanged({ ...selection, tenantId: null }))
+    document.cookie = 'om_selected_org=company-org'
+    try {
+      const { result } = renderHook(() => useIdentifierPreviews())
+      const pendingSubmit = result.current.assertCurrent
+      document.cookie = 'om_selected_tenant=company-tenant'
+      act(() => emitOrganizationScopeChanged(selection))
+      expect(() => pendingSubmit(t)).toThrow('customers.identifiers.errors.scopeChanged')
+      expect(() => result.current.assertCurrent(t)).not.toThrow()
+      act(() => result.current.previews.recordEdit())
+      expect(result.current.previews.isScopeCurrent()).toBe(true)
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+      document.cookie = 'om_selected_tenant=; max-age=0'
+    }
+  })
+
+  it('keeps the original request scope for a draft if the switcher reports a different organization', () => {
+    const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
+    document.cookie = 'om_selected_org=company-org'
+    document.cookie = 'om_selected_tenant=company-tenant'
+    try {
+      const { result, rerender } = renderHook(() => useIdentifierPreviews())
+      act(() => result.current.previews.recordEdit())
+      expect(result.current.previews.isScopeCurrent()).toBe(true)
+      document.cookie = 'om_selected_org=another-org'
+      act(() => emitOrganizationScopeChanged({ ...initial, organizationId: 'another-org' }, initial))
+      rerender()
+      expect(result.current.previews.isScopeCurrent()).toBe(false)
+      expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+      document.cookie = 'om_selected_tenant=; max-age=0'
+      act(() => emitOrganizationScopeChanged(initial))
     }
   })
 
