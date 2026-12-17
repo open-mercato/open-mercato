@@ -1,0 +1,149 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { moneyInputSchema, serializeMoney } from '@open-mercato/shared/lib/money'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { CustomerCreditLedgerEntry } from '../../../../../data/entities'
+import { customerCreditLedgerListQuerySchema } from '../../../../../data/validators'
+import {
+  creditAccountNotFound,
+  creditAccountScopeFromContext,
+  findCreditAccountInScope,
+} from '../../../../../lib/creditAccountScope'
+
+const logger = createLogger('customer_groups')
+
+// Read-only ledger of one credit account (spec §9): newest first, paginated. The ledger is
+// append-only; corrections are compensating entries written by `/adjust`.
+export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['customer_groups.credit.view'] },
+}
+
+type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+
+const paramsSchema = z.object({ id: z.string().uuid() })
+
+export function serializeLedgerEntry(entry: CustomerCreditLedgerEntry) {
+  return {
+    id: entry.id,
+    creditAccountId: entry.creditAccountId,
+    entryType: entry.entryType,
+    amount: serializeMoney(moneyFromColumns(entry.amount)),
+    balanceAfter: serializeMoney(moneyFromColumns(entry.balanceAfter)),
+    sourceType: entry.sourceType,
+    sourceId: entry.sourceId ?? null,
+    relatedEntryId: entry.relatedEntryId ?? null,
+    linkedOrderId: entry.linkedOrderId ?? null,
+    idempotencyKey: entry.idempotencyKey,
+    createdByActorType: entry.createdByActorType,
+    createdByUserId: entry.createdByUserId ?? null,
+    note: entry.note ?? null,
+    createdAt: entry.createdAt instanceof Date ? entry.createdAt.toISOString() : null,
+  }
+}
+
+export async function GET(req: Request, context: RouteContext) {
+  const { translate } = await resolveTranslations()
+  try {
+    const params = paramsSchema.safeParse(await context.params)
+    if (!params.success) throw creditAccountNotFound(translate)
+    const url = new URL(req.url)
+    const query = customerCreditLedgerListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
+    if (!query.success) {
+      throw new CrudHttpError(400, { error: translate('customer_groups.errors.invalid_input', 'Invalid input') })
+    }
+
+    const auth = await getAuthFromRequest(req)
+    if (!auth) throw new CrudHttpError(401, { error: translate('customer_groups.errors.unauthorized', 'Unauthorized') })
+    const container = await createRequestContainer()
+    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const scope = creditAccountScopeFromContext({
+      auth,
+      organizationScope,
+      selectedOrganizationId: organizationScope?.selectedId ?? null,
+    })
+    const em = (container.resolve('em') as EntityManager).fork()
+    const account = await findCreditAccountInScope(em, params.data.id, scope)
+    if (!account) throw creditAccountNotFound(translate)
+
+    const { page, pageSize } = query.data
+    const [entries, total] = await findAndCountWithDecryption(
+      em,
+      CustomerCreditLedgerEntry,
+      { creditAccountId: account.id, tenantId: account.tenantId, organizationId: account.organizationId },
+      { orderBy: { createdAt: 'desc', id: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
+      { tenantId: account.tenantId, organizationId: account.organizationId },
+    )
+    return NextResponse.json({
+      items: entries.map(serializeLedgerEntry),
+      total,
+      page,
+      pageSize,
+      totalPages: Math.ceil(total / pageSize),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    logger.error('customer_groups.credit.ledger.get failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.credit_ledger_load_failed' })
+    return NextResponse.json(
+      { error: translate('customer_groups.errors.creditLedgerLoadFailed', 'Failed to load the credit ledger.') },
+      { status: 500 },
+    )
+  }
+}
+
+const ledgerEntrySchema = z.object({
+  id: z.string().uuid(),
+  creditAccountId: z.string().uuid(),
+  entryType: z.enum(['reserve', 'release', 'settle', 'adjust']),
+  amount: moneyInputSchema,
+  balanceAfter: moneyInputSchema,
+  sourceType: z.enum(['checkout', 'order', 'invoice', 'payment', 'manual']),
+  sourceId: z.string().uuid().nullable(),
+  relatedEntryId: z.string().uuid().nullable(),
+  linkedOrderId: z.string().uuid().nullable(),
+  idempotencyKey: z.string(),
+  createdByActorType: z.enum(['staff_user', 'system']),
+  createdByUserId: z.string().uuid().nullable(),
+  note: z.string().nullable(),
+  createdAt: z.string().nullable(),
+})
+
+const ledgerListResponseSchema = z.object({
+  items: z.array(ledgerEntrySchema),
+  total: z.number().int(),
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  totalPages: z.number().int(),
+})
+
+const ledgerErrorSchema = z.object({ error: z.string() })
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'CustomerGroups',
+  summary: 'Customer credit account ledger',
+  methods: {
+    GET: {
+      summary: 'List the ledger entries of a credit account',
+      description:
+        'Read-only, newest first, pageSize at most 100. amount and balanceAfter are MoneyInput values in the account currency. An account outside the caller\'s organization scope answers 404 with the same body as an unknown id.',
+      query: customerCreditLedgerListQuerySchema,
+      responses: [{ status: 200, description: 'Ledger page', schema: ledgerListResponseSchema }],
+      errors: [
+        { status: 400, description: 'Invalid query', schema: ledgerErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: ledgerErrorSchema },
+        { status: 404, description: 'Credit account not found', schema: ledgerErrorSchema },
+        { status: 500, description: 'Unexpected failure', schema: ledgerErrorSchema },
+      ],
+    },
+  },
+}

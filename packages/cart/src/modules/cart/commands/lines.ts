@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Reference } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
@@ -5,11 +6,12 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
-import { badRequest, conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { badRequest, conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
 
@@ -51,7 +53,16 @@ import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
 import { Cart, CartLine } from '../data/entities'
-import type { CartChannel, CartLineActorType, CartLineOrigin } from '../data/entities'
+import type { CartChannel, CartLineActorType, CartLineOrigin, CartLineUnitPriceOverrideBasis } from '../data/entities'
+import {
+  applyUnitPriceOverrideSnapshot,
+  parseUnitPriceOverrideInput,
+  pickOverrideTaxRate,
+  readUnitPriceOverride,
+  unitPriceOverrideTotalsInput,
+  writeUnitPriceOverride,
+} from '../lib/unitPriceOverride'
+import type { CartLineUnitPriceOverrideInput, StoredUnitPriceOverride } from '../lib/unitPriceOverride'
 import {
   cartVisibilityKey,
   evaluateCartVisibility,
@@ -158,7 +169,7 @@ export async function emitVisibilityRejectedEvent(
     tenantId: cart.tenantId,
     rejectedCount,
     triggeredBy,
-  })
+  }, organizationEventScope(cart))
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +450,41 @@ async function computeLineTotals(
     },
   })
   return result as unknown as Record<string, unknown>
+}
+
+/**
+ * Release 5, slice CA2b (D-R5-19, §4.2): prices a line from its merchant override — the
+ * override amount on its basis, the given tax rate, no price row, kind or tier.
+ */
+async function priceLineFromUnitPriceOverride(
+  container: { resolve: <T = unknown>(name: string) => T },
+  cart: Cart,
+  line: CartLine,
+  params: { override: StoredUnitPriceOverride; taxRate: string | null; quantity: number; pricedAt: Date; currencyDecimalPlaces: number | null },
+): Promise<void> {
+  applyUnitPriceOverrideSnapshot(line, params.override, params.taxRate, params.pricedAt)
+  line.lineTotals = await computeLineTotals(container, cart, {
+    productId: line.productId,
+    variantId: line.variantId ?? null,
+    name: line.name,
+    quantity: params.quantity,
+    ...unitPriceOverrideTotalsInput(params.override, params.taxRate),
+    amountDecimalPlaces: resolveAmountDecimalPlaces(params.currencyDecimalPlaces),
+    configuration: line.configuration ?? null,
+  })
+}
+
+/**
+ * Release 5, slice CA2b (D-R5-19, §6a.4 step 4, R22): only the trusted pay-link seeding path —
+ * a `systemActor` context adding to a `pay_link` cart — may set `unitPriceOverride`. No public
+ * body carries the field (`.strict()`), so any other caller is a programming error: refused.
+ */
+function assertUnitPriceOverrideAllowed(ctx: CommandRuntimeContext, cart: Cart): void {
+  if (ctx.systemActor !== true || cart.channel !== 'pay_link') {
+    throw forbidden('[internal] unitPriceOverride may only be set by the trusted pay-link seeding path')
+  }
+  ensureTenantScope(ctx, cart.tenantId)
+  ensureOrganizationScope(ctx, cart.organizationId)
 }
 
 // ---------------------------------------------------------------------------
@@ -910,14 +956,63 @@ export type CartLinesAddInput = CartLineAuthInput & {
   metadata?: Record<string, unknown> | null
   addedByActorType?: CartLineActorType
   addedByActorId?: string | null
+  /** Release 5, slice CA2b (D-R5-19, D-CA2b-1): a merchant-fixed unit price in the cart's
+   * currency. Trusted pay-link seeding only (`assertUnitPriceOverrideAllowed`); never part of
+   * a public `.strict()` body. */
+  unitPriceOverride?: CartLineUnitPriceOverrideInput | null
+}
+
+/** The override a merged line carried before this add replaced it (undo restores it). */
+export type CartLineUnitPriceOverrideSnapshot = {
+  amount: string
+  currencyCode: string
+  currencyDecimalPlaces: number
+  basis: CartLineUnitPriceOverrideBasis
 }
 
 export type CartLinesAddOutcome =
   | { status: 'added'; line: CartLineSnapshot; before: null; warnings: CartLineWarning[] }
-  | { status: 'merged'; line: CartLineSnapshot; before: CartLineSnapshot; warnings: CartLineWarning[] }
+  | {
+      status: 'merged'
+      line: CartLineSnapshot
+      before: CartLineSnapshot
+      warnings: CartLineWarning[]
+      /** Present only when this add set a new `unitPriceOverride` on the merged line. */
+      beforeUnitPriceOverride?: CartLineUnitPriceOverrideSnapshot | null
+    }
   | { status: 'rejected'; reason: CartLineRejectionReason; nearestValid?: number }
 
-type CartLineAddUndoPayload = { before: CartLineSnapshot | null; after: CartLineSnapshot }
+type CartLineAddUndoPayload = {
+  before: CartLineSnapshot | null
+  after: CartLineSnapshot
+  beforeUnitPriceOverride?: CartLineUnitPriceOverrideSnapshot | null
+}
+
+function toUnitPriceOverrideSnapshot(line: CartLine): CartLineUnitPriceOverrideSnapshot | null {
+  const columns = line.unitPriceOverride
+  const basis = line.unitPriceOverrideBasis
+  if (!columns || !basis) return null
+  return {
+    amount: String(columns.amount),
+    currencyCode: columns.currencyCode,
+    currencyDecimalPlaces: columns.currencyDecimalPlaces,
+    basis,
+  }
+}
+
+function restoreUnitPriceOverride(line: CartLine, snapshot: CartLineUnitPriceOverrideSnapshot | null): void {
+  if (!snapshot) {
+    line.unitPriceOverride = null
+    line.unitPriceOverrideBasis = null
+    return
+  }
+  line.unitPriceOverride = Object.assign(new MoneyColumns(), {
+    amount: snapshot.amount,
+    currencyCode: snapshot.currencyCode,
+    currencyDecimalPlaces: snapshot.currencyDecimalPlaces,
+  })
+  line.unitPriceOverrideBasis = snapshot.basis
+}
 
 const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
   id: 'cart.lines.add',
@@ -929,6 +1024,13 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const cart = await loadMutableCart(em, scope, input.cartId)
+    // Release 5, slice CA2b (D-R5-19) — checked before any pricing work, so a disallowed or
+    // malformed override never reaches a price-row fetch or a persisted line.
+    let unitPriceOverride: StoredUnitPriceOverride | null = null
+    if (input.unitPriceOverride != null) {
+      assertUnitPriceOverrideAllowed(ctx, cart)
+      unitPriceOverride = parseUnitPriceOverrideInput(cart, input.unitPriceOverride)
+    }
     // Resolved before the locked transaction below, so it never needs a second pooled connection.
     const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
@@ -1004,6 +1106,35 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
           const storedSum = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
           const resolved = await resolveLinePricing(em, ctx.container, cart, rows, sumCheck.quantity, now, currencyDecimalPlaces)
+          // Release 5, slice CA2b (§4.2) — a new override replaces the merged line's price; an
+          // override the line already carries is kept. Either way an unpriceable product never
+          // blocks it.
+          const effectiveOverride = unitPriceOverride ?? readUnitPriceOverride(existing)
+          if (effectiveOverride) {
+            const beforeUnitPriceOverride = unitPriceOverride ? toUnitPriceOverrideSnapshot(existing) : undefined
+            if (unitPriceOverride && input.unitPriceOverride) {
+              writeUnitPriceOverride(existing, input.unitPriceOverride.amount, unitPriceOverride.basis)
+            }
+            existing.quantity = storedSum
+            if (assortmentScope !== undefined && existing.flagState === 'product_unavailable') existing.flagState = null
+            await priceLineFromUnitPriceOverride(ctx.container, cart, existing, {
+              override: effectiveOverride,
+              taxRate: pickOverrideTaxRate(resolved.taxRatePercent, variant?.taxRate, product.taxRate, existing.taxRate),
+              quantity: sumCheck.quantity,
+              pricedAt: now,
+              currencyDecimalPlaces,
+            })
+            changedLine = existing
+            changedAction = 'updated'
+            outcome = {
+              status: 'merged',
+              line: toCartLineSnapshot(existing),
+              before,
+              warnings,
+              ...(beforeUnitPriceOverride !== undefined ? { beforeUnitPriceOverride } : {}),
+            }
+            return
+          }
           if (!resolved.priceRow) {
             outcome = { status: 'rejected', reason: 'product_not_priceable' }
             return
@@ -1033,7 +1164,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
         }
 
         const resolved = await resolveLinePricing(em, ctx.container, cart, rows, acceptedQuantity, now, currencyDecimalPlaces)
-        if (!resolved.priceRow) {
+        if (!resolved.priceRow && !unitPriceOverride) {
           outcome = { status: 'rejected', reason: 'product_not_priceable' }
           return
         }
@@ -1065,20 +1196,31 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
           pricedAt: now,
           lineTotals: {},
         })
-        applyPriceSnapshot(newLine, resolved, now)
-        newLine.lineTotals = await computeLineTotals(ctx.container, cart, {
-          productId: fields.productId,
-          variantId: fields.variantId,
-          name: fields.name,
-          quantity: acceptedQuantity,
-          unitPriceNet: resolved.amountNet,
-          unitPriceGross: resolved.amountGross,
-          unitPriceNetExact: resolved.amountNetExact,
-          unitPriceGrossExact: resolved.amountGrossExact,
-          amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
-          taxRate: resolved.taxRatePercent,
-          configuration: fields.configuration,
-        })
+        if (unitPriceOverride && input.unitPriceOverride) {
+          writeUnitPriceOverride(newLine, input.unitPriceOverride.amount, unitPriceOverride.basis)
+          await priceLineFromUnitPriceOverride(ctx.container, cart, newLine, {
+            override: unitPriceOverride,
+            taxRate: pickOverrideTaxRate(resolved.taxRatePercent, variant?.taxRate, product.taxRate),
+            quantity: acceptedQuantity,
+            pricedAt: now,
+            currencyDecimalPlaces,
+          })
+        } else {
+          applyPriceSnapshot(newLine, resolved, now)
+          newLine.lineTotals = await computeLineTotals(ctx.container, cart, {
+            productId: fields.productId,
+            variantId: fields.variantId,
+            name: fields.name,
+            quantity: acceptedQuantity,
+            unitPriceNet: resolved.amountNet,
+            unitPriceGross: resolved.amountGross,
+            unitPriceNetExact: resolved.amountNetExact,
+            unitPriceGrossExact: resolved.amountGrossExact,
+            amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
+            taxRate: resolved.taxRatePercent,
+            configuration: fields.configuration,
+          })
+        }
         em.persist(newLine)
 
         changedLine = newLine
@@ -1147,6 +1289,9 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
         undo: {
           before: result.before,
           after: result.line,
+          ...(result.status === 'merged' && result.beforeUnitPriceOverride !== undefined
+            ? { beforeUnitPriceOverride: result.beforeUnitPriceOverride }
+            : {}),
         } satisfies CartLineAddUndoPayload,
       },
     }
@@ -1164,6 +1309,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
     if (payload?.before) {
       restoreLineFromSnapshot(line, payload.before)
+      if (payload.beforeUnitPriceOverride !== undefined) restoreUnitPriceOverride(line, payload.beforeUnitPriceOverride)
     } else {
       line.deletedAt = new Date()
     }
@@ -1265,6 +1411,19 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
     const priceChanges: CartPriceChange[] = []
     const notPriceable = new Error('[internal] cart line is not priceable under the cart lock')
     const repriceLinePhase = async () => {
+      // Release 5, slice CA2b (§4.2) — an override line is never re-resolved from the catalog
+      // and is never "not priceable": its totals follow the override at the new quantity.
+      const override = readUnitPriceOverride(line)
+      if (override) {
+        await priceLineFromUnitPriceOverride(ctx.container, cart, line, {
+          override,
+          taxRate: line.taxRate ?? null,
+          quantity: finalQuantity,
+          pricedAt: line.pricedAt,
+          currencyDecimalPlaces,
+        })
+        return
+      }
       const sameTier = await isWithinStoredPriceTier(em, scope, line, finalQuantity)
       const restoringVisibility = assortmentScope !== undefined && line.flagState === 'product_unavailable'
       if (!sameTier || restoringVisibility) {
@@ -1519,6 +1678,11 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     if (input.lines.length > MAX_BULK_ADD_ENTRIES) {
       throw badRequest(`[internal] cart.lines.bulkAdd accepts at most ${MAX_BULK_ADD_ENTRIES} entries`)
     }
+    // Release 5, slice CA2b (§6a.4 step 2, rev 10.12) — an override is written by
+    // `cart.lines.add` only; an entry carrying one is refused, never silently dropped.
+    if (input.lines.some((entry) => (entry as { unitPriceOverride?: unknown }).unitPriceOverride != null)) {
+      throw badRequest('[internal] cart.lines.bulkAdd does not accept unitPriceOverride; use cart.lines.add')
+    }
 
     const { tenantId, organizationId, rawScope } = resolveLineAuthScopeIds(input)
     const scope: CartLineScope = { tenantId, organizationId }
@@ -1638,6 +1802,23 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         if (sumCheck.status === 'accepted_clamped') warnings.push('quantity_capped')
 
         const storedSum = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
+        const existingOverride = readUnitPriceOverride(existingLine)
+        if (existingOverride) {
+          existingLine.quantity = storedSum
+          if (assortmentScope !== undefined && existingLine.flagState === 'product_unavailable') existingLine.flagState = null
+          await priceLineFromUnitPriceOverride(ctx.container, cart, existingLine, {
+            override: existingOverride,
+            taxRate: existingLine.taxRate ?? null,
+            quantity: sumCheck.quantity,
+            pricedAt: now,
+            currencyDecimalPlaces,
+          })
+          lineByKey.set(key, existingLine)
+          outcomes[index] = { index, status: 'merged', line: toCartLineSnapshot(existingLine), before, warnings }
+          changedLines.push(existingLine)
+          changedActions.push('updated')
+          return
+        }
         const resolved = await resolveLinePricing(em, ctx.container, cart, rows, sumCheck.quantity, now, currencyDecimalPlaces)
         if (!resolved.priceRow) {
           outcomes[index] = { index, status: 'rejected', reason: 'product_not_priceable' }

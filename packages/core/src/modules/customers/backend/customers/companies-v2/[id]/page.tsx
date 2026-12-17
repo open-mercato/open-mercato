@@ -67,7 +67,12 @@ const ContactPointsSection = React.lazy(async () => ({
 }))
 
 type CompanyDetailOverview = CompanyOverview & {
-  company: CompanyOverview['company'] & { createdByUserId?: string | null; updatedAt?: string | null; updated_at?: string | null }
+  company: CompanyOverview['company'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+    updatedAt?: string | null
+    updated_at?: string | null
+  }
 }
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
@@ -587,6 +592,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.company.createdByUserId}
+            createdByName={data.company.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}

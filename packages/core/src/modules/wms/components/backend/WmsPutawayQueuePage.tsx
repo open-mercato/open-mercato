@@ -19,6 +19,7 @@ import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -84,6 +85,11 @@ function toNumber(value: string | number | null | undefined): number {
 }
 
 export default function WmsPutawayQueuePage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedPutawayQueue key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
   const access = useWmsInventoryMutationAccess()
   const queryClient = useQueryClient()
@@ -120,15 +126,16 @@ export default function WmsPutawayQueuePage() {
     return () => window.clearInterval(timer)
   }, [])
 
-  const queryKey = React.useMemo(
-    () => ['wms-putaway-queue', page, statusFilter, sorting],
-    [page, sorting, statusFilter],
+  const queueQueryKey = React.useMemo(() => ['wms-putaway-queue', scopeVersion], [scopeVersion])
+  const refreshTasks = React.useCallback(
+    () => queryClient.invalidateQueries({ queryKey: queueQueryKey }),
+    [queryClient, queueQueryKey],
   )
 
   const tasksQuery = useQuery({
-    queryKey,
+    queryKey: [...queueQueryKey, page, statusFilter, sorting],
     placeholderData: keepPreviousData,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const sortCol = sorting[0]
       const base = {
         page: String(page),
@@ -141,6 +148,7 @@ export default function WmsPutawayQueuePage() {
         if (status) params.set('status', status)
         const call = await apiCall<PagedResponse<PutawayTaskRow>>(
           `/api/wms/putaway-tasks?${params.toString()}`,
+          { signal },
         )
         if (!call.ok) {
           await raiseCrudError(
@@ -206,7 +214,7 @@ export default function WmsPutawayQueuePage() {
       if (!refreshed) return
       setLockOverrides((prev) => ({ ...prev, [taskId]: refreshed }))
       queryClient.setQueriesData<PagedResponse<PutawayTaskRow>>(
-        { queryKey: ['wms-putaway-queue'] },
+        { queryKey: queueQueryKey },
         (previous) => {
           if (!previous?.items) return previous
           return {
@@ -218,7 +226,7 @@ export default function WmsPutawayQueuePage() {
         },
       )
     },
-    [queryClient],
+    [queryClient, queueQueryKey],
   )
 
   const postTaskAction = React.useCallback(
@@ -250,7 +258,7 @@ export default function WmsPutawayQueuePage() {
           if (!call.ok) {
             const refreshLockFromConflict = () => {
               applyLockTokenFromConflict(taskId, call.status, call.result)
-              void queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
+              void refreshTasks()
             }
             if (
               surfaceRecordConflict({ status: call.status, body: call.result }, t, {
@@ -272,10 +280,10 @@ export default function WmsPutawayQueuePage() {
         mutationPayload: body,
       })
       if (conflictHandled) return 'conflict'
-      await queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
+      await refreshTasks()
       return 'ok'
     },
-    [applyLockTokenFromConflict, mutationContext, queryClient, runMutation, t],
+    [applyLockTokenFromConflict, mutationContext, refreshTasks, runMutation, t],
   )
 
   const resolveRowUpdatedAt = React.useCallback(
@@ -660,7 +668,7 @@ export default function WmsPutawayQueuePage() {
           onConflict={(taskId, status, body) => {
             applyLockTokenFromConflict(taskId, status, body)
           }}
-          onSuccess={() => void tasksQuery.refetch()}
+          onSuccess={() => void refreshTasks()}
         />
       ) : null}
       {access.canAdjust ? (
@@ -669,7 +677,7 @@ export default function WmsPutawayQueuePage() {
           onOpenChange={setCompleteOpen}
           access={access}
           task={activeTask}
-          onSuccess={() => void tasksQuery.refetch()}
+          onSuccess={() => void refreshTasks()}
         />
       ) : null}
       {access.canMove ? (

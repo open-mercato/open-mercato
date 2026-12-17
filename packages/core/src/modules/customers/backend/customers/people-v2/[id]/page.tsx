@@ -69,7 +69,10 @@ const ContactPointsSection = React.lazy(async () => ({
 }))
 
 type PersonDetailOverview = PersonOverview & {
-  person: PersonOverview['person'] & { createdByUserId?: string | null }
+  person: PersonOverview['person'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+  }
 }
 
 export default function PersonDetailV2Page({ params }: { params?: { id?: string } }) {
@@ -595,6 +598,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             actions={<InjectionSpot spotId={extensionPoints.hosts.personHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.person.createdByUserId}
+            createdByName={data.person.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}

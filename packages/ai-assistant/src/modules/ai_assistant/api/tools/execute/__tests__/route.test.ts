@@ -82,6 +82,7 @@ describe('POST /api/ai_assistant/tools/execute — audit', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ success: true, result: { id: 'p-1' } })
+    expect(executeToolMock.mock.calls[0][2].abortSignal).toBeInstanceOf(AbortSignal)
     expect(accessLogEntries).toHaveLength(1)
     expect(accessLogEntries[0]).toMatchObject({
       tenantId: 'tenant-1',
