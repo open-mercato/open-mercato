@@ -84,8 +84,9 @@ async function timed(action: () => Promise<unknown>): Promise<number> {
 
 describeBenchmark('persistent cache sealing benchmark: people list route and Vault key resolution', () => {
   const scope = { tenantId: mockActor.tenantId, organizationId: mockActor.orgId }
-  const processes: MikroORM[] = []
   const containers: StartedTestContainer[] = []
+  let schemaOrm: MikroORM | null = null
+  let activeOrm: MikroORM | null = null
   let ormConfig: Parameters<typeof MikroORM.init>[0]
   let redisUrl: string
   let admin: Redis
@@ -93,23 +94,26 @@ describeBenchmark('persistent cache sealing benchmark: people list route and Vau
 
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
+    const trackContainer = (started: Promise<StartedTestContainer>) => started.then((container) => {
+      containers.push(container)
+      return container
+    })
     const [postgres, redis, vault] = await Promise.all([
-      new GenericContainer('postgres:16-alpine')
+      trackContainer(new GenericContainer('postgres:16-alpine')
         .withEnvironment({ POSTGRES_DB: 'sealing_bench', POSTGRES_USER: 'sealing_bench', POSTGRES_PASSWORD: 'sealing_bench' })
         .withExposedPorts(5432)
         .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
-        .start(),
-      new GenericContainer('redis:7-alpine')
+        .start()),
+      trackContainer(new GenericContainer('redis:7-alpine')
         .withExposedPorts(6379)
         .withWaitStrategy(Wait.forLogMessage('Ready to accept connections'))
-        .start(),
-      new GenericContainer('hashicorp/vault:1.18')
+        .start()),
+      trackContainer(new GenericContainer('hashicorp/vault:1.18')
         .withEnvironment({ VAULT_DEV_ROOT_TOKEN_ID: VAULT_TOKEN, VAULT_DEV_LISTEN_ADDRESS: '0.0.0.0:8200' })
         .withExposedPorts(8200)
         .withWaitStrategy(Wait.forLogMessage('Development mode should NOT be used'))
-        .start(),
+        .start()),
     ])
-    containers.push(postgres, redis, vault)
     redisUrl = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}/0`
     admin = new Redis(redisUrl, { protocol: 2 })
 
@@ -139,8 +143,7 @@ describeBenchmark('persistent cache sealing benchmark: people list route and Vau
       user: 'sealing_bench',
       password: 'sealing_bench',
     }
-    const schemaOrm = (await MikroORM.init(ormConfig)) as unknown as MikroORM
-    processes.push(schemaOrm)
+    schemaOrm = (await MikroORM.init(ormConfig)) as unknown as MikroORM
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
     const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Sealing benchmark tenant' }, { partial: true })
@@ -173,11 +176,14 @@ describeBenchmark('persistent cache sealing benchmark: people list route and Vau
   afterAll(async () => {
     mockRequestContainer = null
     try {
-      await activeCache?.close?.()
-      await admin?.quit()
-      for (const orm of processes) await orm.close(true)
+      await Promise.allSettled([
+        activeCache?.close?.(),
+        admin?.quit(),
+        activeOrm?.close(true),
+        schemaOrm?.close(true),
+      ])
     } finally {
-      await Promise.all(containers.map((container) => container.stop()))
+      await Promise.allSettled(containers.map((container) => container.stop()))
       jest.restoreAllMocks()
     }
   })
@@ -200,10 +206,15 @@ describeBenchmark('persistent cache sealing benchmark: people list route and Vau
 
   /** A fresh app process: new ORM, cold KMS and key caches, the request container shape of createRequestContainer. */
   async function startAppProcess() {
+    if (activeOrm) {
+      const previous = activeOrm
+      activeOrm = null
+      await previous.close(true)
+    }
     TenantDataEncryptionService.resetProcessKeyCachesForTests()
     resetKmsServiceForTests()
     const orm = (await MikroORM.init(ormConfig)) as unknown as MikroORM
-    processes.push(orm)
+    activeOrm = orm
     const kms = createKmsService()
     registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em, { kms }))
     const commandBus = new CommandBus()
@@ -334,12 +345,23 @@ describeBenchmark('persistent cache sealing benchmark: people list route and Vau
             try {
               afterExpiryGet.push(await timed(async () => { value = await runWithCacheTenant(scope.tenantId, () => cache.get(key)) }))
               expect(value).toEqual(payload)
-              afterExpirySet.push(await timed(() => runWithCacheTenant(scope.tenantId, () => cache.set(`${key}:expiry`, payload))))
             } finally {
               clock.mockRestore()
             }
           } else {
-            coldSet.push(await timed(() => runWithCacheTenant(scope.tenantId, () => cache.set(key, payload))))
+            const coldSetKey = `${key}:cold:${iteration}`
+            const expirySetKey = `${key}:expiry:${iteration}`
+            coldSet.push(await timed(() => runWithCacheTenant(scope.tenantId, () => cache.set(coldSetKey, payload))))
+            expect(await runWithCacheTenant(scope.tenantId, () => cache.get(coldSetKey))).toEqual(payload)
+            // Same process, 15 minutes later: the Vault DEK cache entry has expired.
+            const realNow = Date.now.bind(Date)
+            const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + DEK_CACHE_EXPIRY_MS + 1_000)
+            try {
+              afterExpirySet.push(await timed(() => runWithCacheTenant(scope.tenantId, () => cache.set(expirySetKey, payload))))
+              expect(await runWithCacheTenant(scope.tenantId, () => cache.get(expirySetKey))).toEqual(payload)
+            } finally {
+              clock.mockRestore()
+            }
           }
         }
       }

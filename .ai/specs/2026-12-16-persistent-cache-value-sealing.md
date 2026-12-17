@@ -61,22 +61,22 @@ Measured by `cache-sealing.benchmark.pg.test.ts`: the production people list rou
 
 | Mode | Stored (list entry + metadata) | Miss p50 / p95 (n=90) | Hit p50 / p95 (n=300) |
 | --- | --- | --- | --- |
-| `off` | 62.1 KB | 56.7 / 62.6 | 45.8 / 49.7 |
-| `write` | 79.0 KB | 55.2 / 61.7 | 46.4 / 50.0 |
+| `off` | 62.1 KB | 54.8 / 62.2 | 44.3 / 49.3 |
+| `write` | 79.0 KB | 54.9 / 60.1 | 44.5 / 50.2 |
 
-The sealing cost on the route is lost in run-to-run noise: +0.6 ms p50 and +0.4 ms p95 on a hit, and no measurable difference on a miss, where the database read and row decryption dominate. A second run on the same, otherwise busy machine gave hit p50 44.9 (`off`) / 44.8 (`write`) and miss p50 58.4 / 60.8. Its p95 values swung by up to 30 ms in both modes, so only the p50 deltas are meaningful at this sample size. A hit still costs ~46 ms because the people route's `afterList` hook re-reads and decrypts the listed entities and profiles on every request, cached or not. That cost is independent of sealing.
+The sealing cost on the route is lost in run-to-run noise: +0.3 ms p50 and +0.9 ms p95 on a hit, and no measurable difference on a miss, where the database read and row decryption dominate. Earlier runs on the same, busier machine gave hit p50 45.8 (`off`) / 46.4 (`write`) and 44.9 / 44.8, and miss p50 56.7 / 55.2 and 58.4 / 60.8 (with noisier p95 values on the busy machine, so only the p50 deltas are meaningful at this sample size). A hit still costs ~45 ms because the people route's `afterList` hook re-reads and decrypts the listed entities and profiles on every request, cached or not. That cost is independent of sealing.
 
-First sealed cache operation through the same Vault, 15 fresh processes per row (new ORM, KMS and key caches, Redis already connected). The 15-minute case advances the clock past `DEFAULT_VAULT_DEK_TTL_MS` in a warm process:
+First sealed cache operation through the same Vault, 15 fresh processes per operation (new ORM, KMS and key caches, Redis already connected). The 15-minute `get` and `set` cases each advance the clock past `DEFAULT_VAULT_DEK_TTL_MS` in a separate warm process so both hit Vault:
 
 | Case | p50 / p95 |
 | --- | --- |
-| Cold start, first `get` (sealed hit) | 3.0 / 21.2 |
-| Cold start, first `set` | 1.8 / 8.9 |
-| Warm `get`, same process | 0.8 / 3.5 |
-| After DEK cache expiry, first `get` | 2.6 / 5.8 |
-| After DEK cache expiry, first `set` | 1.5 / 4.0 |
+| Cold start, first `get` (sealed hit) | 1.6 / 2.4 |
+| Cold start, first `set` | 2.4 / 3.0 |
+| Warm `get`, same process | 0.4 / 0.7 |
+| After DEK cache expiry, first `get` | 1.4 / 2.4 |
+| After DEK cache expiry, first `set` | 2.1 / 2.9 |
 
-A local Vault round trip adds ~1–2 ms at p50, paid once per tenant and process and again after each expiry. The second run measured 1.8 / 2.1 (cold `get`), 2.5 / 3.2 (cold `set`), 0.5 / 0.6 (warm `get`), 1.3 / 1.8 and 1.0 / 1.2 (after expiry). The 21 ms cold p95 above was therefore a scheduling outlier and not a Vault cost. A remote Vault adds its network round trip to these figures once per tenant every 15 minutes, which the budget's once-per-tenant-and-process rule allows.
+A local Vault round trip adds ~1–2 ms at p50, paid once per tenant and process and again after each expiry. A remote Vault adds its network round trip to these figures once per tenant every 15 minutes, which the budget's once-per-tenant-and-process rule allows.
 
 ### Feasibility within the current package boundaries
 
