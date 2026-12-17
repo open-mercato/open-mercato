@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -39,9 +39,27 @@ export default function CurrencyFetchingConfig() {
   const t = useT()
   const locale = useLocale()
   const [configs, setConfigs] = useState<FetchConfig[]>([])
+  const [draftSyncTimes, setDraftSyncTimes] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [fetching, setFetching] = useState<string | null>(null)
   const [initializing, setInitializing] = useState(false)
+  const mountedRef = useRef(true)
+  const syncTimeInFlightRef = useRef<Set<string>>(new Set())
+  const pendingSyncTimeRef = useRef<Map<string, string>>(new Map())
+  const latestUpdatedAtRef = useRef<Map<string, string | null | undefined>>(new Map())
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const recordConfigVersions = useCallback((items: FetchConfig[]) => {
+    for (const item of items) {
+      latestUpdatedAtRef.current.set(item.id, item.updatedAt)
+    }
+  }, [])
 
   // Available providers that should be configured
   const availableProviders = useMemo(() => ['NBP', 'nbp_average', 'Raiffeisen Bank Polska'], [])
@@ -93,14 +111,16 @@ export default function CurrencyFetchingConfig() {
       // Reload configs after initialization
       const { result } = await apiCall('/api/currencies/fetch-configs')
       if (result?.configs) {
-        setConfigs(result.configs as FetchConfig[])
+        const refreshed = result.configs as FetchConfig[]
+        recordConfigVersions(refreshed)
+        setConfigs(refreshed)
       }
     } catch (err: any) {
       logger.error('Failed to initialize providers', { err })
     } finally {
       setInitializing(false)
     }
-  }, [createProviderConfig])
+  }, [createProviderConfig, recordConfigVersions])
 
   const loadConfigs = useCallback(async () => {
     try {
@@ -108,6 +128,7 @@ export default function CurrencyFetchingConfig() {
 
       if (result?.configs) {
         const existingConfigs = result.configs as FetchConfig[]
+        recordConfigVersions(existingConfigs)
         setConfigs(existingConfigs)
 
         // Check if we need to initialize any missing providers
@@ -126,14 +147,15 @@ export default function CurrencyFetchingConfig() {
     } finally {
       setLoading(false)
     }
-  }, [availableProviders, initializeMissingProviders, t])
+  }, [availableProviders, initializeMissingProviders, recordConfigVersions, t])
 
   const toggleEnabled = useCallback(async (configId: string, currentValue: boolean, updatedAt?: string | null) => {
     try {
+      const version = latestUpdatedAtRef.current.get(configId) ?? updatedAt
       const call = await runMutation({
         operation: async () => {
           const response = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(updatedAt),
+            buildOptimisticLockHeader(version),
             () =>
               apiCall('/api/currencies/fetch-configs', {
                 method: 'PUT',
@@ -163,6 +185,7 @@ export default function CurrencyFetchingConfig() {
 
       const result = call.result as { config?: FetchConfig } | null
       if (result?.config) {
+        latestUpdatedAtRef.current.set(configId, result.config.updatedAt)
         setConfigs((prev) =>
           prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
         )
@@ -180,47 +203,81 @@ export default function CurrencyFetchingConfig() {
   }, [mutationContextId, retryLastMutation, runMutation, t])
 
   const updateSyncTime = useCallback(async (configId: string, syncTime: string, updatedAt?: string | null) => {
+    setDraftSyncTimes((prev) => (prev[configId] === syncTime ? prev : { ...prev, [configId]: syncTime }))
+    if (!latestUpdatedAtRef.current.has(configId)) {
+      latestUpdatedAtRef.current.set(configId, updatedAt)
+    }
+    if (syncTimeInFlightRef.current.has(configId)) {
+      pendingSyncTimeRef.current.set(configId, syncTime)
+      return
+    }
+    syncTimeInFlightRef.current.add(configId)
+    let targetTime: string | undefined = syncTime
+    let lastSavedTime: string | undefined
     try {
-      const call = await runMutation({
-        operation: async () => {
-          const response = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(updatedAt),
-            () =>
-              apiCall('/api/currencies/fetch-configs', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  id: configId,
-                  syncTime: syncTime || null,
+      while (targetTime !== undefined && mountedRef.current) {
+        const version = latestUpdatedAtRef.current.get(configId) ?? updatedAt
+        const timeToSave = targetTime
+        const call = await runMutation({
+          operation: async () => {
+            const response = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(version),
+              () =>
+                apiCall('/api/currencies/fetch-configs', {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    id: configId,
+                    syncTime: timeToSave || null,
+                  }),
                 }),
-              }),
-          )
-          if (!response.ok) {
-            throw Object.assign(new Error('[internal] currencies.fetchConfig.updateSyncTime failed'), {
-              status: response.status,
-              ...((response.result as Record<string, unknown> | null) ?? {}),
-            })
-          }
-          return response
-        },
-        context: {
-          formId: mutationContextId,
-          resourceKind: 'currencies.fetch_config',
-          resourceId: configId,
-          retryLastMutation,
-        },
-        mutationPayload: { id: configId, syncTime: syncTime || null },
-      })
+            )
+            if (!response.ok) {
+              throw Object.assign(new Error('[internal] currencies.fetchConfig.updateSyncTime failed'), {
+                status: response.status,
+                ...((response.result as Record<string, unknown> | null) ?? {}),
+              })
+            }
+            return response
+          },
+          context: {
+            formId: mutationContextId,
+            resourceKind: 'currencies.fetch_config',
+            resourceId: configId,
+            retryLastMutation,
+          },
+          mutationPayload: { id: configId, syncTime: timeToSave || null },
+        })
 
-      const result = call.result as { config?: FetchConfig } | null
-      if (result?.config) {
-        setConfigs((prev) =>
-          prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
-        )
+        const result = call.result as { config?: FetchConfig } | null
+        if (result?.config) {
+          latestUpdatedAtRef.current.set(configId, result.config.updatedAt)
+          if (mountedRef.current) {
+            setConfigs((prev) =>
+              prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
+            )
+          }
+        }
+        lastSavedTime = timeToSave
+        const queued = pendingSyncTimeRef.current.get(configId)
+        pendingSyncTimeRef.current.delete(configId)
+        targetTime = queued !== undefined && queued !== lastSavedTime ? queued : undefined
       }
     } catch (err: any) {
-      if (extractOptimisticLockConflict(err)) return
-      flash(err.message || t('currencies.fetch.error_update_sync_time'), 'error')
+      pendingSyncTimeRef.current.delete(configId)
+      if (!extractOptimisticLockConflict(err)) {
+        flash(err.message || t('currencies.fetch.error_update_sync_time'), 'error')
+      }
+    } finally {
+      syncTimeInFlightRef.current.delete(configId)
+      if (mountedRef.current && !pendingSyncTimeRef.current.has(configId)) {
+        setDraftSyncTimes((prev) => {
+          if (!(configId in prev)) return prev
+          const next = { ...prev }
+          delete next[configId]
+          return next
+        })
+      }
     }
   }, [mutationContextId, retryLastMutation, runMutation, t])
 
@@ -358,7 +415,7 @@ export default function CurrencyFetchingConfig() {
                       {t('currencies.fetch.sync_time')}:
                     </label>
                     <TimeInput
-                      value={config.syncTime || '09:00'}
+                      value={draftSyncTimes[config.id] ?? (config.syncTime || '09:00')}
                       onChange={(time) => updateSyncTime(config.id, time, config.updatedAt)}
                     />
                   </div>

@@ -10,14 +10,18 @@ const apiCallMock = jest.fn()
 const flashMock = jest.fn()
 const runMutationMock = jest.fn(({ operation }: { operation: () => unknown }) => operation())
 const retryLastMutationMock = jest.fn()
+const scopedHeadersSpy = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
-  withScopedApiRequestHeaders: (_headers: unknown, run: () => unknown) => run(),
+  withScopedApiRequestHeaders: (headers: unknown, run: () => unknown) => {
+    scopedHeadersSpy(headers)
+    return run()
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
-  buildOptimisticLockHeader: () => ({}),
+  buildOptimisticLockHeader: (updatedAt?: string | null) => (updatedAt ? { 'If-Unmodified-Since': updatedAt } : {}),
   extractOptimisticLockConflict: () => null,
 }))
 
@@ -180,7 +184,7 @@ describe('CurrencyFetchingConfig', () => {
         result: { configs: [enabledNbp, disabledRaiffeisen] },
       })
 
-      const { container } = renderWithProviders(<CurrencyFetchingConfig />)
+      renderWithProviders(<CurrencyFetchingConfig />)
       await waitFor(() => expect(screen.getAllByRole('switch').length).toBeGreaterThan(0))
 
       // toggle (PUT)
@@ -188,9 +192,9 @@ describe('CurrencyFetchingConfig', () => {
       await waitFor(() => expect(runMutationMock).toHaveBeenCalled())
       expect(runMutationMock.mock.calls.at(-1)?.[0]?.context?.resourceKind).toBe('currencies.fetch_config')
 
-      // sync-time (PUT) — the DS TimeInput renders hour/minute number inputs, not a raw input[type=time].
+      // sync-time (PUT)
       runMutationMock.mockClear()
-      const hourInput = container.querySelectorAll('input[type="number"]')[0] as HTMLInputElement
+      const hourInput = screen.getByRole('spinbutton', { name: 'Hour', exact: true })
       expect(hourInput).toBeTruthy()
       fireEvent.change(hourInput, { target: { value: '10' } })
       await waitFor(() => expect(runMutationMock).toHaveBeenCalled())
@@ -218,6 +222,74 @@ describe('CurrencyFetchingConfig', () => {
 
       await waitFor(() => expect(runMutationMock).toHaveBeenCalled())
       expect(runMutationMock.mock.calls.at(-1)?.[0]?.context?.resourceKind).toBe('currencies.fetch_config')
+    })
+
+    it('serializes rapid two-digit time edits against the returned version without clobbering the draft', async () => {
+      const initialConfig = {
+        ...enabledNbp,
+        syncTime: '00:00',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const secondVersion = '2026-01-01T00:00:01.000Z'
+      const thirdVersion = '2026-01-01T00:00:02.000Z'
+      let resolveFirstPut: ((value: unknown) => void) | null = null
+      const putRequests: Array<{ body: { id: string; syncTime: string | null }; headers: unknown }> = []
+
+      apiCallMock.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
+        if (!init?.method || init.method === 'GET') {
+          return Promise.resolve({ ok: true, status: 200, result: { configs: [initialConfig, disabledNbpAverage, disabledRaiffeisen] } })
+        }
+        if (url === '/api/currencies/fetch-configs' && init.method === 'PUT') {
+          const body = JSON.parse(init.body ?? '{}') as { id: string; syncTime: string | null }
+          const headers = scopedHeadersSpy.mock.calls.at(-1)?.[0]
+          putRequests.push({ body, headers })
+          if (putRequests.length === 1) {
+            return new Promise((resolve) => {
+              resolveFirstPut = resolve
+            })
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            result: { config: { ...initialConfig, syncTime: body.syncTime, updatedAt: thirdVersion } },
+          })
+        }
+        return Promise.resolve({ ok: true, status: 200, result: {} })
+      })
+
+      renderWithProviders(<CurrencyFetchingConfig />)
+      const hourInput = await screen.findByRole('spinbutton', { name: 'Hour', exact: true }) as HTMLInputElement
+
+      // Type "1" then "1" before the first PUT resolves.
+      fireEvent.focus(hourInput)
+      fireEvent.change(hourInput, { target: { value: '1' } })
+      await waitFor(() => expect(putRequests).toHaveLength(1))
+      expect(putRequests[0]).toEqual({
+        body: { id: 'cfg-nbp', syncTime: '01:00' },
+        headers: { 'If-Unmodified-Since': initialConfig.updatedAt },
+      })
+
+      fireEvent.change(hourInput, { target: { value: '11' } })
+      expect(hourInput.value).toBe('11')
+      // Competing PUT must not fire while the first save is still in flight.
+      expect(putRequests).toHaveLength(1)
+
+      // Resolving the first PUT must preserve the newer "11" draft and queue the second PUT with the updated version.
+      resolveFirstPut?.({
+        ok: true,
+        status: 200,
+        result: { config: { ...initialConfig, syncTime: '01:00', updatedAt: secondVersion } },
+      })
+
+      await waitFor(() => expect(putRequests).toHaveLength(2))
+      expect(putRequests[1]).toEqual({
+        body: { id: 'cfg-nbp', syncTime: '11:00' },
+        headers: { 'If-Unmodified-Since': secondVersion },
+      })
+      expect(hourInput.value).toBe('11')
+      fireEvent.blur(hourInput)
+      expect(hourInput.value).toBe('11')
+      expect(flashMock).not.toHaveBeenCalled()
     })
   })
 })
