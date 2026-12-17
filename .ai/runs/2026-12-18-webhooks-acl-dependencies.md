@@ -37,3 +37,5 @@ PR: #13049
 ### Phase 2: Validation
 
 - [ ] 2.1 Verify the focused regression and record the validation gate results.
+
+The scoped Jest regression and webhook package typecheck passed. The repository test gate stops at `TC-DOCS-GDPR-001` because `storefront-ui` is missing from the GDPR sub-processor inventory. The same test fails on base `6a77ed30ba`. See PR #13049 for the validation results.
