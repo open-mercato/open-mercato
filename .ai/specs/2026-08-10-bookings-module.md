@@ -2295,7 +2295,8 @@ store dates as instants anyway.
 This subsection is written so a maintainer can answer yes or no. Adding a production dependency is
 an "Ask First" item of the root `AGENTS.md`, and the review that merged this document excluded "the
 dependency/architecture choices still gated in §21/§26" from its approval (pkarw, review of #8063).
-Only steps 9–13 of the plan wait for the answer (section 22).
+Step 9 of the plan waits for the answer, and with it the parts of steps 10, 12 and 13 that sit on
+the timeline screen (section 22).
 
 **The request.** Accept `vis-timeline` and the packages it needs as production dependencies of
 `packages/bookings` — of that package only — loaded lazily on the timeline screen and imported in
@@ -2382,8 +2383,8 @@ is a timeline engine written from scratch — more code than the whole component
 
 **If the answer is no.** The adapter file is the only thing that changes. We would build the same
 component on `react-big-schedule` and bring its measurements — bundle size and a load test with
-thousands of bars — to the maintainers before step 9 starts. Steps 1–8, and the customer tab and
-the extension points of the forms and tables, do not depend on the answer.
+thousands of bars — to the maintainers before step 9 starts. Steps 1–8, the customer tab and the
+extension points of the forms and tables do not depend on the answer.
 
 ### On duplicating logic
 
@@ -4374,46 +4375,139 @@ cover five languages.
 
 ### What we do not know yet
 
-- Whether the maintainers accept `vis-timeline` as a new production dependency. It is already
-  proven in a client project on Open Mercato and compared with four alternatives in section 11; if
-  the maintainers have another library in mind, we will evaluate it.
-- Whether moving the `customers` calendar onto the shared `ui` schedule view (section 11) is enough
-  as a follow-up issue owned by `customers`, or should be part of this work.
-- Whether a dedicated override domain for the module's occupancy sources is wanted in `modules.ts`,
-  so an application could switch one source off by id. Today it builds the set without it through
-  `overrides.di` (section 20); a new domain is a change to `shared`, so it is the maintainers' call.
-- Planner's write-side timezone anchors remain in flight (issue #5862, open PR #5868). Before
-  phase 1, agree how the additive reader of section 5 reuses the existing opt-in zone-aware
-  recurrence path and handles rows from legacy writers; do not change the default semantics of
-  existing callers or introduce a second timezone engine (section 8).
-- Whether the planner maintainers accept the read method in the shape of section 5, now with the
-  working windows of section 18.
-- Whether the eleven-hour limit of the day-of-window rule (section 8) ever matters. No known
-  deployment is affected today; if one appears, the fix is on the planner write side.
-- Whether the maintainers confirm `bookings` as the module identifier. Today the rename is
-  text; after the first release it would follow the compatibility protocol.
-- Whether this document should be split, the way `wms` is: a roadmap for all four phases and a
-  specification per phase, starting with phase 1. The rule of `om-spec-writing` asks to raise it,
-  because phases 3 and 4 are capabilities of their own.
-- Self-service booking (phase 4) reverses the chain: the customer asks, staff answers. Section 19
-  gives defaults for every question below; they need the maintainers' and design's confirmation:
-  whether a customer must log in to book (default: no, optional per page; an anonymous request is
-  linked to a customer only by staff); what limits protect
-  the page from abuse (default: rate limit, origin check, idempotency, fourteen days of slots per
-  call, no CAPTCHA built in); how
-  long a request waits for confirmation and what happens when nobody confirms it (default:
-  twenty-four hours, then it expires and frees the slot); what the customer sees while waiting
-  (default: a "request received" page and an e-mail on the decision).
-- Mockups of every screen of phases 1–4, to be accepted by design before implementation.
-- How the visit example of the calendar's configurable event types should evolve once `bookings`
-  exists: consult the module's occupancy service, give way to it, or stay as a separate example
-  (section 1). The proposal is one store of occupancy.
-- Whether the `staff` directory service this module needs is added in this change or by the
-  `staff` maintainers first, from their proposed directory spec (section 6).
-- Whether `@date-fns/tz` is accepted next to `date-fns`, or the module should use core's
-  `date-fns-tz` (section 8). The adapter makes either a change of one file.
-- Whether a crew's unavailability should follow from its members' (section 6). Today a team has
-  no availability of its own in planner, and its row shows "unavailability unknown".
+Re-read against `main` on 17 December 2026 (`146e75f63f`). The list of version 4.3 mixed three
+kinds of item: questions the repository has answered since, decisions that belong to the
+maintainers, and questions only the proposal's owner can answer. They are separated here. Every
+decision for the maintainers is written as a proposal with its alternative and the step of
+phase 1 it holds up, so it can be answered with a yes or a no on the pull request.
+
+The frame for all of it is the review that merged this document: "This review approves the Proposed
+document for review/merging, not runtime implementation or the dependency/architecture choices
+still gated in §21/§26" (pkarw,
+[review of #8063](https://github.com/open-mercato/open-mercato/pull/8063#pullrequestreview-5671643634)).
+The status of the document stays `Proposed`; changing it is the maintainers' action.
+
+#### Answered by the repository since version 4.3
+
+| Earlier question | Answer | Evidence on `main` |
+|---|---|---|
+| Is `@date-fns/tz` accepted, or should the module use `date-fns-tz`? | `@date-fns/tz` — it is already a production dependency | `packages/core/package.json`, `packages/ui/package.json` (`^1.4.1`), since #9453 |
+| Are the mockups accepted by design before implementation? | Yes, for phase 1 only | zielivia approved #11480: "**What this approval covers.** Phase 1, as the 25 November round." and "I am not approving the phase 2 screens" ([review](https://github.com/open-mercato/open-mercato/pull/11480#pullrequestreview-6329985386)) |
+| Planner's write-side zone anchor, "open PR #5868" | #5868 was closed unmerged; its successor #8110 is merged, and planner's editors anchor in the declared zone. Older rows are not re-anchored. What is left of this question is decision 4 below | `planner/commands/availability-date-specific.ts`, `planner/lib/availabilityTimezone.ts`, `upgrade-notes/versions/0.8.0-to-0.9.0.md` |
+| Must `notifications` change so that more than 200 holders are reached? | No — it already authorizes candidates in batches, and restricts to the organization when the call carries one | `notifications/lib/notificationService.ts` (`FEATURE_AUTHORIZATION_BATCH_SIZE`), since #12212 |
+| Must `customers` declare `detail:customers.person:tabs`? | No — it is declared and rendered | `customers/extension-points.ts`, `customers/backend/customers/people-v2/[id]/page.tsx`, since #8269 |
+| Must the editable-entities guard and the record-locks audit be extended beyond `packages/core`? | No — both already reach other packages; the module adds map entries only | `packages/core/src/__tests__/support/moduleSourceDirs.ts`, `optimistic-lock-editable-entities.test.ts`, `record-locks-coverage.test.ts` |
+| Does a new module need entries in the inventories of `packages/enterprise`? | No, as long as its column names stay on the enterprise secrets lists and every table has `tenant_id` (section 22, step 2) | `packages/enterprise/src/modules/data_exit/lib/inventory.ts`, `lib/secretsDenylist.ts`, `__tests__/secrets-and-scope-guard.test.ts`; `record_locks/lib/config.ts` |
+| Does the planner availability service have production callers? | Yes — `staff`, since #10386. The read method must leave them untouched (section 5) | `staff/api/availability/windows/route.ts`, `staff/lib/availabilityWindows.ts` |
+
+#### Decisions for the maintainers that hold up phase 1
+
+1. **The planner read method: shape and database access.** *For: planner maintainers. Holds up:
+   step 1.*
+   Proposal: `getUnavailabilityWindows`, optional on `PlannerAvailabilityService`, with the
+   signature of section 5; the default implementation gets a lazy entity-manager resolver from
+   planner's registrar and accepts the caller's `em`; the expansion is an exported pure function.
+   Alternative: keep the service pure, export only the pure function, and let each provider load
+   planner's rules itself, as `staff` does today.
+2. **Precedence between a subject's rules and its schedule's.** *For: planner maintainers. Holds
+   up: step 1.*
+   Proposal: own unavailability rules always count; the schedule's count too unless the subject
+   has an own availability rule — the rule `staff` uses.
+   Alternative: any own rule switches the schedule off, as planner's editor shows it and as
+   version 4.3 said; then one approved leave hides the schedule's unavailability, and the timeline
+   disagrees with the `staff` calendar.
+3. **Two calculations of a person's unavailability.** *For: planner and staff maintainers. Holds
+   up: step 1 (what its cross-check test asserts).*
+   Proposal (option A of section 5): `staff/lib/availabilityWindows.ts` stays as it is, a
+   cross-check test pins the agreement on days, and a follow-up issue moves its one-off expansion
+   to planner's shared function.
+   Alternative (option B): `staff` moves to the shared function in the same work, which changes
+   the response of `GET /api/staff/availability/windows` for one-off rules.
+4. **Rules written before #8110.** *For: planner maintainers. Holds up: step 1.*
+   Proposal: the read method needs nothing more from #5862 — it returns every rule as stored, and
+   the day-of-window rule of section 8 places old and new anchors.
+   Alternative: wait until #5862 is closed with a re-anchoring of old rows, and drop the fallbacks
+   of section 8 for them.
+5. **The `staff` directory service: contract and who delivers it.** *For: staff maintainers and
+   the holder of #4350. Holds up: the people and crews part of step 5.*
+   Proposal (option A of section 6): this work delivers `staffMemberDirectory` whole — the base
+   contract of `2026-07-15-staff-member-directory.md` and four optional list and lookup methods.
+   Alternative (option B): the staff maintainers deliver the base service first and this work adds
+   the four methods after it; the module can ship for things only until then.
+6. **`vis-timeline` as a production dependency of `packages/bookings`.** *For: maintainers. Holds
+   up: step 9, and the parts of steps 10, 12 and 13 that sit on the timeline screen.*
+   Proposal: accept the tree of section 11 — ten packages, MIT or Apache-2.0/MIT, about 161 KB
+   gzipped in the library's standalone build — with a chunk budget of 170 KB, lazy loading and one
+   adapter file.
+   Alternative: `react-big-schedule`, which we would measure and bring back before step 9.
+7. **`bookings` as the module id and package name.** *For: maintainers. Holds up: step 2.*
+   Proposal: confirm `bookings`, `packages/bookings` and `@open-mercato/bookings`, as the merged
+   #12757 already writes them. Ids freeze on the first release (section 23).
+   Alternative: name another id now, while the rename is still text.
+8. **How the changes to `planner` and `staff` reach `main`.** *For: maintainers. Holds up: nothing;
+   it orders the work.*
+   Proposal: two small pull requests first — the planner read method, and the staff directory
+   service — and then the one bookings pull request on top of them.
+   Alternative: everything in the one bookings pull request, with those two as its first commits.
+9. **CI configuration in the module skeleton.** *For: maintainers. Holds up: part of step 2.*
+   Proposal: the bookings change adds its entries to `.github/ci-scope.json` and
+   `.github/workflows/package-previews.yml` itself, as the changes that added `availability` and
+   `ledger` did. We ask because changing CI and PR automation is an "Ask First" item.
+   Alternative: a maintainer adds those two entries.
+10. **A package that depends on `@open-mercato/core` for domains still in core.** *For:
+    maintainers. Holds up: step 2.*
+    Proposal: `@open-mercato/bookings` depends on `@open-mercato/core` for `planner`, `resources`
+    and the soft-resolved `staff` until the modularization moves them, under the same exception the
+    modularization specification records for the eCommerce packages ("the six packages depend on
+    `@open-mercato/core`, as `@open-mercato/checkout` already does").
+    Alternative: wait for `planner` and `resources` to become packages first.
+
+#### Decisions for the maintainers that do not hold up phase 1
+
+11. **The `customers` calendar on the shared `ui` schedule view.** Proposal: a follow-up issue
+    owned by `customers`. Alternative: part of phase 2 of this work.
+12. **A dedicated override domain for occupancy sources in `modules.ts`.** Proposal: none; phase 1
+    uses the existing `overrides.di`. Alternative: a new domain, which is a change to `shared`.
+13. **Splitting this document.** Proposal: not before phase 1; when phase 2 starts, it gets its own
+    specification with schema-level contracts, and this document becomes the roadmap, the way `wms`
+    is organised. Alternative: split now.
+14. **The idempotency scope of public requests.** Proposal: "organization + page", as section 4
+    fixes it in phase 1 for phase 4. The other defaults of self-service booking (section 19) —
+    login, abuse limits, the waiting time, what the customer sees — are confirmed with phase 4's own
+    specification. Alternative: leave the scope open and accept a contract change in phase 4.
+15. **The visit example of the calendar's configurable event types.** Proposal: one store of
+    occupancy — the example consults the module's occupancy service once `bookings` exists.
+    Alternative: it stays a separate example.
+16. **The open pull request #11503 (`property_management`).** It adds its own bookings and
+    availability inside `packages/core/src/modules/property_management`. Proposal: the two stay
+    separate modules with separate tables — there is no name collision — and section 1's "one
+    store of occupancy" is read as "one store for the subjects this module reserves"; both changes
+    touch `apps/mercato/src/modules.ts` and the template's `modules.ts`, so the later one rebases.
+    Alternative: the maintainers name one of the two as the platform's booking engine before
+    either merges.
+
+#### Raised by design review, not adopted in this update
+
+In the review of #11480 the design reviewer proposed a first release wider than phase 1: "My
+proposal is a smaller MVP than phases 1 and 2 together. It is phase 1, plus three things from
+phase 2: bookings in minutes, the warning outside working hours, and the day board." The same
+review states the condition: "Whatever moves into the MVP has to reach that level in the
+specification first, in its own spec PR, with sections 4 and 22 rewritten for the new MVP." This
+update does not change the scope: phase 1 is the first delivery, as section 4 says. Whether the
+first release is widened is open between the proposal's owner and the maintainers.
+
+#### Questions for the proposal's owner
+
+These are product decisions of the team that proposes the module. They hold up no step of
+phase 1, and they are open — no default is assumed here.
+
+- **The eleven-hour limit of the day-of-window rule** (section 8). After #8110 it applies only to
+  rows written before that change by a server in a zone that is none of the rule's, the subject's,
+  UTC or the organization's, for a subject more than eleven hours from UTC. Open: accept it as a
+  documented limit of phase 1, or require a remedy before release.
+- **A crew's unavailability** (section 6). A team has no availability of its own in planner, so
+  its row shows "unavailability unknown". Open: whether a crew's unavailability should follow from
+  its members', and in which phase.
 
 ## 22. Implementation plan
 
@@ -4589,37 +4683,43 @@ release, under the rules of `BACKWARD_COMPATIBILITY.md`:
 | ACL features | `bookings.view`, `bookings.manage_bookings`, `bookings.manage_settings`, and those of later phases | frozen |
 | notification types | `bookings.conflict`, `bookings.coverage_gap`, `bookings.request`, `bookings.request_expiring` | frozen |
 | widget spot ids and extension hosts | every host in the module's `extension-points.ts` (section 20) | frozen |
-| DI keys | `bookingsOccupancyService`, `bookingsAvailabilityService`, the provider registry | stable |
+| DI keys | `bookingsOccupancyService`, `bookingsAvailabilityService`; in `staff`, `staffMemberDirectory` (section 6) | stable |
+| provider registry | the registry of subject providers (section 6) — functions exported from the module, not a DI key, because one key holds one implementation; their names are fixed with step 5 and listed in the module's `AGENTS.md` before the first release | stable from the first release |
 | availability contract | `createBookingsAvailabilityService`, `listBookingsOccupancySources`, `registerBookingsOccupancySource`, `registerBookingsPickingStrategy`, the source and strategy types, the ids `unavailability`, `working_hours` and `round_robin`, the import path `lib/availability` (section 20) | stable from the phase that ships each part (strategies: phase 3); only optional fields added, so an existing source or strategy keeps compiling |
 | services in code | `defineBookableService`, `seedBookableServices`, the definition type, the import path `lib/services`, the rule that an administrator's change wins over a later seed (section 16) | stable from phase 3; only optional fields added |
 | queue and scheduler | the `bookings-scan` queue, the `bookings-requests` queue (phase 4) and the fixed UUID of the scheduler entry | stable |
 | API routes | the routes of section 12 | stable; fields only added |
 | database | `bookings_*` tables | additive only |
 
-Five changes touch modules that already exist. Each is additive:
+Three changes touch modules that already exist. Each is additive. Version 4.3 listed five; the
+changes to `notifications` and `customers` are no longer needed, because `main` already has what
+they were to add (section 21).
 
-- **`notifications`**: notifying the holders of a feature restricted to one organization pages
-  through the candidates instead of returning nobody above 200. Callers that do not ask for the
-  organization restriction see no change.
+- **`staff`**: a read-only directory service under the DI key `staffMemberDirectory` — the base
+  contract its own specification defines (`.ai/specs/2026-07-15-staff-member-directory.md`), plus
+  four optional read methods: list team members, list teams, and look each up by id, returning
+  name, card link, schedule id, role ids and whether they are active (section 6). The key, the
+  exported types and the import path `@open-mercato/core/modules/staff` become stable surfaces on
+  release, and the service is added to the DI table of `staff/AGENTS.md`. Phase 3 adds one more
+  read method: the organization's team roles with their names and, when set, their teams, for
+  services defined in code (section 16). No entity, route or permission of `staff` changes, and
+  nothing in `staff` learns about reservations. Who delivers the base contract is a decision of
+  section 21.
 
-- **`staff`**: two new read-only methods on a directory service in its container — list team
-  members or teams of an organization with a search, and look them up by their own ids, returning
-  name, card link, schedule id, role ids and whether they are active. The proposed directory spec
-  of `staff` defines one method, keyed by user ids, for another consumer; these two sit next to it
-  on the same service. Phase 3 adds a third, also read-only: the organization's team roles with
-  their names and, when set, their teams, for services defined in code (section 16). No entity, route or permission of
-  `staff` changes, and nothing in `staff` learns about reservations.
-
-- **`planner`**: a new optional read method on the availability service it already registers,
-  reusing its existing opt-in timezone-aware recurrence machinery. Existing signatures, default
-  UTC behavior and callers are preserved; one-off raw-hour projection is additive. The service
-  has no production callers in the current-main code searched for this review.
-- **`customers`**: the declaration of the spot `detail:customers.person:tabs`, which the person page
-  already renders and other modules already use. Declaring it changes nothing at run time; it only
-  puts the already-protected spot into the catalog; its existing id and meaning remain unchanged.
+- **`planner`**: a new optional method, `getUnavailabilityWindows`, on the availability service it
+  already registers, two exported types for its input and result, and an exported pure expansion
+  function (section 5). It reuses planner's existing opt-in timezone-aware recurrence machinery.
+  The existing method, its signature, its default UTC behavior and its callers are preserved: the
+  service has a production caller today — `staff`, for its availability calendar — and a regression
+  test pins that route. The registrar starts passing a lazy entity-manager resolver to the default
+  implementation; a service built with no argument keeps serving the existing method.
 - **`ui`** (phase 2): the calendar view puts entries into days by the zone it is given, and can let the
   caller drag an existing entry. Without a zone, and without a drag handler, it keeps today's
   behaviour, so no existing caller changes.
+
+Enabling the module on an existing installation needs two manual steps — setting the organization's
+time zone and syncing role permissions (section 14). The change ships them as a fragment under
+`upgrade-notes/unreleased/`.
 
 There is no deprecation: nothing is renamed or removed. The rename of the module from `reservations`
 to `bookings` happened before any release, in text only.
