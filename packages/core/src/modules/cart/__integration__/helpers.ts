@@ -323,6 +323,7 @@ export async function createCartProductFixture(
     categoryId?: string | null
     unitPriceNet?: number | string
     unitPriceGross?: number | string
+    taxRate?: number
   },
 ): Promise<CartProductFixture> {
   const categoryId =
@@ -368,6 +369,7 @@ export async function createCartProductFixture(
       currencyCode: 'EUR',
       unitPriceNet: input.unitPriceNet ?? 10,
       unitPriceGross: input.unitPriceGross ?? 12,
+      ...(input.taxRate !== undefined ? { taxRate: input.taxRate } : {}),
     },
     'price fixture',
   );
