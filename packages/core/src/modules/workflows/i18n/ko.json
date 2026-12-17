@@ -660,6 +660,7 @@
   "workflows.errors.executionAuthorRequired": "승인된 권한 부여 없이 이 워크플로의 실행 방식을 변경할 수 있는 사람은 원래 작성자뿐입니다.",
   "workflows.errors.fetchFailed": "워크플로우를 가져오는 데 실패했습니다",
   "workflows.errors.invokeAgent.triggerGrantRequired": "이벤트로 워크플로를 실행하기 전에 에이전트에 필요한 권한을 이 워크플로에 부여하세요.",
+  "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT에서 입력 참조 \"{reference}\"을(를) 확인할 수 없습니다. 워크플로 컨텍스트와 입력 매핑을 확인하세요.",
   "workflows.errors.loadFailed": "워크플로우를 불러오지 못했습니다. 다시 시도해 주세요.",
   "workflows.errors.notFound": "워크플로우를 찾을 수 없습니다.",
   "workflows.errors.subWorkflowNesting": "하위 워크플로가 너무 깊게 중첩되었거나 순환 참조를 포함합니다.",

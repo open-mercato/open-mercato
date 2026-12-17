@@ -246,6 +246,7 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Hasta {until}",
   "customer_groups.nav.group": "Grupos de clientes",
+  "customer_groups.optionalRequires.scheduler": "Caducidad horaria de las aprobaciones de compra pendientes",
   "customer_groups.widgets.groupPicker.label": "Grupo de clientes",
   "customer_groups.widgets.groupPicker.placeholder": "Buscar grupos de clientes…",
   "customer_groups.widgets.groupPicker.priority": "Prioridad {priority}",

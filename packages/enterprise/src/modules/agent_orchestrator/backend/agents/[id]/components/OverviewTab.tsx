@@ -8,6 +8,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { DashCard } from './workspacePrimitives'
@@ -260,6 +261,7 @@ function RecommendationCard({ item }: { item: Recommendation }) {
 function RecentRunsCard({ rows, onViewAll }: { rows: RunRow[]; onViewAll: () => void }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const open = (runId: string) => router.push(`/backend/traces/${encodeURIComponent(runId)}`)
   return (
@@ -339,7 +341,7 @@ function RecentRunsCard({ rows, onViewAll }: { rows: RunRow[]; onViewAll: () => 
                     : '—'}
                 </TableCell>
                 <TableCell className="whitespace-nowrap pr-5 text-right text-xs tabular-nums text-muted-foreground" title={run.when ?? undefined}>
-                  {formatDateTime(run.when, locale) ?? '—'}
+                  {formatDateTime(run.when, locale, dateLocaleSettings) ?? '—'}
                 </TableCell>
               </TableRow>
             ))}

@@ -307,6 +307,8 @@ export function buildEphemeralInitializationEnvironment(environment: NodeJS.Proc
   const isPreview = isPreviewDeploymentEnvironment(environment)
   return {
     ...environment,
+    DEMO_MODE: 'true',
+    OM_INIT_SUPERADMIN_EMAIL: environment.OM_INIT_SUPERADMIN_EMAIL?.trim() || 'superadmin@acme.com',
     OM_PASSWORD_MIN_LENGTH: '6',
     OM_PASSWORD_REQUIRE_DIGIT: 'false',
     OM_PASSWORD_REQUIRE_UPPERCASE: 'false',

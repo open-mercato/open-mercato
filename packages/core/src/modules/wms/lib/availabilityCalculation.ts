@@ -125,6 +125,11 @@ export async function loadBalanceAggregates(
     select b.catalog_variant_id,
            sum(coalesce(b.quantity_available, 0)) as aggregate_available
     from wms_inventory_balances b
+    join wms_warehouses w
+      on w.id = b.warehouse_id
+      and w.tenant_id = b.tenant_id
+      and w.organization_id = b.organization_id
+      and w.deleted_at is null
     left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null
       and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id
     left join wms_warehouse_locations loc on loc.id = b.location_id
