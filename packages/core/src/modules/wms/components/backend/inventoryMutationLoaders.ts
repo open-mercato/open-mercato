@@ -512,6 +512,14 @@ export async function loadStagingLocationOptions(
   }
 }
 
+export async function hasStagingLocations(warehouseId: string): Promise<boolean> {
+  const [staging, dock] = await Promise.all([
+    loadLocationPage(warehouseId, { type: 'staging', isActive: true, pageSize: 1 }),
+    loadLocationPage(warehouseId, { type: 'dock', isActive: true, pageSize: 1 }),
+  ])
+  return [...(staging.items ?? []), ...(dock.items ?? [])].some(isLocationRowActive)
+}
+
 export async function loadZoneOptions(
   warehouseId: string,
   query?: string,

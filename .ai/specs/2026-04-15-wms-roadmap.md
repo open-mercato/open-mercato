@@ -652,3 +652,9 @@ None.
 - **Commands**: Passed
 - **Risks**: Passed
 - **Verdict**: Approved
+
+## Migration & Backward Compatibility
+
+WMS inventory commands resolve warehouses, locations, balance buckets, putaway tasks, and receipt history within the target tenant and organization. Receive, adjustment, and cycle count require any explicit lot to belong to the same scope and catalog variant. Creating a balance requires a live catalog variant in that scope. Relocating an authorized existing balance still works after its catalog variant is removed.
+
+Clients should send warehouse, location, variant, and lot IDs from the target tenant and organization. Operators should reconcile any historically mis-scoped records before using them in stock operations. The security fix requires no schema migration. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-16-wms-inventory-balance-org-scope.md) for affected calls.

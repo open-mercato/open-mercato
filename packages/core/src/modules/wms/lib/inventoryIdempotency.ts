@@ -75,6 +75,10 @@ export function buildCycleCountIdempotencyKey(input: {
  *   key and will NOT find reservations stored under v2 targeted keys. Complete
  *   in-flight targeted reservations before downgrading. Keep targeted writes
  *   on one application version while rolling out this change.
+ *
+ * A checkout hold passes its `holdId`, which appends `|hold:<holdId>` before any
+ * target suffix: two holds of the same source with an identical allocation get
+ * their own rows, so releasing one hold never frees the stock of another (RL-36).
  */
 export function buildReservationIdempotencyKey(input: {
   sourceType: InventoryReservationSourceType
@@ -85,6 +89,7 @@ export function buildReservationIdempotencyKey(input: {
   priorReservationCount?: number
   lotId?: string | null
   serialNumber?: string | null
+  holdId?: string | null
 }): string {
   const segments = [
     'reservation',
@@ -97,7 +102,9 @@ export function buildReservationIdempotencyKey(input: {
   if (typeof input.priorReservationCount === 'number') {
     segments.push(String(input.priorReservationCount))
   }
-  const key = segments.join('|')
+  const baseKey = segments.join('|')
+  const holdId = normalizeSegment(input.holdId)
+  const key = holdId ? `${baseKey}|hold:${holdId}` : baseKey
   const lotId = normalizeSegment(input.lotId).toLowerCase()
   const serialNumber = normalizeSegment(input.serialNumber)
   if (!lotId && !serialNumber) return key

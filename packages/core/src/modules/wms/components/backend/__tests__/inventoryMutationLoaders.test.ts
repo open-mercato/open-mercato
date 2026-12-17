@@ -9,6 +9,7 @@ import {
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   fetchCycleCountOnHand,
+  hasStagingLocations,
   loadAssigneeOptions,
   loadInventoryProfileForVariant,
   loadLocationOptions,
@@ -638,5 +639,51 @@ describe('loadLocationOptions and loadStagingLocationOptions inactive handling (
       { value: 'stg-1', label: 'STG-1' },
       { value: 'dock-1', label: 'DOCK-1' },
     ])
+  })
+})
+
+describe('hasStagingLocations', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  function respondWithLocations(byType: Record<string, unknown[]>) {
+    mockApiCall.mockImplementation(async (url: string) => {
+      const type = new URLSearchParams(String(url).split('?')[1]).get('type') ?? ''
+      return { ok: true, result: { items: byType[type] ?? [], total: 0, totalPages: 0 } } as any
+    })
+  }
+
+  it('returns false when the warehouse has neither Staging nor Dock locations', async () => {
+    respondWithLocations({})
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(false)
+
+    const requestedTypes = mockApiCall.mock.calls
+      .map(([url]) => new URLSearchParams(String(url).split('?')[1]))
+      .map((params) => `${params.get('type')}:${params.get('warehouseId')}:${params.get('pageSize')}:${params.get('isActive')}`)
+      .sort()
+    expect(requestedTypes).toEqual(['dock:wh-1:1:true', 'staging:wh-1:1:true'])
+  })
+
+  it('returns true when only a Dock location exists', async () => {
+    respondWithLocations({ dock: [{ id: 'loc-dock', code: 'DOCK-01' }] })
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(true)
+  })
+
+  it('returns false when the only Staging or Dock locations are inactive', async () => {
+    respondWithLocations({
+      staging: [{ id: 'loc-staging', code: 'STG-01', is_active: false }],
+      dock: [{ id: 'loc-dock', code: 'DOCK-01', isActive: false }],
+    })
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(false)
+  })
+
+  it('rejects instead of reporting no locations when the lookup fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, result: null } as any)
+
+    await expect(hasStagingLocations('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
   })
 })
