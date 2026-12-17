@@ -202,3 +202,33 @@ test('every ci.yml install step routes through the crash-retry wrapper', () => {
     )
   }
 })
+
+test('every workflow immutable install step routes through the crash-retry wrapper', () => {
+  const workflowsDir = path.resolve('.github/workflows')
+  const actionPath = './.github/actions/setup-yarn-deps'
+  const setup = parse(fs.readFileSync(path.join(actionPath, 'action.yml'), 'utf8'))
+  const installSteps = fs.readdirSync(workflowsDir)
+    .filter((file) => /\.ya?ml$/.test(file))
+    .flatMap((file) => {
+      const workflow = parse(fs.readFileSync(path.join(workflowsDir, file), 'utf8'))
+      return Object.entries(workflow.jobs ?? {}).flatMap(([jobName, job]) =>
+        (job?.steps ?? []).flatMap((step) => step.uses === actionPath ? setup.runs.steps : [step])
+          .flatMap((step) => typeof step?.run === 'string' ? step.run.split('\n') : [])
+          .filter((line) => /\byarn install --immutable\b/.test(line))
+          .map((line) => ({ location: `${file} › ${jobName}`, run: line }))
+      )
+    })
+
+  const coveredWorkflows = new Set(installSteps.map(({ location }) => location.split(' › ')[0]))
+  for (const file of ['ci.yml', 'mutation-tests.yml', 'npm-snapshot-preview.yml', 'package-previews.yml', 'preset-boot.yml', 'preview-deploy.yml', 'release-publish.yml', 'release.yml', 'snapshot.yml']) {
+    assert.ok(coveredWorkflows.has(file), `expected ${file} to install dependencies — if the install moved, this guard must move with it`)
+  }
+
+  for (const { location, run } of installSteps) {
+    assert.doesNotMatch(
+      run.replace(/yarn-retry-on-install-crash\.sh"? yarn install --immutable/g, ''),
+      /\byarn install --immutable\b/,
+      `${location} installs dependencies without the crash-retry wrapper, so a yarn-internal crash would fail it outright (see issue #6381)`
+    )
+  }
+})
