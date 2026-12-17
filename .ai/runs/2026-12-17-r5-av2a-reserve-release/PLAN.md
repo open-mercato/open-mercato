@@ -27,7 +27,7 @@
 | 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | d05e815279 |
 | 2 | 2.6-gate-fix | core: sync the compat copies of the availability locale files | inline | done | e1345058d6 |
 | 2 | 2.7-review-fix | wms: budget the exact lines of a pooled product before its up_to_sellable lines | inline | done | 7ba0973a92 |
-| 2 | 2.8-review-fix | availability: store the hold's wms rows in variant and warehouse order so release locks in the gate's order | inline | done | this commit |
+| 2 | 2.8-review-fix | availability: store the hold's wms rows in variant and warehouse order so release locks in the gate's order | inline | done | 8ce634c3ed |
 
 Steps 1.1–2.2 and 2.5 are inline: they carry one design (lock order, hold-first transaction, deferral) that an executor would have to re-derive. The two real-Postgres steps are large, self-contained test ports with a complete brief, so they go to executors one at a time.
 

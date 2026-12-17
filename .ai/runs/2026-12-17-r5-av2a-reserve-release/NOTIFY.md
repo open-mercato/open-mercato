@@ -20,3 +20,7 @@
 - Full validation gate ran; see final-gate-checks.md. One real failure (core compat locale copies) fixed in Step 2.6-gate-fix. Remaining failures are pre-existing (Polish locale, module-facts CPU cap, promotions P95, create-app live harness).
 - Playwright integration suite and DS pass skipped: no UI and no route in this PR.
 - Decision: the module-facts CPU cap is not raised; the failure is load-dependent and pre-existing.
+
+## 2026-12-17T18:20:00Z — run complete
+- `om-auto-review-pr 12975 --autofix` (subagent): 2 majors fixed (pool budget for exact lines first, 7ba0973a92; hold's wms rows stored in variant/warehouse order for release, 8ce634c3ed), 1 minor deferred for an owner decision (same-session hold reusing another hold's wms row). Re-review clean.
+- PR flipped to ready: https://github.com/open-mercato/open-mercato/pull/12975
