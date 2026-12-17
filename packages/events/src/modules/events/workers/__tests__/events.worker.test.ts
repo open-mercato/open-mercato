@@ -31,6 +31,7 @@ type WorkerJobPayload = {
   payload: unknown
   options?: { tenantId?: string | null; organizationId?: string | null }
   persistentDeliveredInline?: boolean
+  targetSubscriberIds?: string[]
 }
 
 type WorkerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
@@ -38,15 +39,9 @@ type WorkerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
 const createMockJob = (
   event: string,
   payload: unknown,
-<<<<<<< HEAD
   options?: { tenantId?: string | null; organizationId?: string | null },
-  extra?: { persistentDeliveredInline?: boolean },
+  extra?: { persistentDeliveredInline?: boolean; targetSubscriberIds?: string[] },
 ): QueuedJob<WorkerJobPayload> => ({
-=======
-  options?: WorkerJob['payload']['options'],
-  extra?: Pick<WorkerJob['payload'], 'persistentDeliveredInline' | 'scopeProvenance' | 'targetSubscriberIds'>,
-): WorkerJob => ({
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   id: 'test-job-id',
   payload: { event, payload, options, ...extra },
   createdAt: new Date().toISOString(),
@@ -398,7 +393,7 @@ describe('Events Worker', () => {
       expect(enqueueQueuedRetry).toHaveBeenCalledWith(
         'test.event',
         { data: 'test' },
-        { tenantId: 't1', organizationId: 'o1', allowAllTenants: undefined },
+        { tenantId: 't1', organizationId: 'o1' },
         ['a:failing-subscriber'],
       )
       expect(workerLoggerError).toHaveBeenCalledTimes(1)

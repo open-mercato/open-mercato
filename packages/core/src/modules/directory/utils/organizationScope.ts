@@ -11,18 +11,6 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-<<<<<<< HEAD
-=======
-import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
-import {
-  parseEffectiveOrganizationHeader,
-  type EffectiveOrganizationResolution,
-  type ResolveEffectiveOrganizationInput,
-} from '@open-mercato/shared/lib/access/effectiveOrganization'
-import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
-
-const organizationIdSchema = z.guid()
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 const logger = createLogger('directory').child({ component: 'org-scope-cache' })
 
@@ -521,7 +509,7 @@ export async function resolveOrganizationScopeForRequest({
     if (memoized) return memoized
   }
 
-  const resolveScope = (): Promise<OrganizationScope> => runOnPrimary(async (): Promise<OrganizationScope> => {
+  const resolveScope = async (): Promise<OrganizationScope> => {
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
@@ -556,7 +544,7 @@ export async function resolveOrganizationScopeForRequest({
     }
 
     return baseScope
-  })
+  }
 
   if (requestMemo && cacheKey) {
     const pending = resolveScope()
@@ -588,7 +576,6 @@ export async function resolveFeatureScopedOrganizationIds({
   organizationIds: readonly string[] | null
   requiredFeatures: readonly string[]
 }): Promise<string[] | null> {
-<<<<<<< HEAD
   const featureAccess = await rbac.resolveFeatureOrganizationAccess(subject, requiredFeatures, { tenantId })
   if (featureAccess.unrestricted) return null
   const organizations = await em.find(Organization, {
@@ -603,28 +590,6 @@ export async function resolveFeatureScopedOrganizationIds({
   const candidateIds = new Set(candidates.map(({ id }) => id))
   const approvedIds = featureAccess.filterOrganizationIds(candidates)
   return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
-=======
-  return runOnPrimary(async () => {
-    const restrictedAccess = []
-    for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
-      const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
-      if (access.unrestricted) return null
-      restrictedAccess.push(access)
-    }
-    const organizations = await em.find(Organization, {
-      tenant: tenantId,
-      deletedAt: null,
-      ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
-    }, { fields: ['id', 'ancestorIds'] })
-    const candidates = organizations.map((organization) => ({
-      id: String(organization.id),
-      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-    }))
-    const candidateIds = new Set(candidates.map(({ id }) => id))
-    const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
-    return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
-  })
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 }
 
 export async function resolveFeatureCheckContext({

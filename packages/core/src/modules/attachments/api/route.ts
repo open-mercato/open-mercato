@@ -18,7 +18,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -436,15 +436,9 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-<<<<<<< HEAD
   if (hasDangerousExecutableExtension(file.name)) {
     return NextResponse.json({
       error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
-=======
-  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
-    return NextResponse.json({
-      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     }, { status: 400 })
   }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)

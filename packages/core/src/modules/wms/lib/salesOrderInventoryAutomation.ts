@@ -528,11 +528,6 @@ export async function releaseInventoryForCancelledOrder(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
-<<<<<<< HEAD:packages/core/src/modules/wms/lib/salesOrderInventoryAutomation.ts
-=======
-  const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
-  if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644)):packages/core/src/modules/wms_sales/lib/salesOrderInventoryAutomation.ts
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)

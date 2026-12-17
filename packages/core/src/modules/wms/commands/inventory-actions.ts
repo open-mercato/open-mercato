@@ -28,7 +28,6 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -378,7 +377,29 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-<<<<<<< HEAD
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
+  const resolvedScope = scope ?? resolveScope(ctx)
+  const lot = await findOneWithDecryption(
+    em,
+    InventoryLot,
+    {
+      id: lotId,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_READ },
+    resolvedScope,
+  )
+  if (!lot) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
+  }
+  ensureTenantScope(ctx, lot.tenantId)
+  ensureOrganizationScope(ctx, lot.organizationId)
+  return lot
+}
+
 <<<<<<< HEAD
 async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext, reservationId: string, scope?: Scope, lock = false) {
   const resolvedScope = scope ?? resolveScope(ctx)
@@ -414,31 +435,6 @@ async function loadProfileForVariant(
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
 =======
-=======
-async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
-  const resolvedScope = scope ?? resolveScope(ctx)
-  const lot = await findOneWithDecryption(
-    em,
-    InventoryLot,
-    {
-      id: lotId,
-      tenantId: resolvedScope.tenantId,
-      organizationId: resolvedScope.organizationId,
-      deletedAt: null,
-    },
-    { lockMode: LockMode.PESSIMISTIC_READ },
-    resolvedScope,
-  )
-  if (!lot) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
-  }
-  ensureTenantScope(ctx, lot.tenantId)
-  ensureOrganizationScope(ctx, lot.organizationId)
-  return lot
-}
-
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 async function loadScopedCatalogProductId(
   em: EntityManager,
   catalogVariantId: string,

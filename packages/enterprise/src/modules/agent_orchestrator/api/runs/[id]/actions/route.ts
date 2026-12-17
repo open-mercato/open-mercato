@@ -13,10 +13,6 @@ import {
   RUN_ACTIONS_MAX_PAGE_SIZE,
   RUN_CORRELATION_KEY,
 } from '../../../../lib/identity/runActionCorrelation'
-<<<<<<< HEAD
-=======
-import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../../lib/identity/userDisplayNames'
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 /**
  * The domain writes a run caused: action-log entries whose correlation keys carry
@@ -169,22 +165,6 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
   const keptIndexes = result.items.map((_entry, index) => index).filter(belongsToRun)
   const excludedOnPage = result.items.length - keptIndexes.length
-<<<<<<< HEAD
-=======
-  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, {
-    tenantId: auth.tenantId,
-    organizationId: run.organizationId ?? null,
-  })
-  const userNames =
-    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
-      ? await loadUserDisplayNames(
-          em,
-          { tenantId: run.tenantId, organizationId: run.organizationId },
-          keptIndexes.flatMap((index) => [result.items[index].actorUserId, result.items[index].onBehalfOfUserId]),
-          displayNameAccess,
-        )
-      : {}
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   return NextResponse.json({
     items: keptIndexes.map((index) => {

@@ -51,12 +51,8 @@ import {
   type StaffTimeTaskUpdateInput,
 } from '../data/validators'
 import { emitStaffEvent } from '../events'
-<<<<<<< HEAD
-=======
-import { resolveTimesheetAuditUserId, resolveTimesheetStaffUserId } from '../lib/time-tracking/principal'
 import { assertProjectAccess } from '../lib/time-tracking/access'
 import { resolveListProjectAccess } from '../lib/time-tracking/listProjectAccess'
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 import { nextStatusPosition } from '../lib/timesheets-tasks/statusPositions'
 import {
   allocateTaskReference,
@@ -477,10 +473,10 @@ export function applyStatusToTask(task: StaffTimeTask, status: StaffTimeTaskStat
   }
 }
 
-<<<<<<< HEAD
 function actorUserId(ctx: CommandRuntimeContext): string | null {
   return typeof ctx.auth?.sub === 'string' ? ctx.auth.sub : null
-=======
+}
+
 async function assertTaskProjectWriteAccess(
   ctx: CommandRuntimeContext,
   timeProjectId: string,
@@ -497,7 +493,6 @@ async function assertTaskProjectWriteAccess(
   if (!assertProjectAccess(access, timeProjectId)) {
     throw onDenied()
   }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 }
 
 const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: string }> = {

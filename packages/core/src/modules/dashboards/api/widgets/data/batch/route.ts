@@ -105,32 +105,14 @@ export async function POST(req: Request) {
 
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-  const cache = container.resolve<CacheStrategy>('cache')
-  const service = createWidgetDataService(
-    em,
-    { tenantId, organizationIds },
-    analyticsRegistry,
-    cache,
-    resolveOptionalBaseCurrencyResolver(container),
-  )
-
   const rbacService = container.resolve<RbacService>('rbacService')
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
     tenantId,
     organizationId: rbacOrganizationId,
   })
-<<<<<<< HEAD
-=======
-  const cachePartitionKey = buildWidgetDataCachePartitionKey({
-    actorUserId: auth.sub,
-    userFeatures,
-    isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
-  })
 
   const cache = container.resolve<CacheStrategy>('cache')
-  const weekStartsOnScope = await resolveWeekStartsOnScope(container, tenantId)
   const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
-  const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
   const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
   const getServiceForOrgScope = (entityOrganizationIds: string[] | undefined) => {
     const key = entityOrganizationIds === undefined ? '__all__' : entityOrganizationIds.join('\u0000')
@@ -138,11 +120,10 @@ export async function POST(req: Request) {
     if (!existing) {
       existing = createWidgetDataService(
         em,
-        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...weekStartsOnScope },
+        { tenantId, organizationIds: entityOrganizationIds },
         analyticsRegistry,
         cache,
         baseCurrencyResolver,
-        recordReadGuard,
       )
       servicesByOrgScope.set(key, existing)
     }
@@ -166,14 +147,11 @@ export async function POST(req: Request) {
         organizationIds,
         rbacOrganizationId,
         requiredFeatures: analyticsRegistry.getRequiredFeatures(entityType),
-        legacyFeatureSets: analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
       })
       entityAccessCache.set(entityType, pending)
     }
     return pending
   }
-
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)
     return rbacService.userHasAllFeatures(auth.sub, features, {
@@ -188,7 +166,7 @@ export async function POST(req: Request) {
       checkFeatures,
       ...(isSingleMatchingOrg
         ? {}
-        : { resolveEntityAccess: async (entityType) => (await resolveEntityOrgAccess(entityType)).allowed }),
+        : { resolveEntityAccess: async (entityType: string) => (await resolveEntityOrgAccess(entityType)).allowed }),
       fetchOne: async (request) => {
         const entityOrganizationIds = isSingleMatchingOrg
           ? organizationIds
@@ -200,25 +178,15 @@ export async function POST(req: Request) {
           container,
           userId: auth.sub,
           tenantId,
-<<<<<<< HEAD
-          organizationId: rbacOrganizationId ?? '',
-=======
           organizationId: effectiveInterceptorOrgId,
-          organizationIds: entityOrganizationIds ?? null,
-          auth,
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
           userFeatures,
         })
         if (!intercepted.ok) {
           const message = intercepted.body.error
           throw new WidgetDataValidationError(typeof message === 'string' ? message : 'Forbidden')
         }
-<<<<<<< HEAD
-        return service.fetchWidgetData(intercepted.request)
-=======
         const service = getServiceForOrgScope(entityOrganizationIds)
-        return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
+        return service.fetchWidgetData(intercepted.request)
       },
       describeError: (error) =>
         error instanceof WidgetDataValidationError

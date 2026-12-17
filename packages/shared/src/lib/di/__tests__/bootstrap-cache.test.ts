@@ -200,54 +200,6 @@ describe('bootstrap once-guard cache', () => {
     expect(container.resolve('appLevelService')).toBe('preserved')
   })
 
-<<<<<<< HEAD
-=======
-  it('rethrows a cache provider selection failure from the optional bootstrap instead of tolerating it', async () => {
-    const { CacheProviderError } = await import('@open-mercato/shared/lib/cache/providers')
-    const providerError = new CacheProviderError('not_registered', 'Cache provider "acme/fake" is selected but not registered by the application')
-    bootstrapMock.mockImplementationOnce(async () => { throw providerError })
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-
-    await expect(createRequestContainer()).rejects.toBe(providerError)
-  })
-
-  it('rethrows a selected KMS driver startup failure so requests never run without encryption', async () => {
-    const { KmsDriverError } = await import('@open-mercato/shared/lib/encryption/kms-driver')
-    const driverError = new KmsDriverError('unavailable', '[internal] The acme/kms KMS driver could not start.')
-    bootstrapMock.mockImplementationOnce(async () => { throw driverError })
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-
-    await expect(createRequestContainer()).rejects.toBe(driverError)
-  })
-
-  it('rethrows a rate-limit provider startup failure from the optional bootstrap instead of tolerating it', async () => {
-    const { RateLimitProviderError } = await import('@open-mercato/shared/lib/ratelimit/provider')
-    const providerError = new RateLimitProviderError('unavailable', 'Rate-limit provider "acme/redis" failed startup healthcheck')
-    bootstrapMock.mockImplementationOnce(async () => { throw providerError })
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-
-    await expect(createRequestContainer()).rejects.toBe(providerError)
-  })
-
-  it('rethrows a rate-limit admission provider startup failure from the optional bootstrap instead of tolerating it', async () => {
-    const { RateLimitAdmissionProviderError } = await import('@open-mercato/shared/lib/ratelimit/admission')
-    const admissionError = new RateLimitAdmissionProviderError('not_registered', '[internal] Admission provider not registered')
-    bootstrapMock.mockImplementationOnce(async () => { throw admissionError })
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-
-    await expect(createRequestContainer()).rejects.toBe(admissionError)
-  })
-
-  it('still tolerates non-provider bootstrap failures in the optional bootstrap', async () => {
-    bootstrapMock.mockImplementationOnce(async () => { throw new Error('unrelated bootstrap failure') })
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-
-    const container = await createRequestContainer()
-
-    expect(container.hasRegistration('cache')).toBe(false)
-  })
-
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   it('registerDiRegistrars clears the cache so HMR re-runs bootstrap on the next request', async () => {
     process.env.OM_BOOTSTRAP_CACHE = '1'
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')

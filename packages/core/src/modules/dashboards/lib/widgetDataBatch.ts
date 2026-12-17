@@ -15,7 +15,6 @@ export async function resolveEntityApprovedOrganizationScope(params: {
   organizationIds: string[] | undefined
   rbacOrganizationId: string | null
   requiredFeatures: string[] | null | undefined
-  legacyFeatureSets?: string[][] | undefined
 }): Promise<EntityOrganizationAccessResult> {
   const {
     em,
@@ -25,7 +24,6 @@ export async function resolveEntityApprovedOrganizationScope(params: {
     organizationIds,
     rbacOrganizationId,
     requiredFeatures,
-    legacyFeatureSets,
   } = params
 
   if (!requiredFeatures?.length) {
@@ -38,11 +36,7 @@ export async function resolveEntityApprovedOrganizationScope(params: {
     organizationIds[0] === rbacOrganizationId
 
   if (isSingleMatchingOrg) {
-    const allowed = await checkFeatureSetsWithLegacy(
-      requiredFeatures,
-      legacyFeatureSets,
-      (features) => rbacService.userHasAllFeatures(subject, features, { tenantId, organizationId: rbacOrganizationId }),
-    )
+    const allowed = await rbacService.userHasAllFeatures(subject, requiredFeatures, { tenantId, organizationId: rbacOrganizationId })
     return allowed
       ? { allowed: true, organizationIds }
       : { allowed: false, organizationIds: [] }
@@ -59,7 +53,6 @@ export async function resolveEntityApprovedOrganizationScope(params: {
       tenantId,
       organizationIds: organizationIds ?? null,
       requiredFeatures,
-      legacyFeatureSets,
     })
     if (approved === null) {
       return { allowed: true, organizationIds }
@@ -73,11 +66,7 @@ export async function resolveEntityApprovedOrganizationScope(params: {
   if (Array.isArray(organizationIds)) {
     const approved: string[] = []
     for (const orgId of organizationIds) {
-      const allowed = await checkFeatureSetsWithLegacy(
-        requiredFeatures,
-        legacyFeatureSets,
-        (features) => rbacService.userHasAllFeatures(subject, features, { tenantId, organizationId: orgId }),
-      )
+      const allowed = await rbacService.userHasAllFeatures(subject, requiredFeatures, { tenantId, organizationId: orgId })
       if (allowed) approved.push(orgId)
     }
     return approved.length > 0
@@ -85,11 +74,7 @@ export async function resolveEntityApprovedOrganizationScope(params: {
       : { allowed: false, organizationIds: [] }
   }
 
-  const allowedTenantWide = await checkFeatureSetsWithLegacy(
-    requiredFeatures,
-    legacyFeatureSets,
-    (features) => rbacService.userHasAllFeatures(subject, features, { tenantId, organizationId: null }),
-  )
+  const allowedTenantWide = await rbacService.userHasAllFeatures(subject, requiredFeatures, { tenantId, organizationId: null })
   return allowedTenantWide
     ? { allowed: true, organizationIds: undefined }
     : { allowed: false, organizationIds: [] }
@@ -163,13 +148,6 @@ export async function runWidgetDataBatch(
   entries: WidgetDataBatchEntry[],
   deps: WidgetDataBatchDeps,
 ): Promise<WidgetDataBatchResult[]> {
-<<<<<<< HEAD
-  const access = await resolveEntityFeatureAccess(
-    entries.map((entry) => entry.request.entityType),
-    deps.getRequiredFeatures,
-    deps.checkFeatures,
-  )
-=======
   let access: Map<string, boolean>
   if (deps.resolveEntityAccess) {
     access = new Map<string, boolean>()
@@ -185,10 +163,8 @@ export async function runWidgetDataBatch(
       entries.map((entry) => entry.request.entityType),
       deps.getRequiredFeatures,
       deps.checkFeatures,
-      deps.getLegacyRequiredFeatures,
     )
   }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   return Promise.all(
     entries.map(async (entry): Promise<WidgetDataBatchResult> => {

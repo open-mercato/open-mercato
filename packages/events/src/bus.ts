@@ -524,11 +524,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     payload: EventPayload,
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
-<<<<<<< HEAD
-=======
-    container?: ScopedResolveContainer,
     targetSubscriberIds?: string[],
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   ): Promise<QueuedDispatchResult[]> {
     const subscribers = selectQueuedSubscribers(event, targetSubscriberIds)
     if (subscribers.length === 0) {
@@ -720,18 +716,11 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
       event,
       payload,
       options,
-      scopeProvenance: eventScopeProvenanceVersion,
       persistentDeliveredInline: false,
       ...(Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0 ? { targetSubscriberIds } : {}),
     }
-    if (isExternallyRoutedEvents()) {
-      registerRoutedProducerShutdownHook()
-      const producer = createRoutedQueueProducer<EventJobData>(EVENTS_QUEUE_NAME)
-      await producer.enqueue(jobData)
-    } else {
-      const q = getQueue()
-      await q.enqueue(jobData)
-    }
+    const q = getQueue()
+    await q.enqueue(jobData)
   }
 
   /**

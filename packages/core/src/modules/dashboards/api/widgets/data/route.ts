@@ -59,22 +59,6 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-<<<<<<< HEAD
-  const rbacService = container.resolve<RbacService>('rbacService')
-  const canReadEntity = async (entityType: string): Promise<boolean> => {
-    const entityFeatures = analyticsRegistry.getRequiredFeatures(entityType)
-    if (!entityFeatures?.length) return true
-    return rbacService.userHasAllFeatures(auth.sub, entityFeatures, {
-      tenantId,
-      organizationId: rbacOrganizationId,
-    })
-  }
-  if (!await canReadEntity(parsed.data.entityType)) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-
-=======
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
     freshEventManager: true,
@@ -90,7 +74,6 @@ export async function POST(req: Request) {
     organizationIds,
     rbacOrganizationId,
     requiredFeatures: analyticsRegistry.getRequiredFeatures(parsed.data.entityType),
-    legacyFeatureSets: analyticsRegistry.getLegacyRequiredFeatures?.(parsed.data.entityType),
   })
   if (!entityOrgAccess.allowed) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -110,13 +93,7 @@ export async function POST(req: Request) {
     container,
     userId: auth.sub,
     tenantId,
-<<<<<<< HEAD
-    organizationId: rbacOrganizationId ?? '',
-=======
     organizationId: effectiveRbacOrganizationId ?? '',
-    organizationIds: scopedOrganizationIds ?? null,
-    auth,
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     userFeatures,
   })
   if (!interceptorResult.ok) {
@@ -129,11 +106,7 @@ export async function POST(req: Request) {
     const cache = container.resolve<CacheStrategy>('cache')
     const service = createWidgetDataService(
       em,
-<<<<<<< HEAD
-      { tenantId, organizationIds },
-=======
-      { tenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, tenantId)) },
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
+      { tenantId, organizationIds: scopedOrganizationIds },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),

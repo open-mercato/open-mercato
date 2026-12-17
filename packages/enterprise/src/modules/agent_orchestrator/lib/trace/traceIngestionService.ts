@@ -259,23 +259,9 @@ export async function ingestTrace(
   // prior ingest) supplied tokens + a model but no cost — the OpenCode/external
   // path — compute the estimate from the static pricing table. Never overwrite
   // a non-null cost (the native runner stamps it at completion).
-<<<<<<< HEAD
   if (run.costMinor == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
     const cost = computeCostMinor(run.model, run.inputTokens, run.outputTokens)
     if (cost) {
-=======
-  if (run.costMinor == null && run.cost == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
-    const usage = normalizeTotalsUsage(run.inputTokens, run.outputTokens)
-    const cost = usage
-      ? await computeRunCost(em, {
-          model: run.model,
-          tenantId: run.tenantId,
-          organizationId: run.organizationId ?? organizationId ?? null,
-          requests: [usage],
-        })
-      : null
-    if (cost && cost.costMicros != null) {
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       run.costMinor = cost.costMinor
       run.currency = cost.currency
     }

@@ -5,12 +5,6 @@
   "attachments.access.unauthorized": "Unauthorized",
   "attachments.errors.activeContentBlocked": "Active content uploads are not allowed.",
   "attachments.errors.dangerousExecutable": "Executable file types are not allowed as attachments.",
-<<<<<<< HEAD
-=======
-  "attachments.errors.dataExitPrivate": "Data exit partition must remain private.",
-  "attachments.errors.fileNotAvailable": "File not available",
-  "attachments.errors.imageDecodeFailed": "Image could not be rendered",
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   "attachments.errors.maxUploadSize": "Attachment exceeds the maximum upload size.",
   "attachments.errors.partitionUnavailable": "Attachment partition is not available for this scope.",
   "attachments.errors.persistenceFailed": "Failed to persist attachment.",
@@ -18,12 +12,10 @@
   "attachments.errors.quotaExceeded": "Attachment storage quota exceeded for this tenant.",
   "attachments.errors.quotaRecoveryUnsupported": "Storage driver cannot participate in quota recovery.",
   "attachments.errors.quotaUnavailable": "Storage quota accounting is unavailable.",
-  "attachments.errors.reservedDelete": "Default and system partitions cannot be removed.",
   "attachments.errors.selectOrganization": "Select a specific organization before uploading an attachment.",
   "attachments.errors.storageConfigurationInvalid": "Attachment storage configuration is unavailable.",
   "attachments.errors.storageFailed": "Failed to store the attachment file.",
   "attachments.errors.storagePathExists": "The target storage path already exists.",
-  "attachments.errors.systemPartitionUpload": "This storage partition is reserved for system use and cannot receive uploads.",
   "attachments.errors.uploadFailed": "Attachment upload failed.",
   "attachments.errors.uploadServiceUnavailable": "The attachment upload service is not available.",
   "attachments.library.actions.chooseReplacement": "Choose replacement file",

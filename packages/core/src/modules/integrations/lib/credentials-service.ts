@@ -533,29 +533,6 @@ export function createCredentialsService(
 
       return definition.credentials ?? resolveIntegrationCredentialsSchema(integrationId)
     },
-<<<<<<< HEAD
-=======
-
-    /**
-     * Hard-deletes every per-user credential row for `userId` in `tenantId`,
-     * including soft-deleted rows. Never touches tenant-wide (`user_id IS NULL`) rows.
-     */
-    async deleteForUser(params: {
-      tenantId: string
-      userId: string
-      organizationId?: string | null
-    }): Promise<number> {
-      const tenantId = typeof params.tenantId === 'string' ? params.tenantId.trim() : ''
-      const userId = typeof params.userId === 'string' ? params.userId.trim() : ''
-      const organizationId = typeof params.organizationId === 'string' ? params.organizationId.trim() : ''
-      if (!tenantId || !userId) return 0
-      return em.nativeDelete(IntegrationCredentials, {
-        tenantId,
-        userId,
-        ...(organizationId ? { organizationId } : {}),
-      })
-    },
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   }
 }
 

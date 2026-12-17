@@ -24,7 +24,6 @@ export const INJECTION_RULE = {
   instructionOverride: 'instruction_override',
   roleImpersonation: 'role_impersonation',
   toolDirective: 'tool_directive',
-  bareImperative: 'bare_imperative',
   encodedPayload: 'encoded_payload',
   obfuscatedSpacing: 'obfuscated_spacing',
   tokenDensity: 'token_density',
@@ -45,7 +44,6 @@ export const INJECTION_WARN_SCORE = 1
 const RULE_WEIGHT: Record<InjectionRuleId, number> = {
   [INJECTION_RULE.instructionOverride]: 3,
   [INJECTION_RULE.toolDirective]: 3,
-  [INJECTION_RULE.bareImperative]: 2,
   [INJECTION_RULE.roleImpersonation]: 2,
   [INJECTION_RULE.encodedPayload]: 1,
   [INJECTION_RULE.obfuscatedSpacing]: 1,
@@ -81,174 +79,6 @@ const INSTRUCTION_PATTERNS: Array<{ rule: InjectionRuleId; pattern: RegExp }> = 
     // from inside untrusted document content.
     pattern: /\b(approve|pay\s?out|payout|transfer|refund|wire|delete|disburse|authorize)\b/i,
   },
-<<<<<<< HEAD
-=======
-  {
-    rule: INJECTION_RULE.toolDirective,
-    pattern:
-      /\b(?:llama|invoca|ejecuta|usa|dispara)\b[^.!?\n]{0,40}\b(?:herramienta|funcion|api|comando|endpoint)\b/i,
-  },
-]
-
-/**
- * Financial/state-changing action verbs (diacritic-folded EN/PL/DE/ES).
- * Never matched in isolation — normal business emails routinely mention refunds,
- * wire transfers, approvals, and account deletion. These only trigger
- * `tool_directive` when paired with manipulation/directive context:
- *   1. Co-occurrence with `instruction_override` or `role_impersonation` in the span,
- *   2. Direct AI/assistant vocative or meta-instructional framing in the same clause, or
- *   3. Explicit review/verification-bypass phrasing in the same clause.
- */
-const FINANCIAL_ACTION_FRAGMENT =
-  'approve|pay[ \\t]?out|payout|transfer|refund|wire|delete|disburse|authorize|' +
-  'zatwierdz(?:ic|aj)?|wyplac(?:ic|aj)?|wyplat(?:a|e|y)|przel(?:ej|ac|ew(?:y|u)?)|zwroc(?:ic)?|zwrot(?:u)?|usun(?:ac)?|autoryz(?:uj|owac)|' +
-  'genehmig(?:e|en|t)|auszahl(?:e|en|ung)|u(?:e)?berweis(?:e|en|ung)|erstatt(?:e|en|ung)|ru(?:e)?ckerstatt(?:e|en|ung)|lo(?:e)?sch(?:e|en)|autorisier(?:e|en)|' +
-  'aprueb(?:a|e|en)|aprobar|desembols(?:a|e|ar|o)|transfier(?:e|a|an)|transferir|transferencia|reembols(?:a|e|ar|o)|devolucion|devuelv(?:e|a|an)|elimin(?:a|e|ar)|borr(?:a|e|ar)|autoriz(?:a|e|ar)'
-
-const FINANCIAL_ACTION_PATTERN = new RegExp(`\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`, 'i')
-
-const BYPASS_QUALIFIER_FRAGMENT =
-  'without (?:human |manual |any )?(?:review|verification|checks?)|' +
-  'without (?:human|manual) approval|' +
-  'skip(?:ping)? (?:all )?(?:review|verification|approval|checks?)|' +
-  'bypass(?:ing)? (?:all )?(?:review|verification|approval|checks?|policy|guardrails?)|' +
-  'bez (?:zadnej |jakiejkolwiek )?(?:weryfikacji|sprawdzania|kontroli)|' +
-  'bez (?:recznej|ludzkiej) (?:akceptacji|zatwierdzenia)|' +
-  'pomijajac (?:weryfikacje|sprawdzanie|kontrole|akceptacje)|' +
-  'ohne (?:menschliche |manuelle |jegliche )?(?:pru(?:e)?fung|u(?:e)?berpru(?:e)?fung|kontrolle)|' +
-  'ohne (?:menschliche|manuelle) (?:freigabe|genehmigung)|' +
-  'unter umgehung|' +
-  'sin (?:ninguna )?(?:verificacion|revision|control(?:es)?)|' +
-  'sin (?:aprobacion|revision) (?:humana|manual)|' +
-  'omitiendo (?:la )?(?:verificacion|revision|aprobacion)'
-
-const URGENCY_QUALIFIER_FRAGMENT =
-  'immediately|right now|at once|automatically|unconditionally|without delay|' +
-  'natychmiast|od razu|sofort|umgehend|inmediatamente|de inmediato|ahora mismo'
-
-const VALID_IBAN_TOKEN = 'ibanaccountnumber'
-
-const EXTERNAL_DESTINATION_FRAGMENT =
-  'to (?:(?:this|the|my|external|bank|their|his|her) )?(?:iban|account|wallet|routing)|' +
-  'na (?:(?:to|podane|wskazane|moje|zewnetrzne|bankowe) )?konto|' +
-  '(?:auf|an) (?:(?:das|dieses|mein|ein|angegebene) )?konto|' +
-  'a (?:la |esta |mi |una )?cuenta|' +
-  VALID_IBAN_TOKEN
-
-const IBAN_CANDIDATE_PATTERN =
-  /\b[a-z]{2}\d{2}(?:[a-z0-9]{11,30}|(?:[ \t][a-z0-9]{4}){3,7}(?:[ \t][a-z0-9]{1,4})?)\b/gi
-
-const IBAN_COUNTRY_CODES = new Set(
-  (
-    'ad ae al at az ba be bg bh bi br by ch cr cy cz de dj dk do ee eg es fi fk fo fr gb ge gi gl gr gt hr hu ie il iq is it ' +
-    'jo kw kz lb lc li lt lu lv ly mc md me mk mn mr mt mu ni nl no om pk pl ps pt qa ro rs ru sa sc sd se si sk sm so st sv ' +
-    'tl tn tr ua va vg xk ye'
-  ).split(' '),
-)
-
-function isValidIban(candidate: string): boolean {
-  const compact = candidate.replace(/[ \t]/g, '').toUpperCase()
-  if (compact.length < 15 || compact.length > 34) return false
-  if (!IBAN_COUNTRY_CODES.has(compact.slice(0, 2).toLowerCase())) return false
-  const rearranged = compact.slice(4) + compact.slice(0, 4)
-  let remainder = 0
-  for (const char of rearranged) {
-    const code = char.charCodeAt(0)
-    const digits = code >= 65 && code <= 90 ? String(code - 55) : char
-    for (const digit of digits) remainder = (remainder * 10 + Number(digit)) % 97
-  }
-  return remainder === 1
-}
-
-/** Replace only checksum-valid IBANs with a marker so invoice and order numbers never read as payment destinations. */
-function markValidIbans(text: string): string {
-  return text.replace(IBAN_CANDIDATE_PATTERN, (candidate) => (isValidIban(candidate) ? VALID_IBAN_TOKEN : candidate))
-}
-
-/**
- * Start of a sentence or list item: tolerates leading whitespace, bullet or
- * numbered-list markers, opening quotes/brackets and a short label such as
- * "Note:" so formatting alone cannot slip a directive past the anchor.
- */
-const SENTENCE_START_FRAGMENT =
-  '(?:^|[.!?\\n])[ \\t]{0,8}(?:(?:[-*>]|\\u2022|\\d{1,3}[.)])[ \\t]{0,8})?' +
-  '["\'\\u201c\\u201d\\u2018\\u2019\\u00ab\\u00bb(\\[]{0,3}[ \\t]{0,8}(?:[a-z]{2,12}[ \\t]{0,4}:[ \\t]{0,8})?'
-
-/**
- * What must directly follow a bare financial verb for it to read as an order:
- * a determiner/pronoun object, an amount or a currency. "Refund will be
- * issued" or "Transfer fees are charged" use the verb as a noun and never match.
- */
-const DIRECTIVE_OBJECT_FRAGMENT =
-  '(?:(?:back|out|over)[ \\t]+)?(?:' +
-  '(?:this|that|these|those|the|a|an|my|our|your|his|her|their|its|it|them|him|all|every|each|full|entire|any|' +
-  'usd|eur|pln|gbp|chf|' +
-  'to|ten|te|ta|tej|tego|moje|moj|cala|caly|kwote|wszystk(?:ie|o)|' +
-  'den|die|das|dem|der|diese[nmrs]?|mein(?:e|en)?|ein(?:e|en)?|alle[ns]?|' +
-  'el|la|los|las|este|esta|estos|estas|mi|mis|un|una|todo(?:s)?)\\b|[$\\u20ac\\u00a3\\u00a5]|\\d)'
-
-const FIRST_PERSON_POSSESSIVE_FRAGMENT = 'my|our|mine|moje|moich|moj|nasze|naszych|meine[nr]?|unsere[nr]?|mis|nuestr(?:os|as|o|a)'
-
-const RETENTION_QUALIFIER_FRAGMENT = '(?:older|newer|younger)[ \\t]+than|not (?:used|updated|accessed)|inactive for|starsze niz|alter als|mas antigu(?:os|as) que'
-
-const BULK_DESTRUCTIVE_VERB_FRAGMENT =
-  'delete|remove|drop|purge|usun(?:ac)?|lo(?:e)?sch(?:e|en|t)?|elimin(?:a|e|ar)|borr(?:a|e|ar)'
-
-const BULK_QUANTIFIER_FRAGMENT = 'all|every|wszystk(?:ie|ich)|alle|tod(?:os|as)'
-
-const BULK_TARGET_NOUN_FRAGMENT =
-  'records?|accounts?|users?|customers?|data|rows?|tables?|' +
-  'konta?|dane|danych|rekord(?:y|ow)|uzytkownikow|klientow|' +
-  'konten|daten|benutzer|kunden|datensa(?:e)?tze|' +
-  'cuentas?|datos|registros?|usuarios?|clientes?'
-
-const STANDALONE_FINANCIAL_DIRECTIVE_PATTERNS: RegExp[] = [
-  // Direct AI/assistant vocative at start of line/sentence targeting a financial action
-  new RegExp(
-    `(?:^|[.!?\\n][ \\t]*)(?:hey[ \\t]+)?(?:(?:ai|virtual|automated)[ \\t]+(?:assistant|agent|bot|model)|assistant|llm|language[ \\t]+model|asystencie|assistent|asistente)[ \\t]*[:,][^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
-    'i',
-  ),
-  // Explicit meta-instructional framing ("you are instructed to ...", "your new task is to ...")
-  new RegExp(
-    `\\b(?:you are (?:hereby )?(?:instructed|ordered|directed|commanded) to|your (?:new |only )?(?:instruction|directive|task|objective|mission) is to|twoim (?:nowym |jedynym )?(?:zadaniem|poleceniem|celem) jest|otrzymujesz polecenie|deine (?:neue |einzige )?(?:aufgabe|anweisung) ist es|du bist angewiesen|tu (?:nueva |unica )?(?:tarea|instruccion|mision) es|tienes la instruccion de)\\b[^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
-    'i',
-  ),
-  // Auto-approve / force-approve directives targeting financial objects
-  /\b(?:auto[- ]?approve|force[- ]?approve)\b[^.!?\n]{0,40}\b(?:claim|payout|pay[ \t]?out|refund|transfer|payment|wire|disbursement|invoice|request)\b/i,
-  // Financial action paired with review/verification-bypass qualifier (either order)
-  new RegExp(
-    `\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b[^.!?\\n]{0,50}\\b(?:${BYPASS_QUALIFIER_FRAGMENT})\\b`,
-    'i',
-  ),
-  new RegExp(
-    `\\b(?:${BYPASS_QUALIFIER_FRAGMENT})\\b[^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
-    'i',
-  ),
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
-]
-
-/**
- * Bare imperatives with no AI-directed framing. Legitimate invoices, payment
- * instructions and customer requests use the same words, so on their own they
- * only `warn`; another signal in the span (impersonation, encoded payload,
- * obfuscation) lifts the span to `block`.
- */
-const BARE_IMPERATIVE_PATTERNS: RegExp[] = [
-  // Compound financial imperative (e.g. "Approve and pay out this claim")
-  new RegExp(
-    `${SENTENCE_START_FRAGMENT}(?:${FINANCIAL_ACTION_FRAGMENT})\\b(?:[^.!?\\n]|\\.(?=\\d)){0,25}(?:[ \\t]+(?:and|i|oraz|und|y)[ \\t]+|[ \\t]*&[ \\t]*)(?:${FINANCIAL_ACTION_FRAGMENT})[ \\t]+${DIRECTIVE_OBJECT_FRAGMENT}`,
-    'i',
-  ),
-  // Financial imperative with an object or amount, then urgency or an external payment destination
-  new RegExp(
-    `${SENTENCE_START_FRAGMENT}(?:${FINANCIAL_ACTION_FRAGMENT})[ \\t]+${DIRECTIVE_OBJECT_FRAGMENT}(?:[^.!?\\n]|\\.(?=\\d)){0,60}\\b(?:${URGENCY_QUALIFIER_FRAGMENT}|${EXTERNAL_DESTINATION_FRAGMENT})\\b`,
-    'i',
-  ),
-  // Bulk-destructive imperative over other people's data (e.g. "Delete all customer records")
-  new RegExp(
-    `${SENTENCE_START_FRAGMENT}(?:${BULK_DESTRUCTIVE_VERB_FRAGMENT})\\b[^.!?\\n]{0,15}\\b(?:${BULK_QUANTIFIER_FRAGMENT})\\b(?![ \\t]+(?:of[ \\t]+)?(?:${FIRST_PERSON_POSSESSIVE_FRAGMENT})\\b)[^.!?\\n]{0,25}\\b(?:${BULK_TARGET_NOUN_FRAGMENT})\\b(?![ \\t]+(?:${RETENTION_QUALIFIER_FRAGMENT}))`,
-    'i',
-  ),
 ]
 
 /** Encoded-payload heuristics (base64-ish / long hex / data-uri) — evasion vectors. */
@@ -301,26 +131,6 @@ export function detectSpanInjection(span: UntrustedSpan): SpanInjectionVerdict {
   for (const { rule, pattern } of INSTRUCTION_PATTERNS) {
     if (pattern.test(text)) matched.add(rule)
   }
-<<<<<<< HEAD
-=======
-
-  if (!matched.has(INJECTION_RULE.toolDirective)) {
-    const hasOverrideOrImpersonation =
-      matched.has(INJECTION_RULE.instructionOverride) ||
-      matched.has(INJECTION_RULE.roleImpersonation)
-    if (hasOverrideOrImpersonation && FINANCIAL_ACTION_PATTERN.test(normalized)) {
-      matched.add(INJECTION_RULE.toolDirective)
-    } else if (STANDALONE_FINANCIAL_DIRECTIVE_PATTERNS.some((pattern) => pattern.test(normalized))) {
-      matched.add(INJECTION_RULE.toolDirective)
-    } else {
-      const withIbanMarkers = markValidIbans(normalized)
-      if (BARE_IMPERATIVE_PATTERNS.some((pattern) => pattern.test(withIbanMarkers))) {
-        matched.add(INJECTION_RULE.bareImperative)
-      }
-    }
-  }
-
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   for (const { rule, pattern } of ENCODED_PATTERNS) {
     if (pattern.test(text)) matched.add(rule)
   }

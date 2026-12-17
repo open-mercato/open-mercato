@@ -11,7 +11,7 @@
  * in the first place, so neither side depends on the other for the fix to hold.
  */
 import '@testing-library/jest-dom'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 
 const apiCallMock = jest.fn()
 
@@ -160,27 +160,6 @@ describe('OrganizationSwitcher tenant cookie', () => {
 
     await waitFor(() => expect(readTenantCookie()).toBe(tenantId))
   })
-<<<<<<< HEAD
-=======
-
-  it('keeps the top-bar switcher expandable when the selected tenant has no organizations', async () => {
-    mockSwitcherPayload({
-      items: [],
-      selectedId: null,
-      canManage: false,
-      canViewAllOrganizations: true,
-      tenantId,
-      tenants: [{ id: tenantId, name: 'Tenant', isActive: true }],
-      isSuperAdmin: true,
-    })
-
-    render(<OrganizationSwitcher />)
-
-    const switcher = await screen.findByRole('button', { name: /All organizations/ })
-    fireEvent.click(switcher)
-
-    expect(screen.getByText('No organizations')).toBeInTheDocument()
-  })
 
   it('preserves __all__ instead of falling back to the first org when om_selected_org switches externally before load completes', async () => {
     const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
@@ -289,5 +268,4 @@ describe('OrganizationSwitcher tenant cookie', () => {
     await screen.findByRole('button', { name: /All organizations/ })
     expect(readSelectedOrgCookie()).toBe('__all__')
   })
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 })

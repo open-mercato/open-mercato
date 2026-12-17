@@ -22,13 +22,7 @@ import {
   isCrudCacheEnabled,
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
-<<<<<<< HEAD
 import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
-=======
-import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
-import { deserializeAdvancedFilter, deserializeTree, flatToTree } from '@open-mercato/shared/lib/query/advanced-filter'
-import { compileTreeToWhere } from '@open-mercato/shared/lib/query/advanced-filter-tree'
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { fetchStuckDealIds } from '../../../lib/stuckDeals'
@@ -186,21 +180,7 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
-<<<<<<< HEAD
 function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
-=======
-function hasEffectiveAdvancedFilter(treeParams: Array<[string, unknown]>): boolean {
-  if (treeParams.length === 0) return false
-  const filterQuery = Object.fromEntries(treeParams)
-  const tree = deserializeTree(filterQuery)
-  if (tree) return compileTreeToWhere(tree) !== null
-  const flat = deserializeAdvancedFilter(filterQuery)
-  if (!flat) return false
-  return compileTreeToWhere(flatToTree(flat)) !== null
-}
-
-function restrictToIds(where: string[], values: Array<string | number | boolean | null>, ids: string[]) {
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   if (ids.length === 0) {
     where.push('id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
@@ -261,22 +241,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
-<<<<<<< HEAD
   const aggregateCache = isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
-=======
-  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  if (!(await canAggregateDealFields(recordAccess))) {
-    const { translate } = await resolveTranslations()
-    return NextResponse.json(
-      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
-      { status: 403 },
-    )
-  }
-  const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
-  const treeParams = Object.entries(buildQueryParams(params)).filter(([key]) => key.startsWith('filter['))
-  const useListFilters = hasEffectiveAdvancedFilter(treeParams) || parsed.data.needsAttention === true
-  const aggregateCache = accessPredicate === null && !useListFilters && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     ? resolveCrudCache(container)
     : null
   const aggregateCacheKey = aggregateCache

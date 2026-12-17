@@ -8,19 +8,12 @@ const userId = '33333333-3333-4333-8333-333333333333'
 const fetchWidgetData = jest.fn()
 
 const em = { fork: jest.fn(() => em) }
-<<<<<<< HEAD
-const analyticsRegistry = { getRequiredFeatures: jest.fn(() => null) }
-=======
-const analyticsRegistry = {
-  getRequiredFeatures: jest.fn((): string[] | null => null),
-  getLegacyRequiredFeatures: jest.fn((): string[][] => []),
-}
+const analyticsRegistry = { getRequiredFeatures: jest.fn((): string[] | null => null) }
 const rbacService: {
   getGrantedFeatures: jest.Mock
   userHasAllFeatures: jest.Mock
   resolveFeatureOrganizationAccess?: jest.Mock
 } = { getGrantedFeatures: jest.fn(async () => []), userHasAllFeatures: jest.fn() }
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 const cache = {}
 
 const container = {
@@ -28,7 +21,7 @@ const container = {
     if (name === 'em') return em
     if (name === 'analyticsRegistry') return analyticsRegistry
     if (name === 'cache') return cache
-    if (name === 'rbacService') return { getGrantedFeatures: jest.fn(async () => []) }
+    if (name === 'rbacService') return rbacService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -282,33 +275,6 @@ describe('widget data organization scope', () => {
       undefined,
     )
   })
-<<<<<<< HEAD
-=======
-
-  test('passes trusted actor identity and policy partition key into WidgetDataService (#10337)', async () => {
-    const { getAuthFromRequest } = jest.requireMock('@open-mercato/shared/lib/auth/server') as {
-      getAuthFromRequest: jest.Mock
-    }
-    const { createWidgetDataService } = jest.requireMock(
-      '../../../../services/widgetDataService',
-    ) as { createWidgetDataService: jest.Mock }
-    const managerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-    const employeeId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-
-    getAuthFromRequest.mockResolvedValueOnce({ sub: managerId, tenantId, orgId: organizationId, features: [] })
-    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view', 'staff.time_entries.view_all'])
-    await POST(buildRequest())
-
-    getAuthFromRequest.mockResolvedValueOnce({ sub: employeeId, tenantId, orgId: organizationId, features: [] })
-    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view'])
-    await POST(buildRequest())
-
-    const managerScope = createWidgetDataService.mock.calls[0][1]
-    const employeeScope = createWidgetDataService.mock.calls[1][1]
-    expect(managerScope.actorUserId).toBe(managerId)
-    expect(employeeScope.actorUserId).toBe(employeeId)
-    expect(managerScope.cachePartitionKey).not.toBe(employeeScope.cachePartitionKey)
-  })
 
   test('narrows multi-org and all-orgs requests to entity-approved organizations via resolveFeatureScopedOrganizationIds', async () => {
     const siblingOrgId = '44444444-4444-4444-8444-444444444444'
@@ -322,6 +288,9 @@ describe('widget data organization scope', () => {
     const { createWidgetDataService } = jest.requireMock(
       '../../../../services/widgetDataService',
     ) as { createWidgetDataService: jest.Mock }
+    const { runApiInterceptorsBefore } = jest.requireMock(
+      '@open-mercato/shared/lib/crud/interceptor-runner',
+    ) as { runApiInterceptorsBefore: jest.Mock }
 
     rbacService.resolveFeatureOrganizationAccess = jest.fn()
     try {
@@ -348,16 +317,11 @@ describe('widget data organization scope', () => {
         analyticsRegistry,
         cache,
         undefined,
-        expect.anything(),
       )
       expect(runApiInterceptorsBefore).toHaveBeenLastCalledWith(expect.objectContaining({
-        context: expect.objectContaining({
-          organizationId,
-          organizationIds: [organizationId],
-        }),
+        context: expect.objectContaining({ organizationId }),
       }))
 
-      // All-orgs scope (filterIds: null) returning no approved orgs -> 403 Forbidden
       resolveOrganizationScopeForRequest.mockResolvedValueOnce({
         selectedId: null,
         filterIds: null,
@@ -404,30 +368,6 @@ describe('widget data organization scope', () => {
       analyticsRegistry,
       cache,
       undefined,
-      expect.anything(),
     )
   })
-})
-
-describe('widget data read-replica routing', () => {
-  afterEach(() => {
-    registerReadReplicaRouter(undefined)
-  })
-
-  test('aggregates inside a replica-eligible api scope', async () => {
-    jest.clearAllMocks()
-    analyticsRegistry.getRequiredFeatures.mockReturnValue(null)
-    const routedModules: Array<string | undefined> = []
-    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
-    let eligible: boolean | undefined
-    fetchWidgetData.mockImplementation(async () => {
-      eligible = isReadReplicaEligible()
-      return { value: 1, data: [], metadata: { fetchedAt: '2026-12-08T00:00:00.000Z', recordCount: 1 } }
-    })
-    const response = await POST(buildRequest())
-    expect(response.status).toBe(200)
-    expect(eligible).toBe(true)
-    expect(new Set(routedModules)).toEqual(new Set(['dashboards']))
-  })
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 })

@@ -458,35 +458,7 @@ export class NativeAgentRunner {
       const resolvedModelId = [...stepRecords]
         .reverse()
         .find((step) => step.modelId && step.modelId !== 'unknown')?.modelId
-<<<<<<< HEAD
       const cost = computeCostMinor(resolvedModelId ?? entry.defaultModel ?? null, inputTokens, outputTokens)
-=======
-      const requests: NormalizedUsage[] =
-        stepRecords.length > 0
-          ? stepRecords
-              .map((step) => step.usageDetail ?? normalizeTotalsUsage(step.usage.inputTokens, step.usage.outputTokens))
-              .filter((usage): usage is NormalizedUsage => usage != null)
-          : [normalizeAiSdkUsage(fallbackUsage) ?? normalizeTotalsUsage(inputTokens, outputTokens)].filter(
-              (usage): usage is NormalizedUsage => usage != null,
-            )
-      let em: EntityManager | null = null
-      try {
-        em = (this.container.resolve('em') as EntityManager).fork()
-      } catch {
-        em = null
-      }
-      const cost = await computeRunCost(em, {
-        model: resolvedModelId ?? entry.defaultModel ?? null,
-        provider: this.resolveProviderId(entry),
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId ?? null,
-        requests,
-      }).catch((err: unknown) => {
-        logger.warn('run cost computation failed', { runId, error: err instanceof Error ? err.message : String(err) })
-        return null
-      })
-      runPriceSchedule = cost?.schedule ?? null
->>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       return {
         inputTokens,
         outputTokens,
