@@ -9,6 +9,7 @@ import notifyDomainDnsFailed, { metadata as dnsFailed } from '../notifyDomainDns
 import notifyDomainTlsFailed, { metadata as tlsFailed } from '../notifyDomainTlsFailed'
 import notifyDomainVerified, { metadata as verified } from '../notifyDomainVerified'
 import notifyStaffOnSignup, { metadata as signup } from '../notifyStaffOnSignup'
+import notifyStaffOnEmailVerified, { metadata as emailVerifiedSub } from '../notifyStaffOnEmailVerified'
 
 jest.mock('@open-mercato/events/bridge', () => ({
   publishCrossProcessEvent: jest.fn(),
@@ -28,6 +29,7 @@ const domainFeature = 'customer_accounts.domain.manage'
 
 const subscribers = [
   { ...signup, handler: notifyStaffOnSignup },
+  { ...emailVerifiedSub, handler: notifyStaffOnEmailVerified },
   { ...verified, handler: notifyDomainVerified },
   { ...activated, handler: notifyDomainActivated },
   { ...dnsFailed, handler: notifyDomainDnsFailed },
@@ -122,7 +124,7 @@ describe('customer account staff notifications', () => {
       ...scope,
       recipientUserId: 'authorized',
       type,
-    }))
+    }), scope)
     expect(emitEvent).not.toHaveBeenCalled()
   })
 
@@ -177,5 +179,26 @@ describe('customer account staff notifications', () => {
     } finally {
       unregister()
     }
+  })
+
+  it('skips staff notifications for unverified public signups until email verification', async () => {
+    const { dispatchQueued, createNotification, db } = setup()
+
+    await expect(
+      dispatchQueued(signup.event, { ...payload, emailVerified: false }, scope),
+    ).resolves.toEqual([{ subscriberId: signup.id, ok: true }])
+    expect(db.selectFrom).not.toHaveBeenCalled()
+    expect(createNotification).not.toHaveBeenCalled()
+
+    await expect(
+      dispatchQueued(emailVerifiedSub.event, { ...payload, userId: sourceEntityId }, scope),
+    ).resolves.toEqual([{ subscriberId: emailVerifiedSub.id, ok: true }])
+    expect(createNotification).toHaveBeenCalledTimes(1)
+    expect(createNotification).toHaveBeenCalledWith(Notification, expect.objectContaining({
+      ...scope,
+      recipientUserId: 'authorized',
+      type: 'customer_accounts.user.signup',
+      sourceEntityId,
+    }))
   })
 })

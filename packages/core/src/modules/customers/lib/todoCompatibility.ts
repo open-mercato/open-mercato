@@ -1,14 +1,16 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql, type Kysely } from 'kysely'
-import { raw } from '@mikro-orm/core'
+import { sql, type Kysely, type RawBuilder, type SqlBool } from 'kysely'
+import { raw, type FindOptions } from '@mikro-orm/core'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { isValidEntityIdShape } from '@open-mercato/shared/lib/query/engine'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
+  CustomerEntity,
   CustomerInteraction,
   CustomerTodoLink,
 } from '../data/entities'
+import { E } from '#generated/entities.ids.generated'
 import type { InteractionRecord } from './interactionCompatibility'
 import {
   CUSTOMER_INTERACTION_TASK_SOURCE,
@@ -23,8 +25,11 @@ import {
   isOpenInteractionStatus,
 } from './interactionStatus'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
-import { applyRecordReadOrmScope } from './recordAccess'
+import type { RecordReadGuard, RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import {
+  applyRecordReadOrmScope,
+  customerRowAccessFilter,
+} from './recordAccess'
 
 const logger = createLogger('customers')
 
@@ -399,11 +404,16 @@ export function paginateTodoRows(
 async function* scanTodoSearchMatches(
   search: string,
   fetchBatch: (after: TodoSearchCursor | null) => Promise<TodoSearchBatch>,
+  filterReadable?: (rows: CustomerTodoRow[]) => Promise<CustomerTodoRow[]>,
 ): AsyncGenerator<CustomerTodoRow, void> {
   let after: TodoSearchCursor | null = null
   do {
     const { items, next } = await fetchBatch(after)
-    yield* filterTodoRows(items, search)
+    const matched = filterTodoRows(items, search)
+    const readable = filterReadable && matched.length > 0
+      ? await filterReadable(matched)
+      : matched
+    yield* readable
     after = next
   } while (after)
 }
@@ -723,6 +733,41 @@ async function hydrateLegacyTodoRows(
   })
 }
 
+function appendWhereAnd(where: Record<string, unknown>, clause: Record<string, unknown>): void {
+  const existing = Array.isArray(where.$and) ? where.$and : []
+  where.$and = [...existing, clause]
+}
+
+async function applyCanonicalTodoRecordAccess(
+  em: EntityManager,
+  where: Record<string, unknown>,
+  options: { accessScope?: RecordReadOrmScope; recordAccess?: RecordReadGuard },
+): Promise<boolean> {
+  const recordAccess = options.recordAccess?.isActive ? options.recordAccess : null
+  let interactionScope: RecordReadOrmScope | null = options.accessScope ?? null
+  let customerScope: RecordReadOrmScope | null = null
+  if (recordAccess) {
+    interactionScope = interactionScope ?? await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
+    customerScope = await recordAccess.ormScope(E.customers.customer_entity, em, CustomerEntity)
+    if (!applyRecordReadOrmScope(where, interactionScope)) return false
+    if (customerScope.kind === 'deny') {
+      appendWhereAnd(where, { entity: null })
+    } else if (customerScope.kind === 'filter') {
+      appendWhereAnd(where, { $or: [{ entity: null }, { entity: customerScope.filter }] })
+    }
+  } else if (interactionScope && !applyRecordReadOrmScope(where, interactionScope)) {
+    return false
+  }
+
+  if (recordAccess && interactionScope?.kind === 'rows') {
+    appendWhereAnd(where, await customerRowAccessFilter(em, recordAccess, E.customers.customer_interaction))
+  }
+  if (recordAccess && customerScope?.kind === 'rows') {
+    appendWhereAnd(where, await customerRowAccessFilter(em, recordAccess, E.customers.customer_entity, 'interactionParent'))
+  }
+  return true
+}
+
 type CanonicalTodoQueryOptions = {
   entityId?: string
   includeDeleted?: boolean
@@ -842,13 +887,17 @@ export async function listCanonicalTodoRows(
     isUnrestricted?: boolean
     sort?: TodoListSort | null
     accessScope?: RecordReadOrmScope
+    recordAccess?: RecordReadGuard
   },
 ): Promise<CanonicalTodoListResult> {
   if (isCollapsedRestrictedOrganizationScope(organizationIds, options?.isUnrestricted)) {
     return emptyCanonicalTodoList()
   }
   const where = buildCanonicalTodoWhere(auth.tenantId, organizationIds, options)
-  if (options?.accessScope && !applyRecordReadOrmScope(where, options.accessScope)) {
+  if (!await applyCanonicalTodoRecordAccess(em, where, {
+    accessScope: options?.accessScope,
+    recordAccess: options?.recordAccess,
+  })) {
     return emptyCanonicalTodoList()
   }
 
@@ -906,6 +955,8 @@ export type MergedTodoListOptions = {
   isUnrestricted?: boolean
   fetchCap?: number
   includeLegacy?: boolean
+  recordAccess?: RecordReadGuard
+  filterReadable?: (rows: CustomerTodoRow[]) => Promise<CustomerTodoRow[]>
 }
 
 export type MergedTodoListResult = {
@@ -962,14 +1013,18 @@ export async function listMergedTodoRows(
   if (search) {
     const legacySearchMatches: CustomerTodoRow[] = []
     if (options.includeLegacy !== false) {
-      const legacySearch = scanTodoSearchMatches(search, (after) =>
-        listLegacyTodoSearchBatch(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, after),
+      const legacySearch = scanTodoSearchMatches(
+        search,
+        (after) => listLegacyTodoSearchBatch(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, after),
+        options.filterReadable,
       )
       for await (const row of legacySearch) legacySearchMatches.push(row)
     }
     const canonicalSearchMatches: CustomerTodoRow[] = []
-    const canonicalSearch = scanTodoSearchMatches(search, (after) =>
-      listCanonicalTodoSearchBatch(em, container, auth, selectedOrganizationId, where, after),
+    const canonicalSearch = scanTodoSearchMatches(
+      search,
+      (after) => listCanonicalTodoSearchBatch(em, container, auth, selectedOrganizationId, where, after),
+      options.filterReadable,
     )
     for await (const row of canonicalSearch) canonicalSearchMatches.push(row)
     const ordered = sortTodoRows(
@@ -1002,6 +1057,7 @@ export async function listMergedTodoRows(
         page: pagination.page,
         pageSize: pagination.pageSize,
         isUnrestricted: options.isUnrestricted,
+        recordAccess: options.recordAccess,
       },
     )
     return { ...page, totalIsCapped: false }
@@ -1014,13 +1070,20 @@ export async function listMergedTodoRows(
         isUnrestricted: options.isUnrestricted,
         excludeBridged: true,
       })
-  const legacyMatches = filterTodoRowsByCriteria(legacyRows, options.filters)
+  const criteriaLegacyMatches = filterTodoRowsByCriteria(legacyRows, options.filters)
+  const legacyMatches = options.filterReadable && criteriaLegacyMatches.length > 0
+    ? await options.filterReadable(criteriaLegacyMatches)
+    : criteriaLegacyMatches
   const legacyCapped = legacyRows.length >= fetchCap
   const orderBy = buildCanonicalTodoOrderBy(sort)
 
+  const canonicalReadable = await applyCanonicalTodoRecordAccess(em, where, { recordAccess: options.recordAccess })
   let canonicalCandidates: CustomerInteraction[]
   let canonicalTotal: number
-  if (pagination) {
+  if (!canonicalReadable) {
+    canonicalCandidates = []
+    canonicalTotal = 0
+  } else if (pagination) {
     const [rows, count] = await em.findAndCount(
       CustomerInteraction,
       where,
@@ -1075,6 +1138,14 @@ type MergedTodoPageDb = {
     created_at: Date
     deleted_at: Date | null
   }
+  customer_entities: {
+    id: string
+  }
+}
+
+type MergedTodoHeadsAccessPredicates = {
+  interactionPredicate?: RawBuilder<SqlBool> | null
+  customerPredicate?: RawBuilder<SqlBool> | null
 }
 
 function buildMergedTodoHeadsQuery(
@@ -1082,6 +1153,7 @@ function buildMergedTodoHeadsQuery(
   tenantId: string,
   organizationIds: string[],
   entityId: string | undefined,
+  accessPredicates?: MergedTodoHeadsAccessPredicates,
 ) {
   const legacy = db
     .selectFrom('customer_todo_links as link')
@@ -1089,6 +1161,16 @@ function buildMergedTodoHeadsQuery(
     .where('link.tenant_id', '=', tenantId)
     .$if(organizationIds.length > 0, (query) => query.where('link.organization_id', 'in', organizationIds))
     .$if(Boolean(entityId), (query) => query.where('link.entity_id', '=', entityId as string))
+    .$if(Boolean(accessPredicates?.customerPredicate), (query) =>
+      query.where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('customer_entities as parent_customer')
+            .select('parent_customer.id')
+            .whereRef('parent_customer.id', '=', 'link.entity_id')
+            .where(accessPredicates!.customerPredicate!),
+        ),
+      ),
+    )
     .where(({ not, exists, selectFrom }) =>
       not(
         exists(
@@ -1110,6 +1192,22 @@ function buildMergedTodoHeadsQuery(
     .where('task.deleted_at', 'is', null)
     .$if(organizationIds.length > 0, (query) => query.where('task.organization_id', 'in', organizationIds))
     .$if(Boolean(entityId), (query) => query.where('task.entity_id', '=', entityId as string))
+    .$if(Boolean(accessPredicates?.interactionPredicate), (query) =>
+      query.where(accessPredicates!.interactionPredicate!),
+    )
+    .$if(Boolean(accessPredicates?.customerPredicate), (query) =>
+      query.where(({ eb, or, exists, selectFrom }) =>
+        or([
+          eb('task.entity_id', 'is', null),
+          exists(
+            selectFrom('customer_entities as parent_customer')
+              .select('parent_customer.id')
+              .whereRef('parent_customer.id', '=', 'task.entity_id')
+              .where(accessPredicates!.customerPredicate!),
+          ),
+        ]),
+      ),
+    )
   return legacy.unionAll(canonical)
 }
 
@@ -1120,13 +1218,28 @@ export async function listMergedTodoPage(
   auth: CustomersAuthLike & { tenantId: string },
   selectedOrganizationId: string | null,
   organizationIds: string[] | null,
-  options: { entityId?: string; page: number; pageSize: number; isUnrestricted?: boolean },
+  options: {
+    entityId?: string
+    page: number
+    pageSize: number
+    isUnrestricted?: boolean
+    recordAccess?: RecordReadGuard
+  },
 ): Promise<{ items: CustomerTodoRow[]; total: number }> {
   if (isCollapsedRestrictedOrganizationScope(organizationIds, options.isUnrestricted)) {
     return { items: [], total: 0 }
   }
+  const [interactionPredicate, customerPredicate] = options.recordAccess?.isActive
+    ? await Promise.all([
+        options.recordAccess.rowPredicate(E.customers.customer_interaction, 'task'),
+        options.recordAccess.rowPredicate(E.customers.customer_entity, 'parent_customer'),
+      ])
+    : [null, null]
   const db = em.getKysely<MergedTodoPageDb>()
-  const heads = buildMergedTodoHeadsQuery(db, auth.tenantId, organizationIds ?? [], options.entityId)
+  const heads = buildMergedTodoHeadsQuery(db, auth.tenantId, organizationIds ?? [], options.entityId, {
+    interactionPredicate,
+    customerPredicate,
+  })
   const counted = await db
     .selectFrom(heads.as('heads'))
     .select((builder) => builder.fn.countAll<string | number>().as('total'))

@@ -19,11 +19,11 @@ import {
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InteractionSummary, SectionAction, TabEmptyStateConfig, TodoLinkSummary, Translator } from './types'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
 import { buildCanonicalTaskUpdatePayload, buildTaskFormInitialValues } from './taskFormValues'
@@ -130,6 +130,7 @@ export function TasksSection({
   readOnly = false,
 }: TasksSectionProps) {
   const tHook = useT()
+  const locale = useLocale()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t: Translator = React.useMemo(() => translator ?? fallbackTranslator, [translator, fallbackTranslator])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -231,6 +232,12 @@ export function TasksSection({
   const [dialogMode, setDialogMode] = React.useState<'create' | 'edit'>('create')
   const [editingTask, setEditingTask] = React.useState<TodoLinkSummary | null>(null)
   const sentinelRef = React.useRef<HTMLDivElement | null>(null)
+  const dialogUsesCanonicalStatus = useCanonicalInteractions || Boolean(
+    editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
+    && editingTask.status
+    && editingTask.status !== 'planned'
+    && editingTask.status !== 'done'
+  )
 
   const dialogContextMessage = React.useMemo(() => {
     if (!dialogContextKey || !entityName) return undefined
@@ -442,14 +449,14 @@ export function TasksSection({
       }
       if (task.dueAt) {
         const dueLabel =
-          formatDate(task.dueAt) ??
-          formatDateTime(task.dueAt) ??
+          formatDate(task.dueAt, locale) ??
+          formatDisplayDateTime(task.dueAt, locale) ??
           t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: task.dueAt })
         meta.push(t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: dueLabel }))
       }
       return meta
     },
-    [t],
+    [locale, t],
   )
 
   const handleDialogSubmit = React.useCallback(
@@ -493,7 +500,7 @@ export function TasksSection({
           <div className="space-y-4">
             {sortedTasks.map((task) => {
               const todoHref = task.externalHref ?? resolveTodoHref(task.todoSource, task.todoId)
-              const createdLabel = formatDateTime(task.createdAt) ?? emptyLabel
+              const createdLabel = formatDisplayDateTime(task.createdAt, locale) ?? emptyLabel
               const meta = renderTaskMeta(task)
               const title = task.title ?? t('customers.people.detail.tasks.untitled', 'Untitled task')
               const isDone = task.isDone === true
@@ -642,16 +649,11 @@ export function TasksSection({
               if (!next) closeDialog()
               else setDialogOpen(true)
             }}
-            initialValues={buildTaskFormInitialValues(editingTask)}
+            initialValues={buildTaskFormInitialValues(editingTask, dialogUsesCanonicalStatus)}
             onSubmit={handleDialogSubmit}
             isSubmitting={isMutating}
             contextMessage={dialogContextMessage}
-            useCanonicalInteractions={useCanonicalInteractions || Boolean(
-              editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
-              && editingTask.status
-              && editingTask.status !== 'planned'
-              && editingTask.status !== 'done'
-            )}
+            useCanonicalInteractions={dialogUsesCanonicalStatus}
           />
           {ConfirmDialogElement}
         </>

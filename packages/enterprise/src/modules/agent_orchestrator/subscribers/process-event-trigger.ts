@@ -1,6 +1,7 @@
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import { parseProcessTriggers, eventTriggers } from '../lib/tasks/triggers'
@@ -44,9 +45,6 @@ const EXCLUDED_EVENT_PREFIXES = [
   'agent_orchestrator.',
 ]
 
-/** How many recent executions the debounce window inspects before giving up on a match. */
-const DEBOUNCE_SCAN_LIMIT = 20
-
 type DefinitionIdRow = { id: string }
 
 /**
@@ -71,6 +69,53 @@ async function findCandidateDefinitionIds(
     [scope.tenantId, scope.organizationId, ...params],
   )) as DefinitionIdRow[]
   return rows.map((row) => row.id).filter((id): id is string => typeof id === 'string')
+}
+
+const TRIGGER_LOCK_NAMESPACE = 'agent_orchestrator_process_trigger'
+const TRIGGER_LOCK_MAX_HOLDERS = 4
+
+type TriggerAdmission = {
+  tenantId: string
+  organizationId: string
+  processDefinitionId: string
+  eventPattern: string
+  debounceMs: number | null
+  maxConcurrentInstances: number | null
+}
+
+/**
+ * Debounce and concurrency-cap check for one matched trigger. Runs inside the
+ * per-definition advisory lock, and the start it admits commits its execution row
+ * before that lock is released, so simultaneous matching events are checked one
+ * after another against what the previous one started. Soft-deleted executions
+ * never count toward the cap.
+ */
+async function admitTrigger(em: EntityManager, admission: TriggerAdmission): Promise<boolean> {
+  const scope = { tenantId: admission.tenantId, organizationId: admission.organizationId }
+  if (admission.debounceMs !== null) {
+    const recent = await em.findOne(
+      ProcessInstance,
+      {
+        ...scope,
+        processDefinitionId: admission.processDefinitionId,
+        triggeredByKind: 'event',
+        triggeredByRef: admission.eventPattern,
+        createdAt: { $gte: new Date(Date.now() - admission.debounceMs) },
+      },
+      { fields: ['id'] },
+    )
+    if (recent) return false
+  }
+  if (admission.maxConcurrentInstances !== null) {
+    const runningCount = await em.count(ProcessInstance, {
+      ...scope,
+      processDefinitionId: admission.processDefinitionId,
+      deletedAt: null,
+      status: { $nin: ['completed', 'auto_completed', 'failed', 'cancelled'] },
+    })
+    if (runningCount >= admission.maxConcurrentInstances) return false
+  }
+  return true
 }
 
 export default async function handle(
@@ -140,36 +185,9 @@ export default async function handle(
 
   if (matches.length === 0) return
 
-  const now = Date.now()
   for (const { definition, trigger } of matches) {
     const config = trigger.config ?? {}
     if (!evaluateFilterConditions(config.filterConditions, eventPayload)) continue
-
-    if (config.debounceMs && config.debounceMs > 0) {
-      const recent = await em.find(
-        ProcessInstance,
-        {
-          processDefinitionId: definition.id,
-          organizationId,
-          createdAt: { $gte: new Date(now - config.debounceMs) },
-        },
-        { limit: DEBOUNCE_SCAN_LIMIT, orderBy: { createdAt: 'desc' } },
-      )
-      const debounced = recent.some((execution) => {
-        const source = execution.triggeredBy
-        return !!source && source.kind === 'event' && source.ref === trigger.eventPattern
-      })
-      if (debounced) continue
-    }
-
-    if (config.maxConcurrentInstances && config.maxConcurrentInstances > 0) {
-      const runningCount = await em.count(ProcessInstance, {
-        processDefinitionId: definition.id,
-        organizationId,
-        status: { $nin: ['completed', 'auto_completed', 'failed', 'cancelled'] },
-      })
-      if (runningCount >= config.maxConcurrentInstances) continue
-    }
 
     const commandContainer = ctx.container as CommandRuntimeContext['container'] | undefined
     if (!commandContainer || typeof commandContainer.hasRegistration !== 'function') {
@@ -190,7 +208,7 @@ export default async function handle(
       selectedOrganizationId: organizationId,
       organizationIds: [organizationId],
     }
-    try {
+    const startExecution = async (): Promise<void> => {
       await commandBus.execute('agent_orchestrator.processes.startExecution', {
         input: {
           tenantId,
@@ -201,6 +219,30 @@ export default async function handle(
         },
         ctx: commandCtx,
       })
+    }
+    const admission: TriggerAdmission = {
+      tenantId,
+      organizationId,
+      processDefinitionId: definition.id,
+      eventPattern: trigger.eventPattern,
+      debounceMs: config.debounceMs && config.debounceMs > 0 ? config.debounceMs : null,
+      maxConcurrentInstances:
+        config.maxConcurrentInstances && config.maxConcurrentInstances > 0 ? config.maxConcurrentInstances : null,
+    }
+
+    try {
+      if (admission.debounceMs === null && admission.maxConcurrentInstances === null) {
+        await startExecution()
+      } else {
+        await withAdvisoryXactLock(
+          em,
+          `${TRIGGER_LOCK_NAMESPACE}:${tenantId}:${definition.id}`,
+          async (txEm) => {
+            if (await admitTrigger(txEm, admission)) await startExecution()
+          },
+          { maxConcurrentHolders: TRIGGER_LOCK_MAX_HOLDERS },
+        )
+      }
     } catch (error) {
       reportTelemetryError(error, {
         module: 'agent_orchestrator',

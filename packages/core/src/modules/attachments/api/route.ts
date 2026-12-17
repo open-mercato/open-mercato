@@ -6,9 +6,10 @@ import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
 import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
-import { throwAttachmentAccessError } from '../lib/access-errors'
-import { createAttachmentAccessContext } from '../lib/access-runner'
+import { attachmentAccessErrorBody, throwAttachmentAccessError } from '../lib/access-errors'
+import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../lib/access-runner'
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
+import { authorizeAttachmentParentEntityRequest } from '../lib/parent-entity-access'
 import { withAttachmentAccessErrors } from '../lib/access-errors'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -18,7 +19,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -26,7 +27,7 @@ import { StorageDriverFactory } from '../lib/drivers'
 import { shouldUseLlmOcr } from '../lib/ocrService'
 import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
-import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../lib/storageReferences'
+import { lockAttachmentStorageForRemoval } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
 import { assertAttachmentScopeInvariant } from '../lib/access'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
@@ -250,6 +251,22 @@ async function listRecordAttachments(req: Request) {
   const requestScope = await resolveAttachmentRequestScope(container, auth, req)
   if (requestScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = requestScope.organizationId
+  const parentAccess = await authorizeAttachmentParentEntityRequest({
+    container,
+    em,
+    auth: { ...auth, orgId },
+    entityId,
+    recordId,
+    action: 'view',
+    tenantId: auth.tenantId,
+    organizationId: orgId,
+  })
+  if (!parentAccess.ok) {
+    return NextResponse.json(
+      await attachmentAccessErrorBody(parentAccess.status),
+      { status: parentAccess.status },
+    )
+  }
   const filter: Record<string, unknown> = { entityId, recordId, tenantId: auth.tenantId! }
   if (orgId) filter.organizationId = orgId
   const orderBy: Record<string, 'ASC' | 'DESC'> = { createdAt: 'DESC', id: 'DESC' }
@@ -306,7 +323,7 @@ async function listRecordAttachments(req: Request) {
           totalPages,
         }
       : {}),
-  }, { headers: protectedScan ? { 'Cache-Control': 'private, no-store' } : undefined })
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 export const GET = withAttachmentAccessErrors(listRecordAttachments)
@@ -378,8 +395,8 @@ async function uploadAttachment(req: Request) {
   }
   const formPayload = buildFormPayload(form)
   const customFieldValues = splitCustomFieldPayload(formPayload).custom
-  const entityId = String(form.get('entityId') || '')
-  const recordId = String(form.get('recordId') || '')
+  const entityId = String(form.get('entityId') || '').trim()
+  const recordId = String(form.get('recordId') || '').trim()
   const fieldKey = String(form.get('fieldKey') || '')
   const file = form.get('file') as unknown as File | null
   if (!entityId || !recordId || !file) return NextResponse.json({ error: 'entityId, recordId and file are required' }, { status: 400 })
@@ -451,6 +468,11 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
+  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
+  }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
     return NextResponse.json({
@@ -509,7 +531,6 @@ async function uploadAttachment(req: Request) {
     assertAttachmentStoragePartitionExists(false)
     return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
   }
-  await ensureAttachmentPartitionProtection(em, partition)
   const requestedPublicOverride =
     typeof partitionOverride === 'string' &&
     partitionOverride.length > 0 &&
@@ -520,6 +541,25 @@ async function uploadAttachment(req: Request) {
   if (requestedPublicOverride) {
     return NextResponse.json({ error: t('attachments.errors.publicPartitionBlocked', 'Public storage partitions cannot be selected explicitly for this upload.') }, { status: 403 })
   }
+  const attachmentId = randomUUID()
+  assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
+  // Creating an attachment adds owner links. Apply the same manage policy as reassignment
+  // to the proposed row and every destination before reserving quota or storing bytes.
+  const ownerAccess = await evaluateAttachmentAccess({
+    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em, partition,
+    attachment: {
+      id: attachmentId, entityId, recordId, partitionCode: partition.code,
+      tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
+      storageMetadata: metadata,
+    },
+    action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
+    requireAllParentEntities: true,
+  })
+  if (!ownerAccess.ok) {
+    return NextResponse.json(await attachmentAccessErrorBody(ownerAccess.status), { status: ownerAccess.status })
+  }
+
+  await ensureAttachmentPartitionProtection(em, partition)
   const uploadDriver = await storageDriverFactory.resolveForPartition(partition.code, { tenantId, organizationId: orgId })
   const preparedStoragePath = attachmentQuotaService
     ? uploadDriver.prepareStoragePath?.({
@@ -645,8 +685,6 @@ async function uploadAttachment(req: Request) {
     }
   }
 
-  const attachmentId = randomUUID()
-  assertAttachmentScopeInvariant({ tenantId: auth.tenantId, organizationId: orgId })
   const att = em.create(Attachment, {
     id: attachmentId,
     entityId,
@@ -794,8 +832,7 @@ async function deleteAttachment(req: Request) {
       tenantId: auth.tenantId, organizationId: orgId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
-    const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
-    const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
+    const removal = await lockAttachmentStorageForRemoval(tx, candidate)
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
@@ -884,7 +921,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Payload validation error', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Owner policy or field constraints deny the upload', schema: errorSchema },
+        { status: 403, description: 'Owner policy, partition, or field constraints deny the upload', schema: errorSchema },
+        { status: 404, description: 'Attachment owner is unavailable', schema: errorSchema },
+        { status: 504, description: 'Owner authorization timed out', schema: errorSchema },
       ],
     },
     DELETE: {

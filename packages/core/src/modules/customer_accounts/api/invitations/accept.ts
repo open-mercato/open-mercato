@@ -123,6 +123,8 @@ export async function POST(req: Request) {
         emailVerified: true,
         emitLoginSuccess: false,
         onSessionCreated: emitAccountCreatedEvents,
+        onSessionUnavailable: emitAccountCreatedEvents,
+        sessionUnavailableRetry: 'fresh-sign-in',
       })
     } finally {
       await tenantContainer.dispose()
@@ -159,7 +161,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid or expired invitation', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 409, description: 'An account with this email address already exists', schema: errorSchema },
-    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
+    { status: 503, description: 'Second-factor check or session issuance is temporarily unavailable', schema: errorSchema },
   ],
 }
 

@@ -26,6 +26,7 @@ type RunContext = {
   source?: 'runtime' | 'eval'
   invoker?: AgentInvoker
   toolCallSink?: RunToolCallSink
+  abortSignal?: AbortSignal
 }
 
 const runIdStorage = new AsyncLocalStorage<RunContext>()
@@ -56,9 +57,17 @@ export function withRunContext<T>(
   invoker?: AgentInvoker,
   toolCallSink?: RunToolCallSink,
   agentId?: string,
+  abortSignal?: AbortSignal,
 ): Promise<T> {
   return runIdStorage.run(
-    { runId, source, invoker, ...(toolCallSink ? { toolCallSink } : {}), ...(agentId ? { agentId } : {}) },
+    {
+      runId,
+      source,
+      invoker,
+      ...(toolCallSink ? { toolCallSink } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(abortSignal ? { abortSignal } : {}),
+    },
     fn,
   )
 }
@@ -86,4 +95,9 @@ export function getCurrentRunInvoker(): AgentInvoker | undefined {
 /** The current run's tool-call sink, so a nested run can forward its tool calls. */
 export function getCurrentRunToolCallSink(): RunToolCallSink | undefined {
   return runIdStorage.getStore()?.toolCallSink
+}
+
+/** The current run's abort signal, so nested delegations inherit parent cancellation. */
+export function getCurrentRunAbortSignal(): AbortSignal | undefined {
+  return runIdStorage.getStore()?.abortSignal
 }

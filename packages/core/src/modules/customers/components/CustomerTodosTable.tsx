@@ -692,7 +692,7 @@ export function CustomerTodosTable(): React.JSX.Element {
         onOpenChange={(next) => {
           if (!next) setEditingItem(null)
         }}
-        initialValues={buildTaskFormInitialValues(editingItem ? mapItemToTaskSummary(editingItem) : null)}
+        initialValues={buildTaskFormInitialValues(editingItem ? mapItemToTaskSummary(editingItem) : null, true)}
         onSubmit={handleEditSubmit}
         isSubmitting={isSavingTask}
         useCanonicalInteractions

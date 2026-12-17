@@ -4,16 +4,19 @@ import type { InteractionUpdatePayload } from './hooks/useInteractions'
 
 const RESERVED_TASK_CUSTOM_KEYS = new Set(['priority', 'description', 'due_at', 'dueAt'])
 
-export function buildTaskFormInitialValues(task: TodoLinkSummary | null): Record<string, unknown> | undefined {
+export function buildTaskFormInitialValues(
+  task: TodoLinkSummary | null,
+  useCanonicalStatus: boolean,
+): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
     title: task.title ?? '',
     is_done: task.isDone ?? false,
-    status: task.status ?? 'planned',
     description: task.description ?? '',
     priority: task.priority ?? '',
     scheduledAt: task.dueAt ?? '',
   }
+  if (useCanonicalStatus) values.status = task.status ?? 'planned'
   if (task.customValues) {
     for (const [key, value] of Object.entries(task.customValues)) {
       if (RESERVED_TASK_CUSTOM_KEYS.has(key)) continue
