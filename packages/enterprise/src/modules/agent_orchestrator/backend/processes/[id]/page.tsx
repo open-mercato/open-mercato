@@ -20,6 +20,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { CaseCostValueCard } from '../../../components/processKpis/CaseCostValueCard'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { confidenceFace, confidencePctOf } from '../../../components/cockpitStatus'
 import { shortCaseId } from '../../../components/subjectRef'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
@@ -439,6 +440,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
   const locale = useLocale()
   const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const workflowInstanceId = params?.id ?? ''
 
   const [projection, setProjection] = React.useState<ProcessProjection | null>(null)
@@ -455,6 +457,12 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
     async function load() {
       setIsLoading(true)
       setError(null)
+      setProjection(null)
+      setMilestoneStages([])
+      setOutcome(null)
+      setDegraded(false)
+      setProposals([])
+      setRunsById(new Map())
       // ONE read for the whole business view. The execution endpoint already
       // composes the projection, the milestones it reached against the declared
       // vocabulary, and the outcome with its resolved href — three round trips
@@ -565,7 +573,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
     return () => {
       cancelled = true
     }
-  }, [workflowInstanceId, t])
+  }, [workflowInstanceId, t, scopeVersion])
 
   const steps = React.useMemo(
     () => buildSteps(proposals, runsById, t, dateLocaleSettings.timeZone),

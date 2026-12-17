@@ -20,6 +20,7 @@ export type OrderLifecycleSubject = Pick<
 export type OrderStatusTransition = {
   order: OrderLifecycleSubject
   previousStatus: string | null
+  restoredFromDeletion?: boolean
 }
 
 export function normalizeOrderStatusValue(raw: unknown): string | null {
@@ -60,10 +61,11 @@ async function emitOrderLifecycleEvent(
 export async function emitOrderLifecycleEventsForTransition(input: OrderStatusTransition): Promise<void> {
   const previousStatus = normalizeOrderStatusValue(input.previousStatus)
   const status = normalizeOrderStatusValue(input.order.status)
-  if (previousStatus === status) return
+  const restoredFromDeletion = input.restoredFromDeletion === true
+  if (!restoredFromDeletion && previousStatus === status) return
   const transition = { previousStatus, status }
 
-  if (isCancelledOrderStatus(previousStatus) && !isCancelledOrderStatus(status)) {
+  if ((isCancelledOrderStatus(previousStatus) || restoredFromDeletion) && !isCancelledOrderStatus(status)) {
     await emitOrderLifecycleEvent('sales.order.revived', input.order, transition)
   }
   if (status === 'confirmed') {

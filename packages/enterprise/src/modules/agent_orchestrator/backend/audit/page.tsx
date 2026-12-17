@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime, formatNumber, mapAgent, mapOverviewMetrics, type OverviewMetricsView } from '../../components/types'
 import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
 import { loadAuditDealLabels, loadAuditUserLabels, readDealSubject } from '../../components/auditLabels'
@@ -73,6 +74,8 @@ export default function AgentAuditPage() {
   const locale = useLocale()
   const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [rows, setRows] = React.useState<AuditRow[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
@@ -85,6 +88,20 @@ export default function AgentAuditPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setMetrics(null)
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          cancelled = true
+        }
+      }
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -106,6 +123,10 @@ export default function AgentAuditPage() {
       ])
       if (cancelled) return
       if (!proposalsCall.ok) {
+        setRows([])
+        setTotal(0)
+        setTotalIsCapped(false)
+        setMetrics(null)
         setError(t('agent_orchestrator.audit.error', 'Could not load the audit log.'))
         setIsLoading(false)
         return
@@ -177,7 +198,7 @@ export default function AgentAuditPage() {
     return () => {
       cancelled = true
     }
-  }, [t, page, pageSize, disposition])
+  }, [t, page, pageSize, disposition, scopeVersion])
 
   const agentIcons = useAgentIconMap()
 

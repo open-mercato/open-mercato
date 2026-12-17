@@ -10,6 +10,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { loadAuditDealLabels } from '../../../../components/auditLabels'
 import { shortCaseId } from '../../../../components/subjectRef'
 import { formatDateTime } from '../../../../components/types'
@@ -64,6 +65,7 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
   const t = useT()
   const locale = useLocale()
   const dateLocaleSettings = useDateLocaleSettings()
+  const scopeVersion = useOrganizationScopeVersion()
   const humanUserId = params?.humanUserId ?? ''
   const [chain, setChain] = React.useState<InstigatorChain | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -100,7 +102,7 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
     return () => {
       cancelled = true
     }
-  }, [t, humanUserId])
+  }, [t, humanUserId, scopeVersion])
 
   return (
     <Page>

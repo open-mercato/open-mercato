@@ -13,6 +13,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgentDetail,
   mapAgentWindowMetrics,
@@ -50,11 +51,15 @@ async function fetchItems(path: string): Promise<Array<Record<string, unknown>>>
 }
 
 export default function AgentDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedAgentDetail key={scopeVersion} agentId={params?.id ?? ''} />
+}
+
+function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const t = useT()
   const locale = useLocale()
   const { timeZone } = useDateLocaleSettings()
   const searchParams = useSearchParams()
-  const agentId = params?.id ?? ''
 
   const initialTab = ((): WorkspaceTab => {
     const raw = searchParams?.get('tab')
@@ -81,6 +86,12 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     let cancelled = false
     async function load() {
       setState('loading')
+      setAgent(null)
+      setRuns([])
+      setProposals([])
+      setWindowMetrics(null)
+      setActiveSkill(null)
+      setConfigOpen(false)
       // `load()` has no catch, and a thrown 403 would leave the page spinning
       // forever — the `forbidden` state below is only reachable when the denial
       // comes back as a status.

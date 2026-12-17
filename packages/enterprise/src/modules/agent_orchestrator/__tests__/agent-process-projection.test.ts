@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ProcessInstance, AgentProposal, AgentRun } from '../data/entities'
 
@@ -40,6 +41,9 @@ function createFakeEm() {
   const em = {
     fork() {
       return em
+    },
+    async transactional<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
+      return work(em)
     },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
@@ -375,6 +379,104 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(storeFor(ProcessInstance)[0].status).toBe('auto_completed')
   })
 
+  it('terminal latch via completedAt: pending proposal at workflow completion resolves to completed on human verdict without re-stamping', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor)
+    const proposal = {
+      id: 'prop-pending-human',
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: 'claims.intake',
+      runId: RUN_A,
+      workflowInstanceId: PROCESS,
+      stepId: 'intake',
+      disposition: 'pending',
+      createdAt: new Date('2026-07-10T10:00:00Z'),
+      updatedAt: new Date('2026-07-10T10:00:00Z'),
+    }
+    storeFor(AgentProposal).push(proposal)
+
+    const getWorkflowInstance = jest.fn(async () => ({
+      tenantId: TENANT,
+      organizationId: ORG,
+      context: { outcome: { type: 'claims:settlement', id: 'set-1', label: 'Settlement #1' } },
+    }))
+    const resolver = { resolve: () => ({ getWorkflowInstance }) }
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(storeFor(ProcessInstance)[0].status).toBe('waiting_on_you')
+    expect(storeFor(ProcessInstance)[0].completedAt).toBeUndefined()
+
+    // Workflow completes while the proposal is still pending: status stays
+    // waiting_on_you, while completedAt and outcome are stamped once.
+    await recomputeProcessInstance(em, SCOPE, PROCESS, { terminal: 'completed', resolver })
+    const [row] = storeFor(ProcessInstance)
+    expect(row.status).toBe('waiting_on_you')
+    expect(row.completedAt).toBeInstanceOf(Date)
+    const stampedCompletedAt = row.completedAt as Date
+    expect(row.outcomeType).toBe('claims:settlement')
+    expect(row.outcomeId).toBe('set-1')
+    expect(row.outcomeLabel).toBe('Settlement #1')
+    expect(getWorkflowInstance).toHaveBeenCalledTimes(1)
+
+    // A duplicate terminal event while still pending does not re-stamp completedAt or outcome.
+    getWorkflowInstance.mockResolvedValueOnce({
+      tenantId: TENANT,
+      organizationId: ORG,
+      context: { outcome: { type: 'claims:settlement', id: 'set-2', label: 'Settlement #2' } },
+    })
+    await recomputeProcessInstance(em, SCOPE, PROCESS, { terminal: 'completed', resolver })
+    expect(row.status).toBe('waiting_on_you')
+    expect(row.completedAt).toBe(stampedCompletedAt)
+    expect(row.outcomeId).toBe('set-1')
+    expect(getWorkflowInstance).toHaveBeenCalledTimes(1)
+
+    // Proposal is disposed with a human verdict; recompute has no terminal signal
+    // but latches completion from completedAt -> completed (never running).
+    proposal.disposition = 'approved'
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(row.status).toBe('completed')
+    expect(row.completedAt).toBe(stampedCompletedAt)
+    expect(row.outcomeId).toBe('set-1')
+
+    // A later recompute (e.g. rebuild-processes) keeps completed and never re-stamps.
+    await recomputeProcessInstance(em, SCOPE, PROCESS, { terminal: 'completed', resolver })
+    expect(row.status).toBe('completed')
+    expect(row.completedAt).toBe(stampedCompletedAt)
+    expect(row.outcomeId).toBe('set-1')
+    expect(getWorkflowInstance).toHaveBeenCalledTimes(1)
+  })
+
+  it('terminal latch via completedAt: pending proposal at workflow completion resolves to auto_completed on auto_approved disposition', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor)
+    const proposal = {
+      id: 'prop-pending-auto',
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: 'claims.intake',
+      runId: RUN_A,
+      workflowInstanceId: PROCESS,
+      stepId: 'intake',
+      disposition: 'pending',
+      createdAt: new Date('2026-07-10T10:00:00Z'),
+      updatedAt: new Date('2026-07-10T10:00:00Z'),
+    }
+    storeFor(AgentProposal).push(proposal)
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    await recomputeProcessInstance(em, SCOPE, PROCESS, { terminal: 'completed' })
+    const [row] = storeFor(ProcessInstance)
+    expect(row.status).toBe('waiting_on_you')
+    expect(row.completedAt).toBeInstanceOf(Date)
+    const stampedCompletedAt = row.completedAt as Date
+
+    proposal.disposition = 'auto_approved'
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(row.status).toBe('auto_completed')
+    expect(row.completedAt).toBe(stampedCompletedAt)
+  })
+
   it('createIfMissing:false never creates rows (non-agent workflows stay invisible)', async () => {
     const { em, storeFor } = createFakeEm()
     const result = await recomputeProcessInstance(em, SCOPE, PROCESS, {
@@ -490,7 +592,7 @@ describe('recordMilestoneReached — atomic JSONB append & recompute isolation',
     const processInstanceLookups = findOneCalls.filter((call) => call.entity === ProcessInstance)
     expect(processInstanceLookups.length).toBeGreaterThan(0)
     for (const lookup of processInstanceLookups) {
-      expect(lookup.opts).toEqual({ exclude: ['milestonesReached'] })
+      expect(lookup.opts).toEqual({ exclude: ['milestonesReached'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     }
     const [row] = storeFor(ProcessInstance)
     expect((row.milestonesReached as Array<{ key: string }>).map((m) => m.key)).toEqual(['assessed'])

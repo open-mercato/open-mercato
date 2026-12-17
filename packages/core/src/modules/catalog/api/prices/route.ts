@@ -33,6 +33,7 @@ import {
   findOneWithDecryption,
 } from "@open-mercato/shared/lib/encryption/find";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -212,20 +213,27 @@ const priceSearchFields = [
   ["price_product", ["title", "sku", "handle"]],
   ["price_variant", ["name", "sku", "barcode"]],
   ["price_variant_product", ["title", "sku", "handle"]],
+] as const;
+
+const priceKindSearchFields = [
   ["price_kind", ["code", "title"]],
 ] as const;
 
 export function buildPriceSearchFilter(
   search?: string,
   withDeleted?: boolean,
+  options?: { includePriceKind?: boolean },
 ): Array<Record<string, unknown>> | null {
   const term = sanitizeSearchTerm(search);
   if (!term) return null;
   const like = { $ilike: `%${escapeLikePattern(term)}%` };
+  const fieldsToSearch = options?.includePriceKind === true
+    ? [...priceSearchFields, ...priceKindSearchFields]
+    : priceSearchFields;
   return [
     { [FP.kind]: like },
     { [FP.currency_code]: like },
-    ...priceSearchFields.flatMap(([alias, fields]) =>
+    ...fieldsToSearch.flatMap(([alias, fields]) =>
       fields.map((field) => ({
         ...(!withDeleted && { [`${alias}.deleted_at`]: null }),
         ...(!withDeleted && alias === "price_variant_product" && { "price_variant.deleted_at": null }),
@@ -260,9 +268,38 @@ export async function buildPriceListFilters(
     // Custom field filter parsing may fail for non-existent or misconfigured fields.
     logger.debug('catalog.prices custom field filter error', { err });
   }
+  let canManageSettings = false;
+  if (sanitizeSearchTerm(query.search) && ctx.auth?.sub) {
+    try {
+      const rbacService = ctx.container.resolve("rbacService") as
+        | {
+            userHasAllFeatures?: (
+              userId: string,
+              features: string[],
+              scope: { tenantId: string | null; organizationId: string | null },
+            ) => Promise<boolean>;
+          }
+        | undefined;
+      if (typeof rbacService?.userHasAllFeatures === "function") {
+        canManageSettings = await rbacService.userHasAllFeatures(
+          ctx.auth.sub,
+          ["catalog.settings.manage"],
+          { tenantId, organizationId },
+        );
+      }
+    } catch (err) {
+      logger.warn("catalog.prices search RBAC check failed; omitting price_kind predicates", { err });
+      reportTelemetryError(err, {
+        module: "catalog",
+        code: "catalog.prices_search_rbac_failed",
+      });
+      canManageSettings = false;
+    }
+  }
   const searchOrClauses = buildPriceSearchFilter(
     query.search,
     parseBooleanFromUnknown(query.withDeleted) === true,
+    { includePriceKind: canManageSettings },
   );
   if (searchOrClauses && searchOrClauses.length > 0) {
     if (Array.isArray(filters.$or)) {

@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/storage-provider-local",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Default local filesystem storage provider for Open Mercato",
   "license": "MIT",
   "type": "module",

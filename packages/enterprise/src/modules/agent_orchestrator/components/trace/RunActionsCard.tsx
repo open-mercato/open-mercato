@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { InspectorCard } from './InspectorCard'
 import { OPTIONAL_REQUEST_INIT } from '../optionalRequest'
 import { formatDateTime } from '../types'
@@ -48,6 +49,7 @@ export function RunActionsCard({ runId }: { runId: string }) {
   const t = useT()
   const locale = useLocale()
   const dateLocaleSettings = useDateLocaleSettings()
+  const scopeVersion = useOrganizationScopeVersion()
   const [state, setState] = React.useState<LoadState>({ status: 'loading' })
 
   React.useEffect(() => {
@@ -76,7 +78,7 @@ export function RunActionsCard({ runId }: { runId: string }) {
     return () => {
       active = false
     }
-  }, [runId])
+  }, [runId, scopeVersion])
 
   if (state.status === 'hidden') return null
 

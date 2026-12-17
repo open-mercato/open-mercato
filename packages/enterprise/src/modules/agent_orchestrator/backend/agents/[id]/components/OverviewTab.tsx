@@ -9,6 +9,7 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { DashCard } from './workspacePrimitives'
 import { formatConfidence, formatDateTime, formatDurationMs, formatNumber } from '../../../../components/types'
@@ -46,11 +47,13 @@ function asString(value: unknown): string | null {
 export function OverviewTab({ agentId, metrics, runs, active, integrityRuleCount = null, onNavigate }: OverviewTabProps) {
   const t = useT()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const [attention, setAttention] = React.useState<AttentionState>({ draftCases: null, lastFailedRun: null, loaded: false })
 
   React.useEffect(() => {
     if (!active || !agentId) return
     let cancelled = false
+    setAttention({ draftCases: null, lastFailedRun: null, loaded: false })
     async function load() {
       const id = encodeURIComponent(agentId)
       const [casesCall, runsCall] = await Promise.all([
@@ -86,7 +89,7 @@ export function OverviewTab({ agentId, metrics, runs, active, integrityRuleCount
     return () => {
       cancelled = true
     }
-  }, [active, agentId])
+  }, [active, agentId, scopeVersion])
 
   const overridePct = metrics.overrideRate == null ? null : Math.round(metrics.overrideRate * 100)
   const overrideGate = overridePct != null && overridePct > 30

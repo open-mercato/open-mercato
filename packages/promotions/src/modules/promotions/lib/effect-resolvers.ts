@@ -20,6 +20,7 @@ import { selectUnits } from './unit-selection'
 import type {
   AddFreeItemEffect,
   CartDiscountEffect,
+  DeliveryDiscountEffect,
   EnrichedEvaluateItem,
   EvaluationContext,
   LineDiscountEffect,
@@ -32,9 +33,9 @@ import type {
 // Engine Data Flow Pass 3, §Data Models "Benefit"/"Quantity caps", §API Contracts
 // "Resolved Effect Types"/"Invariants", §Amendment — 2026-09-07 B.1-B.6, D-R4-7, D-R4-10).
 // Pure: no DB access, no system-clock reads, no catalog lookups. Dispatches on
-// `benefit.type` to one handler per Release 4 shipped benefit type; an unrecognized type
-// (including the hidden `delivery_discount`, D-R4-14) produces no effect rather than
-// throwing, so one malformed/unsupported benefit never aborts the rest of the promotion.
+// `benefit.type` to one handler per shipped benefit type; an unrecognized type produces
+// no effect rather than throwing, so one malformed/unsupported benefit never aborts the
+// rest of the promotion.
 
 type DiscountType = 'percentage' | 'fixed'
 
@@ -416,6 +417,50 @@ function resolveTieredDiscount(benefit: NormalizedBenefit, context: EvaluationCo
   )
 }
 
+// The delivery charge in the evaluation currency, or null — no effect — when the caller
+// omits it, passes a malformed or negative amount, or a cost in another currency.
+function readDeliveryCost(context: EvaluationContext): DecimalValue | null {
+  const cost = context.deliveryCost
+  if (cost == null) return null
+  if (cost.currency?.code !== context.currency.trim().toUpperCase()) return null
+  const amount = parseDecimal(cost.amount)
+  if (amount === null || amount.lt(0)) return null
+  return amount
+}
+
+// `deliveryCost` is the GROSS delivery charge, tax included (D-R5-PR8). Promotions has no
+// tax rate for it, so the one amount computed on that figure is reported as both
+// `amountGross` (authoritative) and `amountNet`, with `basis: 'gross'`; the consumer
+// derives net and tax from the shipping tax rate. Without delivery context, or for another
+// method code, no effect resolves (not a zero effect).
+function resolveDeliveryDiscount(benefit: NormalizedBenefit, context: EvaluationContext): ResolvedEffect[] {
+  if (context.deliveryMethodCode == null) return []
+  const deliveryCost = readDeliveryCost(context)
+  if (deliveryCost === null) return []
+
+  const config = benefit.config
+  const deliveryMethodCode = readNullableString(config.deliveryMethodCode)
+  if (deliveryMethodCode === null || deliveryMethodCode !== context.deliveryMethodCode) return []
+
+  const discountType = readDiscountType(config.discountType)
+  const value = readString(config.value, '0')
+  const fractionDigits = getCurrencyFractionDigits(context)
+  const raw = computeRawAmountPair(discountType, value, deliveryCost, deliveryCost, 1)
+  const amountGross = roundHalfUpToMinorUnits(raw.rawGross, fractionDigits)
+
+  const effect: DeliveryDiscountEffect = {
+    type: 'DELIVERY_DISCOUNT',
+    appliesTo: 'order',
+    currency: context.currency,
+    label: readLabels(config.labels),
+    deliveryMethodCode,
+    amountNet: amountGross,
+    amountGross,
+    basis: 'gross',
+  }
+  return [effect]
+}
+
 export function resolveEffects(benefits: NormalizedBenefit[], context: EvaluationContext, promotionId: string): ResolvedEffect[] {
   const effects: ResolvedEffect[] = []
 
@@ -437,8 +482,7 @@ export function resolveEffects(benefits: NormalizedBenefit[], context: Evaluatio
         effects.push(...resolveTieredDiscount(benefit, context))
         break
       case 'delivery_discount':
-        // D-R4-14: hidden from the admin tree builder; no rule tree in Release 4 can ever
-        // select it into a live promotion. Defensive no-op rather than throwing.
+        effects.push(...resolveDeliveryDiscount(benefit, context))
         break
       default:
         // An unrecognized benefit type produces no effect and never aborts the rest of

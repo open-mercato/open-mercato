@@ -29,6 +29,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -248,6 +249,44 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
+  const resolvedScope = scope ?? resolveScope(ctx)
+  const lot = await findOneWithDecryption(
+    em,
+    InventoryLot,
+    {
+      id: lotId,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_READ },
+    resolvedScope,
+  )
+  if (!lot) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
+  }
+  ensureTenantScope(ctx, lot.tenantId)
+  ensureOrganizationScope(ctx, lot.organizationId)
+  return lot
+}
+
+async function loadScopedCatalogProductId(
+  em: EntityManager,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<string | null> {
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.execute === 'function'
+    ? await em.execute<Array<{ product_id: string }>>(sql, params)
+    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
+  return rows[0]?.product_id ?? null
+}
+
 function assertLocationAcceptsStock(location: WarehouseLocation) {
   if (!location.isActive) {
     throw new CrudHttpError(422, { error: 'inactive_location' })
@@ -262,13 +301,7 @@ async function loadEffectiveProfileForVariant(
 ) {
   const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
   if (variantProfile) return variantProfile
-  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
-    `select product_id from catalog_product_variants
-     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
-     limit 1`,
-    [catalogVariantId, scope.organizationId, scope.tenantId],
-  )
-  const catalogProductId = rows[0]?.product_id
+  const catalogProductId = await loadScopedCatalogProductId(em, catalogVariantId, scope)
   if (!catalogProductId) return null
   const productProfile = await findOneWithDecryption(
     em,
@@ -295,7 +328,10 @@ async function resolveReceiveLotId(
   scope: Scope,
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
-  if (input.lotId?.trim()) return input.lotId.trim()
+  if (input.lotId?.trim()) {
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope)
+    return lot.id
+  }
   const lotNumber = input.lotNumber?.trim()
   if (!lotNumber) return undefined
 
@@ -434,9 +470,10 @@ type BalanceBucketInput = {
 
 const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
-function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
+function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): string {
   return [
     'wms:inventory-balance-bucket',
+    scope.tenantId.toLowerCase(),
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -449,12 +486,35 @@ async function upsertBalanceBucket(
   em: EntityManager,
   scope: Scope,
   input: BalanceBucketInput,
+  moveSource?: InventoryBalance,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
+  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
+  }
+  if (!moveSource && input.lotId) {
+    const lot = await findOneWithDecryption(
+      em,
+      InventoryLot,
+      {
+        id: input.lotId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogVariantId: input.catalogVariantId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    if (!lot) {
+      throw new CrudHttpError(422, { error: 'invalid_lot' })
+    }
+  }
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -613,6 +673,9 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = inventoryReservationCreateSchema.parse(rawInput ?? {})
+    if (input.sourceType === 'checkout') {
+      throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+    }
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const result = await resolveReservationService(ctx).reserveInTransaction(resolveEm(ctx), ctx, input)
@@ -667,7 +730,9 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
-    const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input)
+    const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input, {
+      rejectSourceTypes: ['checkout'],
+    })
     if (result.alreadyReleased) {
       throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
     }
@@ -716,6 +781,9 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       const reservation = await requireReservation(trx, ctx, input.reservationId, scope, true)
+      if (reservation.sourceType === 'checkout') {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
@@ -840,6 +908,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
+      }
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope)
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
@@ -1213,6 +1284,9 @@ export async function applyInventoryMoveInTransaction(
   if (sourceWarehouseId !== input.warehouseId || targetWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
+  if (input.lotId) {
+    await requireLot(trx, ctx, input.lotId, scope)
+  }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.fromLocationId,
@@ -1230,7 +1304,7 @@ export async function applyInventoryMoveInTransaction(
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId,
     serialNumber: input.serialNumber,
-  })
+  }, sourceBalance)
   const targetBalance = targetResult.balance
   const targetBalanceAction = targetResult.created ? ('created' as const) : ('updated' as const)
   const performedAt = input.performedAt ?? new Date()
@@ -1427,6 +1501,9 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
+      }
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope)
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,

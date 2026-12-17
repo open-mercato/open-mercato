@@ -4,6 +4,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger, OM_LOG_LEVEL_ENV, resetLogLevelCache, resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
@@ -592,6 +593,7 @@ const setupApp: ModuleCli = {
         primaryUser: skipPasswordPolicy
           ? { email, hashedPassword: await getPasswordHasher().hash(password), confirm: true }
           : { email, password, confirm: true },
+        [BOOTSTRAP_DEMO_OWNER]: Object.getOwnPropertyDescriptor(rest, BOOTSTRAP_DEMO_OWNER)?.value === true,
         // Derived admin/employee demo accounts only land when the operator
         // explicitly opts in via --include-demo-users. Default-deny prevents
         // production deployments from silently seeding well-known emails.

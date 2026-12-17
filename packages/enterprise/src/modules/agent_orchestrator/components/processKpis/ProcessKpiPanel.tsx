@@ -13,6 +13,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { KpiWindow } from '../../lib/processes/kpis/indicators'
 import { CASE_TAIL_STAGE, type KpiResult, type KpiStatus, type ValueVsCost } from '../../lib/processes/kpis/engine'
@@ -143,6 +144,9 @@ export type ProcessKpiPanelProps = {
 
 export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, agentLabel: agentLabelProp, refreshKey = 0 }: ProcessKpiPanelProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const requestSeqRef = React.useRef(0)
   const agentLabels = useAgentLabelMap()
   const agentLabel = React.useCallback((agentId: string) => agentLabelProp?.(agentId) ?? agentLabelFor(agentLabels, agentId), [agentLabelProp, agentLabels])
   const locale = useLocale()
@@ -153,20 +157,32 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
   const [error, setError] = React.useState(false)
 
   const load = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setLoading(true)
     const call = await apiCall<ProcessKpiSnapshotView>(
       `/api/agent_orchestrator/processes/${encodeURIComponent(definitionId)}/kpis?window=${window}`,
     )
+    if (seq !== requestSeqRef.current) return
     if (call.ok && call.result && Array.isArray(call.result.kpis)) {
       setSnapshot(call.result)
       setError(false)
     } else {
+      setSnapshot(null)
       setError(true)
     }
     setLoading(false)
   }, [definitionId, window])
 
-  React.useEffect(() => { void load() }, [load, refreshKey])
+  React.useEffect(() => {
+    if (lastScopeVersionRef.current !== scopeVersion) {
+      lastScopeVersionRef.current = scopeVersion
+      setSnapshot(null)
+    }
+    void load()
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [load, refreshKey, scopeVersion])
 
   const valueVsCost = snapshot?.valueVsCost ?? null
   const insights = snapshot?.insights ?? []
