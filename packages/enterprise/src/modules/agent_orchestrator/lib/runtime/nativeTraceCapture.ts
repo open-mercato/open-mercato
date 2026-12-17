@@ -73,6 +73,8 @@ export type NativeStepRecord = {
   call?: NativeModelCallRecord
   /** Requested settings the provider dropped for this step (`unsupported` warnings). */
   ignoredSettings?: IgnorableCallSetting[]
+  /** Optional runner-assigned step role (e.g. `structured_output_repair`). */
+  stepKind?: string
 }
 
 export type NativeTraceInput = {
@@ -309,17 +311,24 @@ function buildLlmSpanAttributes(
   fallbackUsage?: { inputTokens?: number; outputTokens?: number } | null,
   ignoredSettings: readonly IgnorableCallSetting[] = [],
   priceSchedule: PriceSchedule | null = null,
+  stepKind?: string,
 ): SpanAttributes | null {
-  if (captureLevel === 'off' || !call) return usage
+  if (captureLevel === 'off') return usage
+  const stepKindAttr: SpanAttributes = stepKind ? { [OM_LLM_ATTRIBUTES.stepKind]: stepKind } : {}
+  if (!call) {
+    return stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
+  }
   const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings, priceSchedule)
-  const combined = { ...(usage ?? {}), ...metadata }
+  const combined = { ...(usage ?? {}), ...metadata, ...stepKindAttr }
   if (fitsSpanAttributeCap(combined)) return combined
   const withoutStopSequences = withoutKey(combined, GEN_AI_ATTRIBUTES.requestStopSequences)
   if (fitsSpanAttributeCap(withoutStopSequences)) return withoutStopSequences
   const withoutRedactions = withoutKey(withoutStopSequences, OM_LLM_ATTRIBUTES.contentRedactions)
   if (fitsSpanAttributeCap(withoutRedactions)) return withoutRedactions
-  if (!contentOutcomeFor(call, captureLevel)) return usage
-  return { ...(usage ?? {}), ...pickContentReferences(withoutRedactions) }
+  if (!contentOutcomeFor(call, captureLevel)) {
+    return stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
+  }
+  return { ...(usage ?? {}), ...stepKindAttr, ...pickContentReferences(withoutRedactions) }
 }
 
 /**
@@ -352,6 +361,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
         step.usage,
         step.ignoredSettings,
         input.priceSchedule ?? null,
+        step.stepKind,
       ),
     })
     for (let toolIndex = 0; toolIndex < step.toolCalls.length; toolIndex += 1) {

@@ -23,7 +23,10 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
@@ -46,6 +49,8 @@ import { AdjustInventoryDialog } from './AdjustInventoryDialog'
 import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { ReceiveInventoryDialog } from './ReceiveInventoryDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
+import { fetchOptionalCatalogVariant } from './catalogVariantLookup'
+import { loadAllInventoryBalances } from './inventoryBalancesLoader'
 
 const variantIdSchema = z.string().uuid()
 
@@ -161,7 +166,8 @@ function formatLotLabel(
   if (!lot.expires_at) return number
   const expires = new Date(lot.expires_at)
   if (Number.isNaN(expires.getTime())) return number
-  const expLabel = new Intl.DateTimeFormat(locale, { month: '2-digit', year: '2-digit' }).format(expires)
+  // `expires_at` is a day picked in a date input and stored as UTC midnight: read it in UTC.
+  const expLabel = new Intl.DateTimeFormat(locale, { month: '2-digit', year: '2-digit', timeZone: 'UTC' }).format(expires)
   return `${number} · exp ${expLabel}`
 }
 
@@ -403,6 +409,19 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
   const [distributionFilter, setDistributionFilter] = React.useState<DistributionFilter>('all')
   const [distributionPage, setDistributionPage] = React.useState(1)
   const [selectedBalanceIds, setSelectedBalanceIds] = React.useState<Set<string>>(() => new Set())
+  const [exportingDistribution, setExportingDistribution] = React.useState(false)
+  const exportAbortRef = React.useRef<AbortController | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+
+  React.useEffect(() => {
+    exportAbortRef.current?.abort()
+    exportAbortRef.current = null
+    setExportingDistribution(false)
+    return () => {
+      exportAbortRef.current?.abort()
+      exportAbortRef.current = null
+    }
+  }, [variantId, scopeVersion])
   const [adjustOpen, setAdjustOpen] = React.useState(false)
   const [adjustPreset, setAdjustPreset] = React.useState<InventoryMutationPreset>({})
   const [receiveOpen, setReceiveOpen] = React.useState(false)
@@ -411,6 +430,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
 
   const distributionPageSize = 20
 
+  const displayTimeZone = useDisplayTimeZone()
   const activityTimeFormatter = React.useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
@@ -418,26 +438,18 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: displayTimeZone,
       }),
-    [locale],
+    [displayTimeZone, locale],
   )
 
   const variantQuery = useQuery({
     queryKey: ['wms-sku-detail', 'variant', catalogVariantId],
     enabled: Boolean(catalogVariantId),
     queryFn: async () => {
-      const params = new URLSearchParams({
-        id: catalogVariantId!,
-        page: '1',
-        pageSize: '1',
-      })
-      const call = await apiCall<PagedResponse<CatalogVariantRow>>(
-        `/api/catalog/variants?${params.toString()}`,
+      return fetchOptionalCatalogVariant<CatalogVariantRow>(catalogVariantId!, (response) =>
+        raiseCrudError(response, t('wms.backend.sku.errors.variant', 'Failed to load SKU.')),
       )
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.sku.errors.variant', 'Failed to load SKU.'))
-      }
-      return call.result?.items?.[0] ?? null
     },
   })
 
@@ -681,7 +693,28 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     }
   }, [pagedBalances, selectedBalanceIds])
 
-  const handleExportDistributionCsv = React.useCallback(() => {
+  const handleExportDistributionCsv = React.useCallback(async () => {
+    if (!catalogVariantId) return
+    const filters: Record<string, string> = { catalogVariantId }
+    if (warehouseId !== 'all') filters.warehouseId = warehouseId
+    exportAbortRef.current?.abort()
+    const controller = new AbortController()
+    exportAbortRef.current = controller
+    setExportingDistribution(true)
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters, { signal: controller.signal }).finally(() => {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null
+        setExportingDistribution(false)
+      }
+    })
+    if (controller.signal.aborted || (!loaded.ok && loaded.aborted)) return
+    if (!loaded.ok) {
+      flash(t('wms.backend.sku.errors.balances', 'Failed to load stock distribution.'), 'error')
+      return
+    }
+    const exportedBalances = loaded.items.filter((row) =>
+      matchesDistributionFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, distributionFilter, nowMs),
+    )
     const headers = [
       t('wms.backend.sku.distribution.columns.warehouse', 'Warehouse'),
       t('wms.backend.sku.distribution.columns.location', 'Location'),
@@ -690,7 +723,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
       t('wms.backend.sku.distribution.columns.reserved', 'Reserved'),
       t('wms.backend.sku.distribution.columns.status', 'Status'),
     ]
-    const rows = filteredBalances.map((row) => {
+    const rows = exportedBalances.map((row) => {
       const lot = row.lot_id ? lotById.get(row.lot_id) : undefined
       const status = resolveBalanceStatus(row, lot, reorderPoint, nowMs)
       return [
@@ -704,7 +737,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     })
     const safeSku = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'sku'
     downloadInventoryCsv(`${safeSku}-distribution.csv`, [headers, ...rows])
-  }, [filteredBalances, locale, lotById, nowMs, pageTitle, reorderPoint, t])
+  }, [catalogVariantId, distributionFilter, locale, lotById, nowMs, pageTitle, reorderPoint, t, warehouseId])
 
   const inventoryHref = '/backend/wms/inventory'
 
@@ -1053,7 +1086,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" onClick={handleExportDistributionCsv}>
+                  <Button type="button" variant="outline" onClick={handleExportDistributionCsv} disabled={exportingDistribution}>
                     <Download className="size-4" />
                     {t('wms.backend.sku.distribution.actions.exportCsv', 'Export CSV')}
                   </Button>

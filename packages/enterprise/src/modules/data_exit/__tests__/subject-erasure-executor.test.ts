@@ -627,4 +627,51 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     expect(executeErasure).toHaveBeenCalledTimes(1)
     expect(freeBytes).not.toHaveBeenCalled()
   })
+
+  it('executes subject erasure and post_erase cleanup when legacy callers omit SubjectPrivacyRegistry.subjectKinds', async () => {
+    const built = buildSubjectPrivacyRegistry(modules)
+    const { subjectKinds: _omitted, ...legacyRegistry } = built
+    const seenPostSubjects: unknown[] = []
+    const noopResult = { deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: { eraseSubject: async () => ({ ...noopResult, deleted: 0 }) },
+      customersPrivacyHandler: { eraseSubject: async () => noopResult },
+      searchPrivacyHandler: {
+        postErase: async (ctx, options) => {
+          if (!options.dryRun) seenPostSubjects.push(...ctx.subjects)
+          return { deleted: 0, anonymized: 1, retained: [], touched: [], filesToDelete: [] }
+        },
+      },
+    }
+    const run = await confirmedRun(makeRun(), built, handlers, [personA])
+
+    await expect(
+      executeSubjectErasure(
+        {
+          run,
+          registry: legacyRegistry,
+          subjectRequest: { subjects: [{ kind: 'sales:sales_order', id: personA.id }], identifiers: [] },
+        },
+        {
+          container: {} as any,
+          resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const result = await executeSubjectErasure(
+      {
+        run,
+        registry: legacyRegistry,
+        subjectRequest: { subjects: [personA], identifiers: [] },
+      },
+      {
+        container: {} as any,
+        resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+      },
+    )
+
+    expect(result.status).toBe('completed')
+    expect(seenPostSubjects).toEqual([{ kind: personA.kind, id: personA.id }])
+  })
 })

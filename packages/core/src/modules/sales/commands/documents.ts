@@ -3508,7 +3508,7 @@ function mapQuoteAdjustmentToDraft(
   };
 }
 
-async function emitTotalsCalculated(
+export async function emitTotalsCalculated(
   eventBus: EventBus | null | undefined,
   payload: {
     documentKind: SalesDocumentKind;
@@ -3521,7 +3521,13 @@ async function emitTotalsCalculated(
   },
 ): Promise<void> {
   if (!eventBus) return;
-  await eventBus.emitEvent("sales.document.totals.calculated", payload);
+  // Trusted scope (#7174): pass the document's own tenantId/organizationId as EmitOptions, not
+  // just in the payload. Subscribers (e.g. outbound webhook dispatch) read ctx.tenantId, which
+  // the bus populates from options — never from payload — for a non-broadcast event like this.
+  await eventBus.emitEvent("sales.document.totals.calculated", payload, {
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId,
+  });
 }
 
 function isStoredRowSourcedLine(line: DocumentLineCreateInput): boolean {
@@ -5494,6 +5500,7 @@ async function undoOrderGraph(
   ensureOrderScope(ctx, before.order.organizationId, before.order.tenantId);
   let restored: SalesOrder | undefined;
   let previousStatus: string | null = null;
+  let restoredFromDeletion = false;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5517,12 +5524,13 @@ async function undoOrderGraph(
       const result = await restoreOrderGraph(tx, { ...snapshot, lines: await normalizeLoggedOmnibusLines(ctx, snapshot.order, snapshot.lines) }, ctx, exists ? after : null);
       restored = result.order;
       previousStatus = result.previousStatus;
+      restoredFromDeletion = !result.existedBeforeRestore;
       await tx.flush();
     },
     true,
   );
   if (!restored) return;
-  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
+  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus, restoredFromDeletion });
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5542,7 +5550,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<{ order: SalesOrder; previousStatus: string | null }> {
+): Promise<{ order: SalesOrder; previousStatus: string | null; existedBeforeRestore: boolean }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5933,7 +5941,7 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return { order, previousStatus };
+  return { order, previousStatus, existedBeforeRestore };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
@@ -9089,11 +9097,14 @@ async function assertShippedOrderLineChangeAllowed(
 ): Promise<void> {
   if (shippedQuantity <= 0) return;
 
-  const nextQuantity = nextSnapshot
+  const requestedQuantity = nextSnapshot
     ? exact
       ? nextSnapshot.quantity
       : (nextSnapshot.quantity ?? existingSnapshot.quantity)
     : 0;
+  const nextQuantity = requestedQuantity == null
+    ? requestedQuantity
+    : toNumeric(requestedQuantity);
   const quantityInvalid =
     nextQuantity === undefined ||
     nextQuantity < shippedQuantity - SHIPPED_QUANTITY_TOLERANCE;

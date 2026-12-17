@@ -11,6 +11,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import { mapAgentPrincipal, type AgentPrincipalView } from '../../../../components/types'
 
@@ -25,6 +26,7 @@ type AgentAccessSectionProps = {
 }
 
 function useCanManageIdentity(enabled: boolean): boolean {
+  const scopeVersion = useOrganizationScopeVersion()
   const [canManage, setCanManage] = React.useState(false)
   React.useEffect(() => {
     if (!enabled) return
@@ -45,7 +47,7 @@ function useCanManageIdentity(enabled: boolean): boolean {
     return () => {
       cancelled = true
     }
-  }, [enabled])
+  }, [enabled, scopeVersion])
   return canManage
 }
 

@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -7,7 +8,12 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../data/entities'
-import { aggregateSuiteRun, compareToBaseline, resolveBaselineSuiteRun } from '../lib/eval/evalReplayService'
+import {
+  aggregateSuiteRun,
+  compareToBaseline,
+  markAbandonedCaseRuns,
+  resolveBaselineSuiteRun,
+} from '../lib/eval/evalReplayService'
 import { resolveSuiteAgentVersion } from '../lib/eval/suiteAgentVersion'
 import {
   EvalSetTooLargeError,
@@ -249,7 +255,7 @@ const startEvalRunCommand: CommandHandler<StartEvalRunCommandInput, StartEvalRun
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(scope) },
     )
 
     return { suiteRunId, caseRunCount }
@@ -274,6 +280,32 @@ export type CompleteEvalRunCommandResult = {
   baselineSuiteRunId?: string | null
 }
 
+const TERMINAL_SUITE_STATUSES = ['completed', 'cancelled'] as const
+const UNFINISHED_CASE_RUN_STATUSES = ['pending', 'running'] as const
+
+function isTerminalSuiteStatus(status: string): boolean {
+  return (TERMINAL_SUITE_STATUSES as readonly string[]).includes(status)
+}
+
+class SuiteRunAlreadyFinishedError extends Error {
+  constructor() {
+    super('[internal] eval suite run already finished')
+    this.name = 'SuiteRunAlreadyFinishedError'
+  }
+}
+
+function finishedSuiteRunResult(suiteRun: AgentEvalSuiteRun): CompleteEvalRunCommandResult {
+  return {
+    suiteRunId: suiteRun.id,
+    status: suiteRun.status,
+    outcome: suiteRun.outcome ?? null,
+    passScore: suiteRun.passScore ?? null,
+    errorCount: suiteRun.errorCount,
+    safetyRegressions: (suiteRun.safetyRegressions as string[] | null) ?? [],
+    baselineSuiteRunId: suiteRun.baselineSuiteRunId ?? null,
+  }
+}
+
 const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, CompleteEvalRunCommandResult> = {
   id: 'agent_orchestrator.evalRuns.complete',
   async execute(rawInput, ctx) {
@@ -294,17 +326,23 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
     // still return the fields a CI gate reads. Omitting them made
     // `result.safetyRegressions.length` throw, or fail OPEN under optional
     // chaining, for any caller that raced the worker to the same suite.
-    if (suiteRun.status === 'completed' || suiteRun.status === 'cancelled') {
-      return {
-        suiteRunId: suiteRun.id,
-        status: suiteRun.status,
-        outcome: suiteRun.outcome ?? null,
-        passScore: suiteRun.passScore ?? null,
-        errorCount: suiteRun.errorCount,
-        safetyRegressions: (suiteRun.safetyRegressions as string[] | null) ?? [],
-        baselineSuiteRunId: suiteRun.baselineSuiteRunId ?? null,
-      }
-    }
+    if (isTerminalSuiteStatus(suiteRun.status)) return finishedSuiteRunResult(suiteRun)
+
+    // A case run whose worker died mid-case stays `running` forever and would keep
+    // the suite open below; past the stale limit it is marked `error` and counted.
+    await markAbandonedCaseRuns(ctx.container, suiteRun.id, scope)
+
+    // A case run claimed by another worker may still be in flight. Completing now
+    // would aggregate without it and emit `completed` with a partial score, so the
+    // suite stays open and the worker that finishes the last case completes it.
+    // Each worker commits its case before this read, so two workers finishing at
+    // once cannot both see the other's case unfinished.
+    const unfinishedCaseRuns = await em.count(AgentEvalCaseRun, {
+      suiteRunId: suiteRun.id,
+      ...scope,
+      status: { $in: [...UNFINISHED_CASE_RUN_STATUSES] },
+    })
+    if (unfinishedCaseRuns > 0) return finishedSuiteRunResult(suiteRun)
 
     const aggregate = await aggregateSuiteRun(em, suiteRun.id, scope)
 
@@ -323,36 +361,61 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
     const comparison = compareToBaseline(aggregate.summary, baselineSummary, baselineRun?.id ?? null)
     const agentVersion = await resolveSuiteAgentVersion(em, scope, suiteRun.id)
 
-    await withAtomicFlush(
-      em,
-      [
-        () => {
-          suiteRun.status = 'completed'
-          suiteRun.errorCount = aggregate.errorCount
-          suiteRun.passScore = aggregate.passScore
-          suiteRun.scoreVariance = aggregate.scoreVariance
-          suiteRun.summary = { ...aggregate.summary, __judgeDeltas: comparison.judgeDeltas }
-          suiteRun.agentVersion = agentVersion
-          suiteRun.baselineSuiteRunId = comparison.baselineSuiteRunId
-          suiteRun.safetyRegressions = comparison.safetyRegressions.length ? comparison.safetyRegressions : null
-          suiteRun.finishedAt = new Date()
-          // Spec §3.6, in order: no dataset pin => advisory; unmeasurable => failed
-          // (an unmeasurable gate is a failed gate, never a pass); otherwise passed.
-          // Deliberately NO absolute threshold here — `requiredPassScore` is the
-          // caller's ADDITIONAL, narrower block. Hardcoding one would make every
-          // configured threshold below it dead and fail a 99%-passing suite.
-          // Phase 5 inserts the safety-regression check ahead of the pass branch.
-          suiteRun.outcome = !suiteRun.evalSetVersion
-            ? 'advisory'
-            : comparison.safetyRegressions.length
-              ? 'failed'
-              : aggregate.passScore === null
+    // Guarded transition: the terminal check above ran outside this transaction,
+    // so the first phase claims the run with a conditional UPDATE. A cancel (or a
+    // second completion) that committed in the meantime makes it match nothing —
+    // cancel wins, the row is left as it is and no completed event is emitted.
+    try {
+      await withAtomicFlush(
+        em,
+        [
+          async () => {
+            const claimed = await em.nativeUpdate(
+              AgentEvalSuiteRun,
+              { id: suiteRun.id, ...scope, status: { $nin: [...TERMINAL_SUITE_STATUSES] } },
+              { status: 'completed' },
+            )
+            if (claimed === 0) throw new SuiteRunAlreadyFinishedError()
+          },
+          () => {
+            suiteRun.status = 'completed'
+            suiteRun.errorCount = aggregate.errorCount
+            suiteRun.passScore = aggregate.passScore
+            suiteRun.scoreVariance = aggregate.scoreVariance
+            suiteRun.summary = { ...aggregate.summary, __judgeDeltas: comparison.judgeDeltas }
+            suiteRun.agentVersion = agentVersion
+            suiteRun.baselineSuiteRunId = comparison.baselineSuiteRunId
+            suiteRun.safetyRegressions = comparison.safetyRegressions.length ? comparison.safetyRegressions : null
+            suiteRun.finishedAt = new Date()
+            // Spec §3.6, in order: no dataset pin => advisory; unmeasurable => failed
+            // (an unmeasurable gate is a failed gate, never a pass); otherwise passed.
+            // Deliberately NO absolute threshold here — `requiredPassScore` is the
+            // caller's ADDITIONAL, narrower block. Hardcoding one would make every
+            // configured threshold below it dead and fail a 99%-passing suite.
+            // Phase 5 inserts the safety-regression check ahead of the pass branch.
+            suiteRun.outcome = !suiteRun.evalSetVersion
+              ? 'advisory'
+              : comparison.safetyRegressions.length
                 ? 'failed'
-                : 'passed'
-        },
-      ],
-      { transaction: true, label: 'agent_orchestrator.evalRuns.complete' },
-    )
+                : aggregate.passScore === null
+                  ? 'failed'
+                  : 'passed'
+          },
+        ],
+        { transaction: true, label: 'agent_orchestrator.evalRuns.complete' },
+      )
+    } catch (error) {
+      if (!(error instanceof SuiteRunAlreadyFinishedError)) throw error
+      const finished = await findOneWithDecryption(
+        em.fork(),
+        AgentEvalSuiteRun,
+        { id: input.suiteRunId, ...scope },
+        undefined,
+        scope,
+      )
+      if (!finished) throw new CrudHttpError(404, { error: '[internal] eval suite run not found' })
+      return finishedSuiteRunResult(finished)
+    }
 
     await emitAgentOrchestratorEvent(
       'agent_orchestrator.eval_suite_run.completed',
@@ -400,27 +463,45 @@ const cancelEvalRunCommand: CommandHandler<CancelEvalRunCommandInput, CancelEval
 
     const suiteRun = await em.findOne(AgentEvalSuiteRun, { id: input.suiteRunId, ...scope })
     if (!suiteRun) throw new CrudHttpError(404, { error: '[internal] eval suite run not found' })
-    if (suiteRun.status === 'completed' || suiteRun.status === 'cancelled') {
+    if (isTerminalSuiteStatus(suiteRun.status)) {
       return { suiteRunId: suiteRun.id, status: suiteRun.status }
     }
 
-    // Pending case runs would otherwise sit unclaimed forever: the replay loop
-    // stops at the next case boundary and never revisits them.
-    const pending = await em.find(AgentEvalCaseRun, { suiteRunId: suiteRun.id, ...scope, status: 'pending' })
-
+    // Guarded transition, so a completion that committed in the meantime is never
+    // rewritten to cancelled. Pending case runs would otherwise sit unclaimed
+    // forever: the replay loop stops at the next case boundary and never revisits
+    // them; skipping them in the same transaction also stops any worker from
+    // claiming one afterwards. Running case runs are skipped too, so a case whose
+    // worker died never stays `running` in a cancelled suite; a live worker that
+    // finishes its case afterwards still records the real result.
+    let cancelled = false
     await withAtomicFlush(
       em,
       [
-        () => {
-          suiteRun.status = 'cancelled'
-          suiteRun.finishedAt = new Date()
-          for (const caseRun of pending) caseRun.status = 'skipped'
+        async () => {
+          const now = new Date()
+          const claimed = await em.nativeUpdate(
+            AgentEvalSuiteRun,
+            { id: suiteRun.id, ...scope, status: { $nin: [...TERMINAL_SUITE_STATUSES] } },
+            { status: 'cancelled', finishedAt: now, updatedAt: now },
+          )
+          if (claimed === 0) return
+          cancelled = true
+          await em.nativeUpdate(
+            AgentEvalCaseRun,
+            { suiteRunId: suiteRun.id, ...scope, status: { $in: [...UNFINISHED_CASE_RUN_STATUSES] } },
+            { status: 'skipped', updatedAt: now },
+          )
         },
       ],
       { transaction: true, label: 'agent_orchestrator.evalRuns.cancel' },
     )
 
-    return { suiteRunId: suiteRun.id, status: suiteRun.status }
+    if (!cancelled) {
+      const current = await em.fork().findOne(AgentEvalSuiteRun, { id: suiteRun.id, ...scope }, { fields: ['id', 'status'] })
+      return { suiteRunId: suiteRun.id, status: current?.status ?? suiteRun.status }
+    }
+    return { suiteRunId: suiteRun.id, status: 'cancelled' }
   },
 }
 
