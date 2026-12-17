@@ -280,14 +280,13 @@ describe('batched conversation visibility', () => {
     expect(parameters).toEqual([JSON.stringify(['a', 'b']), SCOPE.tenantId, SCOPE.organizationId, SHARE_ARM_MAX + 1])
   })
 
-  it('fails closed independently for grant and channel failures and retains empty organization scoping', async () => {
+  it('propagates required grant failures to the canonical fail-closed boundary and retains empty organization scoping', async () => {
     const execute = jest.fn().mockRejectedValue(new Error('offline'))
     const find = jest.fn().mockRejectedValue(new Error('offline'))
-    const result = await loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), {
+    await expect(loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), {
       tenantId: SCOPE.tenantId, organizationId: null, organizationIds: [],
-    }, ['viewer'])
-    expect(result.get('viewer')).toEqual({ sharedConversations: [], sharedChannelIds: [] })
+    }, ['viewer'])).rejects.toThrow('offline')
     expect(execute.mock.calls[0][1]).toEqual([JSON.stringify(['viewer']), SCOPE.tenantId, '[]', SHARE_ARM_MAX + 1])
-    expect(find).toHaveBeenCalledWith('CommunicationChannel', expect.objectContaining({ organizationId: { $in: [] } }), expect.anything())
+    expect(find).not.toHaveBeenCalled()
   })
 })

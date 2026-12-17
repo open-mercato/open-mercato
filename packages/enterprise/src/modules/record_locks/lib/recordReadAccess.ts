@@ -237,6 +237,11 @@ async function filterTargetReaders(
     const organizations = candidateOrganizationIds.length ? await findWithDecryption(readEm, Organization, {
       id: { $in: candidateOrganizationIds }, tenant: input.tenantId, deletedAt: null,
     }, {}, { tenantId: input.tenantId, organizationId: null }) : []
+    const missingDescendants = [...new Set(organizations.flatMap((organization) => organization.descendantIds ?? []))]
+      .filter((id) => !candidateOrganizationIds.includes(id))
+    if (missingDescendants.length) organizations.push(...await findWithDecryption(readEm, Organization, {
+      id: { $in: missingDescendants }, tenant: input.tenantId, deletedAt: null,
+    }, {}, { tenantId: input.tenantId, organizationId: null }))
     const scopeEm = new Proxy(readEm, {
       get(manager, key) {
         if (key !== 'find') return Reflect.get(manager, key, manager)
@@ -543,21 +548,18 @@ async function projectNotificationChanges(
       ...policy.filters,
     }, {}, { tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     if (!context) return result
-    const before = { ...context, ...Object.fromEntries(parsed.data.map((row) => [row.fieldKey, row.current])) }
-    const after = { ...context, ...Object.fromEntries(parsed.data.map((row) => [row.fieldKey, row.incoming])) }
     for (const userId of userIds) {
       const subject = buildAccessSubject({
-        auth: { sub: userId, tenantId: input.tenantId },
+        auth: { sub: userId, tenantId: input.tenantId, orgId: input.organizationId ?? null },
         effectiveOrganizationId: input.organizationId ?? null,
         requiredFeatures: policy.ownerFeatures ? [] : [policy.feature],
       })
-      const [current, incoming] = await access.projectRows(entityId, subject, [{ ...before }, { ...after }])
+      const [current] = await access.projectRows(entityId, subject, [{ ...context }])
       const rows = parsed.data.flatMap((row) => {
-        if (!current || !incoming || !Object.hasOwn(current, row.fieldKey) || !Object.hasOwn(incoming, row.fieldKey)) return []
-        const currentValue = current[row.fieldKey]
-        const incomingValue = incoming[row.fieldKey]
-        if (typeof currentValue !== 'string' || typeof incomingValue !== 'string') return []
-        return [{ field: row.field, current: currentValue, incoming: incomingValue }]
+        if (!current || !Object.hasOwn(current, row.fieldKey)) return []
+        const value = current[row.fieldKey]
+        if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) return []
+        return [{ field: row.field, current: value === null ? '-' : String(value), incoming: '-' }]
       })
       result.set(userId, {
         changedFields: rows.map((row) => row.field).join(', ') || '-',

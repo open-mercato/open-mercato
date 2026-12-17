@@ -154,6 +154,7 @@ export async function loadConversationVisibilityForViewers(
     }
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.conversation_visibility_batch_failed' })
+    throw error
   }
   const channels = await loadSharedChannelRows(em, scope)
   for (const viewer of viewers) result.get(viewer)!.sharedChannelIds = channelIdsForViewer(channels, viewer)

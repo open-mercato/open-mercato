@@ -57,7 +57,7 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
     })
     userId = await createUserFixture(request, superToken, { email, password, organizationId, roles: [roleId] })
     token = await getAuthToken(request, email, password)
-    visibleId = await createDealFixture(request, adminToken, { title: `Lock RAF visible ${marker}` })
+    visibleId = await createDealFixture(request, adminToken, { title: `Lock RAF visible ${marker}`, valueAmount: 500 })
     hiddenId = await createDealFixture(request, adminToken, { title: `Lock RAF hidden ${marker}`, ownerUserId: adminId })
     for (const [resourceId, expected] of [[visibleId, 200], [hiddenId, 404]] as const) {
       const detail = await fixtureRequest('GET', `/api/customers/deals/${resourceId}`)
@@ -96,8 +96,8 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
         return result.rows.map((row) => ({ recipient: row.recipient_user_id, changes: JSON.parse(row.body_variables.changedRowsJson) }))
       })
     }, { timeout: 45_000, message: 'Actual isolated worker projects each recipient using current field policy' }).toEqual([
-      { recipient: adminId, changes: [{ field: 'Value Amount', current: '400', incoming: '500' }] },
-      { recipient: userId, changes: [{ field: 'Value Amount', current: '••••', incoming: '••••' }] },
+      { recipient: adminId, changes: [{ field: 'Value Amount', current: '500', incoming: '-' }] },
+      { recipient: userId, changes: [{ field: 'Value Amount', current: '••••', incoming: '-' }] },
     ].sort((left, right) => left.recipient.localeCompare(right.recipient)))
     const queuedAt = Date.now()
     await queue.enqueue({
