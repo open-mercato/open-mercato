@@ -2,6 +2,7 @@ import { resolveNotificationService } from '../../notifications/lib/notification
 import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('wms')
 
@@ -54,5 +55,10 @@ export default async function handle(payload: LowStockPayload, ctx: ResolverCont
     })
   } catch (err) {
     logger.error('Failed to create notification', { subscriber: 'low-stock-notification', err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'wms',
+      code: 'wms.low_stock_notification_failed',
+      attributes: { subscriber: metadata.id },
+    })
   }
 }
