@@ -21,8 +21,8 @@ function nextTenant(): string {
   return `decrypt-status-${tenantSequence}`
 }
 
-function makePolicyEm(tenantId: string) {
-  const rows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] }]
+function makePolicyEm(tenantId: string, fields = ['secret']) {
+  const rows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: fields.map((field) => ({ field })) }]
   const execute = jest.fn(createEncryptionMapsExecutor(() => rows))
   return { execute }
 }
@@ -69,6 +69,31 @@ describe('decrypt status signal (D18)', () => {
 
     expect(fresh.readKeyAvailable).toBe(true)
     expect(earlierFalse.readKeyAvailable).toBe(false)
+  })
+
+  it('prefers exact field names and still opens fallback aliases when the exact key is absent', async () => {
+    const tenantId = nextTenant()
+    const kms = createDerivedKeyKmsService('decrypt-status-secret')
+    const dek = (await kms.getTenantDek(tenantId))!
+    const seal = (value: string) => encryptWithAesGcm(value, dek.key).value
+    const sealedAlternate = seal('alternate')
+    const payload = {
+      displayName: seal('exact'),
+      display_name: sealedAlternate,
+      statusCode: seal('camel'),
+      primary_email: seal('snake'),
+    }
+    const em = makePolicyEm(tenantId, ['displayName', 'status_code', 'primaryEmail'])
+    const service = new TenantDataEncryptionService(em as never, { kms })
+    const status: DecryptStatus = {}
+
+    await expect(service.decryptEntityPayload(entityId, payload, tenantId, null, { status })).resolves.toEqual({
+      displayName: 'exact',
+      display_name: sealedAlternate,
+      statusCode: 'camel',
+      primary_email: 'snake',
+    })
+    expect(status.readKeyAvailable).toBe(true)
   })
 
   it('leaves the status untouched when encryption is switched off', async () => {

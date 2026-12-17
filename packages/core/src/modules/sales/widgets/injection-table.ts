@@ -1,6 +1,7 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 
 export const injectionTable: ModuleInjectionTable = {
+  'catalog:commercial-lookups': { widgetId: 'sales.injection.catalog-commercial-lookups', priority: 50 },
   'schedule:customers.link-types': {
     widgetId: 'sales.injection.schedule-offer-link',
     priority: 50,
@@ -19,6 +20,24 @@ export const injectionTable: ModuleInjectionTable = {
       kind: 'tab',
       groupLabel: 'sales.documents.history.tabLabel',
       priority: 50,
+    },
+  ],
+  'sales.document.detail.order:details': [
+    {
+      widgetId: 'sales.injection.recurrence-section',
+      kind: 'group',
+      column: 2,
+      groupLabel: 'sales.recurring.section.title',
+      priority: 300,
+    },
+  ],
+  'sales.document.detail.quote:details': [
+    {
+      widgetId: 'sales.injection.recurrence-section',
+      kind: 'group',
+      column: 2,
+      groupLabel: 'sales.recurring.section.title',
+      priority: 300,
     },
   ],
   'data-table:sales.payments:columns': {

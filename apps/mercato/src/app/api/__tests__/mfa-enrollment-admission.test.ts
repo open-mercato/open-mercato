@@ -163,6 +163,17 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     expect(before).toHaveBeenCalledTimes(1)
   })
 
+  test('returns the rejecting request hook code in the JSON error body', async () => {
+    registerApiInterceptors([{ moduleId: 'example', interceptors: [{
+      id: 'test.coded-admission', targetRoute: '*', scope: 'request', methods: ['GET'],
+      before: async () => ({ ok: false, statusCode: 403, message: 'test write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' }),
+    }] }])
+    const response = await dispatch()
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'test write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' })
+    expect(mockHandler).not.toHaveBeenCalled()
+  })
+
   test('preserves tenant-scope denial before admission and business data access', async () => {
     jest.mocked(enforceTenantSelection).mockRejectedValueOnce(new CrudHttpError(403, { error: 'test scope denied' }))
     const response = await dispatch('GET', 'sales/orders', 'route-file', { query: '?tenantId=other-tenant' })

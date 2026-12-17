@@ -1,9 +1,11 @@
 /** @jest-environment node */
 
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitWmsEvent } from '../../events'
+import { buildMovementIdempotencyKey } from '../../lib/inventoryIdempotency'
 import {
   InventoryBalance,
   InventoryMovement,
@@ -53,6 +55,7 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -121,6 +124,7 @@ describe('wms inventory cycle count command', () => {
           tenantId: TENANT,
           organizationId: ORG,
           warehouse: { id: WAREHOUSE_ID },
+          isActive: true,
         }
       }
       if (entity === InventoryBalance) {
@@ -186,18 +190,22 @@ describe('wms inventory cycle count command', () => {
       }
     }
 
-    function mockLookups(balance: BalanceFixture) {
+    function mockLookups(balance: BalanceFixture | null) {
       findOneWithDecryption.mockImplementation((_em, entity) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
-          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
         if (entity === InventoryBalance) return balance
         return null
       })
     }
 
-    async function runCycleCount(em: ReturnType<typeof createEm>, countedQuantity: number) {
+    async function runCycleCount(
+      em: ReturnType<typeof createEm>,
+      countedQuantity: number,
+      expectedOnHand?: number | string,
+    ) {
       const handler = commandRegistry.get('wms.inventory.cycleCount')
       return handler!.execute!(
         {
@@ -207,6 +215,7 @@ describe('wms inventory cycle count command', () => {
           locationId: LOCATION_ID,
           catalogVariantId: VARIANT_ID,
           countedQuantity,
+          expectedOnHand,
           autoAdjust: true,
           reason: 'cycle_count',
           referenceId: REFERENCE_ID,
@@ -223,6 +232,135 @@ describe('wms inventory cycle count command', () => {
     function persistedMovements(em: ReturnType<typeof createEm>) {
       return em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)
     }
+
+    it('handles a warehouse missing from the requested organization without inspecting a balance', async () => {
+      const em = createEm()
+      findOneWithDecryption.mockResolvedValue(null)
+
+      await expect(runCycleCount(em, 2, 0)).rejects.toMatchObject({ status: 404 })
+      expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+      expect(findOneWithDecryption).toHaveBeenCalledWith(
+        em,
+        Warehouse,
+        { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { tenantId: TENANT, organizationId: ORG },
+      )
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it.each([2, 15])('rejects a stale reviewed zero when the count is %s', async (countedQuantity) => {
+      const em = createEm()
+      const balance = buildBalance('15.0000', '0')
+      mockLookups(balance)
+
+      await expect(runCycleCount(em, countedQuantity, 0)).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'stale_balance', currentOnHand: '15' },
+      } satisfies Partial<CrudHttpError>)
+
+      expect(em.transactional).toHaveBeenCalledTimes(1)
+      expect(findOneWithDecryption).toHaveBeenCalledWith(
+        em,
+        InventoryBalance,
+        {
+          tenantId: TENANT,
+          warehouse: WAREHOUSE_ID,
+          location: LOCATION_ID,
+          catalogVariantId: VARIANT_ID,
+          lot: null,
+          serialNumber: null,
+          deletedAt: null,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { tenantId: TENANT, organizationId: ORG },
+      )
+      expect(balance.quantityOnHand).toBe('15.0000')
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
+    it('replays a posted reviewed count without another write or event after the balance changes', async () => {
+      const em = createEm()
+      const balance = buildBalance('15', '0')
+      mockLookups(balance)
+      let movement: Record<string, unknown> | undefined
+      const findFixture = findOneWithDecryption.getMockImplementation()
+      findOneWithDecryption.mockImplementation((...params) => {
+        if (params[1] === InventoryMovement) {
+          return movement?.idempotencyKey === params[2]?.idempotencyKey ? movement : null
+        }
+        return findFixture?.(...params)
+      })
+
+      const first = await runCycleCount(em, 12, 15)
+      const idempotencyKey = buildMovementIdempotencyKey({
+        referenceType: 'manual',
+        referenceId: REFERENCE_ID,
+        type: 'cycle_count',
+        warehouseId: WAREHOUSE_ID,
+        locationToId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        quantity: -3,
+      })
+      movement = { id: first.movementId, idempotencyKey }
+      balance.quantityOnHand = '18'
+      em.flush.mockClear()
+      jest.mocked(emitWmsEvent).mockClear()
+      jest.mocked(emitCrudSideEffects).mockClear()
+
+      await expect(runCycleCount(em, 12, 15)).resolves.toEqual(first)
+      expect(balance.quantityOnHand).toBe('18')
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
+    it('does not create a missing bucket when the reviewed on-hand was nonzero', async () => {
+      const em = createEm()
+      mockLookups(null)
+
+      await expect(runCycleCount(em, 2, 5)).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'stale_balance', currentOnHand: '0' },
+      })
+
+      const lockedReads = findOneWithDecryption.mock.calls.flatMap(([, entity], index) =>
+        entity === InventoryBalance ? [findOneWithDecryption.mock.invocationCallOrder[index]] : [],
+      )
+      expect(lockedReads).toHaveLength(2)
+      expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), expect.any(Array))
+      expect(lockedReads[0]).toBeLessThan(em.execute.mock.invocationCallOrder[0])
+      expect(lockedReads[1]).toBeGreaterThan(em.execute.mock.invocationCallOrder[0])
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('applies the operator-reviewed delta when the locked on-hand matches', async () => {
+      const em = createEm()
+      const balance = buildBalance('15.2500', '0')
+      mockLookups(balance)
+
+      await expect(runCycleCount(em, 12, '15.25')).resolves.toMatchObject({ adjustmentDelta: '-3.25' })
+
+      expect(balance.quantityOnHand).toBe('12')
+      expect(persistedMovements(em)).toHaveLength(1)
+    })
+
+    it('compares the reviewed quantity at the precision stored by the balance', async () => {
+      const em = createEm()
+      const balance = buildBalance('999999999999.9992', '0')
+      mockLookups(balance)
+
+      await expect(runCycleCount(em, 2, '999999999999.9991')).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'stale_balance', currentOnHand: '999999999999.9992' },
+      })
+      expect(balance.quantityOnHand).toBe('999999999999.9992')
+      expect(em.flush).not.toHaveBeenCalled()
+    })
 
     it.each([
       { counted: 9, label: 'count 9 against 10 reserved' },
@@ -285,6 +423,7 @@ describe('wms inventory cycle count command', () => {
       expect(emitWmsEvent).toHaveBeenCalledWith(
         'wms.inventory.reconciled',
         expect.objectContaining({ adjustmentDelta: '-92' }),
+        { tenantId: TENANT, organizationId: ORG },
       )
     })
 

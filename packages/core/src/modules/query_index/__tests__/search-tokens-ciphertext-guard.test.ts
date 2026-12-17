@@ -3,6 +3,7 @@ import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encrypt
 import { HashicorpVaultKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import {
   buildSearchTokenRows,
@@ -48,6 +49,7 @@ const columnOf = (row: StoredRow, column: string): unknown => (row as unknown as
  * whole point of this guard is that the existing rows are never deleted.
  */
 function createStore() {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const rows: StoredRow[] = []
   let nextId = 1
 
@@ -178,6 +180,8 @@ function createStore() {
 const ENTITY_TYPE = 'customers:customer_deal'
 const SCOPE = { organizationId: 'org-1', tenantId: 'tenant-1' }
 const hashOf = (word: string): string => tokenizeText(word, resolveSearchConfig()).hashes[0]
+const wholeWordHashOf = (word: string): string =>
+  tokenizeText(word, { ...resolveSearchConfig(), enablePartials: false }).hashes[0]
 
 const storedRow = (recordId: string, field: string, tokenHash: string): Omit<StoredRow, 'id'> => ({
   entity_type: ENTITY_TYPE,
@@ -232,10 +236,10 @@ describe('search tokens refuse to index ciphertext', () => {
       entityType: ENTITY_TYPE,
       recordId: 'deal-1',
       ...SCOPE,
-      doc: { title: ciphertext(), status: 'open' },
+      doc: { title: ciphertext(), label: 'open' },
     })
 
-    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['status']))
+    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['label']))
   })
 
   it('indexes the plaintext siblings of a ciphertext field normally', () => {
@@ -300,10 +304,10 @@ describe('search tokens refuse to index ciphertext', () => {
       entityType: ENTITY_TYPE,
       recordId: 'deal-1',
       ...SCOPE,
-      doc: { title: ciphertext(), status: 'open' },
+      doc: { title: ciphertext(), label: 'open' },
     })
 
-    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['status']))
+    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['label']))
   })
 })
 
@@ -331,10 +335,10 @@ describe('the ciphertext guard is off while a DEK is reachable', () => {
       entityType: ENTITY_TYPE,
       recordId: 'deal-1',
       ...SCOPE,
-      doc: { title: FORGED_ENVELOPE, status: 'open' },
+      doc: { title: FORGED_ENVELOPE, label: 'open' },
     })
 
-    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['title', 'status']))
+    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['title', 'label']))
     expect(ciphertextWarnings()).toHaveLength(0)
   })
 
@@ -384,8 +388,8 @@ describe('replaceSearchTokensForRecord preserves tokens for ciphertext fields', 
     expect(store.idsFor('title')).toEqual(preservedIds)
     expect(store.rows.filter((row) => row.field === 'title').map((row) => row.token_hash))
       .toEqual([hashOf('renewal')])
-    // The plaintext sibling still gets its normal rewrite.
-    expect(store.rows.some((row) => row.field === 'description' && row.token_hash === hashOf('quarterly')))
+    // The plaintext sibling still gets its normal rewrite (whole-word for long-text `description`).
+    expect(store.rows.some((row) => row.field === 'description' && row.token_hash === wholeWordHashOf('quarterly')))
       .toBe(true)
     expect(store.rows.some((row) => row.token_hash === hashOf('stale'))).toBe(false)
   })
@@ -406,14 +410,12 @@ describe('replaceSearchTokensForRecord preserves tokens for ciphertext fields', 
   })
 })
 
-describe('replaceSearchTokensForRecord preserves the search_text aggregate of a sealed row', () => {
-  it('keeps the stored search_text rows when a field that feeds the aggregate is ciphertext', async () => {
+describe('replaceSearchTokensForRecord never writes aggregate search_text rows', () => {
+  it('omits search_text even when a doc carries it alongside a sealed field', async () => {
     const store = createStore()
     store.insertRaw(storedRow('deal-1', 'title', hashOf('renewal')))
-    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('renewal')))
-    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('acme')))
     store.insertRaw(storedRow('deal-1', 'description', hashOf('stale')))
-    const preservedIds = store.idsFor('search_text')
+    const preservedIds = store.idsFor('title')
     const sealed = ciphertext()
 
     await replaceSearchTokensForRecord(store.db, {
@@ -423,75 +425,32 @@ describe('replaceSearchTokensForRecord preserves the search_text aggregate of a 
       doc: { title: sealed, description: 'quarterly review', search_text: `${sealed}\nquarterly review` },
     })
 
-    expect(store.idsFor('search_text')).toEqual(preservedIds)
-    expect(store.rows.filter((row) => row.field === 'search_text').map((row) => row.token_hash))
-      .toEqual([hashOf('renewal'), hashOf('acme')])
-    expect(store.rows.some((row) => row.field === 'description' && row.token_hash === hashOf('quarterly')))
+    expect(store.idsFor('title')).toEqual(preservedIds)
+    expect(store.rows.some((row) => row.field === 'search_text')).toBe(false)
+    expect(store.rows.some((row) => row.field === 'description' && row.token_hash === wholeWordHashOf('quarterly')))
       .toBe(true)
     expect(store.rows.some((row) => row.token_hash === hashOf('stale'))).toBe(false)
   })
 
-  it('keeps them as well when the rebuilt aggregate already left the envelope out', async () => {
-    const store = createStore()
-    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('renewal')))
-    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('acme')))
-    const preservedIds = store.idsFor('search_text')
-
-    await replaceSearchTokensForRecord(store.db, {
-      entityType: ENTITY_TYPE,
-      recordId: 'deal-1',
-      ...SCOPE,
-      doc: { title: ciphertext(), description: 'quarterly review', search_text: 'quarterly review' },
-    })
-
-    expect(store.idsFor('search_text')).toEqual(preservedIds)
-  })
-
-  it('emits no search_text rows from buildSearchTokenRows for such a row', () => {
+  it('emits no search_text rows from buildSearchTokenRows with or without ciphertext', () => {
     const sealed = ciphertext()
 
-    const rows = buildSearchTokenRows({
+    const sealedRows = buildSearchTokenRows({
       entityType: ENTITY_TYPE,
       recordId: 'deal-1',
       ...SCOPE,
       doc: { title: sealed, description: 'quarterly review', search_text: `${sealed}\nquarterly review` },
     })
+    expect(new Set(sealedRows.map((row) => row.field))).toEqual(new Set(['description']))
 
-    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['description']))
-  })
-
-  it('still rewrites search_text when the sealed field never feeds the aggregate', async () => {
-    process.env.OM_SEARCH_FIELD_BLOCKLIST = 'secret_note'
-    const store = createStore()
-    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('stale')))
-
-    await replaceSearchTokensForRecord(store.db, {
+    const plainRows = buildSearchTokenRows({
       entityType: ENTITY_TYPE,
       recordId: 'deal-1',
       ...SCOPE,
-      doc: { secret_note: ciphertext(), title: 'quarterly review', search_text: 'quarterly review' },
-    })
-
-    const aggregateHashes = store.rows.filter((row) => row.field === 'search_text').map((row) => row.token_hash)
-    expect(aggregateHashes).toContain(hashOf('quarterly'))
-    expect(aggregateHashes).not.toContain(hashOf('stale'))
-  })
-
-  it('writes search_text as usual while the guard is off', async () => {
-    const store = createStore()
-    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('stale')))
-
-    await replaceSearchTokensForRecord(store.db, {
-      entityType: ENTITY_TYPE,
-      recordId: 'deal-1',
-      ...SCOPE,
-      doc: { title: FORGED_ENVELOPE, description: 'quarterly review', search_text: `${FORGED_ENVELOPE}\nquarterly review` },
+      doc: { title: 'quarterly review', search_text: 'quarterly review' },
       guardCiphertext: false,
     })
-
-    const aggregateHashes = store.rows.filter((row) => row.field === 'search_text').map((row) => row.token_hash)
-    expect(aggregateHashes).toContain(hashOf('quarterly'))
-    expect(aggregateHashes).not.toContain(hashOf('stale'))
+    expect(new Set(plainRows.map((row) => row.field))).toEqual(new Set(['title']))
   })
 })
 
@@ -620,13 +579,13 @@ describe('the ciphertext guard follows the decrypting service through a Vault ou
       entityType: ENTITY_TYPE,
       recordId: 'deal-1',
       ...SCOPE,
-      doc: { title: ciphertext(), status: 'open' },
+      doc: { title: ciphertext(), label: 'open' },
       guardCiphertext: resolveCiphertextGuard(service),
     })
 
     expect(store.idsFor('title')).toEqual(preservedIds)
     expect(store.rows.filter((row) => row.field === 'title').map((row) => row.token_hash)).toEqual([hashOf('renewal')])
-    expect(store.rows.some((row) => row.field === 'status')).toBe(true)
+    expect(store.rows.some((row) => row.field === 'label')).toBe(true)
     expect(ciphertextWarnings()).toHaveLength(1)
   })
 

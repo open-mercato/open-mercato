@@ -66,6 +66,10 @@ jest.mock('@open-mercato/shared/lib/i18n/translate', () => ({
     mockTranslate(key, fallback, params),
 }))
 
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
 }))
@@ -139,6 +143,7 @@ describe('LoginPage — ?tenant= is a single-visit hint', () => {
     expect(container.textContent).toContain(TENANT_NAME)
     const hidden = container.querySelector('input[name="tenantId"]') as HTMLInputElement | null
     expect(hidden?.value).toBe(TENANT_ID)
+    expect(screen.getByRole('link', { name: 'Forgot password?' })).toHaveAttribute('href', `/reset?tenant=${TENANT_ID}`)
     unmount()
   })
 
@@ -163,6 +168,7 @@ describe('LoginPage — ?tenant= is a single-visit hint', () => {
 
     expect(container.textContent).not.toContain(TENANT_NAME)
     expect(container.querySelector('input[name="tenantId"]')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Forgot password?' })).toHaveAttribute('href', '/reset')
     expect(
       mockApiCall.mock.calls.some(([url]) => String(url).startsWith('/api/directory/tenants/lookup')),
     ).toBe(false)

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Check, Loader2, Search, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { Badge } from '../../primitives/badge'
 import { Button } from '../../primitives/button'
 import { IconButton } from '../../primitives/icon-button'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -355,6 +356,7 @@ export function LookupSelect({
     return fetchedTitle && fetchedTitle !== value ? fetchedTitle : null
   }, [selectedHintLabel, selectedItem, value])
   const collapsedSelectionSubtitle = selectedItem && selectedItem.id === value ? selectedItem.subtitle ?? null : null
+  const collapsedSelectionBadge = selectedItem && selectedItem.id === value ? selectedItem.badge ?? null : null
   // Once collapsed on a resolved selection the summary row IS the control: the search box
   // comes back only when the user asks to change the pick, so the field stays one row tall
   // and fits a narrow column (#5109).
@@ -477,7 +479,14 @@ export function LookupSelect({
                   )}
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <div className="flex items-center justify-between gap-3">
-                      <div className="truncate text-sm font-medium text-foreground">{item.title}</div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <div className="truncate text-sm font-medium text-foreground">{item.title}</div>
+                        {item.badge ? (
+                          <Badge variant="info" size="sm" className="shrink-0 font-medium">
+                            {item.badge}
+                          </Badge>
+                        ) : null}
+                      </div>
                       {item.rightLabel ? (
                         <div className="shrink-0 text-overline font-medium uppercase tracking-wider text-muted-foreground">
                           {item.rightLabel}
@@ -534,6 +543,11 @@ export function LookupSelect({
             <span className="flex h-7 min-w-0 flex-1 items-center gap-2 px-2 text-muted-foreground">
               <Check className="size-4 shrink-0" aria-hidden="true" />
               <span className="truncate text-sm">{collapsedSelectionLabel}</span>
+              {collapsedSelectionBadge ? (
+                <Badge variant="info" size="sm" className="shrink-0 font-medium">
+                  {collapsedSelectionBadge}
+                </Badge>
+              ) : null}
               {collapsedSelectionSubtitle ? (
                 <span className="hidden truncate text-xs sm:inline">{collapsedSelectionSubtitle}</span>
               ) : null}
@@ -546,14 +560,21 @@ export function LookupSelect({
               size="sm"
               className="h-7 min-w-0 flex-1 justify-start gap-2 px-2 text-left font-normal hover:bg-accent-indigo/10 hover:text-accent-indigo"
               onClick={reopenList}
-              aria-label={resolvedChangeLabel}
               title={resolvedChangeLabel}
             >
+              {/* The accessible name comes from the visible selection and ends with the
+                  "Change" hint, so it contains the visible text (WCAG 2.5.3). */}
               <Check className="size-4 shrink-0 text-accent-indigo" aria-hidden="true" />
               <span className="truncate text-sm text-foreground">{collapsedSelectionLabel}</span>
-              {collapsedSelectionSubtitle ? (
-                <span className="hidden truncate text-xs text-muted-foreground sm:inline">{collapsedSelectionSubtitle}</span>
+              {collapsedSelectionBadge ? (
+                <Badge variant="info" size="sm" className="shrink-0 font-medium">
+                  {collapsedSelectionBadge}
+                </Badge>
               ) : null}
+              {collapsedSelectionSubtitle ? (
+                <span className="hidden truncate text-xs text-muted-foreground sm:inline">{' '}{collapsedSelectionSubtitle}</span>
+              ) : null}
+              <span className="sr-only">{' '}{resolvedChangeLabel}</span>
             </Button>
           )}
           {disabled ? null : (

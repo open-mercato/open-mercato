@@ -45,7 +45,7 @@ function fixture(existing = true) {
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => Object.assign(config, values)),
     persist: jest.fn(), flush: jest.fn().mockResolvedValue(undefined),
     count: jest.fn().mockResolvedValue(0),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(),
   }
   em.persist.mockReturnValue(em)
@@ -124,7 +124,7 @@ describe('SSO configuration authority', () => {
       tenantId: scope.tenantId, organizationId: scope.organizationId, appRoleMappings: createInput.appRoleMappings,
     }), scope.actorUserId)
     expect(em.create).toHaveBeenCalledWith(SsoConfig, expect.objectContaining({ authorizationUserId: scope.actorUserId }))
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }))
+    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }), { tenantId: 'tenant-1', organizationId: 'org-1' })
   })
 
   it('rejects denied mappings on update without changing the managed config', async () => {

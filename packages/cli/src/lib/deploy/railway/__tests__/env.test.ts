@@ -49,7 +49,22 @@ SINGLE='x'
       PORT: '3000',
       APP_URL: 'https://example.up.railway.app',
       CUSTOM_SETTING: 'enabled',
+      OM_MCP_MUTATION_MODE: 'approval',
     })
     expect(variables.RAILWAY_API_TOKEN).toBeUndefined()
+  })
+
+  it('preserves an explicit OM_MCP_MUTATION_MODE override for Railway deployments', () => {
+    const variables = computeRailwayVariables({
+      env: { OM_MCP_MUTATION_MODE: 'deny' },
+      role: 'app',
+      workerEnabled: false,
+      protectedSecrets: {
+        AUTH_SECRET: 'auth',
+        JWT_SECRET: 'jwt',
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'encryption',
+      },
+    })
+    expect(variables.OM_MCP_MUTATION_MODE).toBe('deny')
   })
 })

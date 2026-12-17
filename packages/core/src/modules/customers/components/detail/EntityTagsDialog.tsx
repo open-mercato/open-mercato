@@ -19,6 +19,7 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import type { TagSummary } from './types'
 import { ManageTagsDialog } from './ManageTagsDialog'
+import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -363,6 +364,7 @@ function buildApplicableCategories(
   const baseCategories = CATEGORY_DEFS.filter((category) => category.supportedEntityTypes.includes(entityType))
   const customCategories = kindSettings
     .filter((setting) => setting.visibleInTags)
+    .filter((setting) => !isReservedTagCategoryKind(setting.kind))
     .filter((setting) => !CATEGORY_DEFS.some((category) => category.kind === setting.kind || category.settingKind === setting.kind))
     .map((setting) => createCustomCategoryDef(setting.kind, setting.selectionMode))
   return [...baseCategories, ...customCategories]

@@ -51,6 +51,7 @@ export default cli
 ## Workflow Cheat Sheet
 
 - **Bootstrap & Database**
+  - [`yarn setup`](../installation/monorepo#set-up-the-checkout) – set up or resume a monorepo checkout, apply pending migrations, and start the dev runtime while keeping initialized data.
   - [`yarn initialize`](./init) – full app bootstrap with optional reinstall mode (wraps `mercato init`).
   - [`yarn db:generate`](./db-generate) – per-module migration diffing (alias for `mercato db generate`).
   - [`yarn db:migrate`](./db-migrate) – apply migrations and refresh generated metadata.
@@ -59,10 +60,10 @@ export default cli
   - `yarn dev` – start the compact development runtime with splash-based startup progress on the default local backend port, plus ready-state splash actions such as coding-tool launchers and standalone GitHub publish helpers when enabled.
   - `yarn dev:classic` – start the legacy raw passthrough runtime with no splash screen.
   - `yarn dev:verbose` – start the same runtime in raw passthrough mode for debugging.
-  - `yarn dev:greenfield:classic` – run the greenfield boot flow with raw passthrough output and no splash screen.
+  - `yarn dev:greenfield:classic` – drop the configured database's tables, reseed it, and start with raw passthrough output.
   - [`yarn dev:ephemeral`](./dev-ephemeral) – start a dev server on a free port, open browser automatically, and register active instances in `.ai/dev-ephemeral-envs.json`.
   - `yarn dev:ephemeral:classic` – run the ephemeral flow with raw passthrough output and no splash screen.
-  - **Database name override (optional, additive)**: every dev/setup command above accepts `--database-name[=<name>]` to rewrite the database segment of `DATABASE_URL` for the run. Examples: `yarn dev --database-name=client_a` (explicit), `yarn dev --database-name` (derive from `process.cwd()`), `yarn dev --database-name=temp --no-update-env` (current run only). Without the flag, behavior is unchanged. See the monorepo and standalone installation guides for the full walkthrough.
+  - `yarn dev --database-name=client_a` selects a database. Use `yarn dev --database-name` to derive the name from the current directory or add `--no-update-env` to keep the selection for the current run only. For initial monorepo setup, configure `DATABASE_URL` before running `yarn setup`. See the [monorepo guide](../installation/monorepo#run-multiple-persistent-local-instances-against-the-same-postgresql-server).
 - **Code Generation**
   - `mercato generate` or `mercato generate all` – run all generators (entity IDs, registry, entities, DI, API client).
   - `mercato generate entity-ids` – generate entity ID mappings.

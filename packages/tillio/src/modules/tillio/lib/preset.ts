@@ -203,7 +203,9 @@ export async function applyTillioEnvPreset(params: ApplyTillioEnvPresetParams): 
 
       // Revoked while the credentials that minted its token are still stored; afterwards the new
       // environment would reject the token and the record could only be dropped by force.
-      await detachOperator({ credentialsService: params.credentialsService, scope: params.scope }, attached.id)
+      const detach = () => detachOperator({ credentialsService: params.credentialsService, scope: params.scope }, attached.id)
+      if (params.withLock) await params.withLock(detach)
+      else await detach()
     }
   }
 

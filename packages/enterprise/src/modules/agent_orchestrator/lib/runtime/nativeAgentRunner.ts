@@ -50,13 +50,15 @@ import {
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import { integrityOutcomeFromChecks, readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
 import { getCurrentRunToolCallSink, withRunContext, type RunToolCallSink } from './runContext'
 import { resolveInvoker } from '../access/agentInvokeAccess'
 import { runWithProviderBudget } from './providerBudget'
-import { computeCostMinor } from './modelPricing'
+import { computeRunCost } from '../pricing/runCost'
+import { normalizeAiSdkUsage, normalizeTotalsUsage } from '../pricing/usageNormalizer'
+import type { NormalizedUsage, PriceSchedule } from '../pricing/types'
 import {
   buildNativeStepRecord,
   extractIgnoredCallSettings,
@@ -70,29 +72,41 @@ import {
   AgentGuardrailBlockedError,
   AgentOutputInvalidError,
   AgentPrincipalMissingError,
+  AgentRunCancelledError,
   AgentRunTimeoutError,
 } from './errors'
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   buildRunAuditCorrelation,
   withRunAuditCorrelation,
   createRun,
   completeRun,
   failRun,
+  cancelRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
+  type RunUsageStamp,
 } from './persistence'
+import { deriveRunConfidence } from './runConfidence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
+  buildStructuredOutputRepairPrompt,
   describeStructuredOutputFailure,
+  formatZodValidationErrors,
   readStructuredOutputFailure,
+  readStructuredOutputRawText,
+  STRUCTURED_OUTPUT_REPAIR_STEP_KIND,
   type StructuredOutputFailure,
+  type StructuredOutputRepairReason,
 } from './structuredOutputFailure'
 import { resolveEffectiveToolAcl } from '../identity/resolveEffectiveToolAcl'
 import { resolvePrincipalToolAclRecord } from '../identity/principalDeniedTools'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { extractFileInput } from './fileInput'
+import { resolveNativeRunTimeoutMs } from './runTimeouts'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'native-agent-runner' })
 
@@ -123,7 +137,7 @@ export type NativeAgentRunnerDeps = {
  * validates the structured output against the agent's result schema, persists a
  * thin AgentRun (and, for proposal results, an AgentProposal) through the
  * audited Command path, and returns the typed AgentResult union. Dispatch
- * target for BOTH `runtime: 'native'` and the legacy `'in-process'` alias.
+ * target for `runtime: 'native'`.
  *
  * Native additions over the pre-extraction `runInProcess`:
  * - `createRun` stamps `runtime: 'native'` + `externalRunId = runId`, so the
@@ -166,6 +180,10 @@ export class NativeAgentRunner {
 
     const definitionHash = resolveAgentDefinitionHash(entry)
     const auditAgent = { agentId, agentVersion: resolveRunAgentVersion({ definitionHash }) }
+    const traceEnabled = isNativeTraceCaptureEnabled()
+    const runCapture: RunManifestCapture | null = traceEnabled
+      ? await resolveRunCapture(this.container, { tenantId: ctx.tenantId, agentId, runSource: ctx.source })
+      : null
     const runId = await createRun(this.commandBus, baseCommandCtx, {
       source: ctx.source,
       tenantId: ctx.tenantId,
@@ -184,6 +202,8 @@ export class NativeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 
@@ -198,6 +218,22 @@ export class NativeAgentRunner {
       }
     }
 
+    // Load the effective tool ACL BEFORE context assembly so both TDCR
+    // retrieval (`searchService.search(..., { viewer })`) and the agent's
+    // read-only tools execute under the exact same least-privilege boundary —
+    // never escalated. In `intersect` mode the agent principal's grants narrow
+    // it further. Defensive: if the RBAC service is unavailable, fall back to
+    // no features (tool calls and visibility-filtered retrieval fail closed).
+    let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
+    try {
+      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+    } catch (aclError) {
+      if (aclError instanceof AgentPrincipalMissingError) {
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+      }
+      throw aclError
+    }
+
     // Context overlay (Phase 1): assemble + persist one append-only
     // AgentContextBundle for this run BEFORE the model call (TDCR is on the
     // synchronous INVOKE_AGENT path). Called directly from the run path — there
@@ -205,10 +241,6 @@ export class NativeAgentRunner {
     // capabilities that declare a ContextModule get a bundle; the rest are a safe
     // no-op so existing toolless agents are unaffected. Best-effort: an assembly
     // failure must not abort the run (the bundle is evidence, not a gate in P1).
-    const traceEnabled = isNativeTraceCaptureEnabled()
-    const runCapture: RunManifestCapture | null = traceEnabled
-      ? await resolveRunCapture(this.container, { tenantId: ctx.tenantId, agentId, runSource: ctx.source })
-      : null
     let untrustedSpans: UntrustedSpan[] = []
     let citableSources: CitableSource[] = []
     let retrievalFailed = false
@@ -225,6 +257,13 @@ export class NativeAgentRunner {
           capability: agentId,
           budget: DEFAULT_CONTEXT_TOKEN_BUDGET,
           ...(runCapture ? { contentCapture: { level: runCapture.level, redactPii: runCapture.redactPii } } : {}),
+          viewerContext: {
+            userId: ctx.userId,
+            invoker: ctx.invoker ?? null,
+            runAs: ctx.runAs ?? null,
+            effectiveAcl: acl,
+            agentEntry: entry,
+          },
         })
         untrustedSpans = assembled.untrustedSpans
         citableSources = assembled.citableSources
@@ -279,21 +318,6 @@ export class NativeAgentRunner {
       }
     }
 
-    // Load the effective tool ACL so the agent's read-only tools (e.g.
-    // customers.get_deal, gated by customers.deals.view) pass their feature
-    // check under the caller's own scope — never escalated. In `intersect` mode
-    // the agent principal's grants narrow it further. Defensive: if the RBAC
-    // service is unavailable, fall back to no features (tool calls then fail
-    // closed rather than running unauthorized).
-    let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
-    try {
-      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
-    } catch (aclError) {
-      if (aclError instanceof AgentPrincipalMissingError) {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
-      }
-      throw aclError
-    }
     const toolAclRecord = resolvePrincipalToolAclRecord(entry, acl)
     const authContext: AiChatRequestContext = {
       tenantId: ctx.tenantId,
@@ -304,10 +328,12 @@ export class NativeAgentRunner {
     }
 
     // Wall-clock deadline for the WHOLE model execution (performance hardening
-    // Phase 2) — a hung provider call can never pin a worker slot forever.
-    // The timer is cancellable + unref'd (same hygiene as openCodeAgentRunner).
-    const runTimeoutMs = resolveNativeRunTimeoutMs()
-    const deadline = createRunDeadline(runTimeoutMs)
+    // Phase 2) — honors per-run `ctx.runTimeoutMs` (e.g. MCP dispatch or
+    // delegate_agent) and falls back to `OM_AGENT_RUN_TIMEOUT_MS`. Combined
+    // with `ctx.abortSignal` into one AbortController so cancellation or
+    // deadline expiry cooperatively aborts in-flight AI SDK and budget calls.
+    const runTimeoutMs = resolveNativeRunTimeoutMs(ctx.runTimeoutMs)
+    const runAbort = createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
     const deadlineAtMs = Date.now() + runTimeoutMs
 
     // Per-step trace recording (Phase 1): the object-mode `loop.onStepFinish`
@@ -339,10 +365,15 @@ export class NativeAgentRunner {
     const effectiveTools = resolveAgentEffectiveTools(entry)
     const collectToolCalls = integrityRules !== null || effectiveTools.length > 0
     const integrityToolCalls: IntegrityToolCall[] = []
-    let integrityRawOutputKey: string | null = null
     const parentToolCallSink = getCurrentRunToolCallSink()
     const collectSubRunToolCalls =
-      integrityRules?.some((rule) => rule.kind === 'tool_consulted' && rule.includeSubRuns) ?? false
+      integrityRules?.some(
+        (rule) =>
+          (rule.kind === 'tool_consulted' && rule.includeSubRuns) ||
+          (rule.kind === 'evidence_quote' &&
+            'fromToolResult' in rule.source &&
+            rule.source.fromToolResult.includeSubRuns),
+      ) ?? false
     const subRunToolCalls: IntegrityToolCall[] = []
     const runToolCallSink: RunToolCallSink | undefined =
       collectSubRunToolCalls || parentToolCallSink
@@ -411,7 +442,7 @@ export class NativeAgentRunner {
     const onAgentStepFinish = async (event: unknown): Promise<void> => {
       if (traceEnabled || collectToolCalls || parentToolCallSink) {
         const record = buildNativeStepRecord(event, Date.now())
-        if (traceEnabled) stepRecords.push(record)
+        stepRecords.push(traceEnabled ? record : { ...record, toolCalls: [] })
         if (collectToolCalls || parentToolCallSink) {
           for (const toolCall of record.toolCalls) {
             const integrityToolCall: IntegrityToolCall = {
@@ -434,21 +465,24 @@ export class NativeAgentRunner {
     const providerId = this.resolveProviderId(entry)
 
     const modelStartMs = Date.now()
+    const renderedInput = renderUntrustedModelInput(input, entry.untrustedInputs, createUntrustedInputNonce())
     let rawObject: unknown
     let structuredFailure: StructuredOutputFailure | null = null
     let fallbackUsage: { inputTokens?: number; outputTokens?: number } | null = null
     let fallbackIgnoredSettings: ReturnType<typeof extractIgnoredCallSettings> = []
+    let primaryFinishReason: string | undefined
     // Usage + estimated-cost stamp for the terminal transition (data-honesty
     // spec §3.2): tokens summed from the recorded steps (or the object-mode
     // fallback usage), cost from the static pricing table for the model that
     // actually answered (last step's resolved id beats the declared default).
     // Null tokens or an unknown model keep cost null — the UI renders `—`.
-    const buildUsageStamp = (): {
-      inputTokens?: number | null
-      outputTokens?: number | null
-      costMinor?: number | null
-      currency?: string | null
-    } => {
+    // Usage + estimated-cost stamp for the terminal transition (cost accounting
+    // spec): every model request is normalized (cache / reasoning split) and
+    // priced on its own with the schedule in force — tenant override, synced
+    // catalog or built-in snapshot — for the model that actually answered.
+    // An unpriced model keeps cost null; the UI renders `—`.
+    let runPriceSchedule: PriceSchedule | null = null
+    const buildUsageStamp = async (): Promise<RunUsageStamp> => {
       const summed = stepRecords.reduce(
         (acc, step) => ({
           inputTokens: acc.inputTokens + step.usage.inputTokens,
@@ -464,23 +498,54 @@ export class NativeAgentRunner {
       const resolvedModelId = [...stepRecords]
         .reverse()
         .find((step) => step.modelId && step.modelId !== 'unknown')?.modelId
-      const cost = computeCostMinor(resolvedModelId ?? entry.defaultModel ?? null, inputTokens, outputTokens)
+      const requests: NormalizedUsage[] =
+        stepRecords.length > 0
+          ? stepRecords
+              .map((step) => step.usageDetail ?? normalizeTotalsUsage(step.usage.inputTokens, step.usage.outputTokens))
+              .filter((usage): usage is NormalizedUsage => usage != null)
+          : [normalizeAiSdkUsage(fallbackUsage) ?? normalizeTotalsUsage(inputTokens, outputTokens)].filter(
+              (usage): usage is NormalizedUsage => usage != null,
+            )
+      let em: EntityManager | null = null
+      try {
+        em = (this.container.resolve('em') as EntityManager).fork()
+      } catch {
+        em = null
+      }
+      const cost = await computeRunCost(em, {
+        model: resolvedModelId ?? entry.defaultModel ?? null,
+        provider: this.resolveProviderId(entry),
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId ?? null,
+        requests,
+      }).catch((err: unknown) => {
+        logger.warn('run cost computation failed', { runId, error: err instanceof Error ? err.message : String(err) })
+        return null
+      })
+      runPriceSchedule = cost?.schedule ?? null
       return {
         inputTokens,
         outputTokens,
-        ...(cost ? { costMinor: cost.costMinor, currency: cost.currency } : {}),
+        ...(cost?.usageDetail ? { usageDetail: cost.usageDetail as unknown as Record<string, unknown> } : {}),
+        ...(cost && cost.costMicros != null
+          ? {
+              costMinor: cost.costMinor,
+              costMicros: cost.costMicros,
+              currency: cost.currency,
+              pricingVersionId: cost.pricingVersionId,
+              costBreakdown: cost.costBreakdown as unknown as Record<string, unknown>,
+            }
+          : {}),
       }
     }
     const buildManifest = (): RunManifestInput | null => {
       try {
         return buildAgentRunManifestInput({
           entry,
-          ctx,
           runtime: 'native',
           promptResolved,
           observation: runObservation.snapshot(),
           traceparent,
-          integrityRawOutputKey,
           capture: runCapture,
           toolAcl: toolAclRecord,
         })
@@ -525,6 +590,7 @@ export class NativeAgentRunner {
           fallbackCall: attached.fallbackCall,
           ...(fallbackIgnoredSettings.length > 0 ? { fallbackIgnoredSettings } : {}),
           manifest: buildManifest(),
+          priceSchedule: runPriceSchedule,
           ...(runCapture ? { captureLevel: runCapture.level, redactPii: runCapture.redactPii } : {}),
         },
       ).catch((err: unknown) => {
@@ -534,106 +600,354 @@ export class NativeAgentRunner {
         })
       })
     }
-    try {
-      // Bind this run's id as the current in-process run so a `delegate_agent`
-      // tool call (from a sub-agent-capable agent) can stamp `parent_run_id` on
-      // its nested run for traceability (Phase 4).
-      // `ctx.source` rides the async context so a nested `delegate_agent` call
-      // inherits the eval tag instead of being recorded as production traffic.
-      const modelExecution = bindRunObservation(runObservation, () =>
-        withRunContext(
+    const settleCancelled = async (): Promise<never> => {
+      const reason = formatAbortReason(ctx.abortSignal?.reason)
+      try {
+        await cancelRun(this.commandBus, commandCtx, {
           runId,
-          () =>
-            withAuditCorrelation(buildRunAuditCorrelation(ctx, runId, auditAgent), () =>
-              runWithProviderBudget({ providerId, deadlineAtMs }, async () => {
-                const objectResult = await runAiAgentObject({
-                  agentId,
-                  input: renderUntrustedModelInput(input, entry.untrustedInputs, createUntrustedInputNonce()),
-                  authContext,
-                  container: this.container,
-                  output: { schemaName: agentId.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
-                  // Propose-only agents stay read-only: run a read-only tool loop so the
-                  // agent can gather data (via its own tools or skill-contributed tools)
-                  // before proposing. The runtime auto-falls back to a plain structured
-                  // generate when no tools resolve, so toolless agents are unaffected.
-                  // Writes never execute directly (read-only policy + proposal → effector).
-                  enableTools: true,
-                  trace: { persist: false },
-                  ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
-                  ...(traceEnabled ? { observe: runObserver } : {}),
-                  ...(wireStepFinish
-                    ? {
-                        loop: {
-                          onStepFinish: onAgentStepFinish,
-                          ...(toolConsultedPrepareStep ? { prepareStep: toolConsultedPrepareStep } : {}),
-                        },
-                      }
-                    : {}),
-                })
-                // Object mode defaults to `mode: 'generate'`, resolving `.object` directly.
-                if (objectResult.mode === 'stream') {
-                  return await objectResult.object
-                }
-                fallbackUsage = objectResult.usage ?? null
-                fallbackIgnoredSettings = extractIgnoredCallSettings(objectResult.warnings)
-                return objectResult.object
-              }),
-            ),
-          ctx.source,
-          resolveInvoker(ctx) ?? undefined,
-          runToolCallSink,
-          agentId,
-        ),
-      )
-      const raced = await Promise.race([
-        modelExecution,
-        deadline.promise.then(() => RUN_TIMED_OUT),
-      ])
-      if (raced === RUN_TIMED_OUT) {
-        // The run is settled as timed out: swallow the late-arriving model
-        // settle (result OR rejection) so it can neither complete the run nor
-        // surface as an unhandled rejection.
-        void modelExecution.then(
-          () => undefined,
-          () => undefined,
-        )
+          reason,
+          ...(await buildUsageStamp()),
+        })
+      } catch (cancelRunError) {
+        reportSettleFailure(cancelRunError, 'agent_orchestrator.native_cancel_run_failed', runId)
+      }
+      try {
+        await captureTrace()
+      } catch (captureError) {
+        reportSettleFailure(captureError, 'agent_orchestrator.native_trace_capture_failed', runId)
+      }
+      throw new AgentRunCancelledError(agentId, ctx.abortSignal?.reason)
+    }
+
+    const settleTimedOut = async (): Promise<never> => {
+      try {
         await failRun(this.commandBus, commandCtx, {
           runId,
           errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
-          ...buildUsageStamp(),
+          ...(await buildUsageStamp()),
         })
-        throw new AgentRunTimeoutError(agentId, runTimeoutMs)
+      } catch (failRunError) {
+        reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
       }
-      rawObject = entry.normalizeModelOutput ? entry.normalizeModelOutput(raced) : raced
-    } catch (err) {
-      if (err instanceof AgentRunTimeoutError) {
+      try {
         await captureTrace()
-        throw err
+      } catch (captureError) {
+        reportSettleFailure(captureError, 'agent_orchestrator.native_trace_capture_failed', runId)
       }
-      // A file agent's model is given the strict variant of its OUTCOME schema
-      // (A-2). When the provider's structured output fails, the answer goes on to
-      // the output checks below instead of failing the run as a crash: the
-      // AUTHORED schema judges it, and a failure is recorded as a schema check.
-      structuredFailure = entry.modelSchema ? readStructuredOutputFailure(err) : null
-      if (structuredFailure) {
-        logger.warn('structured output failed; judging the answer against the authored schema', {
+      throw new AgentRunTimeoutError(agentId, runTimeoutMs)
+    }
+
+    try {
+      if (runAbort.isCancelledByCaller()) {
+        await settleCancelled()
+      }
+
+      let primarySchemaError: { issues?: ReadonlyArray<{ path?: ReadonlyArray<PropertyKey>; code?: unknown; message?: unknown }>; message?: string } | null = null
+      let repairReason: StructuredOutputRepairReason | null = null
+      let primaryRawText: string | undefined
+
+      try {
+        // Bind this run's id as the current in-process run so a `delegate_agent`
+        // tool call (from a sub-agent-capable agent) can stamp `parent_run_id` on
+        // its nested run for traceability (Phase 4).
+        // `ctx.source` rides the async context so a nested `delegate_agent` call
+        // inherits the eval tag instead of being recorded as production traffic.
+        const modelExecution = bindRunObservation(runObservation, () =>
+          withRunContext(
+            runId,
+            () =>
+              withAuditCorrelation(buildRunAuditCorrelation(ctx, runId, auditAgent), () =>
+                runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
+                  const objectResult = await runAiAgentObject({
+                    agentId,
+                    input: renderedInput,
+                    authContext,
+                    container: this.container,
+                    output: { schemaName: agentId.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
+                    // Propose-only agents stay read-only: run a read-only tool loop so the
+                    // agent can gather data (via its own tools or skill-contributed tools)
+                    // before proposing. The runtime auto-falls back to a plain structured
+                    // generate when no tools resolve, so toolless agents are unaffected.
+                    // Writes never execute directly (read-only policy + proposal → effector).
+                    enableTools: true,
+                    trace: { persist: false },
+                    abortSignal: runAbort.signal,
+                    ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
+                    ...(traceEnabled ? { observe: runObserver } : {}),
+                    ...(wireStepFinish
+                      ? {
+                          loop: {
+                            onStepFinish: onAgentStepFinish,
+                            ...(toolConsultedPrepareStep ? { prepareStep: toolConsultedPrepareStep } : {}),
+                          },
+                        }
+                      : {}),
+                  })
+                  // Object mode defaults to `mode: 'generate'`, resolving `.object` directly.
+                  if (objectResult.mode === 'stream') {
+                    return await objectResult.object
+                  }
+                  fallbackUsage = objectResult.usage ?? null
+                  fallbackIgnoredSettings = extractIgnoredCallSettings(objectResult.warnings)
+                  primaryFinishReason = objectResult.finishReason
+                  return objectResult.object
+                }),
+              ),
+            ctx.source,
+            resolveInvoker(ctx) ?? undefined,
+            runToolCallSink,
+            agentId,
+            runAbort.signal,
+          ),
+        )
+        const raced = await Promise.race([
+          modelExecution,
+          runAbort.racePromise,
+        ])
+        if (raced === RUN_CANCELLED) {
+          void modelExecution.then(
+            () => undefined,
+            () => undefined,
+          )
+          await settleCancelled()
+        }
+        if (raced === RUN_TIMED_OUT) {
+          // The run is settled as timed out: swallow the late-arriving model
+          // settle (result OR rejection) so it can neither complete the run nor
+          // surface as an unhandled rejection.
+          void modelExecution.then(
+            () => undefined,
+            () => undefined,
+          )
+          await settleTimedOut()
+        }
+        rawObject = entry.normalizeModelOutput ? entry.normalizeModelOutput(raced) : raced
+        const initialParse = entry.schema.safeParse(rawObject)
+        if (!initialParse.success) {
+          primarySchemaError = initialParse.error
+          repairReason = 'schema_invalid'
+        }
+      } catch (err) {
+        if (err instanceof AgentRunCancelledError || err instanceof AgentRunTimeoutError) {
+          throw err
+        }
+        if (runAbort.isCancelledByCaller()) {
+          await settleCancelled()
+        }
+        if (runAbort.isTimedOut()) {
+          await settleTimedOut()
+        }
+        // When provider-native structured output fails (`AI_NoObjectGeneratedError`
+        // or `AI_NoOutputGeneratedError`), recover any parseable JSON and judge it
+        // against the authored schema (and run at most 1 repair turn unless the
+        // agent explicitly opted out). A code agent with `outputRepair: false`
+        // preserves the legacy rethrow behavior.
+        const detectedFailure = readStructuredOutputFailure(err)
+        if (detectedFailure && (entry.modelSchema || entry.outputRepair !== false)) {
+          structuredFailure = detectedFailure
+          logger.warn('structured output failed; judging the answer against the authored schema', {
+            runId,
+            agentId,
+            reason: structuredFailure.reason,
+          })
+          if (structuredFailure.usage && stepRecords.length === 0) fallbackUsage = structuredFailure.usage
+          rawObject =
+            structuredFailure.recovered !== undefined && entry.normalizeModelOutput
+              ? entry.normalizeModelOutput(structuredFailure.recovered)
+              : structuredFailure.recovered
+          const recoveredParse = entry.schema.safeParse(rawObject)
+          if (!recoveredParse.success) {
+            primarySchemaError = recoveredParse.error
+            repairReason = structuredFailure.reason
+            primaryRawText = readStructuredOutputRawText(err)
+          }
+        } else {
+          const message = err instanceof Error ? err.message : String(err)
+          await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
+          await captureTrace()
+          throw err
+        }
+      }
+
+      // Bounded 1-turn tool-free repair retry: when structured output failed
+      // generation or schema validation, give the model one formatting-only turn
+      // (`enableTools: false`) with the redacted Zod errors and bounded prior
+      // tool observations, respecting abortSignal, deadline, and callSettings.
+      const primaryEndedAtMs = Date.now()
+      if (
+        primarySchemaError !== null &&
+        repairReason !== null &&
+        entry.outputRepair !== false &&
+        !runAbort.isCancelledByCaller() &&
+        !runAbort.isTimedOut() &&
+        primaryEndedAtMs < deadlineAtMs
+      ) {
+        if (stepRecords.length === 0) {
+          const primaryCall = modelCalls.records()[0]
+          const primaryUsage = fallbackUsage ?? primaryCall?.usage ?? null
+          const primaryUsageDetail = normalizeAiSdkUsage(primaryUsage)
+          stepRecords.push({
+            modelId: primaryCall?.responseModel ?? primaryCall?.requestModel ?? entry.defaultModel ?? 'unknown',
+            finishReason: primaryFinishReason ?? primaryCall?.finishReason ?? (structuredFailure ? 'error' : 'stop'),
+            usage: {
+              inputTokens: primaryUsage?.inputTokens ?? 0,
+              outputTokens: primaryUsage?.outputTokens ?? 0,
+            },
+            ...(primaryUsageDetail ? { usageDetail: primaryUsageDetail } : {}),
+            toolCalls: [],
+            endedAtMs: primaryEndedAtMs,
+            ...(fallbackIgnoredSettings.length > 0 ? { ignoredSettings: fallbackIgnoredSettings } : {}),
+          })
+          fallbackUsage = null
+          fallbackIgnoredSettings = []
+        }
+
+        const repairPrompt = buildStructuredOutputRepairPrompt({
+          renderedInput,
+          failureReason: repairReason,
+          validationSummary: formatZodValidationErrors(primarySchemaError),
+          previousOutput: repairReason === 'no_output' ? undefined : (rawObject ?? primaryRawText),
+          toolCalls: integrityToolCalls,
+        })
+        const repairModelCalls = createNativeModelCallCollector({ retainContent: runCapture?.level === 'full' })
+        const repairObserver =
+          runCapture?.level === 'off'
+            ? undefined
+            : {
+                onPromptResolved(event: AiAgentPromptResolvedEvent): void {
+                  if (!promptResolved) promptResolved = event
+                },
+                onModelCallStart(event: AiAgentModelCallStartEvent): void {
+                  repairModelCalls.observer.onModelCallStart(event)
+                },
+                onModelCallEnd(event: AiAgentModelCallEndEvent): void {
+                  repairModelCalls.observer.onModelCallEnd(event)
+                },
+              }
+
+        let repairUsage: { inputTokens?: number; outputTokens?: number } | null = null
+        let repairIgnoredSettings: ReturnType<typeof extractIgnoredCallSettings> = []
+        let repairFinishReason: string | undefined
+
+        const recordRepairStep = (fallbackFinishReason: string): void => {
+          const repairCall = repairModelCalls.records()[0]
+          const effectiveUsage = repairUsage ?? repairCall?.usage ?? null
+          const repairUsageDetail = normalizeAiSdkUsage(effectiveUsage)
+          stepRecords.push({
+            modelId: repairCall?.responseModel ?? repairCall?.requestModel ?? entry.defaultModel ?? 'unknown',
+            finishReason: repairFinishReason ?? repairCall?.finishReason ?? fallbackFinishReason,
+            usage: {
+              inputTokens: effectiveUsage?.inputTokens ?? 0,
+              outputTokens: effectiveUsage?.outputTokens ?? 0,
+            },
+            ...(repairUsageDetail ? { usageDetail: repairUsageDetail } : {}),
+            toolCalls: [],
+            endedAtMs: Date.now(),
+            stepKind: STRUCTURED_OUTPUT_REPAIR_STEP_KIND,
+            ...(repairCall ? { call: repairCall } : {}),
+            ...(repairIgnoredSettings.length > 0 ? { ignoredSettings: repairIgnoredSettings } : {}),
+          })
+        }
+
+        logger.warn('attempting bounded 1-turn structured-output repair retry', {
           runId,
           agentId,
-          reason: structuredFailure.reason,
+          reason: repairReason,
         })
-        if (structuredFailure.usage && stepRecords.length === 0) fallbackUsage = structuredFailure.usage
-        rawObject =
-          structuredFailure.recovered !== undefined && entry.normalizeModelOutput
-            ? entry.normalizeModelOutput(structuredFailure.recovered)
-            : structuredFailure.recovered
-      } else {
-        const message = err instanceof Error ? err.message : String(err)
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...buildUsageStamp() })
-        await captureTrace()
-        throw err
+
+        try {
+          const repairExecution = bindRunObservation(runObservation, () =>
+            withRunContext(
+              runId,
+              () =>
+                withAuditCorrelation(buildRunAuditCorrelation(ctx, runId, auditAgent), () =>
+                  runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
+                    const repairResult = await runAiAgentObject({
+                      agentId,
+                      input: repairPrompt,
+                      authContext,
+                      container: this.container,
+                      output: { schemaName: agentId.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
+                      // Repair turn MUST never invoke tools.
+                      enableTools: false,
+                      trace: { persist: false },
+                      abortSignal: runAbort.signal,
+                      ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
+                      ...(traceEnabled && repairObserver ? { observe: repairObserver } : {}),
+                    })
+                    if (repairResult.mode === 'stream') {
+                      return await repairResult.object
+                    }
+                    repairUsage = repairResult.usage ?? null
+                    repairIgnoredSettings = extractIgnoredCallSettings(repairResult.warnings)
+                    repairFinishReason = repairResult.finishReason
+                    return repairResult.object
+                  }),
+                ),
+              ctx.source,
+              resolveInvoker(ctx) ?? undefined,
+              runToolCallSink,
+              agentId,
+              runAbort.signal,
+            ),
+          )
+          const repairRaced = await Promise.race([
+            repairExecution,
+            runAbort.racePromise,
+          ])
+          if (repairRaced === RUN_CANCELLED) {
+            void repairExecution.then(
+              () => undefined,
+              () => undefined,
+            )
+            await settleCancelled()
+          }
+          if (repairRaced === RUN_TIMED_OUT) {
+            void repairExecution.then(
+              () => undefined,
+              () => undefined,
+            )
+            await settleTimedOut()
+          }
+          recordRepairStep('stop')
+          rawObject = entry.normalizeModelOutput ? entry.normalizeModelOutput(repairRaced) : repairRaced
+          structuredFailure = null
+        } catch (repairErr) {
+          if (repairErr instanceof AgentRunCancelledError || repairErr instanceof AgentRunTimeoutError) {
+            throw repairErr
+          }
+          if (runAbort.isCancelledByCaller()) {
+            await settleCancelled()
+          }
+          if (runAbort.isTimedOut()) {
+            await settleTimedOut()
+          }
+          const repairFailure = readStructuredOutputFailure(repairErr)
+          if (repairFailure) {
+            if (repairFailure.usage) repairUsage = repairFailure.usage
+            recordRepairStep('error')
+            structuredFailure = repairFailure
+            rawObject =
+              repairFailure.recovered !== undefined && entry.normalizeModelOutput
+                ? entry.normalizeModelOutput(repairFailure.recovered)
+                : repairFailure.recovered
+          } else {
+            if (repairModelCalls.records().length > 0 || repairUsage !== null) {
+              recordRepairStep('error')
+            }
+            const message = repairErr instanceof Error ? repairErr.message : String(repairErr)
+            await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
+            await captureTrace()
+            throw repairErr
+          }
+        }
       }
     } finally {
-      deadline.cancel()
+      runAbort.cleanup()
+    }
+
+    if (ctx.abortSignal?.aborted) {
+      await settleCancelled()
     }
 
     // POST-CALL output guardrail hook (Phase 1): the per-capability proposal
@@ -670,10 +984,15 @@ export class NativeAgentRunner {
 
     if (integrityRules && integritySet && !integritySetSynced) await ensureRunIntegritySetSynced(this.container, ctx, entry)
 
-    const failRunAfterUnexpectedError = async (err: unknown): Promise<void> => {
+    const failRunAfterUnexpectedError = async (err: unknown, integrityStamp: RunIntegrityStamp = {}): Promise<void> => {
       const message = err instanceof Error ? err.message : String(err)
       try {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...buildUsageStamp() })
+        await failRun(this.commandBus, commandCtx, {
+          runId,
+          errorMessage: message,
+          ...(await buildUsageStamp()),
+          ...integrityStamp,
+        })
       } catch (failRunError) {
         reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
       }
@@ -718,7 +1037,6 @@ export class NativeAgentRunner {
     const rawOutputPointer = integrityOutcome?.changed
       ? await storeRunRawOutput(this.container, ctx, runId, integrityOutcome.rawOutput)
       : null
-    integrityRawOutputKey = rawOutputPointer?.key ?? null
     const verdict = integrityOutcome
       ? rawOutputPointer
         ? attachRawOutputPointer(integrityOutcome.verdict, integrityOutcome.changedCheckIndexes, rawOutputPointer)
@@ -734,6 +1052,10 @@ export class NativeAgentRunner {
         })
     const guardEm = (this.container.resolve('em') as EntityManager).fork()
     const guardScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId, agentRunId: runId }
+    const integrityStamp: RunIntegrityStamp = {
+      integrityOutcome: integrityOutcomeFromChecks(verdict.checks),
+      rawOutputKey: rawOutputPointer?.key ?? null,
+    }
 
     const parsed = entry.schema.safeParse(integrityOutcome ? integrityOutcome.finalOutput : rawObject)
     if (!parsed.success || verdict.result === 'block') {
@@ -751,7 +1073,12 @@ export class NativeAgentRunner {
         : structuredFailure
           ? `${describeStructuredOutputFailure(structuredFailure)}: ${parsed.error.message}`
           : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...buildUsageStamp() })
+      await failRun(this.commandBus, commandCtx, {
+        runId,
+        errorMessage: detail,
+        ...(await buildUsageStamp()),
+        ...integrityStamp,
+      })
       await captureTrace()
       const blocked = verdict.blockedReason
       if (blocked) {
@@ -784,13 +1111,12 @@ export class NativeAgentRunner {
         runId,
         output: result,
         resultKind: entry.resultKind,
-        // Proposal runs surface the proposal's confidence on the run row;
-        // researcher runs have no confidence semantics → null (renders `—`).
-        confidence: result.kind === 'proposal' ? deriveEnvelopeConfidence(result.proposal) : null,
-        ...buildUsageStamp(),
+        confidence: deriveRunConfidence(result),
+        ...(await buildUsageStamp()),
+        ...integrityStamp,
       })
     } catch (err) {
-      await failRunAfterUnexpectedError(err)
+      await failRunAfterUnexpectedError(err, integrityStamp)
       throw err
     }
 
@@ -855,6 +1181,13 @@ export class NativeAgentRunner {
 }
 
 const RUN_TIMED_OUT = Symbol('agent-run-timed-out')
+const RUN_CANCELLED = Symbol('agent-run-cancelled')
+
+function formatAbortReason(reason: unknown): string {
+  if (reason instanceof Error && reason.message.trim().length > 0) return reason.message.trim()
+  if (typeof reason === 'string' && reason.trim().length > 0) return reason.trim()
+  return '[internal] agent run cancelled'
+}
 
 function resolveToolIsMutation(toolName: string): boolean | undefined {
   try {
@@ -883,36 +1216,76 @@ function buildAttemptedTools(toolCalls: readonly IntegrityToolCall[]): Attempted
   return attempted
 }
 
-/**
- * Wall-clock deadline for one native agent run. Mirrors the OpenCode
- * runner's `OM_OPENCODE_RUN_TIMEOUT_MS` semantics (default 5 minutes); read
- * lazily per run so deployments and tests can vary the env without a restart.
- */
-const DEFAULT_NATIVE_RUN_TIMEOUT_MS = 5 * 60_000
-function resolveNativeRunTimeoutMs(): number {
-  const raw = Number.parseInt(process.env.OM_AGENT_RUN_TIMEOUT_MS ?? '', 10)
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_NATIVE_RUN_TIMEOUT_MS
+type RunAbortControl = {
+  signal: AbortSignal
+  racePromise: Promise<typeof RUN_CANCELLED | typeof RUN_TIMED_OUT>
+  isCancelledByCaller: () => boolean
+  isTimedOut: () => boolean
+  cleanup: () => void
 }
 
 /**
- * A cancellable wall-clock deadline (same hygiene as the OpenCode runner's):
- * `promise` resolves once `ms` elapses; `cancel()` clears the timer in the
- * caller's `finally` so a completed run leaks no timer. The timer is `unref`'d
- * so it never keeps the process alive on its own.
+ * Combines the run's wall-clock deadline and optional caller `AbortSignal` into
+ * one cancellable `AbortController`. Both the timer (unref'd) and the caller
+ * signal listener are cleaned up in `cleanup()` so completed runs leak neither.
  */
-function createRunDeadline(ms: number): { promise: Promise<void>; cancel: () => void } {
+function createRunAbortControl(
+  timeoutMs: number,
+  callerSignal: AbortSignal | undefined,
+  agentId: string,
+): RunAbortControl {
+  const controller = new AbortController()
+  let cancelledByCaller = false
+  let timedOut = false
   let timer: ReturnType<typeof setTimeout> | null = null
-  const promise = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms)
+  let resolveRace: ((outcome: typeof RUN_CANCELLED | typeof RUN_TIMED_OUT) => void) | null = null
+
+  const racePromise = new Promise<typeof RUN_CANCELLED | typeof RUN_TIMED_OUT>((resolve) => {
+    resolveRace = resolve
+  })
+
+  const onCallerAbort = (): void => {
+    if (cancelledByCaller) return
+    cancelledByCaller = true
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (!controller.signal.aborted) controller.abort(callerSignal?.reason)
+    resolveRace?.(RUN_CANCELLED)
+  }
+
+  if (callerSignal?.aborted) {
+    onCallerAbort()
+  } else {
+    if (callerSignal) {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    }
+    timer = setTimeout(() => {
+      timer = null
+      if (cancelledByCaller) return
+      timedOut = true
+      if (!controller.signal.aborted) {
+        controller.abort(new AgentRunTimeoutError(agentId, timeoutMs))
+      }
+      resolveRace?.(RUN_TIMED_OUT)
+    }, timeoutMs)
     const maybeUnref = timer as { unref?: () => void }
     if (typeof maybeUnref.unref === 'function') maybeUnref.unref()
-  })
+  }
+
   return {
-    promise,
-    cancel() {
+    signal: controller.signal,
+    racePromise,
+    isCancelledByCaller: () => cancelledByCaller || callerSignal?.aborted === true,
+    isTimedOut: () => timedOut && !cancelledByCaller && callerSignal?.aborted !== true,
+    cleanup() {
       if (timer) {
         clearTimeout(timer)
         timer = null
+      }
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort)
       }
     },
   }

@@ -40,4 +40,34 @@ describe('resolveWebhookRequestScope', () => {
     )
     expect(resolveContainerValue).not.toHaveBeenCalled()
   })
+
+  it('keeps an unrestricted all-organizations selection instead of falling back to the home organization', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1', selectedId: null, filterIds: null, allowedIds: null,
+    })
+
+    await expect(resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))).resolves.toMatchObject({
+      tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null,
+    })
+  })
+
+  it('retains the feature-bound organization filter for an all-organizations selection', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1', selectedId: null, filterIds: ['org-other'], allowedIds: ['org-home', 'org-other'],
+    })
+
+    await expect(resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))).resolves.toMatchObject({
+      tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: ['org-other'],
+    })
+  })
+
+  it('retains the selected organization and its narrower filter', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: 'tenant-1', selectedId: 'org-other', filterIds: ['org-other'], allowedIds: ['org-home', 'org-other'],
+    })
+
+    await expect(resolveWebhookRequestScope(new Request('http://localhost/api/webhooks'))).resolves.toMatchObject({
+      tenantId: 'tenant-1', organizationId: 'org-other', allowedOrganizationIds: ['org-other'],
+    })
+  })
 })

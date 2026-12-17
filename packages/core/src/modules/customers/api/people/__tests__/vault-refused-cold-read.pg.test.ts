@@ -8,13 +8,14 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
 import '../../../commands/people'
@@ -95,7 +96,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      entities: [...Object.values(customerEntities), Organization, Tenant, CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'vault_refused_test',
@@ -106,6 +107,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     processes.push(schemaOrm)
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Encryption test organization' })
     for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
       em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
     }
@@ -128,6 +131,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
   }
 
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()
@@ -152,6 +156,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
             case 'cache': return null
             case 'commandBus': return commandBus
             case 'queryEngine': return queryEngine
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },
@@ -163,12 +169,13 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
   }
 
   /**
-   * The default runtime: a new `KmsService` and encryption service per request, with the request's
-   * EntityManager forked with a fresh event manager and subscribed to that service, as
-   * `createRequestContainer` does (D55, `OM_PROCESS_CONTAINER_ROOT` off). The next
-   * request's KMS never contacted Vault and reports healthy (QA F1).
+   * The default runtime: `createKmsService()` and a new encryption service per request, with the
+   * request's EntityManager forked with a fresh event manager and subscribed to that service, as
+   * `createRequestContainer` does (`OM_PROCESS_CONTAINER_ROOT` off). Since #11821 (D75) every
+   * request gets the process KMS, so its breaker and missing-key memory span requests (QA F1).
    */
   async function startPerRequestKmsProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em, { kms: createKmsService() }))
@@ -191,6 +198,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
             case 'cache': return null
             case 'commandBus': return commandBus
             case 'queryEngine': return queryEngine
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },
@@ -202,7 +211,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
   }
 
   it.each<FakeVaultMode>(['hang', '5xx', '403-key-path', 'bad_route'])(
-    'Vault %s, a new KmsService per request: every cold detail GET answers 503, never ciphertext, with one Vault read per cooldown (QA F1)',
+    'Vault %s, createKmsService() per request: every cold detail GET answers 503, never ciphertext, with one Vault read per cooldown (QA F1)',
     async (mode) => {
       TenantDataEncryptionService.resetProcessKeyCachesForTests()
       vault?.setMode('up')

@@ -1,15 +1,38 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { asValue, createContainer } from 'awilix'
+import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { withSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
+
 const getAuthFromCookies = jest.fn()
+const getStaffAuthForServerRender = jest.fn()
 const createRequestContainer = jest.fn()
 const getValue = jest.fn()
+const renderCache = new AsyncLocalStorage<Map<() => unknown, unknown>>()
+
+jest.mock('react', () => ({
+  ...jest.requireActual('react'),
+  cache: (factory: () => unknown) => () => {
+    const store = renderCache.getStore()
+    if (!store) return factory()
+    if (!store.has(factory)) store.set(factory, factory())
+    return store.get(factory)
+  },
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: (...args: unknown[]) => getAuthFromCookies(...args),
+  getAuthFromCookies: () => getAuthFromCookies(),
+}))
+
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: () => getStaffAuthForServerRender(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainer(...args),
 }))
 
+import { getSupportedLocales, registerSupportedLocalesResolver } from '@open-mercato/shared/lib/i18n/locale-registry'
+import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import {
   SUPPORTED_LOCALES_CONFIG_MODULE,
   SUPPORTED_LOCALES_CONFIG_NAME,
@@ -19,10 +42,14 @@ import {
 describe('resolveTenantSupportedLocales', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    getAuthFromCookies.mockResolvedValue({ tenantId: 'tenant-1' })
+    getAuthFromCookies.mockReset().mockResolvedValue({ tenantId: 'tenant-1' })
+    getStaffAuthForServerRender.mockReset().mockResolvedValue({ tenantId: 'tenant-1' })
+    registerSupportedLocalesResolver(resolveTenantSupportedLocales)
     createRequestContainer.mockResolvedValue({ resolve: () => ({ getValue }) })
-    getValue.mockResolvedValue(null)
+    getValue.mockReset().mockResolvedValue(null)
   })
+
+  afterEach(() => registerSupportedLocalesResolver(null))
 
   it('reads the tenant selection scoped to the signed-in tenant', async () => {
     getValue.mockResolvedValue(['en', 'de'])
@@ -33,6 +60,85 @@ describe('resolveTenantSupportedLocales', () => {
       SUPPORTED_LOCALES_CONFIG_NAME,
       { defaultValue: null, scope: { tenantId: 'tenant-1' } },
     )
+  })
+
+  it('uses the verified API tenant and its existing request container without reading cookie auth', async () => {
+    getAuthFromCookies.mockResolvedValue({ tenantId: 'cookie-tenant' })
+    getValue.mockResolvedValue(['de'])
+    const container = createContainer().register({ moduleConfigService: asValue({ getValue }) })
+
+    const result = await withSupportedLocalesRenderContext({
+      getTenantId: async () => 'header-tenant',
+      readTenantSelection: (_tenantId, load) => runWithRequestScopeContainer(container, load),
+    }, resolveTenantSupportedLocales)
+
+    expect(result).toEqual(['de'])
+    expect(getValue).toHaveBeenCalledWith(
+      SUPPORTED_LOCALES_CONFIG_MODULE,
+      SUPPORTED_LOCALES_CONFIG_NAME,
+      { defaultValue: null, scope: { tenantId: 'header-tenant' } },
+    )
+    expect(getAuthFromCookies).not.toHaveBeenCalled()
+    expect(createRequestContainer).not.toHaveBeenCalled()
+  })
+
+  it('shares successful reads inside one render without sharing across tenants or renders', async () => {
+    getValue.mockImplementation(async (_module, _name, options) =>
+      options.scope.tenantId === 'tenant-1' ? ['pl'] : ['de'],
+    )
+
+    await renderCache.run(new Map(), async () => {
+      await expect(Promise.all([resolveSupportedLocalesForServerRender(), resolveSupportedLocalesForServerRender()]))
+        .resolves.toEqual([['en', 'pl'], ['en', 'pl']])
+      expect(getValue).toHaveBeenCalledTimes(1)
+
+      getStaffAuthForServerRender.mockResolvedValue({ tenantId: 'tenant-2' })
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(['en', 'de'])
+      expect(getValue).toHaveBeenCalledTimes(2)
+    })
+
+    await renderCache.run(new Map(), async () => {
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(['en', 'de'])
+      expect(getValue).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  it('retries a failed config lookup for overlapping consumers in the same render', async () => {
+    let failFirstRead = () => {}
+    getValue.mockReturnValueOnce(new Promise((_resolve, reject) => {
+      failFirstRead = () => reject(new Error('Transient config lookup failure'))
+    }))
+    getValue.mockResolvedValue(['pl'])
+
+    await renderCache.run(new Map(), async () => {
+      const first = resolveSupportedLocalesForServerRender()
+      const follower = resolveSupportedLocalesForServerRender()
+      await Promise.resolve()
+      failFirstRead()
+      await expect(Promise.all([first, follower])).resolves.toEqual([getSupportedLocales(), ['en', 'pl']])
+    })
+    expect(getValue).toHaveBeenCalledTimes(2)
+  })
+
+  it('can resolve configured locales after an unavailable auth result in the same render', async () => {
+    getStaffAuthForServerRender.mockResolvedValueOnce(null)
+    getValue.mockResolvedValue(['de'])
+
+    await renderCache.run(new Map(), async () => {
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(getSupportedLocales())
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(['en', 'de'])
+    })
+    expect(getValue).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the no-argument request resolver on its original auth and lookup path', async () => {
+    getValue.mockResolvedValue(['pl'])
+
+    await expect(Promise.all([resolveTenantSupportedLocales(), resolveTenantSupportedLocales()]))
+      .resolves.toEqual([['pl'], ['pl']])
+    expect(getAuthFromCookies).toHaveBeenCalledTimes(2)
+    expect(getValue).toHaveBeenCalledTimes(2)
+    expect(getStaffAuthForServerRender).not.toHaveBeenCalled()
   })
 
   describe('returns null — "no opinion", leave the served set alone', () => {

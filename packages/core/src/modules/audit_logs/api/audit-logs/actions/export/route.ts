@@ -6,6 +6,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { defaultExportFilename, serializeExport, type PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
+import {
+  DATA_EXPORT_ACTION_LABEL_FALLBACK,
+  DATA_EXPORT_ACTION_LABEL_KEY,
+  logDataExport,
+} from '@open-mercato/shared/lib/crud/export-audit'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
@@ -200,20 +205,22 @@ export async function GET(req: Request) {
   // registers into (#8887, #8978) — this route never statically imports or names
   // that module (see `packages/core/AGENTS.md` § Cross-Module Coupling and
   // `audit_logs/lib/actionLogRedaction.ts`).
-  const entries = await redactActionLogEntries(
-    container,
-    em,
-    { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
-    auth.sub,
-    entriesResult.items,
-  )
+  let entries: Awaited<ReturnType<typeof redactActionLogEntries>>
+  try {
+    entries = await redactActionLogEntries(
+      container,
+      em,
+      { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
+      auth.sub,
+      entriesResult.items,
+    )
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
 
   const { translate } = await resolveTranslations()
-  const displayMaps = await loadAuditLogDisplayMaps(em, {
-    userIds: entries.map((entry) => entry.actorUserId).filter((value): value is string => Boolean(value)),
-    tenantIds: entries.map((entry) => entry.tenantId).filter((value): value is string => Boolean(value)),
-    organizationIds: entries.map((entry) => entry.organizationId).filter((value): value is string => Boolean(value)),
-  }, { translate })
+  const displayMaps = await loadAuditLogDisplayMaps(em, entries, { translate })
 
   const rows = entries.flatMap((entry) => {
     const actionType = deriveActionLogActionType(entry)
@@ -223,7 +230,7 @@ export async function GET(req: Request) {
     const baseRow = {
       when: entry.createdAt?.toISOString?.() ?? '',
       user: entry.actorUserId
-        ? displayMaps.users[entry.actorUserId] ?? translate('audit_logs.actor.unknown_user', 'Unknown user')
+        ? displayMaps.actors[entry.id] ?? translate('audit_logs.actor.unknown_user', 'Unknown user')
         : 'System',
       action: actionLabel,
       source: deriveActionLogSource(entry.contextJson, entry.actorUserId).toUpperCase(),
@@ -265,6 +272,32 @@ export async function GET(req: Request) {
   const serialized = serializeExport(prepared, 'csv')
   const filename = defaultExportFilename('changelog-export', 'csv')
 
+  const filtered = Boolean(
+    (canViewTenant && Boolean(actorUserId || (actorUserIds && actorUserIds.length > 0)))
+    || resourceKind
+    || resourceId
+    || actionTypes.length > 0
+    || fieldNames.length > 0
+    || includeRelated
+    || undoableOnly
+    || before
+    || after,
+  )
+
+  await logDataExport({
+    container,
+    auth,
+    tenantId: auth.tenantId ?? null,
+    organizationId: organizationId ?? null,
+    actorUserId: canonicalAuthSubject.subject,
+    resourceKind: 'audit_logs:action_log',
+    actionLabel: translate(DATA_EXPORT_ACTION_LABEL_KEY, DATA_EXPORT_ACTION_LABEL_FALLBACK),
+    format: 'csv',
+    scope: 'full',
+    rowCount: rows.length,
+    filtered,
+  })
+
   return new Response(serialized.body, {
     headers: {
       'content-type': serialized.contentType,
@@ -289,6 +322,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid filter values', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin, or its organization scope is explicitly empty', schema: errorSchema },
+        { status: 500, description: 'A registered action-log redactor failed; no entries are returned (code ACTION_LOG_REDACTION_FAILED)', schema: errorSchema },
       ],
     },
   },

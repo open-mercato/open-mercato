@@ -1,0 +1,165 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test, type Page } from '@playwright/test'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import {
+  createProductFixture,
+  createVariantFixture,
+  deleteCatalogProductIfExists,
+} from '@open-mercato/core/helpers/integration/catalogFixtures'
+import {
+  deleteGeneralEntityIfExists,
+  getTokenScope,
+} from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createCrudFixture, ensureRoleFeatures, postAction } from './helpers/wmsFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['wms', 'catalog'],
+}
+
+const PASSWORD = 'QaValid1!Pass'
+
+async function loginWithCredentials(page: Page, email: string, token: string): Promise<void> {
+  const baseUrl = process.env.BASE_URL || 'http://localhost:3000'
+  const { tenantId, organizationId } = getTokenScope(token)
+  await page.context().addCookies([
+    { name: 'om_demo_notice_ack', value: 'ack', url: baseUrl, sameSite: 'Lax' },
+    { name: 'om_cookie_notice_ack', value: 'ack', url: baseUrl, sameSite: 'Lax' },
+    { name: 'om_feedback_suppress', value: '1', url: baseUrl, sameSite: 'Lax' },
+    { name: 'om_selected_tenant', value: tenantId, url: baseUrl, sameSite: 'Lax' },
+    { name: 'om_selected_org', value: organizationId, url: baseUrl, sameSite: 'Lax' },
+  ])
+  const form = new URLSearchParams({ email, password: PASSWORD })
+  const response = await page.request.post('/api/auth/login', {
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    data: form.toString(),
+  })
+  expect(response.ok(), `POST /api/auth/login returned ${response.status()}`).toBe(true)
+}
+
+/**
+ * TC-WMS-11553: a WMS-only user (no catalog features) sees the warehouse name and staging
+ * location code on the ASN detail page, and only variant ids are sent to the catalog.
+ */
+test.describe('TC-WMS-11553: ASN detail labels without catalog access', () => {
+  test('shows warehouse and staging labels for a user without catalog features', async ({ page, request }) => {
+    test.slow()
+
+    const adminToken = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const scope = getTokenScope(adminToken)
+    const suffix = randomUUID().slice(0, 8)
+
+    const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', [
+      'wms.view',
+      'wms.manage_warehouses',
+      'wms.manage_locations',
+      'wms.manage_inventory',
+      'wms.manage_asn',
+    ])
+
+    let productId: string | null = null
+    let warehouseId: string | null = null
+    let stagingId: string | null = null
+    let profileId: string | null = null
+    let asnId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    const warehouseName = `ASN labels WH ${suffix}`
+    const stagingCode = `STG-${suffix}`
+
+    try {
+      productId = await createProductFixture(request, adminToken, {
+        title: `ASN labels ${suffix}`,
+        sku: `AL-P-${suffix}`,
+      })
+      const variantId = await createVariantFixture(request, adminToken, {
+        productId,
+        name: `ASN labels variant ${suffix}`,
+        sku: `AL-V-${suffix}`,
+      })
+      warehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        name: warehouseName,
+        code: `AL${suffix}`,
+        city: 'Lodz',
+        country: 'PL',
+        timezone: 'Europe/Warsaw',
+        isActive: true,
+      })
+      stagingId = await createCrudFixture(request, adminToken, '/api/wms/locations', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        code: stagingCode,
+        type: 'staging',
+        isActive: true,
+      })
+      profileId = await createCrudFixture(request, adminToken, '/api/wms/inventory-profiles', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogProductId: productId,
+        catalogVariantId: variantId,
+        defaultUom: 'pcs',
+        defaultStrategy: 'fifo',
+      })
+      const asn = await postAction<{ id?: string; lineIds?: string[] }>(request, adminToken, '/api/wms/asns', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        expectedAt: new Date().toISOString(),
+        referenceNumber: `ASN-AL-${suffix}`,
+        status: 'in_transit',
+        lines: [{ catalogVariantId: variantId, expectedQty: 3, targetStagingLocationId: stagingId }],
+      })
+      asnId = asn.id ?? null
+      expect(asnId).toBeTruthy()
+
+      roleId = await createRoleFixture(request, superadminToken, {
+        tenantId: scope.tenantId,
+        name: `QA WMS ASN viewer ${suffix}`,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['wms.view'],
+      })
+      const email = `wms-asn-viewer-${suffix}@test.invalid`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password: PASSWORD,
+        organizationId: scope.organizationId,
+        roles: [roleId],
+        name: `QA WMS ASN viewer ${suffix}`,
+      })
+
+      const catalogLookups: string[] = []
+      page.on('request', (req) => {
+        if (req.url().includes('/api/catalog/variants')) catalogLookups.push(req.url())
+      })
+
+      await loginWithCredentials(page, email, adminToken)
+      await page.goto(`/backend/wms/asns/${asnId}`, { waitUntil: 'domcontentloaded' })
+
+      await expect(page.getByText(warehouseName, { exact: true })).toBeVisible({ timeout: 20_000 })
+      const lineRow = page.getByRole('row').filter({ hasText: stagingCode })
+      await expect(lineRow).toHaveCount(1, { timeout: 20_000 })
+      expect(catalogLookups.some((url) => url.includes(warehouseId!) || url.includes(stagingId!))).toBe(false)
+    } finally {
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      if (asnId) await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/asns', asnId)
+      if (profileId) await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+      if (stagingId) await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
+      if (warehouseId) await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+      if (productId) await deleteCatalogProductIfExists(request, adminToken, productId)
+      await restoreAdminAcl()
+    }
+  })
+})

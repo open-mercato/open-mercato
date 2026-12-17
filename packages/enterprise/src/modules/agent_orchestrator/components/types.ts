@@ -8,7 +8,10 @@ import { normalizeAgentTags } from '../data/agentTags'
 import { proposalPayloadSource, deriveEnvelopeConfidence, normalizeProposalEnvelope } from '../data/proposalEnvelope'
 import type { AgentType } from '../data/validators'
 import type { AgentTokenUsage, TokenizedFile } from '../lib/tokens/types'
+import { parseISO } from 'date-fns/parseISO'
 import { readGuardEvidence, type RawOutputStatus } from './guardrailEvidence'
+import { formatDisplayDateTime, toZonedWallClock, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { getActiveDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
 
 export type ProposalView = {
   id: string
@@ -23,7 +26,11 @@ export type ProposalView = {
   /** Guardrail verdict checks attached at proposal creation (`guard_results`). */
   guardResults: GuardCheckView[]
   disposition: string
-  dispositionBy: string | null
+  dispositionByUserId: string | null
+  /** The rule that disposed the proposal (e.g. `threshold`); null for a human verdict. */
+  dispositionRule: string | null
+  /** Server-resolved display name of the `dispositionByUserId` user; null for a rule verdict or when unresolved. */
+  dispositionByName: string | null
   dispositionReason: string | null
   /** Which envelope option the verdict ran; null while pending or on a reject. */
   selectedOptionId: string | null
@@ -78,7 +85,8 @@ export type AgentWindowMetricsView = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency?: Record<string, number>
   disposedProposals: number
   currency: string | null
   source: 'rollup' | 'live'
@@ -87,6 +95,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
+  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
+  source?: 'runtime' | 'eval' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -109,20 +119,63 @@ export type RunView = {
   goldenPassed: boolean | null
   latencyMs: number | null
   costMinor: number | null
+  /** Sub-cent precise cost (micros); null on runs priced before the cost-accounting spec. */
+  costMicros?: number | null
+  /** Price schedule version the cost was computed with. */
+  pricingVersionId?: string | null
+  /** Per-meter cost lines (`CostBreakdown`), when priced. */
+  costBreakdown?: RunCostBreakdownView | null
   inputTokens: number | null
   outputTokens: number | null
+  /** Run-level reasoning ("thinking") tokens from `usage_detail.reasoning`; null when absent. */
+  reasoningTokens?: number | null
   currency: string | null
   agentVersion: string | null
-  humanConfirmedAt: string | null
   /** Forensic completion timestamp (stamped once, flag-proof); null = running or legacy-unbackfilled. */
   completedAt: string | null
   /** Operator triage flag timestamp; null = unflagged. */
   flaggedAt: string | null
-  contextRouting: unknown
   /** FK id → workflows process instance (drives "Open process"). */
   workflowInstanceId: string | null
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
   rerunOfRunId?: string | null
+  /** Non-PII human review acknowledgement summary (when reviewed). */
+  review?: RunReviewSummaryView | null
+} & RunFactsView
+
+export type RunReviewDispositionView = 'acknowledged' | 'escalated' | 'false_positive'
+
+export type RunReviewSummaryView = {
+  disposition: RunReviewDispositionView
+  reviewedByUserId: string
+  reviewedAt: string
+}
+
+export type RunReviewDetailView = {
+  id: string
+  agentRunId: string
+  disposition: RunReviewDispositionView
+  note: string | null
+  reviewedByUserId: string
+  reviewedByName: string | null
+  reviewedAt: string
+}
+
+/** Run-level facts promoted onto `agent_runs` columns (invoker, principal, entry point, capture, integrity). */
+export type RunFactsView = {
+  invokerKind?: string | null
+  invokerUserId?: string | null
+  invokerApiKeyId?: string | null
+  invokerOwnerUserId?: string | null
+  principalId?: string | null
+  principalUserId?: string | null
+  onBehalfOfUserId?: string | null
+  entryPoint?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  definitionHash?: string | null
+  captureLevel?: string | null
+  integrityOutcome?: string | null
 }
 
 export type SpanView = {
@@ -199,11 +252,15 @@ export type GuardrailCheckView = {
   capability: string
   guardrailSetVersion: string | null
   evidence: unknown
-  /** Integrity rule id (API `ruleId`, else evidence `ruleId`); null for non-integrity checks. */
+  /** Integrity rule id (the check's `rule_id` column); null for non-integrity checks. */
   ruleId: string | null
+  /** The `abstain_or_review` outcome the check recorded (`needs_review` | `not_applicable` | `none`); null otherwise. */
+  outcome: string | null
   holdsAutoApproval: boolean
   dropped: number
   repaired: number
+  /** Recorded in shadow mode: evaluated but never enforced. */
+  shadow: boolean
   /** Whether the pre-repair raw output was stored for this check's change; null when it changed nothing. */
   rawOutputStatus: RawOutputStatus | null
 }
@@ -234,13 +291,17 @@ export type RunDetailView = {
   rawOutputKey: string | null
   /** The run's proposals (oldest first) — carry the persisted `payload.rationale`. */
   proposals: ProposalView[]
+  /** Server-resolved display names keyed by the user ids recorded in the run.manifest span. */
+  manifestUserNames: Record<string, string>
   /** The approved golden case this run's input matched (online golden-match plane), or null. */
   goldenCase: GoldenCaseView | null
   /** The exported OTel trace and its tracing-backend link; null when export or the link is not configured. */
   otel: RunOtelLinkView | null
+  /** Persisted human review acknowledgement for this run, or null when unreviewed. */
+  review: RunReviewDetailView | null
 }
 
-export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
+export type AgentRuntime = 'native' | 'opencode' | 'external'
 
 export type AgentDefinitionSource = 'code' | 'file'
 
@@ -329,13 +390,32 @@ export type AgentDetailView = AgentView & {
   integritySetVersion: string | null
 }
 
+export type IntegrityRuleQuoteSourceKind = 'input' | 'fromItem' | 'fromToolResult' | 'fromCitableSources'
+
 export type IntegrityRuleView = {
   id: string
+  label: string | null
+  description: string | null
   kind: string
+  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted/source tools. */
+  checker: string | null
+  resolver: string | null
+  tools: string[]
+  /** Quote source kind for `evidence_quote` rules (`input`/`fromItem`/`fromToolResult`/`fromCitableSources`); null otherwise. */
+  sourceKind?: IntegrityRuleQuoteSourceKind | null
   /** What a violation does (`drop`/`repair`/`flag`/`block`); null for `abstain_or_review`. */
   onViolation: string | null
   /** `abstain_or_review` needs-review route (`flag`/`review`); null otherwise. */
   reviewRoute: string | null
+}
+
+function asQuoteSourceKind(value: unknown): IntegrityRuleQuoteSourceKind | null {
+  return value === 'input' ||
+    value === 'fromItem' ||
+    value === 'fromToolResult' ||
+    value === 'fromCitableSources'
+    ? value
+    : null
 }
 
 function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
@@ -347,13 +427,44 @@ function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
       const id = asString(rule.id)
       const kind = asString(rule.kind)
       if (!id || !kind) return null
-      return { id, kind, onViolation: asString(rule.onViolation), reviewRoute: asString(rule.reviewRoute) }
+      const sourceKind = asQuoteSourceKind(rule.sourceKind)
+      return {
+        id,
+        label: asString(rule.label),
+        description: asString(rule.description),
+        kind,
+        checker: asString(rule.checker),
+        resolver: asString(rule.resolver),
+        tools: Array.isArray(rule.tools) ? rule.tools.filter((tool): tool is string => typeof tool === 'string') : [],
+        ...(sourceKind !== null ? { sourceKind } : {}),
+        onViolation: asString(rule.onViolation),
+        reviewRoute: asString(rule.reviewRoute),
+      }
     })
     .filter((rule): rule is IntegrityRuleView => !!rule)
 }
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
+}
+
+/** Display micros of an exact decimal cost amount (`"0.012345"` → 12345). */
+function amountToMicros(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? Math.round(parsed * 1_000_000) : null
+}
+
+/**
+ * The exact cost amount of a run payload: list routes return the flat
+ * `cost_amount` column, detail routes the serialized entity's embedded
+ * `cost: { amount, currencyCode, currencyDecimalPlaces }`.
+ */
+function runCostAmount(item: Record<string, unknown>): unknown {
+  if (item.cost_amount != null) return item.cost_amount
+  const embedded = item.cost
+  if (!embedded || typeof embedded !== 'object' || Array.isArray(embedded)) return null
+  return (embedded as { amount?: unknown }).amount ?? null
 }
 
 function asNumber(value: unknown): number | null {
@@ -444,7 +555,15 @@ export function mapAgentWindowMetrics(item: Record<string, unknown>): AgentWindo
     evalPassRate: asNumber(item.evalPassRate),
     avgLatencyMs: asNumber(item.avgLatencyMs),
     avgCostMinor: asNumber(item.avgCostMinor),
-    costMinorTotal: asNumber(item.costMinorTotal) ?? 0,
+    costMinorTotal: asNumber(item.costMinorTotal),
+    costMinorByCurrency:
+      item.costMinorByCurrency && typeof item.costMinorByCurrency === 'object' && !Array.isArray(item.costMinorByCurrency)
+        ? Object.fromEntries(
+            Object.entries(item.costMinorByCurrency as Record<string, unknown>).filter(
+              ([, v]) => typeof v === 'number' && Number.isFinite(v),
+            ),
+          ) as Record<string, number>
+        : undefined,
     disposedProposals: asNumber(item.disposedProposals) ?? 0,
     currency: asString(item.currency),
     source,
@@ -467,7 +586,9 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     rationale: extractRationale(item.payload),
     guardResults: mapGuardResults(item.guard_results ?? item.guardResults),
     disposition: asString(item.disposition) ?? 'pending',
-    dispositionBy: asString(item.disposition_by) ?? asString(item.dispositionBy),
+    dispositionByUserId: asString(item.disposition_by_user_id) ?? asString(item.dispositionByUserId),
+    dispositionRule: asString(item.disposition_rule) ?? asString(item.dispositionRule),
+    dispositionByName: asString(item.disposition_by_name) ?? asString(item.dispositionByName),
     dispositionReason: asString(item.disposition_reason) ?? asString(item.dispositionReason),
     selectedOptionId: asString(item.selected_option_id) ?? asString(item.selectedOptionId),
     autoDispositionBlock: asString(item.auto_disposition_block) ?? asString(item.autoDispositionBlock),
@@ -516,6 +637,16 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
+function asRunSource(value: unknown): 'runtime' | 'eval' | null {
+  return value === 'runtime' || value === 'eval' ? value : null
+}
+
+function mapUsageReasoningTokens(raw: unknown): number | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = asNumber((raw as Record<string, unknown>).reasoning)
+  return value !== null && value >= 0 ? value : null
+}
+
 export function mapRun(item: Record<string, unknown>): RunView | null {
   const id = asString(item.id)
   const agentId = asString(item.agent_id) ?? asString(item.agentId)
@@ -523,6 +654,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
   return {
     id,
     agentId,
+    source: asRunSource(item.source),
     status: asString(item.status),
     resultKind: asString(item.result_kind) ?? asString(item.resultKind),
     errorMessage: asString(item.error_message) ?? asString(item.errorMessage),
@@ -541,16 +673,74 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     goldenPassed: asBoolean(item.golden_passed) ?? asBoolean(item.goldenPassed),
     latencyMs: asNumber(item.latency_ms) ?? asNumber(item.latencyMs),
     costMinor: asNumber(item.cost_minor) ?? asNumber(item.costMinor),
+    costMicros: amountToMicros(runCostAmount(item)) ?? asNumber(item.costMicros),
+    pricingVersionId: asString(item.pricing_version_id) ?? asString(item.pricingVersionId),
+    costBreakdown: mapCostBreakdown(item.cost_breakdown ?? item.costBreakdown),
     inputTokens: asNumber(item.input_tokens) ?? asNumber(item.inputTokens),
     outputTokens: asNumber(item.output_tokens) ?? asNumber(item.outputTokens),
+    reasoningTokens: mapUsageReasoningTokens(item.usage_detail) ?? mapUsageReasoningTokens(item.usageDetail),
     currency: asString(item.currency),
     agentVersion: asString(item.agent_version) ?? asString(item.agentVersion),
-    humanConfirmedAt: asString(item.human_confirmed_at) ?? asString(item.humanConfirmedAt),
     completedAt: asString(item.completed_at) ?? asString(item.completedAt),
     flaggedAt: asString(item.flagged_at) ?? asString(item.flaggedAt),
-    contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
+    review: mapRunReviewSummary(item.review),
+    invokerKind: asString(item.invoker_kind) ?? asString(item.invokerKind),
+    invokerUserId: asString(item.invoker_user_id) ?? asString(item.invokerUserId),
+    invokerApiKeyId: asString(item.invoker_api_key_id) ?? asString(item.invokerApiKeyId),
+    invokerOwnerUserId: asString(item.invoker_owner_user_id) ?? asString(item.invokerOwnerUserId),
+    principalId: asString(item.principal_id) ?? asString(item.principalId),
+    principalUserId: asString(item.principal_user_id) ?? asString(item.principalUserId),
+    onBehalfOfUserId: asString(item.on_behalf_of_user_id) ?? asString(item.onBehalfOfUserId),
+    entryPoint: asString(item.entry_point) ?? asString(item.entryPoint),
+    channel: asString(item.channel),
+    correlationId: asString(item.correlation_id) ?? asString(item.correlationId),
+    definitionHash: asString(item.definition_hash) ?? asString(item.definitionHash),
+    captureLevel: asString(item.capture_level) ?? asString(item.captureLevel),
+    integrityOutcome: asString(item.integrity_outcome) ?? asString(item.integrityOutcome),
+  }
+}
+
+const RUN_REVIEW_DISPOSITIONS: readonly RunReviewDispositionView[] = [
+  'acknowledged',
+  'escalated',
+  'false_positive',
+]
+
+function asRunReviewDisposition(value: unknown): RunReviewDispositionView | null {
+  return typeof value === 'string'
+    ? (RUN_REVIEW_DISPOSITIONS.find((candidate) => candidate === value) ?? null)
+    : null
+}
+
+export function mapRunReviewSummary(value: unknown): RunReviewSummaryView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const disposition = asRunReviewDisposition(record.disposition)
+  const reviewedByUserId = asString(record.reviewedByUserId) ?? asString(record.reviewed_by)
+  const reviewedAt = asString(record.reviewedAt) ?? asString(record.reviewed_at)
+  if (!disposition || !reviewedByUserId || !reviewedAt) return null
+  return { disposition, reviewedByUserId, reviewedAt }
+}
+
+export function mapRunReviewDetail(value: unknown): RunReviewDetailView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const id = asString(record.id)
+  const agentRunId = asString(record.agentRunId) ?? asString(record.agent_run_id)
+  const disposition = asRunReviewDisposition(record.disposition)
+  const reviewedByUserId = asString(record.reviewedByUserId) ?? asString(record.reviewed_by)
+  const reviewedAt = asString(record.reviewedAt) ?? asString(record.reviewed_at)
+  if (!id || !agentRunId || !disposition || !reviewedByUserId || !reviewedAt) return null
+  return {
+    id,
+    agentRunId,
+    disposition,
+    note: asString(record.note),
+    reviewedByUserId,
+    reviewedByName: asString(record.reviewedByName) ?? asString(record.reviewed_by_name),
+    reviewedAt,
   }
 }
 
@@ -653,6 +843,8 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
   const result = rawResult === 'block' || rawResult === 'warn' ? rawResult : 'pass'
   const evidence = item.evidence ?? null
   const flags = readGuardEvidence(evidence)
+  const count = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   return {
     id,
     phase: asString(item.phase) ?? 'output',
@@ -661,10 +853,12 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
     capability: asString(item.capability) ?? '',
     guardrailSetVersion: asString(item.guardrail_set_version) ?? asString(item.guardrailSetVersion),
     evidence,
-    ruleId: asString(item.ruleId) || flags.ruleId,
-    holdsAutoApproval: flags.holdsAutoApproval,
-    dropped: flags.dropped,
-    repaired: flags.repaired,
+    ruleId: asString(item.ruleId) || asString(item.rule_id) || null,
+    outcome: asString(item.outcome),
+    holdsAutoApproval: (item.holdsAutoApproval ?? item.holds_auto_approval) === true,
+    dropped: count(item.droppedCount ?? item.dropped_count),
+    repaired: count(item.repairedCount ?? item.repaired_count),
+    shadow: item.shadow === true,
     rawOutputStatus: flags.rawOutputStatus,
   }
 }
@@ -713,9 +907,18 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
     integrityOutcome: mapIntegrityOutcome(payload.integrity),
     rawOutputKey: asString(payload.rawOutputKey) || null,
     proposals,
+    manifestUserNames: mapUserNames(payload.manifestUserNames),
     goldenCase,
     otel: mapRunOtelLink(payload.otel),
+    review: mapRunReviewDetail(payload.review),
   }
+}
+
+function mapUserNames(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0),
+  )
 }
 
 export function mapRunOtelLink(value: unknown): RunOtelLinkView | null {
@@ -732,13 +935,7 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
   if (!id) return null
   const resultKind = item.resultKind === 'proposal' ? 'proposal' : 'research'
   const runtime: AgentRuntime =
-    item.runtime === 'opencode'
-      ? 'opencode'
-      : item.runtime === 'external'
-        ? 'external'
-        : item.runtime === 'native'
-          ? 'native'
-          : 'in-process'
+    item.runtime === 'opencode' ? 'opencode' : item.runtime === 'external' ? 'external' : 'native'
   return {
     id,
     label: asString(item.label) ?? id,
@@ -917,6 +1114,56 @@ export function formatCostMinor(costMinor: number | null, currency: string | nul
 }
 
 /**
+ * A cost estimate with the precision it deserves: sub-cent amounts keep four
+ * decimals (`0.0093 USD`), cents-range amounts three, larger amounts two.
+ * Prefers micros; falls back to the legacy minor value; null renders `—`.
+ */
+export function formatCost(
+  costMicros: number | null | undefined,
+  costMinor: number | null | undefined,
+  currency: string | null | undefined,
+  locale?: string,
+): string | null {
+  const micros = costMicros ?? (costMinor != null ? costMinor * 10_000 : null)
+  if (micros == null) return null
+  const major = micros / 1_000_000
+  const abs = Math.abs(major)
+  const maximumFractionDigits = abs === 0 ? 2 : abs < 0.01 ? 4 : abs < 1 ? 3 : 2
+  const formatter = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits })
+  return `${formatter.format(major)} ${currency ?? 'USD'}`
+}
+
+export type RunCostLineView = { meter: string; units: number; usdPerMillion: string; costPico: string }
+export type RunCostBreakdownView = {
+  pricingVersionId: string
+  source: string
+  currency: string
+  lines: RunCostLineView[]
+  totalMicros: number
+}
+
+export function mapCostBreakdown(value: unknown): RunCostBreakdownView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const lines = Array.isArray(record.lines)
+    ? record.lines.flatMap((line) => {
+        const entry = line as Record<string, unknown>
+        return typeof entry?.meter === 'string' && typeof entry.units === 'number' && typeof entry.usdPerMillion === 'string'
+          ? [{ meter: entry.meter, units: entry.units, usdPerMillion: entry.usdPerMillion, costPico: String(entry.costPico ?? '0') }]
+          : []
+      })
+    : []
+  if (typeof record.totalMicros !== 'number') return null
+  return {
+    pricingVersionId: typeof record.pricingVersionId === 'string' ? record.pricingVersionId : '',
+    source: typeof record.source === 'string' ? record.source : '',
+    currency: typeof record.currency === 'string' ? record.currency : 'USD',
+    lines,
+    totalMicros: record.totalMicros,
+  }
+}
+
+/**
  * Locale-aware display formatters shared by every cockpit page.
  *
  * Policy: LIST surfaces render relative age (queues are about urgency), DETAIL
@@ -934,19 +1181,27 @@ export function formatNumber(value: number | null | undefined, locale: string): 
   return new Intl.NumberFormat(locale).format(value)
 }
 
-export function formatDateTime(iso: string | null | undefined, locale: string): string | null {
-  if (!iso) return null
-  const parsed = Date.parse(iso)
-  if (!Number.isFinite(parsed)) return null
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+const FLOATING_ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/
+
+export function formatDateTime(
+  iso: string | null | undefined,
+  locale: string,
+  settings?: DisplaySettings,
+): string | null {
+  return formatDisplayDateTime(iso, locale, settings)
 }
 
-/** Compact HH:mm label for dense timeline rows (locale-neutral 24h clock). */
-export function formatTimeShort(iso: string | null | undefined): string | null {
+/** Compact HH:mm label for dense timeline rows (locale-neutral 24h clock in the active display timezone). */
+export function formatTimeShort(iso: string | null | undefined, timeZone?: string | null): string | null {
   if (!iso) return null
-  const parsed = Date.parse(iso)
-  if (!Number.isFinite(parsed)) return null
-  const date = new Date(parsed)
+  const trimmed = iso.trim()
+  if (!trimmed) return null
+  const raw = parseISO(trimmed)
+  if (Number.isNaN(raw.getTime())) return null
+  const resolvedZone = FLOATING_ISO_RE.test(trimmed)
+    ? null
+    : (timeZone !== undefined ? timeZone : getActiveDateLocaleSettings().timeZone)
+  const date = resolvedZone ? toZonedWallClock(raw, resolvedZone) : raw
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 

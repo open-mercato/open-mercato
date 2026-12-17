@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { AgentRunArtifact } from '../../../../data/entities'
 import { getArtifactBytes } from '../../../../lib/runtime/artifactFileStore'
 
@@ -33,8 +34,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   const parsedId = idSchema.safeParse(id)
   if (!parsedId.success) return NextResponse.json({ error: 'Artifact not found' }, { status: 404 })
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? undefined }
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
   const em = (container.resolve('em') as EntityManager).fork()
 
   const artifact = await em.findOne(AgentRunArtifact, { id: parsedId.data, ...scope, deletedAt: null })
@@ -42,7 +44,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const bytes = await getArtifactBytes(
     container as unknown as { resolve<T = unknown>(name: string): T },
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? '' },
+    { tenantId: auth.tenantId, organizationId: organizationId ?? '' },
     artifact.storageKey,
   )
   if (!bytes) return NextResponse.json({ error: 'Artifact bytes unavailable' }, { status: 404 })
@@ -67,7 +69,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Stream a captured artifact’s decrypted bytes',
       description:
-        'Streams the decrypted bytes of one AgentRunArtifact. Org-scoped; gated by agent_orchestrator.trace.view. Always served with an attachment disposition and a sandboxing CSP; the legacy ?download=1 flag is accepted and has no further effect.',
+        'Streams the decrypted bytes of one AgentRunArtifact. Org-scoped; gated by agent_orchestrator.trace.view. Always served with an attachment disposition and a sandboxing CSP.',
       responses: [{ status: 200, description: 'Artifact bytes' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

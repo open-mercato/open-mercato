@@ -408,7 +408,7 @@ Define route interceptors in `api/interceptors.ts` and export `interceptors`.
 - For CRUD list narrowing, prefer writing `query.ids` (comma-separated UUIDs). The CRUD factory merges/intersects `ids` with existing `id` filters.
 - Custom (non-CRUD) API routes are opt-in: call `runCustomRouteAfterInterceptors(...)` from `@open-mercato/shared/lib/crud/custom-route-interceptor`.
 - For unauthenticated custom routes (e.g. login), pass route-local context with empty identity values (`userId`, `tenantId`, `organizationId`) unless the route has a trusted authenticated principal.
-- Phase-1 custom-route contract supports `after` hooks only and JSON body mutation (`merge`/`replace`) without header/cookie mutation.
+- Phase-1 custom-route contract supports `after` hooks only: JSON body (`merge`/`replace`) and response `headers` (case-insensitive).
 
 ## Component Replacement
 
@@ -502,14 +502,12 @@ Grant new features per § ACL Grant Sync.
 - Only encrypt/decrypt when tenant data encryption is enabled
 - Query index: keep `entity_indexes.doc` encrypted at rest; use `decryptIndexDocCustomFields`, `decryptIndexDocForSearch`
 - Vector search: `result_title`/`result_subtitle`/`result_icon` encrypted at rest
-- GDPR fields: declare in `encryption.ts` `defaultEncryptionMaps`; a deployed module also needs a `buildEncryptionMapBackfillSql` migration (empty `down()`), else existing tenants stay plaintext
+- GDPR fields: use `encryption.ts` default maps and `buildEncryptionMapBackfillSql` with empty `down()` for deployed modules. Classify each new table and update `privacy.ts` and `data-exit.ts` per [module development](../../.ai/docs/module-development.md).
 
 ## Command Side Effects
 
-- Implement write operations via the Command pattern (don’t mutate domain state directly inside route handlers). Reference: `src/modules/customers/commands/*`.
-- Include `indexer: { entityType, cacheAliases }` in both `emitCrudSideEffects` and `emitCrudUndoSideEffects`
-- This ensures undo refreshes the query index and caches
-- Reference: customers commands at `src/modules/customers/commands/people.ts`
+- Implement writes via the Command pattern (never mutate domain state in route handlers); see `src/modules/customers/commands/people.ts`
+- Include `indexer: { entityType, cacheAliases }` in `emitCrudSideEffects` and `emitCrudUndoSideEffects` so undo refreshes indexes and caches
 
 ## Entity Update Safety — `withAtomicFlush`
 

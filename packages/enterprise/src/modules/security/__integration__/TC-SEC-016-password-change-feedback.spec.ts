@@ -61,7 +61,7 @@ test.describe('TC-SEC-016: Change password feedback and session boundary', () =>
       await expect(form.getByLabel('Aktualne hasło', { exact: true })).toHaveAttribute('autocomplete', 'current-password')
       const newPassword = form.getByLabel('Nowe hasło', { exact: true })
       await expect(newPassword).toHaveAttribute('autocomplete', 'new-password')
-      await expect(newPassword).toHaveAccessibleDescription(/Co najwyżej 72 bajtów \(UTF-8\)/)
+      await expect(newPassword).toHaveAccessibleDescription(/Do 72 znaków.*jeśli używasz np\. ą, é lub emoji/)
       await expect(form.getByLabel('Potwierdź nowe hasło', { exact: true })).toHaveAttribute('autocomplete', 'new-password')
 
       const dialogs: string[] = []

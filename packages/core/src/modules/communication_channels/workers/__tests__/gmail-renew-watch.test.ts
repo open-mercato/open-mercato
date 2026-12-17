@@ -182,4 +182,19 @@ describe('gmail-renew-watch worker', () => {
     expect(where).not.toHaveProperty('tenantId')
     expect(scope).toBeUndefined()
   })
+
+  it('reconciles a channel marked pushReconcilePending regardless of expiry, keeping the sync cursor', async () => {
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      buildChannel({ channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_FAR, pushReconcilePending: true } }),
+      buildChannel({ id: '55555555-5555-4555-8555-555555555555', channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_FAR } }),
+    ])
+    ;(pushRenew as jest.Mock).mockResolvedValue({ channelId: 'c', pushStatus: 'active' })
+    const job = buildJob({ tenantId: TENANT, organizationId: ORG })
+    job.payload.channelId = '44444444-4444-4444-8444-444444444444'
+    await handle(job, buildCtx())
+    const [, , where] = (findWithDecryption as jest.Mock).mock.calls[0]
+    expect(where).toMatchObject({ id: '44444444-4444-4444-8444-444444444444' })
+    expect(pushRenew).toHaveBeenCalledTimes(1)
+    expect(pushRenew).toHaveBeenCalledWith(expect.objectContaining({ options: { preserveSyncCursor: true } }))
+  })
 })

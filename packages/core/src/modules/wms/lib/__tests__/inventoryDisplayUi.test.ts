@@ -55,6 +55,7 @@ describe('inventoryDisplayUi', () => {
     expect(inventoryReferenceTypeLabel('so', t)).toBe('Sales order')
     expect(inventoryReservationStatusLabel('active', t)).toBe('Active')
     expect(inventoryReservationSourceTypeLabel('order', t)).toBe('Sales order')
+    expect(inventoryReservationSourceTypeLabel('checkout', t)).toBe('Checkout')
   })
 
   it('formats reservation source without exposing raw UUIDs', () => {
