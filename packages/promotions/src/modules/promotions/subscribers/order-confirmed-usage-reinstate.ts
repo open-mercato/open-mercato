@@ -204,11 +204,10 @@ async function notifyRefusal(
  * is cancelled again by a system actor through `sales.orders.update`, fenced by
  * `assertRefusalStillWarranted`. A superseded refusal (the order is gone or no longer live, or its
  * usage is backed) notifies nobody, and neither does a `404` (the order was deleted before the
- * cancel could lock it). Any `409` from the cancel
- * (`assertOrderCanBeCancelled`, the recurring-order guard) means `sales` refuses: the order stays
- * live, staff get the "not cancelled" body, and the event is acknowledged because a retry cannot
- * succeed. Any other error, a missing "canceled" status entry included, notifies the same way and
- * throws. A notification that fails after the cancel committed is reported, never rethrown: a
+ * cancel could lock it). Any `409` from the cancel (`assertOrderCanBeCancelled`, the
+ * recurring-order guard) means `sales` refuses: the order stays live, staff get the "not cancelled"
+ * body, and the event is acknowledged because a retry cannot succeed. Any other error, a missing
+ * "canceled" status entry included, notifies the same way and throws. A notification that fails after the cancel committed is reported, never rethrown: a
  * redelivery would find the order cancelled and skip, so it could not notify again.
  */
 async function refuseRevival(

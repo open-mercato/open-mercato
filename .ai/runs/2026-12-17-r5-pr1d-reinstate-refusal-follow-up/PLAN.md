@@ -21,6 +21,7 @@
 | 2 | 2.3 | Real-Postgres cases for the live-status fence | inline | done | fdf65113bd |
 | 3 | 3.1 | promotion_usages order_id index with migration, snapshot and upgrade note | inline | done | 15d0e4377a |
 | 3 | 3.2 | Mirror the promotions snapshot into the core compat copy | inline | done | af637b5e6a |
+| 4 | 4.1-review-fix | Reflow the refuseRevival docblock | inline | done | ed5c971ede |
 
 `Exec` is `inline` throughout: five small Steps that share one reading of the PR1c code, the spec and the owner decisions.
 
