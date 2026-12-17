@@ -57,11 +57,21 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 - PR #12924 introduces `customer_groups` subscribers and notification definitions; verify generated registries and module coupling remain clean.
 - Preserve contributor credits (`Co-authored-by`) from original PR commits.
 
+### Phase 6: Bounded WMS live-variant fixture follow-up
+
+- 6.1 Reproduce the actual reserve-demand race against disposable PostgreSQL at trusted cb34d1a1; seed only the missing live scoped catalog variant and preserve every existing race/tenant/quantity oracle.
+- 6.2 Record corrected committed-source PostgreSQL execution, immutable credit/source parity and cleanup; update the existing PR by ordinary push. Whole hosted CI, Kafka diagnosis and human monetary QA remain separate uncompleted gates.
+
 ## Progress
 
 PR: #13000
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 6: Bounded WMS live-variant fixture follow-up (first pending work)
+
+- [ ] 6.1 Reproduce and correct only the missing live scoped catalog variant fixture; pass the actual unchanged race assertions against disposable PostgreSQL.
+- [ ] 6.2 Publish existing-PR update and bounded evidence; release own resources and claim without changing standing hosted CI or human QA gates.
 
 ### Phase 1: Agent Orchestrator deal facts (#12715 / Closes #12059)
 
