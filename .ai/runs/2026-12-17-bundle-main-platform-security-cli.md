@@ -63,10 +63,10 @@ PR: #12999
 ### Phase 2: Targeted validation and PR finalization
 
 - [x] 2.1 Run targeted builds, generation, typechecks, Jest suites, and Vite checks — c07c855df2
-- [ ] 2.2 Finalize PR body, apply labels, and close the 5 superseded PRs
+- [x] 2.2 Finalize PR body, apply labels, and close the 5 superseded PRs — 9c0e24b7a7
 
 ### Phase 3: Review and QA rounds
 
-- [ ] 3.1 Round 1: om-auto-review-pr (--autofix) and om-auto-qa-pr on port 3105
+- [x] 3.1 Round 1: om-auto-review-pr (--autofix) and om-auto-qa-pr on port 3105 — ed6ed0ba79
 - [ ] 3.2 Round 2: Re-review (--autofix) and re-QA on updated head
 - [ ] 3.3 Round 3 / finalize ready PR and release lock
