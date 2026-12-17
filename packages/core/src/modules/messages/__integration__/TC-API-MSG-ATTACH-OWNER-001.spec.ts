@@ -12,7 +12,7 @@ export const integrationMeta = { dependsOnModules: ['attachments', 'documents'] 
 
 /**
  * TC-API-MSG-ATTACH-OWNER-001: linking attachments to a draft applies attachment
- * owner policies (#6726). Linking re-parents a file onto the message, so the
+ * owner policies (#6726). Linking copies the file reference onto the message. The
  * caller needs `reassign` rights on the file's owner: a user who cannot edit a
  * document cannot pull its file into a message, while a document editor can.
  * Composing with a library upload that also carries an assignment to that
@@ -80,6 +80,11 @@ test('TC-API-MSG-ATTACH-OWNER-001: draft linking refuses files of documents the 
         attachmentIds: [editableFile],
       })
       expect(allowed.status).toBe(200)
+      const listed = await ownerPolicyRequest<{ attachments: Array<{ id: string }> }>(
+        'GET', `/api/messages/${editorDraft}/attachments`, recipientToken,
+      )
+      expect(listed.body?.attachments).toHaveLength(1)
+      expect(listed.body?.attachments[0]?.id).not.toBe(editableFile)
     } finally {
       for (const draft of drafts) await deleteMessageIfExists(request, draft.token, draft.id)
     }

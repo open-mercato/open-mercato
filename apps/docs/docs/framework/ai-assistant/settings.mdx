@@ -53,7 +53,9 @@ AI_RUNTIME_BASEURL_ALLOWLIST=openrouter.ai,*.myproxy.io,http://localhost:11434,h
 
 For strict provider-specific access, replace all unscoped entries with scoped entries. A matching unscoped entry, including a wildcard, still grants access to that origin across providers.
 
-Saved base URLs are re-checked against the effective provider and current allowlist on every agent turn. If a saved override is denied, URL resolution continues through the configured module, agent, and provider defaults. The server logs `Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it`. `GET /api/ai_assistant/settings` returns the saved value in `tenantOverride.baseURL` and `agents[].override.baseURL`. Resolved `baseURL` fields (also shown in the playground) reflect what the runtime actually uses. Update or clear the saved override to stop the warning.
+Saved base URLs are checked against the effective provider and current allowlist on every agent turn. If the selected saved endpoint is no longer permitted, chat and structured-object requests return HTTP 400 with code `baseurl_not_allowlisted` before sending input to a provider. An allowed explicit endpoint override can still take precedence. Agents that disable runtime overrides ignore saved endpoints.
+
+`GET /api/ai_assistant/settings` retains the saved URLs in `tenantOverride.baseURL` and `agents[].override.baseURL`. When the selected endpoint is blocked, the corresponding `resolvedDefault` or agent entry has `baseURLBlocked: true` and `baseURL: null`. The Settings page shows which overrides need attention. Restore the intended allowlist entry, replace the endpoint with a permitted URL, or clear the override if the provider default is intended.
 
 ### Tenant allowlist editor (Phase 1780-6)
 

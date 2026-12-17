@@ -1767,6 +1767,7 @@ const createProductCommand: CommandHandler<
       );
     }
     em.persist(record);
+    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     try {
       await withAtomicFlush(
         em,
@@ -1775,21 +1776,26 @@ const createProductCommand: CommandHandler<
           () => syncOffers(em, record, parsed.offers),
           () => syncCategoryAssignments(em, record, parsed.categoryIds),
           () => syncProductTags(em, record, parsed.tags),
+          ...(Object.keys(custom).length
+            ? [
+                () =>
+                  setCustomFieldsIfAny({
+                    dataEngine,
+                    entityId: E.catalog.catalog_product,
+                    recordId: record.id,
+                    organizationId: record.organizationId,
+                    tenantId: record.tenantId,
+                    values: custom,
+                    transactionalEm: em,
+                  }),
+              ]
+            : []),
         ],
         { transaction: true },
       );
     } catch (error) {
       await rethrowProductUniqueConstraint(error);
     }
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    await setCustomFieldsIfAny({
-      dataEngine,
-      entityId: E.catalog.catalog_product,
-      recordId: record.id,
-      organizationId: record.organizationId,
-      tenantId: record.tenantId,
-      values: custom,
-    });
     await emitProductCrudChange({
       dataEngine,
       action: "created",

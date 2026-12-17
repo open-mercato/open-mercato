@@ -19,6 +19,7 @@ const mockFindWithDecryption = jest.fn()
 const mockFindMetadata = jest.fn()
 
 const mockEm = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
   getMetadata: () => ({ find: mockFindMetadata }),
   nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _updates: Record<string, unknown>) => undefined),
   nativeDelete: jest.fn(async () => undefined),
