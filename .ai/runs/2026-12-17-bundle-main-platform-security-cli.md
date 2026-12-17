@@ -373,3 +373,31 @@ relaxation or production fixture change is justified. The owned `fc5a47c806`
 bootstrap was stopped before this test-only edit, with no native QA counted
 at that head. The next managed build and all three native rounds will use
 the resulting head; its runtime route is identical to `fc5a47c806`.
+
+### Latest-main harness conflict resolution after qualification
+
+Corrected code head `9ec48e290b` passed three actual native rounds: each
+3 recovery cases under the unchanged central 20-second budget plus 2 quota
+cases; zero failures/flakes. Four cases for the other quota profile were
+explicitly skipped per round. Each round also passed actual Vite/Rolldown
+bundling and loopback-bind checks. Root independently reran all 18 guards.
+
+Cleanup verified zero fixture Todos/active roles and **18 retained audit rows**
+across 15 operations/9 actors before disposal. Audit command IDs are encrypted;
+the count used plaintext fixture resource identity. The exact owned database,
+six PIDs, private SQLite cache and local queue were removed; 12 owned capture
+append rows were restored. Raw results retain their actual code head.
+
+Live `main` advanced to `ec3f86a713571ff709b1664b3cd19914620891d4`, including
+independent harness repair #13027. Root authorized a normal base merge and
+resolution of the three harness conflicts against current upstream semantics,
+retaining all privacy/tableless/classification/posture/test obligations and
+strong inventory assertions. Preserve all unrelated upstream work. Re-run the
+exact eight-file harness gate and instruction budget. Prove the tested own
+production/native/helper/lock/config blobs unchanged; carry explicitly scoped
+qualification applicability, never claim new live tests at the merge head.
+A relevant runtime delta or failure would require fresh qualification.
+
+- [ ] 9.1 Merge the verified current main normally and resolve only the owned harness conflicts, preserving upstream rules and stronger assertions.
+- [ ] 9.2 Revalidate the exact harness/budget targets and prove scoped runtime/native/config identity to the actual live QA head.
+- [ ] 9.3 Publish final source/evidence applicability, update actual progress, and complete the terminal owned claim handback after parent acceptance.
