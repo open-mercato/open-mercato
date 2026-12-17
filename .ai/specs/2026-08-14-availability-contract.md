@@ -652,6 +652,8 @@ Cached results set `isAuthoritative: false`. A caller that needs certainty calls
 
 **Staleness budget: 60 seconds.** A storefront may display availability up to 60s stale. This is a deliberate trade against issuing a live aggregation per listing render. Cart re-validation and checkout bypass the cache.
 
+WMS only includes balances whose warehouse is live and belongs to the balance's tenant and organization. This also excludes balances left by warehouses archived before stocked-warehouse deletion was guarded (#11336).
+
 `wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating. The invalidation rides on the balance CRUD side effect: every balance row a reservation write touches goes through `emitCrudSideEffects` with `inventoryBalanceCrudEvents`, which emits `wms.inventory_balance.updated`, and the `wms:invalidate-availability-cache` subscriber listens to `wms.inventory_balance.*`. Reservation writes made through `wmsReservationService` return their touched balances in `sideEffects`, and `emitSideEffects` runs them after the owning transaction commits (§4.1b, A19), so a hold, release, commit, recovery or expiry invalidates browse reads like any other `wms` movement. The `wms.inventory.reserved` / `.released` domain events (D-R5-AV8) are emitted by the same call for their own consumers; the cache does not depend on them.
 
 ---
@@ -1138,6 +1140,11 @@ Ops/support keep abandoned holds from locking up stock.
 - §4.1 "Validation": the snapshot quantities use one decimal helper, `availabilityDecimalQuantitySchema` in `availability/data/validators.ts` (finite, at most 4 decimal places, positive or non-negative). AV2a's input schemas reuse it. Quantities computed by the gate carry floating-point noise, so AV2a rounds them to 4 places before it writes the snapshot. `AvailabilityShortfallLine` and its schema live in the same file; AV2a's `lib/reservationCommands.ts` re-exports the type where §4.1 places it.
 - §4.4, §8, §12: `wms.inventory.allocate` refuses a `'checkout'` row too (D-R5-AV5). The check runs right after the row is loaded and before the `409 invalid_reservation_state` status check. On release, `releaseInTransaction` checks `options.rejectSourceTypes` under the row lock, before the `alreadyReleased` branch. A `'checkout'` row therefore answers 400 whatever its status, never 409. Reserve refuses `sourceType: 'checkout'` after the parse and before any lookup. None of the three writes a row, a balance change, an event, a side effect or an audit entry: the command bus logs only after a successful `execute`.
 - §12 "UI paths": `WmsInventoryConsolePage` offers no Allocate and no Release on a `'checkout'` row, so the console never surfaces the 400. Proof: `WmsInventoryConsolePage.checkoutRowActions.test.tsx` and TC-WMS-CHECKOUT-SOURCE-001, which sets `source_type` through the database because no route can create such a row.
+
+### 2026-12-16 (#9248, #11336)
+
+- Undo of a policy target change validates the previous variant in the policy scope before restoring it. `TC-AVAIL-006` verifies that a deleted target is refused and the current policy is preserved.
+- WMS availability excludes balances belonging to archived warehouses.
 
 ### 2026-12-14 (W2: one sellable computation on the read path)
 - §4.1a: `locationIds` names the real table, `wms_warehouse_locations.id`. The read provider applies `warehouseIds`, keys its 60 s cache on it, and treats `[]` like an omitted field; only the reserve input rejects `[]`.
