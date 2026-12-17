@@ -153,6 +153,10 @@ The lib-level option (`SetupInitialTenantOptions.orgSlug`) is available to direc
 
 The `organizations_live_slug_uniq` index enforces case-insensitive uniqueness across undeleted organizations. Provisioning translates a concurrent database collision to the same `OrgSlugExistsError` used by the pre-check.
 
+## Staff password sign-in events
+
+`auth.login.success` and `auth.login.failed` retain their existing IDs. The password route adds optional `attemptId`, `occurredAt`, `ip`, and `userAgent` fields, plus resolved account IDs on failure. The attempt ID is the session ID on success and a server-generated UUID on failure. Persistent subscribers run through the events worker. Use trusted event options for scope and the tenant and attempt IDs to make retries idempotent. See [Staff login events](../../../../../apps/docs/docs/framework/events/overview.mdx#staff-login-events).
+
 ## Consent Evidence Ledger & Art. 17 Erasure
 
 - **Entities**: `UserConsent` (`user_consents`, current-state projection with additive `document_id`, `document_kind`, `document_version`, `document_content_hash`), `ConsentEvent` (`consent_events`, append-only ledger keyed by salted pseudonym `subject_ref` — never raw `user_id`), and `ConsentSubject` (`consent_subjects`, per-`(user_id, tenant_id)` base64 32-byte `subject_salt` encrypted under `auth:consent_subject`).

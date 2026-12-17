@@ -606,8 +606,11 @@ export type CartCreateResponseBody = {
  * `cart.get`/`cart.lines.*` use to resolve a presented token (`lib/token.ts`'s
  * `hashCartToken`) — rather than from the response body.
  */
-export async function createStorefrontCart(hostname: string): Promise<{ cartId: string; token: string }> {
-  const response = await cartStorefrontRequest(hostname, CART_CURRENT_PATH, { method: 'POST', body: {} });
+export async function createStorefrontCart(
+  hostname: string,
+  headers?: Record<string, string>,
+): Promise<{ cartId: string; token: string }> {
+  const response = await cartStorefrontRequest(hostname, CART_CURRENT_PATH, { method: 'POST', body: {}, headers });
   expect(response.status, `cart create should be 201 (${response.text})`).toBe(201);
   const body = response.body as CartCreateResponseBody;
   const token = body.cart.token;
@@ -645,6 +648,8 @@ export type CartRow = {
   lockExpiresAt: string | null;
   checkoutSessionId: string | null;
   resolvedAt: string | null;
+  customerUserId: string | null;
+  updatedAt: string;
 };
 
 /**
@@ -659,7 +664,8 @@ export async function readCartRow(cartId: string): Promise<CartRow | null> {
     const result = await client.query<CartRow>(
       `select id, status, channel, last_activity_at as "lastActivityAt", expires_at as "expiresAt",
               locked_at as "lockedAt", lock_expires_at as "lockExpiresAt",
-              checkout_session_id as "checkoutSessionId", resolved_at as "resolvedAt"
+              checkout_session_id as "checkoutSessionId", resolved_at as "resolvedAt",
+              customer_user_id as "customerUserId", updated_at as "updatedAt"
          from carts where id = $1`,
       [cartId],
     );

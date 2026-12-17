@@ -106,6 +106,7 @@
   "privacy.errors.not_found": "개인정보 요청을 찾을 수 없습니다.",
   "privacy.errors.optimistic_lock_conflict": "요청이 다른 사용자에 의해 변경되었습니다. 새로고침 후 다시 검토하세요.",
   "privacy.errors.origin_mismatch": "요청 출처를 확인할 수 없습니다.",
+  "privacy.errors.payload_too_large": "요청 본문이 너무 큽니다.",
   "privacy.errors.plan_blocked": "Data Exit에서 이 작업을 차단하는 사유가 확인되었습니다.",
   "privacy.errors.plan_expired": "Data Exit 미리보기가 만료되었습니다. 다시 실행하세요.",
   "privacy.errors.plan_mismatch": "미리보기 이후 대상이나 범위가 변경되었습니다.",

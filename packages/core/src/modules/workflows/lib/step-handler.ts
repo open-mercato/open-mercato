@@ -9,6 +9,7 @@
  * Functional API (no classes) following Open Mercato conventions.
  */
 
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
@@ -223,7 +224,10 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
     }
-    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, { persistent: true })
+    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, {
+      persistent: true,
+      ...organizationEventScope(instance),
+    })
     if (em.isInTransaction?.()) {
       await deferAfterTransactionCommit(em as PostgreSqlEntityManager, publish)
     } else {
@@ -909,7 +913,7 @@ async function emitTaskAssignedEvent(
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
-      { persistent: true }
+      { persistent: true, ...organizationEventScope(instance) }
     )
   } catch (error) {
     logger.error('Failed to emit workflows.task.assigned', {

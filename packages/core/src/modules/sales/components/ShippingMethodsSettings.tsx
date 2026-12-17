@@ -30,6 +30,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
@@ -641,11 +642,11 @@ export function ShippingMethodsSettings() {
       header: translations.table.updatedAt,
       cell: ({ row }) => (
         <span className="text-xs text-muted-foreground">
-          {row.original.updatedAt ? new Date(row.original.updatedAt).toLocaleString() : '—'}
+          {formatDisplayDateTime(row.original.updatedAt, locale) ?? '—'}
         </span>
       ),
     },
-  ], [translations])
+  ], [locale, translations])
 
   const handleSubmit = React.useCallback(async (values: ShippingFormValues) => {
     if (!dialog) return

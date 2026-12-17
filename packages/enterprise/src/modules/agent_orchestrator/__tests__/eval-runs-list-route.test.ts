@@ -69,22 +69,14 @@ beforeEach(() => {
 })
 
 describe('GET /api/agent_orchestrator/eval-runs', () => {
-  it('lists the pin column and the frozen manifest hash without the manifest body', async () => {
+  it('lists the pin, snapshot and agent version columns without loading the encrypted summary', async () => {
     findAndCountWithDecryption.mockResolvedValue([
       [
         suiteRunRow('run-pinned', {
           evalSetVersion: 'sha256:known-one',
-          summary: {
-            __evalSet: {
-              version: 'sha256:known-one',
-              label: null,
-              source: 'db',
-              caseCount: 2,
-              assertionCount: 1,
-              carrierSuiteRunId: 'run-pinned',
-              body: { cases: ['manifest body payload'] },
-            },
-          },
+          evalSetSnapshotId: '55555555-5555-4555-8555-555555555555',
+          manifestHash: 'sha256:known-one',
+          agentVersion: 'v2',
         }),
         suiteRunRow('run-legacy', { evalSetVersion: 'release-1' }),
       ],
@@ -98,10 +90,18 @@ describe('GET /api/agent_orchestrator/eval-runs', () => {
     const body = (await response.json()) as { items: Array<Record<string, unknown>>; total: number }
 
     expect(body.total).toBe(2)
-    expect(body.items[0]).toMatchObject({ id: 'run-pinned', eval_set_version: 'sha256:known-one', manifest_hash: 'sha256:known-one' })
-    expect(body.items[1]).toMatchObject({ id: 'run-legacy', eval_set_version: 'release-1', manifest_hash: null })
-    expect(JSON.stringify(body)).not.toContain('manifest body payload')
-    const [, , where, , scope] = findAndCountWithDecryption.mock.calls[0]
+    expect(body.items[0]).toMatchObject({
+      id: 'run-pinned',
+      eval_set_version: 'sha256:known-one',
+      eval_set_snapshot_id: '55555555-5555-4555-8555-555555555555',
+      manifest_hash: 'sha256:known-one',
+      agent_version: 'v2',
+    })
+    expect(body.items[1]).toMatchObject({ id: 'run-legacy', eval_set_version: 'release-1', manifest_hash: null, agent_version: null })
+    const [, , where, options, scope] = findAndCountWithDecryption.mock.calls[0]
+    expect(options.fields).toEqual(expect.arrayContaining(['manifestHash', 'agentVersion', 'evalSetSnapshotId']))
+    expect(options.fields).not.toContain('summary')
+    expect(options.fields).not.toContain('mockSummary')
     expect(where).toMatchObject({ tenantId: TENANT, organizationId: ORG, agentDefinitionId: 'deals.health_check' })
     expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
   })

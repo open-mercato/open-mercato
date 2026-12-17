@@ -106,5 +106,5 @@ export async function resolveRunAsForAgent(
   const onBehalfOfUserId = parentScope
     ? (parentScope.onBehalfOfUserId ?? null)
     : onBehalfOfUserIdForInvoker(resolveInvoker(ctx))
-  return { agentUserId: principal.userId, onBehalfOfUserId }
+  return { agentPrincipalId: principal.id, agentUserId: principal.userId, onBehalfOfUserId }
 }

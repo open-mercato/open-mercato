@@ -11,6 +11,9 @@ import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/
 import { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveDateLocaleSettingsForScope } from '@open-mercato/shared/lib/date-locale/registry'
+import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
@@ -78,6 +81,7 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   let portalEnabled = true
   let portalAccessDenied = false
   let customerAuthMatchesUrlOrg = false
+  let dateLocaleSettings: ResolvedDateLocaleSettings | null = null
   let tenantBranding: TenantBranding | null = null
 
   try {
@@ -96,6 +100,10 @@ export default async function FrontendLayout({ children }: LayoutProps) {
 
       if (customerAuth && !isPublic && !customerAuthMatchesUrlOrg) {
         portalAccessDenied = true
+      }
+
+      if (!portalAccessDenied && tenantId) {
+        dateLocaleSettings = await resolveDateLocaleSettingsForScope(container, { tenantId })
       }
 
       if (!portalAccessDenied && tenantId) {
@@ -176,7 +184,7 @@ export default async function FrontendLayout({ children }: LayoutProps) {
       }
     : null
 
-  return (
+  const portal = (
     <>
       <TenantBrandStyle branding={resolvedTenantBranding} nonce={nonce} />
       <PortalLayoutShell
@@ -194,4 +202,8 @@ export default async function FrontendLayout({ children }: LayoutProps) {
       </PortalLayoutShell>
     </>
   )
+
+  return dateLocaleSettings
+    ? <DateLocaleSettingsProvider value={dateLocaleSettings}>{portal}</DateLocaleSettingsProvider>
+    : portal
 }

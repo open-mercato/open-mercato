@@ -614,6 +614,14 @@ test('every provider package module maps to an area', () => {
   assert.ok(providerPackages.length > 0, 'no provider packages found')
   for (const entry of providerPackages) {
     const modules = moduleDirectories(`packages/${entry}/src/modules`)
+    if (entry === 'storage-provider-local' && modules.length === 0) {
+      const manifest = readJson(`../../packages/${entry}/package.json`) as { openMercato?: { storageDriver?: { id?: string } } }
+      assert.equal(manifest.openMercato?.storageDriver?.id, 'open-mercato/local')
+      const driverPath = `packages/${entry}/src/index.ts`
+      assert.ok(fs.existsSync(new URL(`../../${driverPath}`, import.meta.url)))
+      assert.equal(isTypecheckRelevantPath(driverPath), true)
+      continue
+    }
     assert.ok(modules.length > 0, `packages/${entry} has no src/modules directory`)
     for (const moduleId of modules) assert.ok(areaOf(moduleId), `packages/${entry}: module ${moduleId} is in no ci-scope area`)
   }

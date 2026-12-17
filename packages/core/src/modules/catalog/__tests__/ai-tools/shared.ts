@@ -36,11 +36,24 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
   const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const defaultFeatures = [
+    'catalog.products.view',
+    'catalog.categories.view',
+    'catalog.settings.manage',
+  ]
+  const userFeatures = overrides.userFeatures ?? defaultFeatures
+  const isSuperAdmin = overrides.isSuperAdmin ?? false
+  const organizations = overrides.allowedOrganizationIds ?? null
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin, organizations, features: userFeatures }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
+      if (name === 'rbacService') return rbacService
       throw new Error(`unexpected resolve: ${name}`)
     }),
   }
@@ -49,12 +62,8 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
     organizationId: 'org-1',
     userId: 'user-1',
     container: container as any,
-    userFeatures: [
-      'catalog.products.view',
-      'catalog.categories.view',
-      'catalog.settings.manage',
-    ],
-    isSuperAdmin: false,
+    userFeatures,
+    isSuperAdmin,
     em,
     attachmentService,
     queryEngine,

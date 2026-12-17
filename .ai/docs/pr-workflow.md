@@ -236,7 +236,9 @@ they have no capacity to test in time, any engineer may self-QA instead — but 
 describing what was exercised and the observed result. After that, apply BOTH `qa-approved` (the
 record that QA passed) and `qa-self-verified` (so it is auditable that a non-QA engineer signed off via
 this exception, not the QA team). Do not apply `qa-approved` via the self-QA path without the
-attached evidence. Refer to QA reviewers by role, never by GitHub handle — assignments change.
+attached evidence. Automated self-QA sign-off (`om-auto-qa-pr --self-qa-signoff`) applies to
+`needs-qa` regardless of `risk-*` (never on `needs-human-qa`), because `qa-approved` +
+`qa-self-verified` never counts as human QA in Batch QA (see below). Refer to QA reviewers by role, never by GitHub handle — assignments change.
 
 **Self-QA requires `triage` permission to finish.** Applying `qa-approved` + `qa-self-verified`
 is a label write, so a contributor with `read` permission (the usual case for fork-based

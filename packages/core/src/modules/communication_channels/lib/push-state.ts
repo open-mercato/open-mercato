@@ -8,6 +8,7 @@ export const PUSH_STATE_KEYS = [
   'watchExpirationMs',
   'pubsubTopic',
   'lastPushError',
+  'pushReconcilePending',
 ] as const
 
 /**
