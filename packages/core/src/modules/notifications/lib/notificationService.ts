@@ -915,7 +915,6 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           targetGuard = await runRouteMutationGuards({
             container: commandCtx.container,
             req: ctx.request ?? new Request('http://localhost/api/notifications/action', { method: 'POST' }),
-            legacyOperation: target.operation,
             auth: {
               userId: target.userId,
               tenantId: ctx.tenantId,
