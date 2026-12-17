@@ -67,6 +67,7 @@ describe('assertTenantEncryptionKeyConfigured', () => {
     expect(message).toContain('TENANT_DATA_ENCRYPTION_KEY')
     expect(message).toContain('VAULT_ADDR')
     expect(message).toContain('TENANT_DATA_ENCRYPTION=no')
+    expect(message).toContain('OM_KMS_DRIVER')
   })
 
   it('refuses when VAULT_ADDR is set without a token and no tenant key exists', () => {
@@ -106,10 +107,20 @@ describe('assertTenantEncryptionKeyConfigured', () => {
     expect(() => assertTenantEncryptionKeyConfigured(env)).not.toThrow()
   })
 
-  it('lets children of mercato server dev run with a warning', () => {
-    const env = { NODE_ENV: 'production', [DEV_SERVER_CHILD_ENV]: '1' }
-    expect(() => assertTenantEncryptionKeyConfigured(env)).not.toThrow()
+  it('lets direct children of mercato server dev run with a warning', () => {
+    const env = { NODE_ENV: 'production', [DEV_SERVER_CHILD_ENV]: '4242' }
+    expect(() => assertTenantEncryptionKeyConfigured(env, 4242)).not.toThrow()
     expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('mercato server dev'))
+  })
+
+  it.each(['1', 'true', '4243'])('ignores a dev marker %s that does not name the parent process', (marker) => {
+    const env = { NODE_ENV: 'production', [DEV_SERVER_CHILD_ENV]: marker }
+    expect(() => assertTenantEncryptionKeyConfigured(env, 4242)).toThrow(TenantEncryptionKeyMissingError)
+  })
+
+  it('treats a Vault address made only of slashes as missing', () => {
+    expect(() => assertTenantEncryptionKeyConfigured({ NODE_ENV: 'production', VAULT_ADDR: '/', VAULT_TOKEN: 'vault-token' }))
+      .toThrow(TenantEncryptionKeyMissingError)
   })
 })
 
@@ -160,7 +171,7 @@ describe('createKmsService without a key source', () => {
   })
 
   it('returns the no-op KMS for a production-mode child of mercato server dev', () => {
-    setEnv({ TENANT_DATA_ENCRYPTION: 'yes', [DEV_SERVER_CHILD_ENV]: '1' })
+    setEnv({ TENANT_DATA_ENCRYPTION: 'yes', [DEV_SERVER_CHILD_ENV]: String(process.ppid) })
     ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
     expect(createKmsService()).toBeInstanceOf(NoopKmsService)
   })

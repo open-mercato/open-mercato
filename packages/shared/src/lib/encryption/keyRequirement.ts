@@ -7,9 +7,11 @@ const logger = createLogger('shared').child({ component: 'kms' })
 type KeyRequirementEnv = Record<string, string | undefined>
 
 /**
- * Set by `mercato server dev` on the processes it spawns. Those children run with
- * `NODE_ENV=production`, yet they belong to a development runtime, so the production refusal
- * below does not apply to them. `mercato server start` strips it.
+ * Set by `mercato server dev` to its own process id on the processes it spawns. Those children run
+ * with `NODE_ENV=production`, yet they belong to a development runtime, so the production refusal
+ * below does not apply to them. It is honoured only by a direct child of that process (the value
+ * must equal `process.ppid`), so copying it into another environment has no effect.
+ * `mercato server start` strips it.
  */
 export const DEV_SERVER_CHILD_ENV = 'OM_DEV_SERVER_CHILD'
 
@@ -18,8 +20,8 @@ const TENANT_ENCRYPTION_KEY_MISSING_BRAND = Symbol.for('@open-mercato/shared/ten
 export const TENANT_ENCRYPTION_KEY_MISSING_MESSAGE =
   'Refusing to start in production: tenant data encryption is on, but no key source is configured, '
   + 'so encrypted fields would be stored as plaintext. Set TENANT_DATA_ENCRYPTION_KEY '
-  + '(or TENANT_DATA_ENCRYPTION_FALLBACK_KEY), or configure VAULT_ADDR with VAULT_TOKEN or VAULT_TOKEN_FILE, '
-  + 'then restart. To run without encryption on purpose, set TENANT_DATA_ENCRYPTION=no.'
+  + '(or TENANT_DATA_ENCRYPTION_FALLBACK_KEY), configure VAULT_ADDR with VAULT_TOKEN or VAULT_TOKEN_FILE, '
+  + 'or select a KMS driver with OM_KMS_DRIVER, then restart. To run without encryption on purpose, set TENANT_DATA_ENCRYPTION=no.'
 
 export class TenantEncryptionKeyMissingError extends Error {
   readonly code = 'TENANT_ENCRYPTION_KEY_MISSING'
@@ -50,7 +52,7 @@ function isEncryptionEnabledInEnv(env: KeyRequirementEnv): boolean {
 function hasTenantKeySource(env: KeyRequirementEnv): boolean {
   if (normalizeEnv(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY) || normalizeEnv(env.TENANT_DATA_ENCRYPTION_KEY)) return true
   const vaultTokenSource = normalizeEnv(env.VAULT_TOKEN_FILE) || normalizeEnv(env.VAULT_TOKEN)
-  return Boolean(normalizeEnv(env.VAULT_ADDR) && vaultTokenSource)
+  return Boolean(normalizeEnv(env.VAULT_ADDR).replace(/\/+$/, '') && vaultTokenSource)
 }
 
 const DEV_CHILD_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-missing-key-dev-child-warning')
@@ -69,10 +71,13 @@ function logOnce(key: symbol, write: () => void): void {
  * plaintext. Development, tests, `next build` and children of `mercato server dev` keep the
  * existing warning-only behaviour.
  */
-export function refuseNoopKmsInProduction(env: KeyRequirementEnv = process.env): void {
+export function refuseNoopKmsInProduction(
+  env: KeyRequirementEnv = process.env,
+  parentPid: number = process.ppid,
+): void {
   if (env.NODE_ENV !== 'production') return
   if (env.NEXT_PHASE === 'phase-production-build') return
-  if (parseBooleanToken(env[DEV_SERVER_CHILD_ENV]) === true) {
+  if (env[DEV_SERVER_CHILD_ENV]?.trim() === String(parentPid)) {
     logOnce(DEV_CHILD_WARNING_KEY, () => logger.warn(
       'No tenant encryption key source is configured; continuing because this process was started by `mercato server dev`',
     ))
@@ -86,7 +91,10 @@ export function refuseNoopKmsInProduction(env: KeyRequirementEnv = process.env):
  * key source (no selected KMS driver, no tenant key, no Vault address with a token). With
  * `TENANT_DATA_ENCRYPTION=no` in production it logs once that encryption is off.
  */
-export function assertTenantEncryptionKeyConfigured(env: KeyRequirementEnv = process.env): void {
+export function assertTenantEncryptionKeyConfigured(
+  env: KeyRequirementEnv = process.env,
+  parentPid: number = process.ppid,
+): void {
   if (!isEncryptionEnabledInEnv(env)) {
     if (env.NODE_ENV === 'production' && env.NEXT_PHASE !== 'phase-production-build') {
       logOnce(ENCRYPTION_OFF_NOTICE_KEY, () => logger.warn(
@@ -97,7 +105,7 @@ export function assertTenantEncryptionKeyConfigured(env: KeyRequirementEnv = pro
   }
   if (env[KMS_DRIVER_ENV] !== undefined) return
   if (hasTenantKeySource(env)) return
-  refuseNoopKmsInProduction(env)
+  refuseNoopKmsInProduction(env, parentPid)
 }
 
 /** @internal Lets tests observe the once-per-process log lines again. */

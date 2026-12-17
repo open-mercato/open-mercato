@@ -74,6 +74,7 @@ describe('kms timeout handling', () => {
   it('does not derive tenant keys from auth secrets', async () => {
     process.env.NODE_ENV = 'development'
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    delete process.env.ALLOW_DERIVED_KMS_FALLBACK
     process.env.AUTH_SECRET = 'auth-secret-that-must-not-encrypt-tenant-data'
     process.env.NEXTAUTH_SECRET = 'nextauth-secret-that-must-not-encrypt-tenant-data'
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
