@@ -13,7 +13,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Schema: creationKey input, ledger entity, migration, snapshot, privacy and RLS inventory | inline | todo | — |
+| 1 | 1.1 | Schema: creationKey input, ledger entity, migration, snapshot, privacy and RLS inventory | inline | done | this commit |
 | 1 | 1.2 | Ledger helpers for the document creation key, with i18n | inline | todo | — |
 | 1 | 1.3 | Keyed sales.orders.create and sales.quotes.create: fast path, ledger insert, duplicate and 409 answers | inline | todo | — |
 | 1 | 1.4 | Keep the key in step on undo, redo, delete, undo of delete, convert-to-order and the GDPR erase | inline | todo | — |

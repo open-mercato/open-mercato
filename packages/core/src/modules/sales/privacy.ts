@@ -52,6 +52,9 @@ export const privacy: PrivacyModuleDeclaration = {
     sales_delivery_windows: {
       reason: 'Delivery window configuration; no personal data.',
     },
+    sales_document_creation_keys: {
+      reason: 'Opaque caller-supplied document creation keys with tenant/organization-scoped document ids and kinds; no buyer, contact, address, or descriptive free-text payload. Retained with the document history.',
+    },
     sales_document_sequences: {
       reason: 'Document numbering sequences; no personal data.',
     },
