@@ -33,26 +33,11 @@ import {
 } from '../lib/accepted-outbound-delivery'
 import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-<<<<<<< HEAD
-import { isUniqueViolation } from '../lib/pg-errors'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { Message } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
-=======
-import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
-import { Message, MessageObject } from '../../messages/data/entities'
-import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
-import {
-  defaultOutboundDenialMessage,
-  evaluateOutboundPolicies,
-  hasOutboundPoliciesToEvaluate,
-  normalizeOutboundRecipients,
-  type OutboundPolicyContext,
-} from '../../messages/lib/outboundPolicy'
-import {
   CommunicationChannel,
-  ExternalConversation,
->>>>>>> c1888dc3da (fix(communication_channels): record the delivery on a provider copy stored before the success write (#13006))
   ExternalMessage,
   MessageChannelLink,
   type ChannelThreadMapping,
@@ -898,27 +883,7 @@ async function persistAcceptedDelivery(
       organizationId: scope.organizationId,
     })
     em.persist(externalMessage)
-<<<<<<< HEAD
-
-    // A successful send proves the credentials are valid — clear any prior
-    // `requires_reauth` / `error` state so a recovered channel doesn't keep
-    // showing a stale reconnect banner (e.g. after a forced-refresh retry).
-    if (channel.status === 'requires_reauth' || channel.status === 'error') {
-      channel.status = 'connected'
-    }
-
-    link.deliveryStatus = receipt.status
-    link.externalMessageId = externalMessageRowId
-    link.channelMetadata = {
-      ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
-      ...omitRawMessage(convertedMetadata),
-      externalMessageId: receipt.externalMessageId,
-      messageId: receipt.messageIdHeader,
-      ...(providerConversationId ? { providerConversationId } : {}),
-    }
-=======
     applyAcceptedDelivery(link, channel, receipt, deliveredExternalRowId, convertedMetadata)
->>>>>>> c1888dc3da (fix(communication_channels): record the delivery on a provider copy stored before the success write (#13006))
     await em.flush()
   } catch (error) {
     // A unique violation on `external_messages_channel_external_uq` means the
