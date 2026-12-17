@@ -670,6 +670,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       order = await lockAndReloadOrder(tx, order)
+      await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
         code: order.currencyCode,
         tenantId: order.tenantId,

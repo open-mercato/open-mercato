@@ -6,6 +6,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import * as salesEntities from '../../data/entities'
 import { SalesOrder, SalesOrderLine } from '../../data/entities'
 import type { ShipmentSnapshot } from '../shipments'
@@ -110,7 +111,7 @@ describeWithPostgres('sales.shipments.create refund guard against a concurrent r
     return registered
   }
 
-  async function seedPaidOrder(): Promise<Seed> {
+  async function seedPaidOrder(): Promise<Seed & { updatedAt: Date }> {
     const seed: Seed = {
       tenantId: randomUUID(),
       organizationId: randomUUID(),
@@ -145,7 +146,7 @@ describeWithPostgres('sales.shipments.create refund guard against a concurrent r
       totalGrossAmount: '100',
     })
     await em.flush()
-    return seed
+    return { ...seed, updatedAt: order.updatedAt }
   }
 
   function createInput(seed: Seed) {
@@ -200,7 +201,10 @@ describeWithPostgres('sales.shipments.create refund guard against a concurrent r
     const commitRefund = createDeferred()
     const refund = rootEm().transactional(async (tx) => {
       await tx.execute('select id from sales_orders where id = ? for update', [seed.orderId])
-      await tx.execute('update sales_orders set refunded_total_amount = paid_total_amount where id = ?', [seed.orderId])
+      await tx.execute(
+        `update sales_orders set refunded_total_amount = paid_total_amount, updated_at = updated_at + interval '1 second' where id = ?`,
+        [seed.orderId],
+      )
       refundHoldsLock.resolve()
       await commitRefund.promise
     })
@@ -263,6 +267,32 @@ describeWithPostgres('sales.shipments.create refund guard against a concurrent r
   afterAll(async () => {
     await orm?.close(true)
     await postgres?.stop()
+  })
+
+  it('returns 409 before the refund guard when the order version changes while create waits for the lock', async () => {
+    const seed = await seedPaidOrder()
+    const expectedUpdatedAt = seed.updatedAt.toISOString()
+    const request = new Request('https://example.test/api/sales/shipments', {
+      method: 'POST',
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expectedUpdatedAt },
+    })
+
+    const outcome = await raceAgainstRefund(seed, () =>
+      handler().execute(createInput(seed), { ...commandCtx(seed), request }),
+    )
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: {
+        status: 409,
+        body: {
+          code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+          expectedUpdatedAt,
+          currentUpdatedAt: new Date(seed.updatedAt.getTime() + 1000).toISOString(),
+        },
+      },
+    })
+    expect(await readState(seed)).toEqual({ shipments: 0, fulfilled: 0 })
   })
 
   it('refuses a create that read the order before a full refund committed', async () => {
