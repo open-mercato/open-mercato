@@ -180,6 +180,7 @@ describe('CalendarEventEditor catalog host', () => {
 
   it('submits a meeting with no related record', async () => {
     catalogState = { status: 'ready', items: [meetingType] }
+    apiCallOrThrowMock.mockResolvedValueOnce({ result: { id: 'interaction-standup' } })
     renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
     const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
@@ -492,5 +493,50 @@ describe('CalendarEventEditor catalog host', () => {
     expect(firstBody.confirmDiscardInapplicableValues).toBeUndefined()
     expect(confirmedBody).toMatchObject({ ...firstBody, confirmDiscardInapplicableValues: true })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+  describe('returns the saved record id to CrudForm', () => {
+    const submitEditor = async (mode: 'create' | 'edit') => {
+      catalogState = { status: 'ready', items: [visitType, meetingType] }
+      renderWithProviders(
+        <CalendarEventEditor
+          open
+          mode={mode}
+          item={mode === 'edit' ? buildCalendarItem({ interactionType: 'visit', category: 'visit' }) : undefined}
+          typeLabels={{}}
+          onOpenChange={jest.fn()}
+          onSaved={jest.fn()}
+        />,
+      )
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+      const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+      const onSubmit = props.onSubmit as (values: Record<string, unknown>) => Promise<unknown>
+      let submitResult: unknown
+      await act(async () => {
+        submitResult = await onSubmit({ ...(props.initialValues as Record<string, unknown>), category: 'visit', title: 'Visit', relatedTo: { id: 'person-1', kind: 'person', label: 'Person' } })
+      })
+      return submitResult
+    }
+
+    it('returns resourceId after creating an event', async () => {
+      apiCallOrThrowMock.mockResolvedValueOnce({ result: { id: 'interaction-1' } })
+      await expect(submitEditor('create')).resolves.toEqual({ resourceId: 'interaction-1' })
+    })
+
+    it('returns resourceId when a create succeeds after the discard confirmation retry', async () => {
+      const conflict = Object.assign(new Error('Confirmation required'), {
+        status: 409,
+        code: 'calendar_type_change_confirmation_required',
+        fields: ['location'],
+      })
+      apiCallOrThrowMock.mockRejectedValueOnce(conflict).mockResolvedValueOnce({ result: { id: 'interaction-2' } })
+      confirmMock.mockResolvedValueOnce(true)
+      await expect(submitEditor('create')).resolves.toEqual({ resourceId: 'interaction-2' })
+      expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('returns nothing when editing an event', async () => {
+      apiCallOrThrowMock.mockResolvedValueOnce({ result: { id: 'interaction-3' } })
+      await expect(submitEditor('edit')).resolves.toBeUndefined()
+    })
   })
 })

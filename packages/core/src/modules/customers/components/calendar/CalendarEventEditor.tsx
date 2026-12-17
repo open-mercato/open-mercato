@@ -611,8 +611,9 @@ export function CalendarEventEditor({
             ? { ...payload, confirmDiscardInapplicableValues: true }
             : payload),
         })
+        let submitCall: Awaited<ReturnType<typeof submitInteraction>>
         try {
-          await submitInteraction(false)
+          submitCall = await submitInteraction(false)
         } catch (error) {
           const fields = typeChangeDiscardFields(error)
           if (!fields) throw error
@@ -638,11 +639,13 @@ export function CalendarEventEditor({
             variant: 'destructive',
           })
           if (!approved) return
-          await submitInteraction(true)
+          submitCall = await submitInteraction(true)
         }
         flash(t('customers.calendar.editor.saved', 'Event saved'), 'success')
         onOpenChange(false)
         requestAnimationFrame(() => { onSaved() })
+        const createdId = !isEdit && typeof submitCall.result?.id === 'string' ? submitCall.result.id : null
+        return createdId ? { resourceId: createdId } : undefined
       } catch (err) {
         // Surface an optimistic-lock 409 as the persistent conflict bar and
         // close — the bar renders at page level, behind the dialog overlay.
