@@ -105,6 +105,21 @@ export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponse
 export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
 export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
 
+export const buyerPriceQuerySchema = z.object({
+  kind: z.enum(['order', 'quote']),
+  customerId: uuid(),
+  channelId: uuid().optional(),
+  currencyCode,
+  productId: uuid(),
+  variantId: uuid().optional(),
+  quantity: z.coerce.number().positive().max(1_000_000_000),
+})
+export type BuyerPriceQuery = z.infer<typeof buyerPriceQuerySchema>
+export const buyerPriceResponseSchema = z.object({
+  price: z.object({ priceId: z.string().uuid(), priceMode: z.enum(['net', 'gross']) }).nullable(),
+})
+export type BuyerPriceResponse = z.infer<typeof buyerPriceResponseSchema>
+
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
   quoteNumberFormat: numberFormatSchema,

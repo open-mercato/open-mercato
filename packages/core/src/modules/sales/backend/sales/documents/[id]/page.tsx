@@ -4466,6 +4466,8 @@ function ScopedSalesDocumentDetail({
           kind={kind}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          customerId={record.customerEntityId ?? null}
+          channelId={record.channelId ?? null}
           organizationId={(record as any)?.organizationId ?? (record as any)?.organization_id ?? null}
           tenantId={(record as any)?.tenantId ?? (record as any)?.tenant_id ?? null}
           onActionChange={handleSectionActionChange}
