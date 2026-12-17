@@ -2875,8 +2875,11 @@ async function processApiRoutes(options: {
       const metadataLiteral = buildApiMetadataLiteral(metadata, method)
       const hasOpenApi = await moduleHasExport(sourceFile, 'openApi')
       const docsPart = hasOpenApi ? `, docs: ((${metaName} as any).openApi as any)` : ''
-      eagerImports.push(buildImportStatement(`${importName}, * as ${metaName}`, importPath))
-      eagerApis.push(`{ method: ${toLiteral(method)}, path: (${metaName}.metadata?.path ?? ${toLiteral(routePath)}), handler: ${importName}, metadata: ${metaName}.metadata${docsPart} }`)
+      const usesNamedMethod = !hasDefaultExport(sourceFile) && detectExportedHttpMethods(sourceFile).includes(method)
+      const eagerHandler = usesNamedMethod ? `${metaName}.${method}` : importName
+      const importClause = usesNamedMethod ? `* as ${metaName}` : `${importName}, * as ${metaName}`
+      eagerImports.push(buildImportStatement(importClause, importPath))
+      eagerApis.push(`{ method: ${toLiteral(method)}, path: (${metaName}.metadata?.path ?? ${toLiteral(routePath)}), handler: ${eagerHandler}, metadata: ${metaName}.metadata${docsPart} }`)
       runtimeApis.push(`{ method: ${toLiteral(method)}, path: ${toLiteral(resolvedPath)}, handler: async (req: Request, ctx?: any) => { const mod = await ${buildDynamicImportExpression(importPath)}; const handler = ((mod as any).default ?? (mod as any).${method} ?? (mod as any).handler) as any; return handler(req, ctx) }, metadata: ${metadataLiteral} }`)
       const metadataEntries: GeneratedObjectEntry[] = [
         { name: 'moduleId', value: modId },
