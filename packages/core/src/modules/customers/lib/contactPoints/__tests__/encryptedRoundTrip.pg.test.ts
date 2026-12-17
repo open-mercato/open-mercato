@@ -5,6 +5,10 @@ import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { getTranslationOverlayPlugin, registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
+import { getTranslatableFields, registerTranslatableFields } from '@open-mercato/shared/lib/localization/translatable-fields'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { applyTranslationOverlays, translationSearchSource } from '@open-mercato/core/modules/translations/lib/apply'
+import { translatableFields } from '../../../translations'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
@@ -95,6 +99,70 @@ describeWithPostgres('contact point command with tenant encryption', () => {
     }
   })
 
+  it('counts translated matches in PostgreSQL with one provider source and no application overlay rows', async () => {
+    const target = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const ancestor = randomUUID()
+    const em = orm.em.fork()
+    const { container } = commandContext(em, target)
+    container.register('organizationHierarchyService', asValue({ resolveAncestorIds: async () => [ancestor] }))
+    const kind = PERSON_CONTACT_TYPE_DICTIONARY_KIND
+    const dictionary = 'customers:customer_dictionary_entry'
+    const previous = getTranslationOverlayPlugin()
+    const fields = getTranslatableFields(dictionary)
+    const { locale } = await resolveTranslations()
+    const source = jest.fn(translationSearchSource)
+    const overlay = jest.fn(applyTranslationOverlays)
+    await em.execute(`create table entity_translations (
+      entity_type text, entity_id text, tenant_id uuid, organization_id uuid, translations jsonb
+    )`)
+    try {
+      registerTranslatableFields(translatableFields)
+      registerTranslationOverlayPlugin(overlay, null, source)
+      await em.execute(`
+        insert into customer_dictionary_entries (tenant_id, organization_id, kind, value, normalized_value, label, created_at, updated_at)
+        select ?, ?, ?, 'key-' || num, 'key-' || num, 'Base ' || num, now(), now()
+        from generate_series(1, 1200) as num
+      `, [target.tenantId, target.organizationId, kind])
+      const add = (organizationId: string, value: string, label: string) => em.create(customerEntities.CustomerDictionaryEntry, {
+        ...target, organizationId, kind, value, normalizedValue: value.toLowerCase(), label,
+      })
+      const shadowed = add(ancestor, 'KEY-1', 'Parent')
+      const inherited = add(ancestor, 'late', 'Inherited')
+      const hidden = add(target.organizationId, 'hidden', 'Treffer')
+      const blank = add(target.organizationId, 'blank', 'Treffer fallback')
+      add(ancestor, 'treffer-code', 'Value match')
+      await em.flush()
+      const translate = (id: string, organizationId: string, label: string, tenantId = target.tenantId) => em.execute(
+        'insert into entity_translations values (?, ?, ?, ?, ?::jsonb)',
+        [dictionary, id, tenantId, organizationId, JSON.stringify({ [locale]: { label } })],
+      )
+      await translate(shadowed.id, ancestor, 'Treffer')
+      await translate(hidden.id, target.organizationId, 'Andere')
+      await translate(blank.id, target.organizationId, '   ')
+      await translate(inherited.id, ancestor, 'Übersetzter Treffer')
+      await translate(inherited.id, target.organizationId, 'Treffer wrong organization')
+      await translate(inherited.id, ancestor, 'Treffer wrong tenant', randomUUID())
+      const search = (page: number) => listContactPointTypeOptions(em, container, {
+        ...target, parentKind: 'person', q: ' Treffer ', page, pageSize: 1,
+      })
+      expect(await search(2)).toEqual({
+        total: 3, items: [{ value: 'late', label: 'Übersetzter Treffer', icon: null, color: null, isDefault: false }],
+      })
+      expect(source).toHaveBeenCalledTimes(1)
+      expect(overlay).not.toHaveBeenCalled()
+      expect(await search(4)).toEqual({ total: 3, items: [] })
+      registerTranslatableFields({ [dictionary]: [] })
+      expect(await search(1)).toMatchObject({ total: 3, items: [{ value: 'hidden', label: 'Treffer' }] })
+      expect(source).toHaveBeenCalledTimes(3)
+      expect(overlay).not.toHaveBeenCalled()
+    } finally {
+      registerTranslatableFields({ [dictionary]: fields ?? [] })
+      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale, previous.searchSource)
+      await em.execute('drop table entity_translations')
+      await container.dispose()
+    }
+  })
+
   it('searches translated labels in bounded batches after shadowing and counts matches beyond the requested page', async () => {
     const target = { tenantId: randomUUID(), organizationId: randomUUID() }
     const ancestor = randomUUID()
@@ -144,7 +212,7 @@ describeWithPostgres('contact point command with tenant encryption', () => {
       expect(snapshots.has(em)).toBe(false)
       expect(Math.max(...batches)).toBeLessThanOrEqual(100)
     } finally {
-      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale)
+      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale, previous.searchSource)
       await container.dispose()
     }
   })

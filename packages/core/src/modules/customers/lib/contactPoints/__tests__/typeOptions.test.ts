@@ -131,6 +131,35 @@ describe('type options', () => {
     expect((await list('obsolete', 1, 1)).total).toBe(0)
   })
 
+  it('uses one translation source and hydrates only the page even with a large total', async () => {
+    const previous = getTranslationOverlayPlugin()
+    const inherited = entry('night', 'Late', 'root')
+    const query = jest.fn().mockResolvedValue([{ matches: [{ id: inherited.id, label: 'Büro' }], total: 1200, hasEntries: true }])
+    const snapshot = { execute: query } as unknown as EntityManager
+    const manager = { transactional: (work: (manager: EntityManager) => Promise<unknown>) => work(snapshot) } as unknown as EntityManager
+    const source = jest.fn(() => ({ sql: 'select entity_id, organization_id, translated from test_labels where locale = ?', params: ['de'] }))
+    const overlay = jest.fn()
+    find.mockResolvedValue([inherited])
+    registerTranslationOverlayPlugin(overlay, null, source)
+    try {
+      expect(await listContactPointTypeOptions(manager, container, { ...parent, q: 'BÜRO', page: 2, pageSize: 1 }))
+        .toMatchObject({ total: 1200, items: [{ value: 'night', label: 'Büro' }] })
+      expect(source).toHaveBeenCalledTimes(1)
+      expect(source).toHaveBeenCalledWith(expect.objectContaining({
+        tenantId, organizationIds: ['leaf', 'middle', 'root'], locale: 'de', field: 'label',
+      }))
+      expect(query).toHaveBeenCalledTimes(1)
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('from test_labels'), expect.arrayContaining(['de', 'büro']))
+      expect(localize).not.toHaveBeenCalled()
+      expect(overlay).not.toHaveBeenCalled()
+      expect(find).toHaveBeenCalledTimes(1)
+      expect(find).toHaveBeenCalledWith(snapshot, CustomerDictionaryEntry,
+        expect.objectContaining({ id: { $in: [inherited.id] } }), undefined, scope)
+    } finally {
+      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale, previous.searchSource)
+    }
+  })
+
   it('hydrates only the requested translated match and continues counting later batches', async () => {
     const previous = getTranslationOverlayPlugin()
     const first = entry('desk', 'Office')
@@ -159,7 +188,7 @@ describe('type options', () => {
       }, undefined, scope)
       expect(cursor).toHaveBeenLastCalledWith('close contact_type_search')
     } finally {
-      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale)
+      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale, previous.searchSource)
     }
   })
 

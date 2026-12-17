@@ -121,6 +121,43 @@ async function searchLocalizedContactTypes(
     const organizations = await contactTypeOrganizationIds(snapshot, container, input)
     const scopedContainer = container.createScope().register('em', asValue(snapshot))
     try {
+      const hydrate = async (matches: Map<string, string>, total: number) => {
+        const entries = await loadContactTypePage(snapshot, input, organizations, Array.from(matches.keys()))
+        const items = entries.map(({ id, value, label, icon, color }) => ({
+          value, label: matches.get(id) ?? label, icon: icon ?? null, color: color ?? null, isDefault: false,
+        }))
+        return { items, total }
+      }
+      const { searchSource } = getTranslationOverlayPlugin()
+      if (searchSource) {
+        const source = searchSource({
+          entityType: 'customers:customer_dictionary_entry', field: 'label', locale,
+          tenantId: input.tenantId, organizationIds: organizations, container: scopedContainer,
+        })
+        const [page] = await snapshot.execute<{
+          hasEntries: boolean
+          total: number
+          matches: { id: string; label: string }[]
+        }[]>(`
+          ${nearestContactTypesSql}, translations as (${source.sql}), localized as (
+            select nearest.*,
+                   case when btrim(translated, ?) <> '' then translated else label end as display_label
+            from nearest left join translations
+              on translations.entity_id = nearest.id::text and translations.organization_id = nearest.organization_id
+          ), matching as (
+            select * from localized where strpos(lower(display_label), ?) > 0 or strpos(lower(value), ?) > 0
+          ), requested as (
+            select * from matching order by distance, label, value, id limit ? offset ?
+          )
+          select exists(select 1 from nearest) as "hasEntries", (select count(*)::int from matching) as total,
+                 coalesce(json_agg(json_build_object('id', id, 'label', display_label)
+                   order by distance, label, value, id), '[]'::json) as matches
+          from requested
+        `, [organizations, trimCharacters, trimCharacters, input.tenantId, organizations, kind,
+          ...source.params, trimCharacters, query, query, pageSize, offset])
+        if (!page.hasEntries) return null
+        return await hydrate(new Map(page.matches.map(({ id, label }) => [id, label])), page.total)
+      }
       await snapshot.execute(`
         declare contact_type_search no scroll cursor for
         ${nearestContactTypesSql}
@@ -150,11 +187,7 @@ async function searchLocalizedContactTypes(
       }
       await snapshot.execute('close contact_type_search')
       if (!hasEntries) return null
-      const entries = await loadContactTypePage(snapshot, input, organizations, Array.from(matches.keys()))
-      const items = entries.map(({ id, value, label, icon, color }) => ({
-        value, label: matches.get(id) ?? label, icon: icon ?? null, color: color ?? null, isDefault: false,
-      }))
-      return { items, total }
+      return await hydrate(matches, total)
     } finally {
       await scopedContainer.dispose()
     }

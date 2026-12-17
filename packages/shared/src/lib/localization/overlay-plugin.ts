@@ -13,7 +13,17 @@ export type TranslationOverlayFn = (
 
 export type ResolveLocaleFromRequestFn = (request: Request) => string | null
 
+export type TranslationSearchSource = (options: {
+  entityType: string
+  field: string
+  locale: string
+  tenantId: string
+  organizationIds: string[]
+  container: AwilixContainer
+}) => { sql: string; params: unknown[] }
+
 type OverlayPluginState = {
+  searchSource?: TranslationSearchSource
   overlay: TranslationOverlayFn | null
   resolveLocale: ResolveLocaleFromRequestFn | null
 }
@@ -33,14 +43,12 @@ function setGlobal(state: OverlayPluginState): void {
 export function registerTranslationOverlayPlugin(
   overlay: TranslationOverlayFn | null,
   resolveLocale: ResolveLocaleFromRequestFn | null,
+  searchSource?: TranslationSearchSource,
 ): void {
-  setGlobal({ overlay, resolveLocale })
+  setGlobal({ overlay, resolveLocale, searchSource })
 }
 
-export function getTranslationOverlayPlugin(): {
-  overlay: TranslationOverlayFn | null
-  resolveLocale: ResolveLocaleFromRequestFn | null
-} {
+export function getTranslationOverlayPlugin(): OverlayPluginState {
   const state = getGlobal()
   return state ?? { overlay: null, resolveLocale: null }
 }

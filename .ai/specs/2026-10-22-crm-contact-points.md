@@ -346,7 +346,7 @@ type PrimaryEntry =
 The page query receives the reconciled kinds as a parameter and orders `(is_primary and kind = any(:reconciledKinds)) desc, created_at asc, id asc`. `total` comes from a separate count of stored live rows. GET never writes.
 
 **Type options.** `type-options` resolves the parent kind's dictionary for the parent's organization and its ancestors (`organizationHierarchyService.resolveAncestorIds`, as the dictionary route does for `activity_type`). Entries are deduplicated by value with the nearest organization winning, ordered by organization distance then label, filtered by `q` on label and value, and paginated. A chain without entries returns the built-in defaults virtually, with `isDefault: true` and translated labels.
-- Write validation selects the submitted values within the kind's organization chain, resolves their normalized keys against nearer entries, and checks for an existing dictionary row before offering virtual defaults. Ordinary option pages select the requested IDs and count in PostgreSQL before loading their labels. A search with an active translation overlay still filters the translated labels to preserve exact matches and totals. The submitted token must resolve to an entry of that deduplicated chain or, in a chain without entries, to a built-in default token. A chain whose entries do not include the token rejects a default token, because stored entries shadow the defaults.
+- Write validation selects the submitted values within the kind's organization chain, resolves their normalized keys against nearer entries, and checks for an existing dictionary row before offering virtual defaults. Ordinary option pages select the requested IDs and count in PostgreSQL before loading their labels. The built-in translation provider supplies a scoped PostgreSQL relation for search and counting. The caller selects the nearest entry before matching its value or displayed label. A nonblank translation in the owning organization takes precedence over the stored label, including a materialized default. An empty chain uses translated virtual defaults. The submitted token must resolve to an entry of that deduplicated chain or, in a chain without entries, to a built-in default token. A chain whose entries do not include the token rejects a default token, because stored entries shadow the defaults.
 - A row's currently stored token is always accepted unchanged.
 - No contact-point request writes dictionary data (see Types).
 
@@ -764,6 +764,12 @@ The cross-spec permission/sender regression remains owned by the permission capa
 | Umbrella spec | Same atomic child/primary projection; recorded deviations for lazy reconciliation, virtual type defaults, non-deprecated primary fields and the separate matching spec, each listed as a maintainer decision. |
 | QA and spec guides | Every API and key UI path has same-change integration coverage; unit tests cover the remainder. |
 
+### Optional translation search contract for provider review
+
+The optional third argument to `registerTranslationOverlayPlugin` is a trusted server-side `TranslationSearchSource`. It returns a parameterized PostgreSQL SELECT and positional bindings for a single registered text field and locale. It must return at most one row per `(entity_id text, organization_id uuid)` with `translated text` in the supplied tenant and organization set. Providers must bind input values, enforce their overlay field permissions and return only strings. Registration replaces the entire plugin, including this capability.
+
+The contact-type query joins that relation on both ID and owner in the same repeatable-read snapshot. PostgreSQL computes the exact total and returns at most one page of labels, even for an offset past the last match. One source call and zero per-row overlay calls are required per search. Database work still scales with candidate count. Existing two-argument plugins retain the cursor path and exact totals, with no bound on cumulative overlay work. No HTTP changes or provider sign-off are implied.
+
 ## Changelog
 
 - 2026-10-22: Initial autonomous design for issue #7700; separated contact points from contact-permission policy.
@@ -872,3 +878,5 @@ The cross-spec permission/sender regression remains owned by the permission capa
 4. Routes with OpenAPI, the guard pass, the route-owned transaction and the target binding; reconcile and type-options routes; dictionary kinds, ancestor resolution, settings sections, tag-dialog exclusion, first-entry materialization and its undo/redo in the dictionary-entry commands; unit tests.
 5. Detail-tab UI with i18n in all five locales; component tests.
 6. `UPGRADE_NOTES.md`; API, UI and record-lock integration tests; full validation gate.
+
+- 2026-12-17 — Proposed optional translation search source. PostgreSQL coverage checks 1,200 candidates, inherited and shadowed labels, scope isolation, denied fields, blank fallback, exact totals and aggregate provider calls alongside the legacy overlay case.

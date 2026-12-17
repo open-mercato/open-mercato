@@ -24,9 +24,12 @@ describe('translation overlay plugin', () => {
   it('overwrites previous registration', () => {
     const first = jest.fn()
     const second = jest.fn()
-    registerTranslationOverlayPlugin(first, first)
+    const source = jest.fn()
+    registerTranslationOverlayPlugin(first, first, source)
+    expect(getTranslationOverlayPlugin().searchSource).toBe(source)
     registerTranslationOverlayPlugin(second, second)
     const plugin = getTranslationOverlayPlugin()
+    expect(plugin.searchSource).toBeUndefined()
     expect(plugin.overlay).toBe(second)
     expect(plugin.resolveLocale).toBe(second)
   })
