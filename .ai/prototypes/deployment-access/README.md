@@ -5,7 +5,7 @@ Interactive design prototype derived from:
 - `.ai/specs/enterprise/2026-11-24-cloudflare-zero-trust-access.md`
 - `.ai/specs/enterprise/2026-12-02-vercel-deployment-access-provider.md`
 
-Built with Open Mercato’s design system tokens (`tokens.css` generated from `.ai/ds/ds-tokens.json`), standard backend `AppShell`, `PortalShell`, `LoginPage`, `MfaChallengePanel`, and Enterprise `SsoConfigDetailPage` layouts.
+Built with Open Mercato’s design system tokens (`tokens.css` generated from `apps/mercato/src/app/globals.css`), standard backend `AppShell`, `PortalShell`, `LoginPage`, `MfaChallengePanel`, and Enterprise `SsoConfigDetailPage` layouts.
 
 ## Review & Launch
 
@@ -36,14 +36,14 @@ Headless Playwright Chromium verified all 8 screens (`s1`–`s8`) over local HTT
 
 - Desktop (`1440×960`, 2x retina): provider toggle (`Cloudflare Access` / `Vercel Protection`), 3-surface matrix switches, Cloudflare & Vercel 403 states, all 5 staff login modes (`SSO Auth0`, `SSO Cloudflare`, `Signed out`, `SSO error`, `Recovery`), MFA `More options` accordion, Orders deep-link banner, Customer Portal open/protected modes + submit, Enterprise SSO `Cloudflare OIDC` / `Auth0 OIDC` presets, all 5 SSO tabs, `Verify Discovery`, and dark theme toggle.
 - Mobile (`375×812`): verified `0px` horizontal overflow across the full document.
-- Token sync: `sync-tokens.mjs --check .ai/prototypes/deployment-access` passed against `.ai/ds/ds-tokens.json`.
+- Token sync: `sync-tokens.mjs --check .ai/prototypes/deployment-access` passed against the then-current design tokens.
 - Captured screenshots: `.ai/specs/enterprise/assets/deployment-access/` (`01-overview-matrix.png` through `12-sso-settings-dark.png`).
 
 ## Limitations & Status
 
 - Static pre-implementation prototype using fictional Northwind EU data (`*.northwind.example`). No backend, IdP, or external network requests occur.
 - Hosted Cloudflare Access (`s2`) and Vercel Authentication (`s3`) screens are illustrative edge-gate mockups; those UIs are owned by their respective vendors.
-- `tokens.css` is generated from `.ai/ds/ds-tokens.json`; refresh via `scripts/sync-tokens.mjs` rather than editing by hand.
+- `tokens.css` is generated from `apps/mercato/src/app/globals.css`; refresh via `.ai/skills/om-mockup-prototype/scripts/sync-tokens.mjs` rather than editing by hand.
 - **Acceptance:** pending human design review.
 
 ## Current admission contract and evidence boundaries (2026-12-17)
@@ -53,3 +53,5 @@ The existing OIDC callback already invokes canonical Security MFA admission and 
 Screen 5 adds illustrative `Admission unavailable` and `Authority revoked` states with a disabled completion button and explicit retry path. These states demonstrate the required UX only. The existing screen presets, MFA `Verify`, account sign-in, discovery and settings controls are simulations; arbitrary local navigation is possible and is never a security test. Configured IdP assurance, enrollment/bypass, pending-cookie containment, refresh denial and authority concurrency remain documentary acceptance cases requiring real entry-point tests in the future implementation. The simulator starts in a representative staff-protected scenario; all production protection and auto-handoff defaults remain off. Screen 8 now displays auto handoff off pending the Phase 2 pilot.
 
 The original twelve PNGs are preserved byte-for-byte as historical 2026-12-02 source evidence. Their enabled-pilot example and earlier MFA wording are superseded by this current prototype and new exact-head QA screenshots on the replacement PR. The historical browser verification above is attributed source evidence, not a claim that it was rerun on this revision. Human design acceptance is still pending. No Cloudflare, Google Workspace, Auth0 or Vercel pilot is certified by this consolidation.
+
+The consolidation refreshes generated `tokens.css` through the installed sync script against current base CSS; no design-system governance file is edited. Fresh screenshots supersede historical source images for current visual conformance.
