@@ -61,6 +61,18 @@ test('TC-CRM-12791: rejected body and cookie selections never mutate labels in t
       expect(labels.rows).toHaveLength(0)
       expect(assignments.rows).toHaveLength(1)
     })
+    const unassigned = await apiRequest(request, 'POST', '/api/customers/labels/unassign', {
+      token: actor.token,
+      data: { labelId, entityId: companyId, organizationId: actor.homeOrgId },
+    })
+    expect(unassigned.status()).toBe(200)
+    await withClient(async (client) => {
+      const assignments = await client.query<{ id: string }>(
+        'select id from customer_label_assignments where tenant_id = $1 and organization_id = $2 and label_id = $3 and entity_id = $4',
+        [actor.tenantId, actor.homeOrgId, labelId, companyId],
+      )
+      expect(assignments.rows).toHaveLength(0)
+    })
   } finally {
     if (companyId) await deleteEntityIfExists(request, actor.token, '/api/customers/companies', companyId)
     if (labelId) {
