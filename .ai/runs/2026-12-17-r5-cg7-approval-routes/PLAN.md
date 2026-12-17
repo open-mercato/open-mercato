@@ -16,8 +16,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec first: §5.6, §8.4, §9 and §13 amendments for CG7 | inline | done | 99b4fe8790 |
-| 1 | 1.2 | Approval ACL features, grants, customer_accounts optional dependency and request schemas | inline | done | — |
-| 1 | 1.3 | Approval route helpers: error map, staff scope, portal access and auth, pending-first listing, MoneyInput view | inline | todo | — |
+| 1 | 1.2 | Approval ACL features, grants, customer_accounts optional dependency and request schemas | inline | done | d82476434e |
+| 1 | 1.3 | Approval route helpers: error map, staff scope, portal access and auth, pending-first listing, MoneyInput view | inline | done | — |
 | 1 | 1.4 | Staff approval routes: list, detail and merchant decide | inline | todo | — |
 | 1 | 1.5 | Portal approval routes: list, detail, buyer decide and withdraw | inline | todo | — |
 | 2 | 2.1 | Real-Postgres pending-first pagination suite | inline | todo | — |
