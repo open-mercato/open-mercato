@@ -16,6 +16,10 @@ import type {
 import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './routeContext'
 import type { ResolvedCartRouteContext } from './routeContext'
 import { isStorefrontResolutionError } from './storefrontResolutionError'
+import { getCartCheckoutView, resolveCheckoutCartRefByToken } from './checkoutView'
+import type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput } from './checkoutView'
+
+export type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput }
 
 // Step 7.5 — §9/§3.1a's own prose repeatedly says `cartService.lock`/`.unlock`/
 // `.markConverted` ("checkout calls the DI service/command directly, in-process") — but
@@ -53,6 +57,17 @@ export type CartService = {
    * `unlock` (earliest-removal=0.13.0).
    */
   markConverted(input: CartMarkConvertedInput): Promise<CartMarkConvertedResult>
+  /**
+   * §3.1a (rev 10.2 — D-R5-CA14): the live cart for checkout's session create, `/current` reads
+   * and submit precondition 3; `null` for an unknown, out-of-scope or proposal cart. Optional so
+   * a Release 4 replacement still compiles; checkout answers `503` without it.
+   */
+  getCheckoutView?(input: CartServiceCheckoutViewInput): Promise<CartServiceCheckoutView | null>
+  /**
+   * §3.1a (rev 10.13 — D-CA3-2): the basket a cart token names, with its scope, for checkout's
+   * rate-limited `POST /api/checkout/sessions`; `null` without telling unknown and proposal apart.
+   */
+  resolveCheckoutCartByToken?(input: { token: string }): Promise<CartServiceCheckoutCartRef | null>
 }
 
 type CartServiceAuthContext = CommandRuntimeContext['auth']
@@ -102,6 +117,14 @@ export class CartServiceImpl implements CartService {
       ctx,
     })
     return result
+  }
+
+  async getCheckoutView(input: CartServiceCheckoutViewInput): Promise<CartServiceCheckoutView | null> {
+    return getCartCheckoutView(this.container.resolve<EntityManager>('em').fork(), input)
+  }
+
+  async resolveCheckoutCartByToken(input: { token: string }): Promise<CartServiceCheckoutCartRef | null> {
+    return resolveCheckoutCartRefByToken(this.container.resolve<EntityManager>('em').fork(), input.token)
   }
 
   /**

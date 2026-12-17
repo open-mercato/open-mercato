@@ -186,3 +186,159 @@ describe('lock — request-based routeContext resolution (C2, I7)', () => {
     expect(dispatchedInput(commandBus).routeContext).toBeUndefined()
   })
 })
+
+function makeReadEm() {
+  const em = {
+    fork: jest.fn(),
+    findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) =>
+      seededCarts.find((row) => matchesWhere(row, where)) ?? null,
+    ),
+    persist: jest.fn(),
+    flush: jest.fn(),
+    nativeUpdate: jest.fn(),
+    execute: jest.fn(),
+  }
+  em.fork.mockReturnValue(em)
+  return em
+}
+
+function expectNoWrite(em: ReturnType<typeof makeReadEm>): void {
+  expect(em.persist).not.toHaveBeenCalled()
+  expect(em.flush).not.toHaveBeenCalled()
+  expect(em.nativeUpdate).not.toHaveBeenCalled()
+  expect(em.execute).not.toHaveBeenCalled()
+}
+
+function makeViewCart(overrides: FakeRow = {}): FakeRow {
+  return makeCart({
+    channel: 'api',
+    storeId: null,
+    salesChannelId: 'sales-channel-1',
+    currencyCode: 'EUR',
+    locale: 'de-DE',
+    customerId: 'person-1',
+    customerIds: ['person-1', 'company-1'],
+    customerUserId: 'customer-user-1',
+    approvalId: null,
+    checkoutSessionId: null,
+    checkoutAttempt: null,
+    lockExpiresAt: null,
+    updatedAt: new Date('2026-12-17T10:00:00.000Z'),
+    totals: {
+      subtotalNetAmount: 10.1234,
+      subtotalNetAmountExact: '10.12340000000000000001',
+      grandTotalGrossAmount: 12.3456,
+      grandTotalGrossAmountExact: '12.3456',
+      taxTotalAmount: 2.22,
+      shippingNetAmount: null,
+    },
+    ...overrides,
+  })
+}
+
+describe('getCheckoutView', () => {
+  it('returns the checkout shape with exact decimal totals and writes nothing', async () => {
+    seededCarts = [makeViewCart()]
+    const em = makeReadEm()
+    const { service } = makeService({ em })
+
+    const view = await service.getCheckoutView({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+
+    expect(view).toEqual({
+      status: 'active',
+      checkoutSessionId: null,
+      checkoutAttempt: null,
+      lockExpiresAt: null,
+      channel: 'api',
+      storeId: null,
+      salesChannelId: 'sales-channel-1',
+      currencyCode: 'EUR',
+      locale: 'de-DE',
+      customerId: 'person-1',
+      customerUserId: 'customer-user-1',
+      companyId: 'company-1',
+      approvalId: null,
+      updatedAt: new Date('2026-12-17T10:00:00.000Z'),
+      totals: { subtotalNetAmount: '10.12340000000000000001', grandTotalGrossAmount: '12.3456', taxTotalAmount: '2.22' },
+    })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      { id: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, kind: 'basket' },
+      {},
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expectNoWrite(em)
+  })
+
+  it('reports the holder pair and expiry only while locked, and a null attempt on an unversioned lock', async () => {
+    const lockExpiresAt = new Date('2026-12-17T10:30:00.000Z')
+    seededCarts = [makeViewCart({ status: 'locked', checkoutSessionId: 'session-s', checkoutAttempt: 2, lockExpiresAt })]
+    const { service } = makeService({ em: makeReadEm() })
+    const scope = { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+    expect(await service.getCheckoutView(scope)).toMatchObject({ status: 'locked', checkoutSessionId: 'session-s', checkoutAttempt: 2, lockExpiresAt })
+
+    seededCarts = [makeViewCart({ status: 'locked', checkoutSessionId: 'session-s', checkoutAttempt: null, lockExpiresAt })]
+    expect(await service.getCheckoutView(scope)).toMatchObject({ checkoutSessionId: 'session-s', checkoutAttempt: null })
+
+    seededCarts = [makeViewCart({ status: 'converted', checkoutSessionId: 'session-s', checkoutAttempt: null, lockExpiresAt })]
+    expect(await service.getCheckoutView(scope)).toMatchObject({ checkoutSessionId: null, checkoutAttempt: null, lockExpiresAt: null })
+  })
+
+  it('reports no company when customer_ids holds only the person', async () => {
+    seededCarts = [makeViewCart({ customerIds: ['person-1'] })]
+    const { service } = makeService({ em: makeReadEm() })
+    const view = await service.getCheckoutView({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(view?.companyId).toBeNull()
+  })
+
+  it.each([
+    ['an unknown cart', [], {}],
+    ['a cart of another organization', [makeViewCart({ organizationId: 'org-other' })], {}],
+    ['a cart of another tenant', [makeViewCart({ tenantId: 'tenant-other' })], {}],
+    ['a proposal cart', [makeViewCart({ kind: 'proposal' })], {}],
+  ])('returns null for %s', async (_label, carts) => {
+    seededCarts = carts as FakeRow[]
+    const { service } = makeService({ em: makeReadEm() })
+    expect(await service.getCheckoutView({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })).toBeNull()
+  })
+})
+
+describe('resolveCheckoutCartByToken', () => {
+  it('returns the basket id and scope by token hash, selecting no encrypted field and writing nothing', async () => {
+    const { hashCartToken } = jest.requireActual('../token')
+    seededCarts = [makeViewCart({ tokenHash: hashCartToken('token-1'), status: 'converted' })]
+    const em = makeReadEm()
+    const { service } = makeService({ em })
+
+    const ref = await service.resolveCheckoutCartByToken({ token: 'token-1' })
+
+    expect(ref).toEqual({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { tokenHash: hashCartToken('token-1'), kind: 'basket' },
+      { fields: ['id', 'tenantId', 'organizationId'] },
+    )
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expectNoWrite(em)
+  })
+
+  it.each([
+    ['an empty token', ''],
+    ['a token over 512 characters', 'x'.repeat(513)],
+    ['an unknown token', 'token-unknown'],
+  ])('returns null for %s', async (_label, token) => {
+    seededCarts = [makeViewCart({ tokenHash: 'hash-of-another-token' })]
+    const em = makeReadEm()
+    const { service } = makeService({ em })
+    expect(await service.resolveCheckoutCartByToken({ token })).toBeNull()
+    if (token === '' || token.length > 512) expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it('returns null for a proposal cart', async () => {
+    const { hashCartToken } = jest.requireActual('../token')
+    seededCarts = [makeViewCart({ tokenHash: hashCartToken('token-1'), kind: 'proposal' })]
+    const { service } = makeService({ em: makeReadEm() })
+    expect(await service.resolveCheckoutCartByToken({ token: 'token-1' })).toBeNull()
+  })
+})
