@@ -11,7 +11,6 @@ import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/a
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
-import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { DataExitRun, DataExitRunItem } from '../data/entities'
 import { emitDataExitEvent } from '../events'
 import { estimatePlan } from './estimator'
@@ -109,15 +108,14 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
   let partitionReady = false
   return createPartStorage({
     warn: (message) => logger.warn(message),
-    async resolveDriver(scope: DataExitScope) {
+    async resolveDriver() {
       const factory = tryResolve<StorageFactory>(container, 'storageDriverFactory')
       if (!factory) throw new DataExitError('storage_unavailable')
       if (!partitionReady) {
         await ensureDataExitPartition(em)
         partitionReady = true
       }
-      const storageScope = scope.organizationId ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : undefined
-      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION, storageScope)
+      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
     },
   })
 }

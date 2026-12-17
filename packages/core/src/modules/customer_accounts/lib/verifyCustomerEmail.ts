@@ -54,5 +54,5 @@ export function emitCustomerEmailVerified(user: CustomerUser, verifiedBy?: strin
     tenantId: user.tenantId,
     organizationId: user.organizationId,
     ...(verifiedBy ? { verifiedBy } : {}),
-  }).catch(() => undefined)
+  }, { tenantId: user.tenantId, organizationId: user.organizationId }).catch(() => undefined)
 }
