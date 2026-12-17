@@ -143,7 +143,7 @@ Approved order and SHA256-pinned five-file packet live in root863ec75d Assets. F
 - [x] 6.1 Preserve current credited ancestry and all14CSV blobs; merge canonical current main, retaining exact upstream CLI implementation and LRU test.
 - [x] 6.2 Apply approved shared config/attachment partition/SSO cleanup+safe diagnostics/ledger empty-schema prerequisite patch and declare attachments test dependency.
 - [x] 6.3 Qualify exact CLI58 under Node24/1024MiB and scoped types/lint/coupling; run actual managed native ordered Example010/015+SCOPE012, SSO003+followers, GL007 and CSV regional cases with normal build/type gates and owned-source/service fences.
-- [ ] 6.4 Publish exact evidence and honest external blockers to existing PR and root Assets; stop all owned resources, terminate own candidate and release exact-SHA lease LAST. No fullCI/native-approval/humanQA fabrication. Initial SSO activation trigger remains unknown unless proven.
+- [x] 6.4 Publish exact evidence and honest external blockers to existing PR and root Assets; stop all owned resources, terminate own candidate and release exact-SHA lease LAST. No fullCI/native-approval/humanQA fabrication. Initial SSO activation trigger remains unknown unless proven.
 
 
 ### Phase 6 qualification checkpoint
@@ -163,3 +163,8 @@ Tooling reconciliation only: actual Cezheavy parent lock checked before nested d
 - Initial hosted SSO activation trigger is still UNKNOWN; this new run succeeded and does not establish that historical cause. No controlled SSO003 setup-failure injection was executed; its cleanup failure path is not certified.51testpass is not a fullCI/native approving review/humanExcel/humanQA waiver. Historical3native4/4 rounds remain943a only.
 - Runtime warnings retained for root triage, with no out-of-scope fix:12 QueryIndexScopeError events logged twice (24entries) and30 workflow event-trigger DriverException entries (`Transaction is already committed`). Tests pass but these logs are not presented as a clean full application run.
 - This source checkpoint precedes ordinary existingPR publication and final owned local-storage/claim cleanup. Those remaining operations are verified in root Assets csv-common-fixtures-followup-final.md/json; no source or GitHub writes occur after exact-SHA LAST lease release. HostedCI, independent approval and human spreadsheet QA remain external gates.
+
+
+### Phase 6 publication and ownership boundary
+
+Ordinary public delivery c450c741 and one existingPR outcome/body update published after actual qualification.302owned ignored build/runtime/dependency/cache/storage paths were removed; /tmp ownership root is absent, home free4.8GB and /tmp47GB. Tracked native email capture was restored to its exact committed baseline. No task-started runtime/observer process or owned PG container/anonymousvolume remains; platform agent tools are preserved. This final plan-only checkpoint completes source bookkeeping. Its ordinary push and exact-head triage/outcome refresh precede own candidate termination and exact-SHA b192de lease release LAST. Root final artifacts, written after release, prove those terminal operations; this checkbox is not independent proof of a release that follows this commit. No source or GitHub writes follow that release. HostedCI/humanQA/independent approval remain outside this completed commissioned continuation.
