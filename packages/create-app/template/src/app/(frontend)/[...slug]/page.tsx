@@ -19,7 +19,10 @@ import { frontendMiddlewareEntries } from '@/.mercato/generated/frontend-middlew
 
 registerFrontendRouteManifests(frontendRoutes)
 
-type FrontendParams = { params: Promise<{ slug: string[] }> }
+type FrontendParams = {
+  params: Promise<{ slug: string[] }>
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}
 
 async function ensureServerBootstrap() {
   const { bootstrap } = await import('@/bootstrap')
@@ -59,7 +62,7 @@ export default async function SiteCatchAll(props: FrontendParams) {
   return runInOwnedRequestScope(() => renderSiteCatchAll(props))
 }
 
-async function renderSiteCatchAll({ params }: FrontendParams) {
+async function renderSiteCatchAll({ params, searchParams }: FrontendParams) {
   const p = await params
   const pathname = '/' + (p.slug?.join('/') ?? '')
   const match = findRouteManifestMatch(getFrontendRouteManifests(), pathname)
@@ -144,5 +147,5 @@ async function renderSiteCatchAll({ params }: FrontendParams) {
   })
   if (middlewareRedirect) redirect(middlewareRedirect)
   const Component = await match.route.load()
-  return <Component params={match.params} />
+  return <Component params={match.params} searchParams={searchParams} />
 }

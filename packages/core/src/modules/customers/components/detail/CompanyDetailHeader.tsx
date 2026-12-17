@@ -28,11 +28,14 @@ type CompanyDetailHeaderProps = {
   tagsSectionControllerRef: React.RefObject<TagsSectionController | null>
   onSave: () => void
   onDelete: () => Promise<void>
+  canManageCompany?: boolean
+  canManageTags?: boolean
   isDirty: boolean
   isSaving: boolean
   canEdit?: boolean
   actions?: React.ReactNode
   createdByUserId?: string | null
+  createdByName?: string | null
   onFocusField?: (fieldName: string) => void
   onDataReload?: () => void
 }
@@ -62,8 +65,11 @@ export function CompanyDetailHeader({
   isDirty,
   isSaving,
   canEdit = true,
+  canManageCompany = true,
+  canManageTags = canManageCompany && canEdit,
   actions,
   createdByUserId,
+  createdByName,
   onFocusField,
   onDataReload,
 }: CompanyDetailHeaderProps) {
@@ -148,7 +154,7 @@ export function CompanyDetailHeader({
           </div>
 
           <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-3">
-            <CreatedByFact createdByUserId={createdByUserId} />
+            <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
           </dl>
 
           {/* Status badges + temperature + renewal quarter + inline tags */}
@@ -188,16 +194,18 @@ export function CompanyDetailHeader({
                 +{hiddenCustomTagsCount} {t('customers.companies.detail.header.more', 'more')}
               </Badge>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-auto rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-              onClick={() => setManageTagsOpen(true)}
-            >
-              <Pencil className="mr-1 size-3" />
-              {t('customers.companies.detail.actions.manageTags', 'Edit tags')}
-            </Button>
+            {canManageTags ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                onClick={() => setManageTagsOpen(true)}
+              >
+                <Pencil className="mr-1 size-3" />
+                {t('customers.companies.detail.actions.manageTags', 'Edit tags')}
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -226,32 +234,36 @@ export function CompanyDetailHeader({
               resourceId={company.id}
               organizationId={company.organizationId ?? undefined}
             />
-            <IconButton
-              variant="outline"
-              size="sm"
-              type="button"
-              aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
-              disabled={!canEdit}
-              onClick={() => {
-                void onDelete()
-              }}
-            >
-              <Trash2 className="size-4" />
-            </IconButton>
-            <Button
-              type="button"
-              size="sm"
-              onClick={onSave}
-              disabled={!canEdit || !isDirty || isSaving}
-            >
-              {t('customers.companies.detail.actions.save', 'Save')}
-            </Button>
+            {canManageCompany ? (
+              <>
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
+                  disabled={!canEdit}
+                  onClick={() => {
+                    void onDelete()
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                </IconButton>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={onSave}
+                  disabled={!canEdit || !isDirty || isSaving}
+                >
+                  {t('customers.companies.detail.actions.save', 'Save')}
+                </Button>
+              </>
+            ) : null}
           </div>
         </div>
       </div>
 
       <CompanyTagsDialog
-        open={manageTagsOpen}
+        open={canManageTags && manageTagsOpen}
         onClose={() => setManageTagsOpen(false)}
         entityId={company.id}
         companyOrganizationId={company.organizationId ?? null}

@@ -133,6 +133,7 @@ export async function resolveRegisteredBackupStorageProvider(
   options: {
     registrations?: readonly BackupStorageProviderRegistration[]
     staticOnly?: boolean
+    describeOnly?: boolean
   } = {},
 ): Promise<PluginBackupStorageResolution> {
   const registrations = options.registrations ?? (await readBackupStorageProviderManifest())
@@ -258,6 +259,28 @@ export async function resolveRegisteredBackupStorageProvider(
       missingHints,
       errorCode: 'invalid_settings',
       errorMessage: `Invalid configuration for backup storage provider "${providerId}".`,
+    }
+  }
+
+  if (options.describeOnly && definition.resolveStaticDescriptor) {
+    try {
+      return {
+        ok: true,
+        providerId,
+        descriptor: definition.resolveStaticDescriptor(parsed.data),
+        missing: [],
+        missingHints: [],
+      }
+    } catch {
+      const message = `Invalid configuration for backup storage provider "${providerId}".`
+      return {
+        ok: false,
+        providerId,
+        missing: [BACKUP_STORAGE_PROVIDER_ENV],
+        missingHints: [{ envVar: BACKUP_STORAGE_PROVIDER_ENV, defaultHint: message }],
+        errorCode: 'invalid_settings',
+        errorMessage: message,
+      }
     }
   }
 

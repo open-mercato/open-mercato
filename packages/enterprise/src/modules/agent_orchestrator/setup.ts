@@ -6,7 +6,7 @@ import { seedDefaultAgentIcons } from './lib/settings/agentSettings'
 import { syncGroundingSets } from './lib/guardrails/syncGroundingSets'
 import { syncIntegritySets } from './lib/guardrails/integrity/integritySets'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { AGENT_ORCHESTRATOR_METRIC_ROLLUP_QUEUE } from './lib/queue'
+import { AGENT_ORCHESTRATOR_METRIC_ROLLUP_QUEUE, AGENT_ORCHESTRATOR_PRICING_SYNC_QUEUE } from './lib/queue'
 import {
   registerTraceContentRetentionSchedule,
   stableScheduleUuid,
@@ -67,6 +67,33 @@ async function ensureTraceContentRetentionSchedule(ctx: {
   }
 }
 
+async function ensurePricingSyncSchedule(container: import('awilix').AwilixContainer): Promise<void> {
+  const cradle = container as { hasRegistration?: (name: string) => boolean }
+  if (typeof cradle.hasRegistration !== 'function' || !cradle.hasRegistration('schedulerService')) return
+  try {
+    const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
+    await schedulerService.register({
+      id: stableScheduleUuid('agent_orchestrator:pricing-sync'),
+      name: 'Agent model price sync',
+      description: 'Daily sync of the model price catalog from LiteLLM, cross-checked against models.dev. Off with OM_AGENT_PRICING_SYNC=off.',
+      scopeType: 'system',
+      scheduleType: 'interval',
+      scheduleValue: '24h',
+      timezone: 'UTC',
+      targetType: 'queue',
+      targetQueue: AGENT_ORCHESTRATOR_PRICING_SYNC_QUEUE,
+      targetPayload: {},
+      sourceType: 'module',
+      sourceModule: 'agent_orchestrator',
+      isEnabled: true,
+    })
+  } catch (error) {
+    logger.warn('failed to register pricing-sync schedule', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
 async function ensureAgentSchedules(ctx: {
   container: import('awilix').AwilixContainer
   tenantId: string
@@ -74,6 +101,7 @@ async function ensureAgentSchedules(ctx: {
 }): Promise<void> {
   await ensureMetricRollupSchedule(ctx)
   await ensureTraceContentRetentionSchedule(ctx)
+  await ensurePricingSyncSchedule(ctx.container)
 }
 
 export async function syncDeclaredAgentPrincipals(ctx: InitSetupContext): Promise<void> {

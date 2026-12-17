@@ -1483,22 +1483,41 @@ export function PayPageFooter({ payload, themeTokens }: PayPageFooterProps) {
   )
 }
 
-export function PayPage({
-  mode = 'link',
-  sourceId,
-  initialPayload = null,
-  initialLoadError = null,
-}: PayPageProps) {
+export function PayPage({ mode = 'link', sourceId, initialPayload, initialLoadError }: PayPageProps) {
   const params = useParams<{ slug: string }>()
-  const router = useRouter()
   const searchParams = useSearchParams()
-  const t = useT()
-  const locale = useLocale()
-  const prefersDark = usePrefersDarkMode()
-
   const routeSlug = typeof params?.slug === 'string' ? params.slug : ''
   const slug = sourceId ?? routeSlug
   const previewRequested = searchParams.get('preview') === 'true' || mode === 'template'
+  const matchesPreview = (initialPayload?.preview === true) === previewRequested
+
+  return (
+    <PayPageContent
+      key={`${mode}:${slug}:${previewRequested}`}
+      mode={mode}
+      slug={slug}
+      previewRequested={previewRequested}
+      initialPayload={matchesPreview ? initialPayload : null}
+      initialLoadError={initialLoadError}
+    />
+  )
+}
+
+function PayPageContent({
+  mode,
+  slug,
+  previewRequested,
+  initialPayload = null,
+  initialLoadError = null,
+}: Pick<PayPageProps, 'initialPayload' | 'initialLoadError'> & {
+  mode: 'link' | 'template'
+  slug: string
+  previewRequested: boolean
+}) {
+  const router = useRouter()
+  const t = useT()
+  const locale = useLocale()
+  const prefersDark = usePrefersDarkMode()
 
   const [payload, setPayload] = React.useState<PayLinkPayload | null>(initialPayload)
   const [isLoading, setIsLoading] = React.useState(initialPayload == null && initialLoadError == null)
@@ -1573,7 +1592,7 @@ export function PayPage({
     [locale],
   )
 
-  const isPreview = payload?.preview === true || previewRequested
+  const isPreview = payload?.preview === true || mode === 'template'
   const selectedPriceItem = payload?.priceListItems?.find((item) => item.id === selectedPriceItemId) ?? null
   const shouldCollectCustomerDetails = payload != null
     && payload.collectCustomerDetails !== false

@@ -275,7 +275,7 @@ describe('CompanyDetailV2Page', () => {
     mockPeopleRefresh = undefined
     mockEndEmployment.mockReset().mockResolvedValue({ ok: true })
     mockCreateCompanyEditFields.mockClear()
-    mockGrantedFeatures = null
+    mockGrantedFeatures = ['customers.companies.manage']
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       company: {
@@ -450,6 +450,44 @@ describe('CompanyDetailV2Page', () => {
     expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe(
       '2026-05-25T11:00:00.000Z',
     )
+  })
+
+  it.each([
+    { features: ['customers.companies.view', 'customers.people.manage'], canEdit: true },
+    { features: ['*'], canEdit: false },
+    { features: null, canEdit: true },
+  ])('prevents company writes with features $features and record canEdit=$canEdit', async ({ features, canEdit }) => {
+    mockGrantedFeatures = features
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp', _access: { canEdit }, relationshipType: ['investor'] },
+      interactionMode: 'legacy',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
+    crudFormPropsCapture.current = null
+    const { updateCrud, deleteCrud } = jest.requireMock('@open-mercato/ui/backend/utils/crud')
+    updateCrud.mockClear()
+    deleteCrud.mockClear()
+
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.readOnly).toBe(true))
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('fields')
+    expect(crudFormPropsCapture.current?.customFieldsManageMode).toBe('hidden')
+    expect(mockCreateCompanyEditFields).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ includeRelationshipTypes: true, readOnlyRelationshipTypes: true }),
+    )
+    const submit = crudFormPropsCapture.current?.onSubmit as (values: { displayName: string }) => Promise<void>
+    const remove = crudFormPropsCapture.current?.onDelete as () => Promise<void>
+    await submit({ displayName: 'Edited company' })
+    await remove()
+
+    expect(updateCrud).not.toHaveBeenCalled()
+    expect(deleteCrud).not.toHaveBeenCalled()
   })
 
   it('sends the optimistic-lock header on company delete (PR #2055 QA)', async () => {

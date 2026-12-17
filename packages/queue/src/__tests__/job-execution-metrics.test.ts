@@ -709,7 +709,7 @@ describe('queue execution metrics', () => {
       process.env = originalEnv
     })
 
-    it('records wait_time and duration{outcome=ok} on ack, and omits availableAt on zero-delay enqueue', async () => {
+    it('records wait_time and duration{outcome=ok} on ack, and stamps availableAt on zero-delay enqueue', async () => {
       const { runtime, metrics } = runtimeStub()
       registerTelemetryRuntime(runtime)
       const driver = buildDriverFixture()
@@ -719,10 +719,11 @@ describe('queue execution metrics', () => {
       await producer.enqueue({ id: 1 })
       expect(driver.published).toHaveLength(1)
       const publishedEnvelope = JSON.parse(driver.published[0].encoded) as QueueDriverEnvelope<{ id: number }>
-      expect(publishedEnvelope.availableAt).toBeUndefined()
+      expect(publishedEnvelope.availableAt).toBe(publishedEnvelope.createdAt)
 
-      // Backdate createdAt to test wait_time from createdAt on legacy/non-delayed envelopes.
-      publishedEnvelope.createdAt = new Date(Date.now() - 2_000).toISOString()
+      const backdated = new Date(Date.now() - 2_000).toISOString()
+      publishedEnvelope.createdAt = backdated
+      publishedEnvelope.availableAt = backdated
 
       const consumer = await runtimeModule.startExternalQueueWorker<{ id: number }>(
         queueName,
@@ -804,9 +805,9 @@ describe('queue execution metrics', () => {
       expect(Date.parse(envelope.availableAt!) - Date.parse(envelope.createdAt)).toBe(16_000)
       expect(driver.published[0].delayMs).toBe(15_001)
 
-      // Shift timestamps so createdAt is 30s ago and availableAt is 0.6s ago.
-      envelope.createdAt = new Date(Date.now() - 30_000).toISOString()
-      envelope.availableAt = new Date(Date.now() - 600).toISOString()
+      const createdAtMs = Date.now() - 30_000
+      envelope.createdAt = new Date(createdAtMs).toISOString()
+      envelope.availableAt = new Date(createdAtMs + 29_000).toISOString()
 
       let receivedJob: Record<string, unknown> | undefined
       await runtimeModule.startExternalQueueWorker<{ id: number }>(
@@ -823,7 +824,7 @@ describe('queue execution metrics', () => {
       expect('availableAt' in (receivedJob ?? {})).toBe(false)
 
       const waitMetric = metrics.find((m) => m.name === 'om.queue.wait_time')
-      expect(waitMetric?.value).toBeGreaterThanOrEqual(0.4)
+      expect(waitMetric?.value).toBeGreaterThanOrEqual(0.9)
       expect(waitMetric?.value).toBeLessThan(20)
     })
 
@@ -835,7 +836,9 @@ describe('queue execution metrics', () => {
       const producer = runtimeModule.createExternalQueueProducer<string>(queueName)
       const jobId = 'limit-job'
       await producer.enqueue('', { jobId })
-      const baselineBytes = Buffer.byteLength(driver.published[0].encoded)
+      const baselineEnvelope = JSON.parse(driver.published[0].encoded) as QueueDriverEnvelope<string>
+      const timingBytes = Buffer.byteLength(`,"availableAt":${JSON.stringify(baselineEnvelope.availableAt)}`)
+      const baselineBytes = Buffer.byteLength(driver.published[0].encoded) - timingBytes
       const payload = 'a'.repeat(4096 - baselineBytes)
 
       await producer.enqueue(payload, { jobId, delayMs: 1000 })
@@ -847,13 +850,15 @@ describe('queue execution metrics', () => {
       await runtimeModule.startExternalQueueWorker<string>(queueName, handler, { concurrency: 1 })
       await expect(driver.dispatch.options!.deliver(encoded, 1)).resolves.toBe('ack')
       expect(handler.mock.calls[0][0].payload).toBe(payload)
+      expect(metrics.find((metric) => metric.name === 'om.queue.wait_time')).toBeUndefined()
 
       const legacy = JSON.parse(driver.published[0].encoded)
       legacy.availableAt = { unrelated: true }
       legacy.createdAt = new Date(Date.now() - 2000).toISOString()
       metrics.length = 0
       await expect(driver.dispatch.options!.deliver(JSON.stringify(legacy), 1)).resolves.toBe('ack')
-      expect(metrics.find((metric) => metric.name === 'om.queue.wait_time')?.value).toBeGreaterThanOrEqual(2)
+      expect(handler).toHaveBeenCalledTimes(2)
+      expect(metrics.find((metric) => metric.name === 'om.queue.wait_time')).toBeUndefined()
     })
 
     it('records no execution metrics for quarantine, concurrency-refused, or post-close deliveries', async () => {

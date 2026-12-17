@@ -158,8 +158,23 @@ export class ScheduledJobOccurrence {
   @Property({ name: 'attention_reason', type: 'text', nullable: true })
   attentionReason?: string | null
 
+  @Property({ name: 'resolved_at', type: Date, nullable: true })
+  resolvedAt?: Date | null
+
+  @Property({ name: 'resolved_by_user_id', type: 'uuid', nullable: true })
+  resolvedByUserId?: string | null
+
+  @Property({ name: 'resolution_outcome', type: 'text', nullable: true })
+  resolutionOutcome?: 'confirmed_completed' | 'confirmed_no_effect' | 'unconfirmed' | null
+
   @Property({ name: 'queue_job_id', type: 'text', nullable: true })
   queueJobId?: string | null
+
+  @Property({ name: 'trigger_source', type: 'text', default: 'scheduled' })
+  triggerSource: 'scheduled' | 'manual' = 'scheduled'
+
+  @Property({ name: 'triggered_by_user_id', type: 'uuid', nullable: true })
+  triggeredByUserId?: string | null
 
   @Property({ name: 'created_at', type: Date, defaultRaw: 'now()' })
   createdAt!: Date
@@ -207,9 +222,68 @@ export class SchedulerTriggerHeartbeat {
   @Property({ name: 'attention_required_count', type: 'int', default: 0 })
   attentionRequiredCount: number = 0
 
+  @Property({ name: 'unclaimed_count', type: 'int', nullable: true })
+  unclaimedCount?: number | null
+
+  @Property({ name: 'oldest_unclaimed_at', type: Date, nullable: true })
+  oldestUnclaimedAt?: Date | null
+
   @Property({ name: 'last_error_code', type: 'text', nullable: true })
   lastErrorCode?: string | null
 
   @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onUpdate: () => new Date() })
   updatedAt!: Date
+}
+
+@Entity({ tableName: 'scheduled_job_executions' })
+@Index({ name: 'scheduled_job_executions_history_idx', properties: ['scheduledJobId', 'startedAt', 'runId'] })
+@Unique({ name: 'scheduled_job_executions_run_uniq', properties: ['scheduledJobId', 'runId'] })
+export class ScheduledJobExecution {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'scheduled_job_id', type: 'uuid' })
+  scheduledJobId!: string
+
+  @Property({ name: 'run_id', type: 'text' })
+  runId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'scope_type', type: 'text' })
+  scopeType!: ScheduledJob['scopeType']
+
+  @Property({ name: 'queue_job_id', type: 'text' })
+  queueJobId!: string
+
+  @Property({ name: 'trigger_source', type: 'text' })
+  triggerSource!: 'scheduled' | 'manual'
+
+  @Property({ name: 'triggered_by_user_id', type: 'uuid', nullable: true })
+  triggeredByUserId?: string | null
+
+  @Property({ name: 'started_at', type: Date })
+  startedAt!: Date
+
+  @Property({ name: 'finished_at', type: Date, nullable: true })
+  finishedAt?: Date | null
+
+  @Property({ name: 'attempts_made', type: 'int' })
+  attemptsMade!: number
+
+  @Property({ type: 'text', nullable: true })
+  outcome?: 'completed' | 'dispatched' | 'failed' | 'skipped' | null
+
+  @Property({ type: 'text', nullable: true })
+  reason?: string | null
+
+  @Property({ type: 'boolean', default: false })
+  retryable = false
+
+  @Property({ name: 'write_token', type: 'uuid' })
+  writeToken!: string
 }

@@ -15,7 +15,7 @@ const rawBodySchema = z.object({}).passthrough()
 const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
-    pageSize: z.coerce.number().min(1).max(200).default(50),
+    pageSize: z.coerce.number().min(1).max(200).default(50).describe('Items per page (effective max 100; values up to 200 are accepted for backward compatibility and clamped to 100)'),
     search: z.string().optional(),
     country: z.string().optional(),
     region: z.string().optional(),

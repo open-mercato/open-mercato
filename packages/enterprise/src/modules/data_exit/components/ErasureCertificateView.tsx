@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldCheck, XCircle } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -46,6 +47,8 @@ export function ErasureCertificateView({
   onRefresh,
 }: ErasureCertificateViewProps) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { runMutation, retryLastMutation } = useGuardedMutation({
     contextId: `data-exit-erasure-certificate:${run.id}`,
   })
@@ -162,12 +165,12 @@ export function ErasureCertificateView({
                 ? t(
                     'data_exit.erasure.approval.selfNotice',
                     'Another administrator with matching permissions must preview fresh impact and approve before {deadline}.',
-                    { deadline: formatDateTime(run.approvalExpiresAt ?? null) },
+                    { deadline: formatDateTime(run.approvalExpiresAt ?? null, locale, dateLocaleSettings) },
                   )
                 : t(
                     'data_exit.erasure.approval.deadlineNotice',
                     'Preview fresh impact and approve or reject this erasure request before {deadline}.',
-                    { deadline: formatDateTime(run.approvalExpiresAt ?? null) },
+                    { deadline: formatDateTime(run.approvalExpiresAt ?? null, locale, dateLocaleSettings) },
                   )}
             </AlertDescription>
           </Alert>
@@ -227,14 +230,14 @@ export function ErasureCertificateView({
           data-testid="erasure-certificate-section"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="size-5 text-status-success-text" aria-hidden="true" />
+                <ShieldCheck className="size-5 shrink-0 text-status-success-text" aria-hidden="true" />
                 <h2 className="text-lg font-semibold text-foreground">
                   {t('data_exit.erasure.certificate.title', 'Minimized Erasure Certificate')}
                 </h2>
               </div>
-              <p className="text-xs font-mono text-muted-foreground" data-testid="erasure-certificate-sha256">
+              <p className="break-all text-xs font-mono text-muted-foreground" data-testid="erasure-certificate-sha256">
                 SHA-256: {erasureReport.certificateSha256}
               </p>
             </div>

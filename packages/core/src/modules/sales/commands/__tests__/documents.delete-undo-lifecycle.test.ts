@@ -4,7 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { SalesOrder } from '../../data/entities'
+import { SalesOrder, SalesPayment, SalesPaymentOperationKey } from '../../data/entities'
 
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
@@ -37,7 +37,7 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
 type FindOptions = { lockMode?: LockMode; refresh?: boolean }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (em: FakeEm, entity: unknown, where: Record<string, unknown>) => em.find(entity, where)),
   findOneWithDecryption: jest.fn(async (em: FakeEm, entity: unknown, where: unknown, options?: FindOptions) =>
     em.findOne(entity, where, options),
   ),
@@ -235,10 +235,15 @@ describe('sales order lifecycle events on undo and delete', () => {
     expect(emitSalesEventMock).not.toHaveBeenCalled()
   })
 
-  it('undo of a delete recreates a confirmed order and emits sales.order.confirmed, never revived', async () => {
+  it('undo of a delete recreates a confirmed order and emits sales.order.revived then sales.order.confirmed', async () => {
     await undo('sales.orders.delete', 'confirmed', createFakeEm(null))
 
     expect(emitted()).toEqual([
+      {
+        id: 'sales.order.revived',
+        payload: expect.objectContaining({ orderId: ORDER_ID, previousStatus: null, status: 'confirmed' }),
+        options: TRUSTED_OPTIONS,
+      },
       {
         id: 'sales.order.confirmed',
         payload: expect.objectContaining({ orderId: ORDER_ID, previousStatus: null, status: 'confirmed' }),
@@ -253,10 +258,16 @@ describe('sales order lifecycle events on undo and delete', () => {
     expect(emitted().map((event) => event.id)).toEqual(['sales.order.cancelled'])
   })
 
-  it('undo of a delete emits nothing for an order that was neither confirmed nor cancelled', async () => {
+  it('undo of a delete emits sales.order.revived for a live non-confirmed order', async () => {
     await undo('sales.orders.delete', 'draft', createFakeEm(null))
 
-    expect(emitSalesEventMock).not.toHaveBeenCalled()
+    expect(emitted()).toEqual([
+      {
+        id: 'sales.order.revived',
+        payload: expect.objectContaining({ orderId: ORDER_ID, previousStatus: null, status: 'draft' }),
+        options: TRUSTED_OPTIONS,
+      },
+    ])
   })
 
   it('undo of a cancellation emits sales.order.revived and sales.order.confirmed', async () => {
@@ -309,5 +320,24 @@ describe('sales order lifecycle events on undo and delete', () => {
     await undo('sales.orders.update', 'confirmed', createFakeEm(existingOrder('confirmed')))
 
     expect(emitSalesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('deleting an order retires the operation keys of its keyed payments before the payments are deleted', async () => {
+    const paymentId = '44444444-4444-4444-8444-444444444444'
+    const em = createFakeEm(existingOrder('confirmed'))
+    em.find.mockImplementation(async (entity: unknown, where?: Record<string, unknown>) =>
+      entity === SalesPayment && where && 'operationKey' in where ? [{ id: paymentId }] : [],
+    )
+
+    await commandRegistry.get('sales.orders.delete')!.execute({ id: ORDER_ID }, buildCtx(em, 'DELETE'))
+
+    const retire = em.nativeUpdate.mock.calls.findIndex(([entity]) => entity === SalesPaymentOperationKey)
+    expect(em.nativeUpdate.mock.calls[retire]).toEqual([
+      SalesPaymentOperationKey,
+      { tenantId: TENANT_ID, organizationId: ORG_ID, paymentId: { $in: [paymentId] } },
+      expect.objectContaining({ paymentId: null }),
+    ])
+    const paymentDelete = em.nativeDelete.mock.calls.findIndex(([entity]) => entity === SalesPayment)
+    expect(em.nativeUpdate.mock.invocationCallOrder[retire]).toBeLessThan(em.nativeDelete.mock.invocationCallOrder[paymentDelete])
   })
 })
