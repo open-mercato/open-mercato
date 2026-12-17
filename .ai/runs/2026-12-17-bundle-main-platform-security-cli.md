@@ -85,15 +85,15 @@ waiver is implied by any source-review verdict.
 
 ### Phase 4: Re-establish evidence and preserve scope
 
-- [ ] 4.1 Audit exact-head reviews, hosted failures, and all source author/date/coauthor/source trailers; preserve all five ported changes.
-- [ ] 4.2 Complete three substantive source review/autofix rounds at the resulting code head, with explicit inherited-finding disposition and raw reports.
-- [ ] 4.3 Prove private dependencies and actual owned CLI/source/app/generated resolver paths before managed service mutation.
+- [x] 4.1 Audit exact-head reviews, hosted failures, and all source author/date/coauthor/source trailers; preserve all five ported changes. — b93d5a7094; all12 original commits and five retained source branches independently verified.
+- [x] 4.2 Complete three substantive source review/autofix rounds at the resulting code head, with explicit inherited-finding disposition and raw reports. — root rounds1/2 plus final source applicability and round3 autofix/native/public acceptance at9ec48e290b; same primary reviewer, no native approval.
+- [x] 4.3 Prove private dependencies and actual owned CLI/source/app/generated resolver paths before managed service mutation. — actual source and built CLI resolver fences passed before owned service mutation.
 
 ### Phase 5: Native QA and handoff
 
-- [ ] 5.1 Prepare one managed CLI environment with disposable owned database, local Node24, all build gates on, 12GiB supported build heap and Cez heavy serialization.
-- [ ] 5.2 Run three actual native QA rounds with fresh fixtures, exact-head proof, raw reports and screenshots: shared/identifier no-IP auth quota and readiness budget; encryption post-commit HTTP503/Retry-After; command recovery actor/mode/command/replay-source/org and snapshots/undoable gating; Vite/Rolldown smoke; opt-in hostname startup.
-- [ ] 5.3 Publish one honest outcome/evidence, preserve human QA and CI gates, stop only owned resources, release exact owned lease last, and report to parent for acceptance.
+- [x] 5.1 Prepare one managed CLI environment with disposable owned database, local Node24, all build gates on, 12GiB supported build heap and Cez heavy serialization. — 9ec48e290b; owner1190118, Node24.22.3, normal gates and12GiB supported build setting, Cez serialization.
+- [x] 5.2 Run three actual native QA rounds with fresh fixtures, exact-head proof, raw reports and screenshots: shared/identifier no-IP auth quota and readiness budget; encryption post-commit HTTP503/Retry-After; command recovery actor/mode/command/replay-source/org and snapshots/undoable gating; Vite/Rolldown smoke; opt-in hostname startup. — 9ec48e290b; three actual rounds,15 required passes/0fail/0flake; four other-profile skips per round excluded.
+- [ ] 5.3 Publish one honest outcome/evidence, preserve human QA and CI gates, stop only owned resources, release exact owned lease last, and report to parent for acceptance. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
 
 Non-goals: no new feature, dependency, base push, PR merge, source reopening,
 history rewrite, QA/CI waiver or native selfapproval. Excluded files remain auth
@@ -239,8 +239,8 @@ No default activation, schema, migration, production dependency, arbitrary
 command/SQL endpoint, or production contract change is permitted.
 
 - [x] 5.4 Add inert/404 and no-write guard coverage; whitelist fixture scenarios and disposable fixture IDs. — `ed0122c8eb`, seven guard tests passed.
-- [ ] 5.5 Prove real scoped commit plus post-commit encryption HTTP503/Retry-After; actor/mode/command/replay-source/org rejection without leakage; snapshots and undoable gating; exact fixture cleanup.
-- [ ] 5.6 Re-review the resulting fixture/test head in all three source passes, then rebuild and execute the three native rounds.
+- [x] 5.5 Prove real scoped commit plus post-commit encryption HTTP503/Retry-After; actor/mode/command/replay-source/org rejection without leakage; snapshots and undoable gating; exact fixture cleanup. — 9ec48e290b; real HTTP/commit/snapshot/ownership/replay and undoability cases passed;18 retained audit rows disposed with own DB.
+- [x] 5.6 Re-review the resulting fixture/test head in all three source passes, then rebuild and execute the three native rounds. — fc5a47c806 and9ec48e290b fixed both third-pass findings; root source rereview and three actual native rounds completed.
 
 ### First native execution and assertion repair
 
@@ -280,8 +280,8 @@ final managed app and execute three native rounds. No hosted-green, native
 approval, packed-preset/certified-lane or human-QA claim follows from that gate.
 
 - [x] 6.1 Integrate accepted harness branch and revalidate the exact eight-file gate. — merge `446ed630b0`; 245 passed, zero failed/skipped; instruction-budget check passed.
-- [ ] 6.2 Record final head, rebuild the owned native environment, and verify three distinct complete rounds.
-- [ ] 6.3 Reconcile three source-engine reports at that head, publish evidence, and perform owned cleanup/claim handback.
+- [x] 6.2 Record final head, rebuild the owned native environment, and verify three distinct complete rounds. — 9ec48e290b; actual head proof, same environment and three complete native rounds retained.
+- [ ] 6.3 Reconcile three source-engine reports at that head, publish evidence, and perform owned cleanup/claim handback. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
 
 The original generator LRU fix remains intact at `b3ea8f975959f5f510784e77d59e56bf3e185431`,
 authored by Bernard van der Esch <b.vanderesch@gmail.com> on
@@ -319,8 +319,8 @@ source-review applicability against the resulting head. The five original
 production surfaces have no changes in the fresh-base delta.
 
 - [x] 7.1 Merge the verified current base and cherry-pick only the credited registration test repair; run its exact target. — base merge `f7ec1a14b5`, credited cherry-pick `a832be3256`; exact registration 10 passed, generator 37 passed under the CI 1 GiB heap cap.
-- [ ] 7.2 Rebuild one fenced managed environment and execute three distinct native rounds at the resulting code head.
-- [ ] 7.3 Reconcile source rounds, publish one final evidence outcome, clean owned resources and hand back the exact claim last.
+- [x] 7.2 Rebuild one fenced managed environment and execute three distinct native rounds at the resulting code head. — 9ec48e290b after normal base2bcc integration and accepted Sales inventory repair.
+- [ ] 7.3 Reconcile source rounds, publish one final evidence outcome, clean owned resources and hand back the exact claim last. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
 
 Own fresh-base validation passed: registration 10/10 (5.0 s), generator
 37/37 (15.3 s, peak RSS 767948 KiB), both at `a832be3256` with the
@@ -347,9 +347,9 @@ unchanged coupling checker, obtain a fresh source rereview, rebuild and execute
 three actual new native rounds. Historical `9698b94aa7` reports retain their
 original head and do not clear this architecture finding.
 
-- [ ] 8.1 Remove the hard optional-module dependency and prove missing-service no-write behavior and exact fixture cleanup.
-- [ ] 8.2 Pass the actual module-coupling check and focused guards; re-review the resulting source.
-- [ ] 8.3 Rebuild the managed environment, qualify three native rounds at the fixed code head, publish evidence and perform terminal cleanup.
+- [x] 8.1 Remove the hard optional-module dependency and prove missing-service no-write behavior and exact fixture cleanup. — fc5a47c806; canonical optional DI,18 guards, exact audit identity checks and owned-environment audit disposal.
+- [x] 8.2 Pass the actual module-coupling check and focused guards; re-review the resulting source. — 18 guards pass independently and locally; coupling0new/0stale/0preset breaks; root corrected source clear.
+- [x] 8.3 Rebuild the managed environment, qualify three native rounds at the fixed code head, publish evidence and perform terminal cleanup. — 9ec48e290b; native three rounds/public raw evidence/owned environment cleanup complete. Terminal PR summary and claim handback remain5.3.
 
 Root accepted the conservative cleanup seam: canonical shared `tryResolve`
 soft-resolves the existing audit service; no runtime entity import remains.
@@ -398,6 +398,32 @@ production/native/helper/lock/config blobs unchanged; carry explicitly scoped
 qualification applicability, never claim new live tests at the merge head.
 A relevant runtime delta or failure would require fresh qualification.
 
-- [ ] 9.1 Merge the verified current main normally and resolve only the owned harness conflicts, preserving upstream rules and stronger assertions.
-- [ ] 9.2 Revalidate the exact harness/budget targets and prove scoped runtime/native/config identity to the actual live QA head.
-- [ ] 9.3 Publish final source/evidence applicability, update actual progress, and complete the terminal owned claim handback after parent acceptance.
+- [x] 9.1 Merge the verified current main normally and resolve only the owned harness conflicts, preserving upstream rules and stronger assertions. — e025d1897d; normal mergeec3, stronger accepted harness obligations/tests retained with all unrelated upstream changes.
+- [x] 9.2 Revalidate the exact harness/budget targets and prove scoped runtime/native/config identity to the actual live QA head. — e025d1897d;245 harness tests pass, budget pass,18 guards pass, coupling0new;34 owned changed blobs and19 named runtime/native/config blobs equal actualQA9ec.
+- [ ] 9.3 Publish final source/evidence applicability, update actual progress, and complete the terminal owned claim handback after parent acceptance. — Source/review/native/raw-publication/environment work is complete; terminal PR outcome, parent acceptance and exact lease release are external final actions recorded in the final outcome, after this last source commit.
+
+## Scoped completion and remaining delivery gates
+
+Actual live QA code head: `9ec48e290b4c6f097e11b695090fc106b230b07c`.
+Published resolved merge: `e025d1897daf1131b6f07c231452e4f17260c9a9`,
+containing current main `ec3f86a713571ff709b1664b3cd19914620891d4`.
+All34 PR-owned changed blobs except this progress document, plus19 named
+production/native/helper/dependency/configuration blobs, are identical to the
+actual live QA head. This carries explicitly scoped applicability; it does not
+claim live tests executed at the later merge or documentation head. No raw
+report head, timeout, retry, case, cap, baseline or human gate was rewritten.
+
+Three substantive source review/autofix rounds and three actual native rounds
+are complete. Root's final third-pass report preserves the initial coupling
+and timeout findings and their resolution. Own final pre-disposal proof showed
+18 retained audit rows/15 operations/9 actors, zero Todos/active fixture roles;
+the exact owned database, six PIDs, private SQLite cache and local queue are
+removed, and12 own capture append rows were restored. Original source author,
+coauthor, date and source-trailer ledger remains intact; allfive source branches
+remain retained and original PRs closed.
+
+The full hosted nine-command gate and independent native/human approval are
+not claimed. They remain with root/maintainers; this PR remains open and
+unmerged. This final change is progress documentation only. Terminal outcome
+publication, normalized guarded labels, parent acceptance and exact owned
+claim release occur after source publication and are recorded externally.
