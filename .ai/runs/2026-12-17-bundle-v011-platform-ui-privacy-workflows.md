@@ -70,7 +70,7 @@ Bundle 8 open `backport release/v0.11.x` maintenance-bot PRs (#12740, #12881, #1
 
 ### Phase 4: Generation, Validation, Labeling & Superseded PR Closure
 
-- [ ] 4.1 Run generation, targeted tests, i18n, template sync, and typechecks
+- [x] 4.1 Run generation, targeted tests, i18n, template sync, and typechecks
 - [ ] 4.2 Finalize PR description, apply labels, and close superseded PRs
 
 ### Phase 5: Review + QA Rounds (Port 3104) & Ready Promotion
