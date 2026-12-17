@@ -43,9 +43,9 @@ This competing same-repository PR carries forward the 256-entry LRU cache idea f
 ### Phase 1: Cache bound and regression test
 
 - [x] 1.1 Bound sourceFile cache to 256 LRU entries — dd41f38a55
-- [ ] 1.2 Add LRU eviction and hit-promotion regression test
+- [x] 1.2 Add LRU eviction and hit-promotion regression test — 185861473a
 
 ### Phase 2: Validation and PR finalization
 
-- [ ] 2.1 Run scoped CLI validation
+- [x] 2.1 Run scoped CLI validation — local (43/43 unit, 37/37 example-fact-coverage @ 512 MB, typecheck, eslint)
 - [ ] 2.2 Refresh PR body, apply labels, review, and mark ready
