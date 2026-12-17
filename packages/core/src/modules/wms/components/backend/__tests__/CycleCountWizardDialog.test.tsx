@@ -145,7 +145,7 @@ jest.mock('../inventoryMutationLoaders', () => {
     resolveLotLabel: jest.fn(async () => null),
     resolveAssigneeLabel: jest.fn(async () => null),
     fetchCycleCountScopeEstimate: jest.fn(async () => ({ expectedSkus: 1, binCount: 1 })),
-    fetchBalanceOnHand: jest.fn(async () => 0),
+    fetchCycleCountOnHand: jest.fn(async () => '0'),
     buildCycleCountScopeQueue: jest.fn(async () => []),
   }
 })

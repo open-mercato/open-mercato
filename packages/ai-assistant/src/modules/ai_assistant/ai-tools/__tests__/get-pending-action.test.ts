@@ -127,6 +127,23 @@ describe('ai_assistant.get_pending_action', () => {
     expect(result).not.toHaveProperty('idempotencyKey')
   })
 
+  it('returns the stored workflow dry-run reference to the scoped requester', async () => {
+    const executionResult = { recordId: 'e3107d8f-7a17-4cb0-a3e0-b13e745f5a26' }
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({
+      toolName: 'workflows.start_test_run',
+      status: 'confirmed',
+      executionResult,
+    }))
+
+    const result = await tool.handler({ pendingActionId: PENDING_ACTION_ID }, makeCtx() as never)
+
+    expect(repoGetByIdMock).toHaveBeenCalledWith(PENDING_ACTION_ID, {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+    expect(result).toMatchObject({ status: 'confirmed', executionResult })
+  })
+
   it('lets an approver read another user mcp row', async () => {
     repoGetByIdMock.mockResolvedValueOnce(makeRow({ createdByUserId: 'user-2' }))
 

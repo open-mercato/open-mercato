@@ -1,6 +1,10 @@
 /** @jest-environment node */
 
 const mockGetAuthFromRequest = jest.fn()
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
@@ -51,8 +55,13 @@ describe('storage_s3 direct upload route', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1' })
-    mockResolveCredentials.mockResolvedValue({ bucket: 'test-bucket', region: 'eu-central-1' })
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })
+    mockResolveCredentials.mockResolvedValue({
+      bucket: 'test-bucket',
+      region: 'eu-central-1',
+      accessKeyId: 'tenant-key',
+      secretAccessKey: 'tenant-secret',
+    })
     mockListObjects.mockResolvedValue({ files: [], truncated: false })
     mockPutObject.mockResolvedValue(undefined)
     mockReconcileStandaloneObjects.mockResolvedValue(undefined)
@@ -88,7 +97,7 @@ describe('storage_s3 direct upload route', () => {
     await expect(response.json()).resolves.toEqual({
       error: 'translated:storage_s3.errors.maxUploadSize',
     })
-    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockResolveCredentials).not.toHaveBeenCalled()
     expect(mockPutObject).not.toHaveBeenCalled()
   })
 
