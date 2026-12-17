@@ -16,7 +16,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Schema: generated `grand_total_gross_amount`, two indexes, migration, snapshot (+ core compat copy), money allowlist | inline | todo | |
+| 1 | 1.1 | Schema: generated `grand_total_gross_amount`, two indexes, migration, snapshot (+ core compat copy), money allowlist | inline | done | |
 | 1 | 1.2 | `cart.reprice`: `admin_reprice` trigger, trigger-scoped abandoned acceptance (pre-check and under the lock), refreshed-fields branch | inline | todo | |
 | 1 | 1.3 | Libs: admin caller of `storedBuyerRefresh`, `buildCartResponseEnvelope` `kind` + admin line option, `adminCartScope` | inline | todo | |
 | 1 | 1.4 | `GET /api/cart/carts` list (kind/proposal branch, lineCount, customerName via DI), validators, ADM-06 enumeration test | inline | todo | |
