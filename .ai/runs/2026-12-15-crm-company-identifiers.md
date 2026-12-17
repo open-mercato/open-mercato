@@ -39,6 +39,10 @@ PR: #12656
 
 ### Phase 3: User experience and verification
 
-- [ ] 3.1 Add localized company drafts and the identifiers detail tab
-- [ ] 3.2 Cover API, storage and browser paths and document the upgrade
-- [ ] 3.3 Run validation and resolve independent review findings
+- [x] 3.1 Add localized company drafts and the identifiers detail tab — 04ea494270
+- [x] 3.2 Cover API, storage and browser paths and document the upgrade — 15432c3540
+- [x] 3.3 Run validation and resolve independent review findings — e0ada29604
+
+### Validation handoff, 2026-12-17
+
+All 130 package builds and 367 tests in 22 changed unit suites passed locally. The regenerated shared inventory passed its consistency check. No independent review findings had been submitted at handoff. Independent review, hosted CI, database and browser integration, and human QA remain outstanding. The checkboxes record implementation and local validation only.
