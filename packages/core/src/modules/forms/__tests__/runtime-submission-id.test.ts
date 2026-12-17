@@ -98,7 +98,6 @@ describe('GET portal submission actor policy', () => {
     })
     expect(result.status).toBe(200)
     expect(await result.json()).toEqual({
-      formId,
       submission: expect.objectContaining(submission),
       revision: expect.objectContaining(revision),
       decoded_data: decodedData,
