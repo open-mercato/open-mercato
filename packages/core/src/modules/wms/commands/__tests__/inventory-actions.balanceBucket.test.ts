@@ -233,6 +233,21 @@ describe('wms inventory balance bucket creation', () => {
     expect(em.trx.create).not.toHaveBeenCalled()
   })
 
+  it('rejects a foreign or unscoped lotId before creating a new bucket', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    mockLookups(calls, [null, null])
+
+    await expect(
+      commandRegistry.get('wms.inventory.receive')!.execute!(
+        { ...receiveInput(5), lotId: 'cccccccc-8888-4888-8888-888888888888' },
+        createCtx(em) as never,
+      ),
+    ).rejects.toMatchObject({ status: 404, body: { error: 'wms.backend.lot.errors.notFound' } })
+
+    expect(em.trx.create).not.toHaveBeenCalled()
+  })
+
   it('derives the same lock key regardless of uuid letter case', async () => {
     const calls: string[] = []
     const em = createEm(calls)
@@ -365,13 +380,13 @@ describe('wms inventory balance bucket creation', () => {
     await expect(commandRegistry.get('wms.inventory.receive')!.execute!(
       { ...receiveInput(5), lotId },
       createCtx(em) as never,
-    )).rejects.toMatchObject({ status: 422 })
+    )).rejects.toMatchObject({ status: 404 })
 
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       em.trx,
       InventoryLot,
       { id: lotId, catalogVariantId: VARIANT_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_READ },
       { tenantId: TENANT, organizationId: ORG },
     )
     expect(em.trx.create).not.toHaveBeenCalled()

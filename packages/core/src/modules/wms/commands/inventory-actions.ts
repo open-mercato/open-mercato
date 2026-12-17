@@ -29,6 +29,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -248,6 +249,30 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
+  const resolvedScope = scope ?? resolveScope(ctx)
+  const lot = await findOneWithDecryption(
+    em,
+    InventoryLot,
+    {
+      id: lotId,
+      catalogVariantId,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_READ },
+    resolvedScope,
+  )
+  if (!lot) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
+  }
+  ensureTenantScope(ctx, lot.tenantId)
+  ensureOrganizationScope(ctx, lot.organizationId)
+  return lot
+}
+
 async function loadScopedCatalogProductId(
   em: EntityManager,
   catalogVariantId: string,
@@ -296,35 +321,15 @@ async function loadEffectiveProfileForVariant(
   return productProfile
 }
 
-async function assertScopedLot(
-  em: EntityManager,
-  scope: Scope,
-  catalogVariantId: string,
-  lotId?: string,
-): Promise<void> {
-  if (!lotId) return
-  const lot = await findOneWithDecryption(
-    em,
-    InventoryLot,
-    { id: lotId, catalogVariantId, ...scope, deletedAt: null },
-    undefined,
-    scope,
-  )
-  if (!lot) {
-    const { t } = await resolveTranslations()
-    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.lot_not_found') })
-  }
-}
-
 async function resolveReceiveLotId(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   scope: Scope,
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
-  if (input.lotId) {
-    await assertScopedLot(em, scope, input.catalogVariantId, input.lotId)
-    return input.lotId
+  if (input.lotId?.trim()) {
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope, input.catalogVariantId)
+    return lot.id
   }
   const lotNumber = input.lotNumber?.trim()
   if (!lotNumber) return undefined
@@ -887,7 +892,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
-      await assertScopedLot(trx, scope, input.catalogVariantId, input.lotId)
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
+      }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
@@ -1260,6 +1267,9 @@ export async function applyInventoryMoveInTransaction(
   if (sourceWarehouseId !== input.warehouseId || targetWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
+  if (input.lotId) {
+    await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
+  }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.fromLocationId,
@@ -1475,7 +1485,9 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
-      await assertScopedLot(trx, scope, input.catalogVariantId, input.lotId)
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
+      }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
