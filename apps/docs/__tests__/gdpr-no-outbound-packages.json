@@ -1,4 +1,7 @@
 {
+  "apps/design": {
+    "reason": "Design-system examples and registry assets. External repository links are user-initiated."
+  },
   "apps/docs": {
     "reason": "Static Docusaurus documentation site with local search index; makes no runtime outbound network calls."
   },
@@ -50,6 +53,9 @@
   "enterprise-queue-kit": {
     "reason": "Pure Enterprise activation guard, abort/timeout helpers, and polling loop utilities with no network clients."
   },
+  "enterprise-search-kit": {
+    "reason": "Search provider registration and shared configuration helpers. The concrete providers own network calls."
+  },
   "eslint-plugin-ds": {
     "reason": "Build and lint-time ESLint plugin enforcing design-system AST rules with no network calls."
   },
@@ -59,8 +65,8 @@
   "guided-tours": {
     "reason": "In-app guided tour runtime and UI overlays backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
   },
-  "marketing-automation": {
-    "reason": "Campaign, consent, and preference entities/handlers backed by local PostgreSQL/MikroORM; makes no direct outbound email or AI network calls."
+  "ledger": {
+    "reason": "Ledger persistence and posting use the application database. The module does not own an external transport."
   },
   "onboarding": {
     "reason": "Workspace onboarding module backed by local PostgreSQL/MikroORM; delegates email delivery to the registered channel transport (demo feedback goes to ADMIN_EMAIL)."
@@ -97,6 +103,9 @@
   },
   "shared": {
     "reason": "Shared utilities, types, crypto/email/KMS/OCR facades, and SSRF fetch helpers invoked by caller packages rather than initiating outbound calls itself."
+  },
+  "storage-provider-local": {
+    "reason": "Attachment storage on the operator filesystem using Node.js filesystem APIs."
   },
   "ui": {
     "reason": "React component library and backend UI primitives; issues only relative same-origin API requests via apiCall."
