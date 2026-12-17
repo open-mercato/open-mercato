@@ -72,7 +72,7 @@ for (const locale of ['en', 'pl'] as const) {
       await page.getByLabel(locale === 'pl' ? 'Tylko do cofnięcia' : 'Undoable only', { exact: true }).check()
       await expect(exportButton).toBeEnabled()
       await exportButton.click()
-      const filteredRequest = page.waitForRequest((request) => {
+      const filteredRequest = page.context().waitForEvent('request', (request) => {
         const url = new URL(request.url())
         return url.pathname === EXPORT_PATH && url.searchParams.get('undoableOnly') === 'true'
       })
