@@ -1,0 +1,26 @@
+{
+  "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "sourceFindings": [],
+  "resolved": [
+    "R1hardruntimeauditentityimport replacedbytype-only canonicaloptionalDI",
+    "Missingservicefailclosedbeforewrite/scope/commandregistration",
+    "Nativeper-spec180stimeoutoverridesremoved/default20unchanged"
+  ],
+  "sourceOnlyClearance": "Proceed ownedmanagedbuild and3actualnative qualification; not finalCI/nativeapproval",
+  "templateThreePairsByteIdentical": true,
+  "tenOriginalPlatformProductionManifestLockfileBlobsEqual9698": [
+    "packages/core/src/modules/auth/lib/rateLimitCheck.ts",
+    "packages/shared/src/lib/commands/command-bus.ts",
+    "packages/shared/src/lib/commands/operation-recovery.ts",
+    "packages/shared/src/lib/encryption/encryptionWriteHttpError.ts",
+    "packages/cli/src/lib/next-start-args.ts",
+    "packages/cli/src/lib/testing/integration.ts",
+    "packages/cli/src/lib/generators/module-extension-facts.ts",
+    "package.json",
+    "yarn.lock",
+    "turbo.json"
+  ],
+  "necessaryBoundedAuditOwnershipLookups": "At most2 knownIDs, not unboundedcollection; no productionauditdeletionAPI/SQL/privateEM",
+  "rootActualExecution": "Independent18guardtargetstillawaitsexactpreparerconfig; supplied18guard+coupling0new acknowledgedseparately",
+  "nativeEvidence": "Old9698threegoodroundshistorical only; correctedruntimequalificationpending"
+}
