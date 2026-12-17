@@ -541,6 +541,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         channelMetadata: { attempt: 1, externalMessageId: 'ext-1', messageId: 'ext-1' },
       })
       expect(freshChannel.status).toBe('connected')
+      expect(freshChannel.lifecycleGeneration).toMatchObject({ sql: 'lifecycle_generation + 1' })
       expect(em.flush).toHaveBeenCalledTimes(2)
       expect(mockEmit).toHaveBeenCalledWith(
         'communication_channels.message.sent',
