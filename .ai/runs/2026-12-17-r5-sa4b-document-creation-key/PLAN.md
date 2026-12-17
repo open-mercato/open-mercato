@@ -21,7 +21,7 @@
 | 2 | 2.1 | salesDocumentLookupService.findDocumentByCreationKey | inline | done | 80f3b181f2 |
 | 2 | 2.2 | Real-Postgres proofs: races, undo/redo/delete, convert, erase, scope, migration, lookup | inline | done | c77e3e1463 |
 | 2 | 2.3 | Playwright API spec TC-SALES-R5-SA4b | inline | done | 01a7723930 |
-| 2 | 2.4 | Upgrade note fragment and spec changelog entry | inline | done | this commit |
+| 2 | 2.4 | Upgrade note fragment and spec changelog entry | inline | done | b100fabbcb |
 
 ## Goal
 
@@ -79,7 +79,11 @@
 
 ## Decisions
 
-(filled during the run)
+- The ledger insert runs in phase 1 of the create's `withAtomicFlush` transaction, right after the header is persisted and flushed, before lines, totals and the totals event; a redo restores the existing row instead of inserting.
+- The fast-path read runs after the scope checks and before a document number is allocated; it is a shortcut only, the unique index is the guard.
+- A create that loses the unique insert re-reads the ledger on a fresh fork outside the rolled-back transaction and answers from it; an unrelated unique violation is rethrown.
+- Removal uses `nativeUpdate` on the ledger only (no encrypted columns); restoration takes a `PESSIMISTIC_WRITE` read of the ledger row after the document row is written.
+- The sales migration snapshot was rebuilt from main's snapshot plus only the new table, so it carries no unrelated column-order churn.
 
 ## Risks
 

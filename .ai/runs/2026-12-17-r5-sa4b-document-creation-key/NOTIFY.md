@@ -7,3 +7,16 @@
 - External skill URLs: none
 - Prerequisites on main verified: `SalesPaymentOperationKey`, `retireOrderPaymentOperationKeys`, the ledger in privacy.ts and tableInventory.generated.ts, `loadSalesLookupDocument`, `salesDocumentLookupService` in di.ts, `isUniqueViolation`, `withAtomicFlush`, `reportTelemetryError`, `sales` in core's `test:pg-integration` regex. `git grep creationKey|creation_key origin/main -- packages`: nothing.
 - No step audit `.ai/analysis/pre-implement-r5-sa4b.md` exists.
+
+## 2026-12-17T12:20:00Z — draft PR opened and claimed
+- PR #12969 (draft) on `feat/r5-sa4b-document-creation-key`; three-signal lock: `refs/om-locks/pr-12969`, assignee, `in-progress`, claim comment.
+
+## 2026-12-17T13:25:00Z — decision: where the ledger is written
+- The ledger insert runs in phase 1 of the create's `withAtomicFlush` transaction, right after `em.persist(header)` and a flush, before lines, totals and the totals event. A redo (create replay context) restores the existing row instead of inserting. The fast-path read runs after the scope checks and before a document number is allocated.
+- Removal uses `nativeUpdate` on the non-encrypted ledger only; restoration locks the ledger row (`PESSIMISTIC_WRITE`) after the document row is written and refuses `retired` with 409.
+
+## 2026-12-17T13:30:00Z — checkpoint 1 (Steps 1.1–2.2)
+- Targeted validation green; see `checkpoint-1-checks.md`. Real-PG suites ran against own testcontainers `postgres:16`. No UI, UI pass skipped.
+
+## 2026-12-17T15:00:00Z — final gate run
+- Gate commands ran sequentially in local mode (no compose app container). Results in `final-gate-checks.md`. `yarn test` failures are the known pre-existing set plus one load flake (`PriceEditorOmnibusRow`) that passed on rerun.
