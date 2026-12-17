@@ -4,10 +4,6 @@
  * Per-tenant web-search policy: which adapters run, in what order, and under
  * what deadlines. Env supplies the deployment default; saving here writes a
  * tenant override, so a fresh tenant inherits until someone deliberately diverges.
- *
- * optimistic-lock-exempt — the target is a single ModuleConfigService value, not
- * a versioned entity: there is no `updatedAt` to send, and the surface is a
- * single-admin settings screen rather than a collaborative-edit record.
  */
 
 import * as React from 'react'
@@ -37,16 +33,23 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import { TenantWideReadOnlyNotice, readCanWrite } from '../../../components/TenantWideReadOnlyNotice'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { AdapterRow, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
+import { buildSettingsPatch, reconcileSavedAdapterSecrets, sameValue } from './settingsPatch'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
+/** Version sent while the tenant has no stored row, so a competing first save conflicts. */
+const NOT_YET_SAVED_VERSION = new Date(0).toISOString()
 
 type AdapterEntry = {
   id: string
@@ -88,6 +91,10 @@ type SettingsResponse = {
   installed?: InstalledAdapter[]
   /** False when this deployment has no key to encrypt stored credentials with. */
   secretsEncrypted?: boolean
+  /** What a save does with a credential when no key can be found or created. */
+  secretsWithoutKey?: 'plaintext' | 'refused'
+  /** Version of the tenant's own row; null while it has none. */
+  updatedAt?: string | null
 }
 
 type AdapterOptions = Record<string, Record<string, unknown>>
@@ -95,17 +102,12 @@ type AdapterOptions = Record<string, Record<string, unknown>>
 /**
  * A unit of dirty-tracking. `'all'` is the single Save the page now presents;
  * the narrower ids remain because dirtiness is still reported per card (an
- * adapter row shows whether IT differs), even though every commit writes the
- * whole document.
+ * adapter row shows whether IT differs).
  */
 type SectionId = 'all' | 'adapters' | 'tuning' | `adapter:${string}`
 
 /** Top-level keys of the stored document, as the PUT accepts them. */
 type Baseline = Record<string, unknown>
-
-function sameValue(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
-}
 
 /**
  * The list card owns the roster — which adapters run, and in what order. Each
@@ -125,6 +127,17 @@ function isSettings(value: unknown): value is SettingsResponse {
   return typeof value === 'object' && value !== null && 'policy' in value
 }
 
+/**
+ * What the server will accept. `allowPrivateHosts` is instance-only and the PUT
+ * schema is strict, so echoing back the value the GET returned would 400 the
+ * whole save — the field is displayed, never submitted. The dirty-check baseline
+ * goes through the same function, or the two sides never compare equal.
+ */
+function toWritableGuardrails(guardrails: Guardrails): Omit<Guardrails, 'allowPrivateHosts'> {
+  const { allowPrivateHosts: _instanceOnly, ...writable } = guardrails
+  return writable
+}
+
 /** Installed adapters not yet in the policy appear immediately, disabled. */
 function mergeAdapters(policy: Policy, installed: InstalledAdapter[]): AdapterEntry[] {
   const byId = new Map(policy.adapters.map((entry) => [entry.id, entry]))
@@ -139,6 +152,7 @@ function mergeAdapters(policy: Policy, installed: InstalledAdapter[]): AdapterEn
         },
     )
     .sort((left, right) => left.order - right.order)
+    .map((entry, index) => ({ ...entry, order: index }))
 }
 
 /**
@@ -288,16 +302,18 @@ function ToggleRow({
   label,
   hint,
   checked,
+  disabled,
   onChange,
 }: {
   label: string
   hint?: string
   checked: boolean
+  disabled?: boolean
   onChange: (next: boolean) => void
 }) {
   return (
     <div className="flex items-start gap-3 rounded-lg border border-border p-3">
-      <Switch checked={checked} onCheckedChange={onChange} />
+      <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <div className="min-w-0">
         <Label>{label}</Label>
         {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
@@ -314,17 +330,15 @@ export default function WebSearchSettingsPage() {
   const [adapterOptions, setAdapterOptions] = React.useState<AdapterOptions>({})
   const [guardrails, setGuardrails] = React.useState<Guardrails | null>(null)
   const [secretsEncrypted, setSecretsEncrypted] = React.useState(true)
+  const [secretsRefusedWithoutKey, setSecretsRefusedWithoutKey] = React.useState(false)
+  const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
+  const [canWrite, setCanWrite] = React.useState<boolean | null>(null)
+  const readOnly = canWrite === false
 
-  /**
-   * What the server will accept. `allowPrivateHosts` is instance-only and the
-   * PUT schema is strict, so echoing back the value the GET returned would 400
-   * the whole save — the field is displayed, never submitted.
-   */
-  const writableGuardrails = React.useMemo(() => {
-    if (!guardrails) return null
-    const { allowPrivateHosts: _instanceOnly, ...writable } = guardrails
-    return writable
-  }, [guardrails])
+  const writableGuardrails = React.useMemo(
+    () => (guardrails ? toWritableGuardrails(guardrails) : null),
+    [guardrails],
+  )
   const [source, setSource] = React.useState<'tenant' | 'instance'>('instance')
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -351,8 +365,11 @@ export default function WebSearchSettingsPage() {
       setInstalled(adapters)
       setAdapterOptions(Object.fromEntries(adapters.map((adapter) => [adapter.id, { ...adapter.options }])))
       setSource(next.source)
+      setUpdatedAt(next.updatedAt ?? null)
+      setCanWrite(readCanWrite(next))
       setGuardrails(next.guardrails)
       setSecretsEncrypted(next.secretsEncrypted !== false)
+      setSecretsRefusedWithoutKey(next.secretsWithoutKey === 'refused')
       const mergedAdapters = mergeAdapters(next.policy, adapters)
       setPolicy({ ...next.policy, adapters: mergedAdapters })
       setBaseline({
@@ -367,7 +384,7 @@ export default function WebSearchSettingsPage() {
         cacheTtlMs: next.policy.cacheTtlMs,
         escalateToBrowser: next.policy.escalateToBrowser,
         content: next.policy.content,
-        guardrails: next.guardrails,
+        guardrails: toWritableGuardrails(next.guardrails),
         adapterOptions: Object.fromEntries(adapters.map((adapter) => [adapter.id, { ...adapter.options }])),
       })
       setLoadError(null)
@@ -428,24 +445,54 @@ export default function WebSearchSettingsPage() {
       await runMutation({
         context: { contextId: 'agent_orchestrator.web_search.settings' },
         operation: async () => {
-          const call = await apiCall(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(updatedAt ?? NOT_YET_SAVED_VERSION),
+            () => apiCall<{ error?: unknown; updatedAt?: string | null }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) }),
+          )
           if (!call.ok) {
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: () => void load() })) {
+              return
+            }
+            const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
             flash(
-              t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
+              serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
               'error',
             )
             return
           }
           setSource('tenant')
+          setUpdatedAt(call.result?.updatedAt ?? null)
+          const refreshed = isSettings(call.result) && Array.isArray(call.result.installed) ? call.result.installed : []
+          const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
+          const savedOptions = Object.fromEntries(refreshed
+            .filter((adapter) => Object.hasOwn(submittedOptions, adapter.id))
+            .map((adapter) => [adapter.id, adapter.options]))
+          if (refreshed.length) {
+            setInstalled(refreshed)
+            setAdapterOptions((current) => reconcileSavedAdapterSecrets(current, submittedOptions, refreshed))
+          }
           // Moves only for what was actually written, so every other card keeps
           // showing its own unsaved changes.
-          setBaseline((current) => ({ ...current, ...nextBaseline }))
+          setBaseline((current) => ({
+            ...current,
+            ...nextBaseline,
+            ...(Object.keys(savedOptions).length ? {
+              adapterOptions: { ...((nextBaseline.adapterOptions ?? current.adapterOptions ?? {}) as AdapterOptions), ...savedOptions },
+            } : {}),
+          }))
           flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
         },
+      }).catch((error: unknown) => {
+        flash(t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'), 'error')
+        reportTelemetryError(error, {
+          module: 'agent_orchestrator',
+          code: 'agent_orchestrator.web_search_settings_save_failed',
+        })
+      }).finally(() => {
+        setSavingSection(null)
       })
-      setSavingSection(null)
     },
-    [runMutation, t],
+    [runMutation, t, updatedAt, load],
   )
 
   /** The fields a section owns, in the shape the PUT accepts. */
@@ -524,15 +571,6 @@ export default function WebSearchSettingsPage() {
     [sectionPatch, baseline, adapterOptions, policy],
   )
 
-  /**
-   * Everything the screen owns, in the shape the PUT accepts.
-   *
-   * With one Save there is no longer a reason to send a narrowed patch: the
-   * operator commits when the screen as a whole is how they want it, so the
-   * roster, each adapter's tuning and credentials, and the tuning block all go
-   * together. That also removes the per-section baseline bookkeeping that a
-   * partial write needed.
-   */
   const wholePatch = React.useCallback((): Record<string, unknown> => {
     if (!policy) return {}
     return {
@@ -567,9 +605,10 @@ export default function WebSearchSettingsPage() {
   }, [policy, isDirty])
 
   const saveAll = React.useCallback(() => {
-    const patch = wholePatch()
-    void saveSection('all', patch)
-  }, [wholePatch, saveSection])
+    const values = wholePatch()
+    const patch = buildSettingsPatch(values, baseline)
+    void saveSection('all', patch, values)
+  }, [wholePatch, baseline, saveSection])
 
 
   const update = (patch: Partial<Policy>) => {
@@ -588,9 +627,14 @@ export default function WebSearchSettingsPage() {
   }
 
   const updateOption = (adapterId: string, field: string, value: unknown) => {
+    const adapter = installed.find((entry) => entry.id === adapterId)
+    const isSecret = adapter?.fields.find((option) => option.name === field)?.secret
     setAdapterOptions((current) => {
       const next = { ...(current[adapterId] ?? {}) }
-      if (value === undefined) delete next[field]
+      const savedOptions = (baseline.adapterOptions ?? {}) as AdapterOptions
+      const clearedUnsavedSecret =
+        isSecret && value === SECRET_PLACEHOLDER && savedOptions[adapterId]?.[field] === undefined
+      if (value === undefined || clearedUnsavedSecret) delete next[field]
       else next[field] = value
       return { ...current, [adapterId]: next }
     })
@@ -662,6 +706,7 @@ export default function WebSearchSettingsPage() {
       />
 
       <PageBody>
+        {readOnly && canProbe ? <TenantWideReadOnlyNotice className="mb-4" /> : null}
         <Card>
           <CardHeader>
             <CardTitle>{t('agent_orchestrator.settings.webSearch.adapters', 'Adapters')}</CardTitle>
@@ -679,10 +724,15 @@ export default function WebSearchSettingsPage() {
                 encryption cannot. */}
             {!secretsEncrypted ? (
               <p className="mb-3 rounded-md bg-status-warning-bg px-3 py-2 text-xs text-status-warning-text">
-                {t(
-                  'agent_orchestrator.settings.webSearch.secretsPlaintext',
-                  'Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.',
-                )}
+                {secretsRefusedWithoutKey
+                  ? t(
+                      'agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey',
+                      'No tenant encryption key is available right now. Saving an adapter API key encrypts it if a key can be created and is refused otherwise; it is never stored unencrypted. Settings without a key can still be saved.',
+                    )
+                  : t(
+                      'agent_orchestrator.settings.webSearch.secretsPlaintext',
+                      'Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.',
+                    )}
               </p>
             ) : null}
             {policy.adapters.length === 0 ? (
@@ -715,6 +765,7 @@ export default function WebSearchSettingsPage() {
                         onTimeout={(timeoutMs) => updateAdapter(entry.id, { timeoutMs })}
                         onMaxCalls={(maxCallsPerHour) => updateAdapter(entry.id, { maxCallsPerHour })}
                         onOption={(field, value) => updateOption(entry.id, field, value)}
+                        readOnly={readOnly}
                       />
                     ))}
                   </div>
@@ -736,12 +787,14 @@ export default function WebSearchSettingsPage() {
                   )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-6">
+          <CardContent>
+            <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-6 border-0 p-0">
             <FieldGroup title={t('agent_orchestrator.settings.webSearch.groupResolution', 'Resolution')}>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label>{t('agent_orchestrator.settings.webSearch.settleMode', 'Settle mode')}</Label>
                   <Select
+                    disabled={readOnly}
                     value={policy.settleMode}
                     onValueChange={(next) => update({ settleMode: next as Policy['settleMode'] })}
                   >
@@ -777,6 +830,7 @@ export default function WebSearchSettingsPage() {
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label>{t('agent_orchestrator.settings.webSearch.lastResort', 'Last-resort adapter')}</Label>
                   <Select
+                    disabled={readOnly}
                     value={policy.lastResort ?? '__none__'}
                     onValueChange={(next) => update({ lastResort: next === '__none__' ? null : next })}
                   >
@@ -846,6 +900,7 @@ export default function WebSearchSettingsPage() {
                     'Retry in a real browser when a source returns a challenge page.',
                   )}
                   checked={policy.escalateToBrowser}
+                  disabled={readOnly}
                   onChange={(checked) => update({ escalateToBrowser: checked })}
                 />
                 <ToggleRow
@@ -858,6 +913,7 @@ export default function WebSearchSettingsPage() {
                     'Return page text with results, sparing a fetch per link.',
                   )}
                   checked={policy.content.enabledByDefault}
+                  disabled={readOnly}
                   onChange={(checked) => update({ content: { ...policy.content, enabledByDefault: checked } })}
                 />
               </div>
@@ -898,11 +954,11 @@ export default function WebSearchSettingsPage() {
                 </p>
               </div>
             </FieldGroup>
-
+            </fieldset>
           </CardContent>
         </Card>
 
-        <PageSave dirty={anyDirty} saving={savingSection === 'all'} onSave={saveAll} />
+        {readOnly ? null : <PageSave dirty={anyDirty} saving={savingSection === 'all'} onSave={saveAll} />}
 
         <div className="mt-4">
           <WebSearchPreview />

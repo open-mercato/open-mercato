@@ -10,6 +10,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-MUTATION-011: First mutation-capable flow — customers.update_deal_stage
  * driven by customers.account_assistant (Step 5.13 / Phase 3 WS-C).

@@ -13,7 +13,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { CrudForm, type CrudFormGroup, type CrudFormGroupComponentProps } from '@open-mercato/ui/backend/CrudForm'
-import { useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { InjectionSpot, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { projectCalendarCustomValues, useCalendarCustomFields, validateCalendarCustomValues } from './editor/useCalendarCustomFields'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
@@ -49,6 +49,7 @@ import { findStaffAvailabilityConflicts, formatStaffAvailabilityConflict } from 
 import { EventTypePanel } from './editor/EventTypePanel'
 import { eventTypeConfig, eventTypeOptions, isSelectableEventType, selectedEventType, useEventTypeCatalog } from './editor/useEventTypeCatalog'
 import type { ScopedCalendarEventType } from '../../lib/calendar/eventTypeResolver'
+import { extensionPoints } from '../../extension-points'
 
 export interface CalendarEventEditorProps {
   open: boolean
@@ -210,7 +211,7 @@ const EditorBody = React.memo(function EditorBody({
     [update],
   )
   const deal = React.useMemo(
-    () => form.dealId && form.dealLabel ? { id: form.dealId, label: form.dealLabel } : null,
+    () => form.dealId ? { id: form.dealId, label: form.dealLabel } : null,
     [form.dealId, form.dealLabel],
   )
   const capabilities = React.useMemo(() => ({ resourcesEnabled, staffEnabled }), [resourcesEnabled, staffEnabled])
@@ -411,8 +412,8 @@ export function CalendarEventEditor({
         const confirmed = await confirm({
           title: t('ui.forms.unsavedChangesTitle', 'Discard unsaved changes?'),
           description: t('ui.forms.unsavedChangesDescription', 'Your edits will be lost if you leave now.'),
-          confirmText: t('customers.deals.detail.unsavedConfirm', 'Discard changes'),
-          cancelText: t('customers.deals.detail.unsavedCancel', 'Keep editing'),
+          confirmText: t('ui.forms.unsavedChangesDiscard', 'Discard changes'),
+          cancelText: t('ui.forms.unsavedChangesKeep', 'Keep editing'),
           variant: 'destructive',
         })
         if (!confirmed) return
@@ -498,6 +499,19 @@ export function CalendarEventEditor({
   const selectedDefinition = selectedEventType(catalog.items, selectedTypeKey)
   const customFields = useCalendarCustomFields(open, E.customers.customer_interaction, selectedDefinition.behavior.customFieldsetIds)
   const injectionWidgets = useInjectionWidgets(INTERACTION_INJECTION_SPOT)
+  const afterSaveHandlers = React.useRef(new Set<(id: string) => Promise<void>>())
+  const registerAfterSave = React.useCallback((handler: (id: string) => Promise<void>) => {
+    afterSaveHandlers.current.add(handler)
+    return () => { afterSaveHandlers.current.delete(handler) }
+  }, [])
+  const editorWidgetContext = React.useMemo(
+    () => ({ recordId: isEdit ? item?.id : null, registerAfterSave }),
+    [isEdit, item?.id, registerAfterSave],
+  )
+  const showEditorWidgets = open && (selectedDefinition.behavior.baseKind === 'meeting' || selectedDefinition.behavior.baseKind === 'event')
+  const editorSpotId = extensionPoints.hosts.calendarEditor.spotId
+  const editorWidgets = useInjectionWidgets(showEditorWidgets ? editorSpotId : null, { context: editorWidgetContext, triggerOnLoad: true })
+  const editorWidgetsLoading = showEditorWidgets && editorWidgets.loading
   const canCreateType = isSelectableEventType(catalog.items, selectedTypeKey)
   // Mount the form only once everything that shapes its fields has loaded, so
   // the dialog does not paint a short form and then grow when the selected
@@ -513,7 +527,7 @@ export function CalendarEventEditor({
   const handleSubmit = React.useCallback(
     async (values: Record<string, unknown>) => {
       const form = formStateOfValues(values)
-      if (catalogStatus !== 'ready' || customFields.status !== 'ready' || injectionWidgets.loading || injectionWidgets.error) {
+      if (catalogStatus !== 'ready' || customFields.status !== 'ready' || injectionWidgets.loading || injectionWidgets.error || editorWidgetsLoading) {
         throw createCrudFormError(t('customers.calendar.editor.catalogLoadFailed'))
       }
       const definition = selectedEventType(catalogItems, form.category ?? form.kind)
@@ -539,7 +553,7 @@ export function CalendarEventEditor({
       if (!form.title.trim()) {
         fieldErrors.title = t('customers.calendar.editor.validation.titleRequired', 'Title is required')
       }
-      if (!form.relatedTo) {
+      if ((selectedKey === 'email' || (isEdit && initialTypeKey === 'email')) && !form.relatedTo) {
         fieldErrors.relatedTo = t('customers.calendar.editor.validation.relatedToRequired', 'Select a person or company to link this event')
       }
       if (!fieldErrors.ends && !fieldErrors.startTime && !fieldErrors.date && config.hasEnd && !form.allDay && computeDurationMinutes(form) === null) {
@@ -574,6 +588,10 @@ export function CalendarEventEditor({
         payload.scheduledAt = (form.allDay && applicable.allDay ? calendarDayStartInstant(form.date, timezone) : calendarWallTimeToInstant(form.date, time, timezone))!.toISOString()
         payload.timezone = timezone
         payload.allDay = applicable.allDay ? form.allDay : null
+        if (isEdit && item && selectedKey === initialTypeKey) {
+          if (item.raw.timezone == null && timezone === initialValues.timezone) delete payload.timezone
+          if (item.raw.allDay == null && form.allDay === initialValues.allDay) delete payload.allDay
+        }
         payload.durationMinutes = applicable.endTime && !(form.allDay && applicable.allDay) ? computeDurationMinutes(form) : null
         payload.location = applicable.location === 'none' ? null : form.location.trim() || null
         const recurrenceRule = applicable.recurrence ? buildRecurrenceRule(form) : null
@@ -587,6 +605,8 @@ export function CalendarEventEditor({
               name: participant.name,
               email: participant.email,
               status: participant.isCustomer ? 'customer' : 'pending',
+              ...(participant.role ? { role: participant.role } : {}),
+              ...(participant.rsvpStatus ? { rsvpStatus: participant.rsvpStatus } : {}),
             }))
           : null
         if (applicable.people === 'assignee' && staffEnabled !== false) payload.ownerUserId = form.assigneeUserId ?? null
@@ -600,15 +620,16 @@ export function CalendarEventEditor({
         for (const [key, value] of Object.entries(custom)) payload[`cf_${key}`] = value
         // CrudForm supplies the optimistic-lock header (auto-derived from
         // initialValues.updatedAt) via scoped request headers around onSubmit.
-        const submitInteraction = (confirmDiscardInapplicableValues: boolean) => apiCallOrThrow('/api/customers/interactions', {
+        const submitInteraction = (confirmDiscardInapplicableValues: boolean) => apiCallOrThrow<{ id: string }>('/api/customers/interactions', {
           method: isEdit ? 'PUT' : 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(confirmDiscardInapplicableValues
             ? { ...payload, confirmDiscardInapplicableValues: true }
             : payload),
         })
+        let saved
         try {
-          await submitInteraction(false)
+          saved = await submitInteraction(false)
         } catch (error) {
           const fields = typeChangeDiscardFields(error)
           if (!fields) throw error
@@ -634,7 +655,11 @@ export function CalendarEventEditor({
             variant: 'destructive',
           })
           if (!approved) return
-          await submitInteraction(true)
+          saved = await submitInteraction(true)
+        }
+        const savedId = saved?.result?.id ?? item?.id
+        if (savedId) {
+          await Promise.allSettled(Array.from(afterSaveHandlers.current, (handler) => handler(savedId)))
         }
         flash(t('customers.calendar.editor.saved', 'Event saved'), 'success')
         onOpenChange(false)
@@ -652,7 +677,7 @@ export function CalendarEventEditor({
         setSaving(false)
       }
     },
-    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, isEdit, item?.id, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
+    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, editorWidgetsLoading, confirm, initialTypeKey, initialValues.allDay, initialValues.timezone, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -661,30 +686,35 @@ export function CalendarEventEditor({
         id: 'details',
         bare: true,
         component: (ctx) => (
-          <EditorBody
-            values={ctx.values}
-            errors={ctx.errors}
-            setValue={ctx.setValue}
-            open={open}
-            isEdit={isEdit}
-            item={item}
-            conflictScope={conflictScope ?? 'all'}
-            currentUserId={currentUserId ?? null}
-            resourcesEnabled={resourcesEnabled === true}
-            staffEnabled={staffEnabled !== false}
-            saving={saving}
-            catalogItems={catalogItems}
-            catalogReady={catalogStatus === 'ready' && !customFieldsFailed}
-            catalogError={catalogStatus === 'error' || catalogStatus === 'stale'}
-            customFieldsError={customFieldsFailed}
-            onRetryCatalog={retryFailedReads}
-            onSelectedTypeChange={setSelectedTypeKey}
-          />
+          <>
+            <EditorBody
+              values={ctx.values}
+              errors={ctx.errors}
+              setValue={ctx.setValue}
+              open={open}
+              isEdit={isEdit}
+              item={item}
+              conflictScope={conflictScope ?? 'all'}
+              currentUserId={currentUserId ?? null}
+              resourcesEnabled={resourcesEnabled === true}
+              staffEnabled={staffEnabled !== false}
+              saving={saving}
+              catalogItems={catalogItems}
+              catalogReady={catalogStatus === 'ready' && !customFieldsFailed}
+              catalogError={catalogStatus === 'error' || catalogStatus === 'stale'}
+              customFieldsError={customFieldsFailed}
+              onRetryCatalog={retryFailedReads}
+              onSelectedTypeChange={setSelectedTypeKey}
+            />
+            {showEditorWidgets ? (
+              <InjectionSpot spotId={editorSpotId} context={editorWidgetContext} disabled={saving} widgetsOverride={editorWidgets.widgets} />
+            ) : null}
+          </>
         ),
       },
       ...(customFields.fields.length ? [{ id: 'customFields', title: t('entities.customFields.title'), fields: customFields.fields.map((field) => field.id) }] : []),
     ],
-    [open, isEdit, item, conflictScope, currentUserId, resourcesEnabled, staffEnabled, saving, catalogItems, catalogStatus, customFieldsFailed, retryFailedReads, customFields.fields, t],
+    [open, isEdit, item, conflictScope, currentUserId, resourcesEnabled, staffEnabled, saving, catalogItems, catalogStatus, customFieldsFailed, retryFailedReads, customFields.fields, showEditorWidgets, editorSpotId, editorWidgetContext, editorWidgets.widgets, t],
   )
 
   const handleKeyDown = useDialogKeyHandler({
@@ -719,7 +749,7 @@ export function CalendarEventEditor({
         }}
         aria-describedby={undefined}
         dismissible={false}
-        className="flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 bg-background p-0 shadow-xl sm:h-auto sm:max-h-[calc(100dvh-4rem)] sm:w-full sm:max-w-lg sm:rounded-2xl sm:border-0 lg:max-w-3xl"
+        className="flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-clip rounded-none border-0 bg-background p-0 shadow-xl sm:h-auto sm:max-h-[calc(100dvh-4rem)] sm:w-full sm:max-w-lg sm:rounded-2xl sm:border-0 lg:max-w-3xl"
       >
         <VisuallyHidden>
           <DialogTitle>{dialogTitle}</DialogTitle>
@@ -738,7 +768,8 @@ export function CalendarEventEditor({
           </IconButton>
         </div>
         <div
-          className="flex-1 overflow-y-auto"
+          data-error-scroll-container
+          className="min-h-0 flex-1 overflow-y-auto"
           onScroll={() => {
             // Tell the DS date/time fields to close their (controlled) popover
             // so a portalled popover doesn't float over the form or drift away
@@ -776,14 +807,14 @@ export function CalendarEventEditor({
           <Button
             type="button"
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={() => { void requestClose() }}
           >
             {t('customers.calendar.editor.cancel', 'Cancel')}
           </Button>
           <Button
             type="submit"
             form={FORM_ID}
-            disabled={saving || customFields.status !== 'ready' || injectionWidgets.loading || !!injectionWidgets.error || catalog.status !== 'ready' || (mode === 'create' && !canCreateType)}
+            disabled={saving || customFields.status !== 'ready' || injectionWidgets.loading || !!injectionWidgets.error || editorWidgetsLoading || catalog.status !== 'ready' || (mode === 'create' && !canCreateType)}
           >
             {saving ? t('customers.calendar.editor.saving', 'Saving…') : t('customers.calendar.editor.save', 'Save event')}
           </Button>

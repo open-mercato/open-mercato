@@ -4,13 +4,15 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../events'
-import { Message } from '../../messages/data/entities'
+import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+import { hasChannelThreadReadAccess } from '@open-mercato/core/modules/messages/lib/routeHelpers'
 import {
   CommunicationChannel,
   ChannelThreadMapping,
   MessageChannelLink,
   MessageReaction,
 } from '../data/entities'
+import { channelOrgScopeWhere } from '../lib/access-control'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import type { ReactionProcessorPayload } from '../lib/reaction-processor-types'
 import {
@@ -45,6 +47,7 @@ export type ToggleOutboundReactionResult =
       emoji: string
       enqueued: boolean
       replaced: number
+      alreadyPresent?: true
     }
   | {
       status: 'removed'
@@ -57,6 +60,18 @@ export type ToggleOutboundReactionResult =
 
 export const COMMUNICATION_CHANNELS_TOGGLE_OUTBOUND_REACTION_COMMAND_ID =
   'communication_channels.reaction.toggle_outbound'
+
+function existingReactionResult(reaction: MessageReaction): ToggleOutboundReactionResult {
+  return {
+    status: 'added',
+    reactionId: reaction.id,
+    messageId: reaction.messageId,
+    emoji: reaction.emoji,
+    enqueued: false,
+    replaced: 0,
+    alreadyPresent: true,
+  }
+}
 
 /**
  * Combined outbound add/remove command.
@@ -71,8 +86,8 @@ export const COMMUNICATION_CHANNELS_TOGGLE_OUTBOUND_REACTION_COMMAND_ID =
  *   - Applies single-vs-multi semantics:
  *     - WhatsApp-style (multiReactionPerUser=false): deletes prior reactions
  *       from the same internal user on the same message, then inserts the new one.
- *     - Slack-style (multiReactionPerUser=true): inserts; duplicates blocked
- *       by the unique constraint.
+ *     - Slack-style (multiReactionPerUser=true): keeps prior reactions.
+ *   - Returns the existing reaction for an identical add, including insert races.
  *   - Enqueues an `outbound_send` job carrying the new reaction id.
  *   - Emits `communication_channels.reaction.added` synchronously (optimistic).
  *
@@ -113,6 +128,31 @@ const toggleOutboundReactionCommand: CommandHandler<
     if (!message) {
       return { status: 'not_found', reason: 'message not found' }
     }
+    const isSender = message.senderUserId === input.reactedByUserId
+    const recipient = isSender ? null : await findOneWithDecryption(
+      em,
+      MessageRecipient,
+      { messageId: message.id, recipientUserId: input.reactedByUserId, deletedAt: null },
+      undefined,
+      dscope,
+    )
+    if (!isSender && !recipient) {
+      if (message.visibility !== 'public') {
+        return { status: 'not_found', reason: 'message not found' }
+      }
+      const canReadViaChannelThread = await hasChannelThreadReadAccess(
+        ctx,
+        {
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          userId: input.reactedByUserId,
+        },
+        message,
+      )
+      if (!canReadViaChannelThread) {
+        return { status: 'not_found', reason: 'message not found' }
+      }
+    }
     const channelLink = await findOneWithDecryption(
       em,
       MessageChannelLink,
@@ -127,18 +167,15 @@ const toggleOutboundReactionCommand: CommandHandler<
     if (!channelLink) {
       return { status: 'no_channel_link', reason: 'message is not channel-linked' }
     }
-    // Resolve the channel deterministically from the thread→channel mapping.
-    // We MUST NOT fall back to an arbitrary channel matching only
-    // (tenant, org, providerKey): for a tenant with several same-provider
-    // mailboxes owned by different users that would react from the wrong
-    // user's account.
+    // A thread can span multiple channels. React through the conversation that owns this message.
     const mapping = await findOneWithDecryption(
       em,
       ChannelThreadMapping,
       {
         messageThreadId: message.threadId ?? message.id,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
+        externalConversationId: channelLink.externalConversationId,
+        providerKey: channelLink.providerKey,
+        ...dscope,
       },
       undefined,
       dscope,
@@ -152,7 +189,9 @@ const toggleOutboundReactionCommand: CommandHandler<
       {
         id: mapping.channelId,
         tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
+        providerKey: channelLink.providerKey,
+        channelType: channelLink.channelType,
+        ...channelOrgScopeWhere(input.scope.organizationId),
       },
       undefined,
       dscope,
@@ -176,20 +215,13 @@ const toggleOutboundReactionCommand: CommandHandler<
     const capabilities = (resolvedChannel.capabilities as ChannelCapabilities | null) ?? null
 
     if (input.action === 'add') {
+      const reactionScope = { ...dscope, messageId: message.id, reactedByUserId: input.reactedByUserId }
       let replaced = 0
       if (!allowsMultipleReactionsPerUser(capabilities)) {
-        const prior = await findWithDecryption(
-          em,
-          MessageReaction,
-          {
-            messageId: message.id,
-            reactedByUserId: input.reactedByUserId,
-            tenantId: input.scope.tenantId,
-            organizationId: input.scope.organizationId ?? null,
-          },
-          undefined,
-          dscope,
-        )
+        const prior = await findWithDecryption(em, MessageReaction, reactionScope, undefined, dscope)
+        const existing = prior.length === 1 ? prior[0] : undefined
+        if (existing?.emoji === input.emoji) return existingReactionResult(existing)
+
         replaced = prior.length
         for (const row of prior) em.remove(row)
         if (replaced > 0) await em.flush()
@@ -210,6 +242,15 @@ const toggleOutboundReactionCommand: CommandHandler<
         await em.flush()
       } catch (err) {
         if (isUniqueViolation(err)) {
+          // Read the committed row outside the failed insert's identity map.
+          const existing = await findOneWithDecryption(
+            em.fork(),
+            MessageReaction,
+            { ...reactionScope, emoji: input.emoji },
+            undefined,
+            dscope,
+          )
+          if (existing) return existingReactionResult(existing)
           return { status: 'noop', reason: 'duplicate reaction from same user with same emoji' }
         }
         throw err
@@ -225,10 +266,7 @@ const toggleOutboundReactionCommand: CommandHandler<
           messageId: message.id,
           reactionId: reaction.id,
           emoji: input.emoji,
-          conversationId:
-            (channelLink.channelMetadata as Record<string, unknown> | null)?.['thread_id'] as
-              | string
-              | undefined,
+          conversationId: mapping.externalThreadRef,
           scope: {
             tenantId: input.scope.tenantId,
             organizationId: input.scope.organizationId,
@@ -303,10 +341,7 @@ const toggleOutboundReactionCommand: CommandHandler<
         messageId: message.id,
         emoji: input.emoji,
         externalReactionId,
-        conversationId:
-          (channelLink.channelMetadata as Record<string, unknown> | null)?.['thread_id'] as
-            | string
-            | undefined,
+        conversationId: mapping.externalThreadRef,
         scope: {
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId,

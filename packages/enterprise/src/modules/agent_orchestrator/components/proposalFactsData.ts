@@ -1,5 +1,5 @@
 import type { AgentFactView } from './types'
-import { findProposalOption, leadProposalOption } from '../data/proposalEnvelope'
+import { findProposalOption, leadProposalOption, proposalPayloadSource } from '../data/proposalEnvelope'
 
 /**
  * Pure helpers behind the Caseload facts panel. Resolve an agent's declared
@@ -55,11 +55,17 @@ export function formatFactValue(value: unknown, format?: AgentFactView['format']
   return null
 }
 
+function readFactSource(sources: FactSources, source: AgentFactView['source']): unknown {
+  if (source !== 'payload') return sources[source]
+  const resolved = proposalPayloadSource(sources.payload)
+  return resolved.kind === 'record' ? resolved.record : sources.payload
+}
+
 /** Resolve the agent's declared facts; entries whose path resolves to nothing are dropped. */
 export function resolveDeclaredFacts(facts: AgentFactView[], sources: FactSources, locale?: string): ResolvedFact[] {
   return facts
     .map((fact): ResolvedFact | null => {
-      const value = formatFactValue(resolvePath(sources[fact.source], fact.path), fact.format, locale)
+      const value = formatFactValue(resolvePath(readFactSource(sources, fact.source), fact.path), fact.format, locale)
       return value == null ? null : { label: fact.label, value }
     })
     .filter((fact): fact is ResolvedFact => !!fact)
@@ -74,27 +80,25 @@ type ProposalShapedPayload = {
 /**
  * A nested value that looks like a persisted agent proposal payload.
  *
- * Accepts the option envelope (`{ options: [...] }`, flattened onto the option the
- * operator picked — or, absent a pick, the leading one) and the pre-envelope
- * `{ actions }` shape, which still reaches here through workflow input mapping
- * carrying an upstream agent's raw findings.
+ * Accepts only the option envelope (`{ options: [...] }`), flattened onto the
+ * option the operator picked — or, absent a pick, the leading one. An encrypted
+ * payload arrives as a decrypted JSON string, so the value is resolved through
+ * `proposalPayloadSource`.
  */
 function asProposalShaped(value: unknown, selectedOptionId?: string | null): ProposalShapedPayload | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const candidate = value as Record<string, unknown>
-  if (Array.isArray(candidate.options)) {
-    const option = selectedOptionId
-      ? findProposalOption(candidate, selectedOptionId)
-      : leadProposalOption(candidate)
-    if (!option) return null
-    return {
-      actions: option.actions,
-      confidence: option.confidence,
-      rationale: option.rationale ?? candidate.rationale,
-    }
+  const source = proposalPayloadSource(value)
+  if (source.kind !== 'record') return null
+  const candidate = source.record
+  if (!Array.isArray(candidate.options)) return null
+  const option = selectedOptionId
+    ? findProposalOption(candidate, selectedOptionId)
+    : leadProposalOption(candidate)
+  if (!option) return null
+  return {
+    actions: option.actions,
+    confidence: option.confidence,
+    rationale: option.rationale ?? candidate.rationale,
   }
-  if (!Array.isArray(candidate.actions)) return null
-  return candidate as ProposalShapedPayload
 }
 
 export function humanizeKey(key: string): string {

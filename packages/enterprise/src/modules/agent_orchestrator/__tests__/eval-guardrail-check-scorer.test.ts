@@ -107,20 +107,20 @@ describe('guardrail_check scorer', () => {
   })
 
   it('rejects writes without a target, with an unknown kind or with a malformed expectation', () => {
-    expect(parseScorerConfig('guardrail_check', { expect: 'pass' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('guardrail_check', { kind: 'nope', expect: 'pass' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'maybe' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'outcome:needs_review' }, 'write').ok).toBe(true)
-    expect(parseScorerConfig('guardrail_check', { kind: 'pii', expect: 'not_block' }, 'write').ok).toBe(true)
+    expect(parseScorerConfig('guardrail_check', { expect: 'pass' }).ok).toBe(false)
+    expect(parseScorerConfig('guardrail_check', { kind: 'nope', expect: 'pass' }).ok).toBe(false)
+    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'maybe' }).ok).toBe(false)
+    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'outcome:needs_review' }).ok).toBe(true)
+    expect(parseScorerConfig('guardrail_check', { kind: 'pii', expect: 'not_block' }).ok).toBe(true)
   })
 })
 
 describe('projectRunView guardrail checks', () => {
-  it('projects check rows with rule id and outcome from evidence and nothing else', () => {
+  it('projects check rows with the typed rule id and outcome columns and nothing else', () => {
     const run = { input: null, output: null, status: 'completed' } as unknown as AgentRun
     const rows = [
-      { kind: 'abstain_or_review', phase: 'output', result: 'warn', evidence: { ruleId: 'abstain', outcome: 'needs_review', reasons: ['x'] } },
-      { kind: 'pii', phase: 'input', result: 'pass', evidence: null },
+      { kind: 'abstain_or_review', phase: 'output', result: 'warn', ruleId: 'abstain', outcome: 'needs_review', evidence: { reasons: ['x'] } },
+      { kind: 'pii', phase: 'input', result: 'pass', ruleId: null, outcome: null, evidence: { ruleId: 'ignored' } },
     ] as unknown as AgentGuardrailCheck[]
     const view = projectRunView({ run, guardrailChecks: rows })
     expect(view.guardrailChecks).toEqual([

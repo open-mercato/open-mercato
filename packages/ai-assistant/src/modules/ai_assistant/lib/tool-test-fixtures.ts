@@ -47,6 +47,10 @@ export const toolFixtures: Record<string, ToolFixture> = {
   'meta.update_task_plan': f({
     input: { tasks: [{ label: 'Search records', toolName: 'customers.list_people' }] },
   }),
+  'meta.cite_sources': f({
+    input: { refs: ['customers:customer_deal:00000000-0000-0000-0000-000000000000'] },
+    note: 'Outside chat there is no ledger, so every ref is rejected.',
+  }),
   'attachments.list_record_attachments': f({
     input: { entityType: 'customers:person', recordId: '00000000-0000-0000-0000-000000000000', limit: 5 },
     note: 'Empty result is a valid response; we only assert shape.',

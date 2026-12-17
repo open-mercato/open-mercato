@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getAppBaseUrl, toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createConnectedChannelRow, MailboxAlreadyConnectedError } from '../../../../../lib/connect-channel'
+import {
+  ChannelSubjectMismatchError,
+  createConnectedChannelRow,
+  MailboxAlreadyConnectedError,
+  ReconnectTargetInvalidError,
+} from '../../../../../lib/connect-channel'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   consumeOAuthStateOnce,
@@ -17,6 +25,8 @@ import {
 } from '../../../../../lib/oauth-state'
 import { OAUTH_RESULT_QUERY_PARAM } from '../../../../../lib/oauth-result'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { persistChannelCredentials, type ChannelCredentialsService } from '../../../../../lib/channel-credentials'
+import { emitCommunicationChannelsEvent } from '../../../../../events'
 
 const logger = createLogger('communication_channels').child({ component: 'oauth-callback' })
 
@@ -31,7 +41,7 @@ type RouteContext = {
   params: Promise<{ provider: string }> | { provider: string }
 }
 
-type CredentialsServiceLike = {
+type CredentialsServiceLike = Pick<ChannelCredentialsService, 'saveInstance'> & {
   resolve: (
     integrationId: string,
     scope: { organizationId: string; tenantId: string; userId?: string | null },
@@ -41,6 +51,14 @@ type CredentialsServiceLike = {
     credentials: Record<string, unknown>,
     scope: { organizationId: string; tenantId: string; userId?: string | null },
   ) => Promise<void>
+}
+
+type RbacServiceLike = {
+  userHasAllFeatures: (
+    userId: string,
+    features: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
 }
 
 function redirectWithFlash(
@@ -76,8 +94,45 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const stateParam = url.searchParams.get('state') ?? ''
   const error = url.searchParams.get('error')
 
+  const auth = await getAuthFromRequest(req)
+  const cookieValue = req.headers.get('cookie') ?? ''
+  const stateCookie = parseCookie(cookieValue, COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME)
+
+  // Handle provider-side cancellation / error (e.g. `error=access_denied`).
+  // Verify the state cookie when possible so the user returns to the page that
+  // started the flow (such as Calendar Hub) instead of losing context, and
+  // consume the state nonce when valid so cancelled states cannot be replayed.
   if (error) {
-    return redirectWithFlash(req, DEFAULT_OAUTH_RETURN_URL, { type: 'error', code: error, provider })
+    let errorReturnUrl = DEFAULT_OAUTH_RETURN_URL
+    if (auth?.sub && auth.tenantId && stateCookie) {
+      try {
+        const verified = verifyOAuthState({
+          cookie: stateCookie,
+          expectedUserId: auth.sub as string,
+          expectedProviderKey: provider,
+          expectedState: stateParam || undefined,
+        })
+        if (verified.tenantId === auth.tenantId) {
+          errorReturnUrl = normalizeOAuthReturnUrl(verified.returnUrl, DEFAULT_OAUTH_RETURN_URL)
+          try {
+            const container = await createRequestContainer()
+            const cache = (() => { try { return container.resolve('cache') } catch { return null } })()
+            if (
+              cache &&
+              typeof (cache as OAuthStateConsumeStore).has === 'function' &&
+              typeof (cache as OAuthStateConsumeStore).set === 'function'
+            ) {
+              await consumeOAuthStateOnce(cache as OAuthStateConsumeStore, verified)
+            }
+          } catch {
+            // Best-effort consumption on cancellation error
+          }
+        }
+      } catch {
+        // Fall back safely to default returnUrl on invalid/expired state
+      }
+    }
+    return redirectWithFlash(req, errorReturnUrl, { type: 'error', code: error, provider })
   }
   if (!code || !stateParam) {
     return redirectWithFlash(req, DEFAULT_OAUTH_RETURN_URL, {
@@ -87,7 +142,6 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     })
   }
 
-  const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {
     return redirectWithFlash(req, DEFAULT_OAUTH_RETURN_URL, {
       type: 'error',
@@ -104,9 +158,6 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
-
-  const cookieValue = req.headers.get('cookie') ?? ''
-  const stateCookie = parseCookie(cookieValue, COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME)
 
   let statePayload
   try {
@@ -142,6 +193,36 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // Exchange the code via the adapter.
   const container = await createRequestContainer()
 
+  // Validate active organization scope and detect organization switch between initiate and callback.
+  const validatedOrgScope = await resolveValidatedOrganizationScopeForOAuth({
+    container,
+    auth,
+    request: req,
+  })
+  if (validatedOrgScope.rejected || validatedOrgScope.empty) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'organization_mismatch',
+      provider,
+    })
+  }
+  const currentOrgId = adapter.channelType === 'calendar'
+    ? validatedOrgScope.organizationId
+    : auth.orgId ?? null
+  const stateOrgId = statePayload.organizationId ?? null
+  const isOrgLessReconnect = Boolean(statePayload.reconnectChannelId && stateOrgId === null)
+  const orgMismatch = validatedOrgScope.isAllOrganizations
+    ? stateOrgId !== null && !validatedOrgScope.isOrganizationPermitted(stateOrgId)
+    : (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
+      (!isOrgLessReconnect && adapter.channelType === 'calendar' && currentOrgId !== null && stateOrgId === null)
+  if (orgMismatch) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'organization_mismatch',
+      provider,
+    })
+  }
+
   // Single-use consume: reject a captured valid cookie replayed within the TTL.
   const resolved = (() => { try { return container.resolve('cache') } catch { return null } })()
   if (
@@ -162,6 +243,40 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
+
+  // Enforce connect permissions on the callback leg too (for example
+  // `calendar_sync.connect` + `communication_channels.connect_user_channel`).
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
+  const rbac = (() => {
+    try {
+      return container.resolve('rbacService') as RbacServiceLike
+    } catch {
+      return null
+    }
+  })()
+  if (extraRequiredFeatures.length > 0) {
+    const requiredFeatures = Array.from(
+      new Set(['communication_channels.connect_user_channel', ...extraRequiredFeatures]),
+    )
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'forbidden',
+        provider,
+      })
+    }
+    const allowed = await rbac.userHasAllFeatures(auth.sub as string, requiredFeatures, {
+      tenantId: statePayload.tenantId,
+      organizationId: statePayload.organizationId ?? currentOrgId ?? null,
+    })
+    if (!allowed) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'forbidden',
+        provider,
+      })
+    }
+  }
   const credentialsService = (() => {
     try {
       return container.resolve('integrationCredentialsService') as CredentialsServiceLike
@@ -175,8 +290,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // actionable code rather than attempting an exchange with empty credentials.
   const oauthClientCredentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: statePayload.tenantId,
-    organizationId: statePayload.organizationId ?? null,
-  }, { requireComplete: true })
+    organizationId: statePayload.organizationId ?? currentOrgId ?? null,
+  }, {
+    requireComplete: true,
+    fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,
+  })
   if (!oauthClientCredentials) {
     return redirectWithFlash(req, returnUrl, {
       type: 'error',
@@ -214,70 +332,45 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     })
   }
 
-  // Persist the encrypted credentials under a per-user `integration_credentials`
-  // row, then create / update the per-user `CommunicationChannel`.
+  // Persist the encrypted credentials in the channel's own per-user
+  // `integration_credentials` row, once the channel to connect is known.
   const em = (container.resolve('em') as EntityManager).fork()
-  // Per-user scope: pass `userId` so the credentials service writes to a
-  // user-scoped row instead of overwriting the tenant-wide row. Without this,
-  // two users on the same tenant share one credentials row (see review R2-C1
-  // / N1, 2026-05-26).
-  const credentialsScope = {
-    tenantId: statePayload.tenantId,
-    organizationId: statePayload.organizationId ?? statePayload.tenantId,
-    userId: auth.sub as string,
-  }
-  let credentialsRefId: string | null = null
-  let credentialsPersisted = false
-  if (credentialsService?.save) {
-    try {
-      // Save under a per-provider integration id namespace; per-user scoping is
-      // recorded on `IntegrationCredentials.user_id` via the `scope.userId`.
-      // Arg order MUST be (integrationId, credentials, scope) — matches the real
-      // CredentialsService signature; the legacy reversed order corrupted the
-      // saved row by writing the scope object into the credentials field.
-      await credentialsService.save(
-        `channel_${provider}`,
-        {
-          ...exchange.credentials,
-          userId: auth.sub,
-          expiresAt: exchange.expiresAt ? exchange.expiresAt.toISOString() : undefined,
-        },
-        credentialsScope,
-      )
-      credentialsPersisted = true
-    } catch (err) {
-      logger.warn(
-        'persisting credentials failed for provider',
-        { provider, err },
-      )
-    }
-  }
-  // Resolve the saved row's id so we can link `channel.credentialsRef` to it.
-  // `credentialsService.save` is `void`-returning by contract, so we re-find the
-  // row immediately afterwards. Best-effort — null is acceptable; the channel
-  // creation below will downgrade to `requires_reauth` so workers don't poll
-  // a credential-less channel.
-  if (credentialsPersisted) {
-    try {
-      const { IntegrationCredentials } = await import('@open-mercato/core/modules/integrations/data/entities')
-      const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
-      const row = await findOneWithDecryption(
-        em,
-        IntegrationCredentials,
-        {
-          integrationId: `channel_${provider}`,
-          tenantId: credentialsScope.tenantId,
-          organizationId: credentialsScope.organizationId,
-          userId: credentialsScope.userId,
-          deletedAt: null,
-        },
-        undefined,
-        credentialsScope,
-      )
-      credentialsRefId = (row as { id?: string } | null)?.id ?? null
-    } catch {
-      credentialsRefId = null
-    }
+  const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
+  let persistedRef: string | null = null
+  const issuingClientId =
+    typeof oauthClientCredentials.clientId === 'string' && oauthClientCredentials.clientId.trim().length > 0
+      ? oauthClientCredentials.clientId.trim()
+      : undefined
+  const persistCredentials = async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
+    (persistedRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
+      providerKey: provider,
+      channelId: target.channelId,
+      em: target.em,
+      credentials: {
+        ...exchange.credentials,
+        ...(issuingClientId ? { oauthClientId: issuingClientId } : {}),
+        userId: auth.sub,
+        expiresAt: exchange.expiresAt ? exchange.expiresAt.toISOString() : undefined,
+      },
+      scope: {
+        tenantId: statePayload.tenantId,
+        organizationId: target.organizationId ?? statePayload.tenantId,
+        userId: auth.sub as string,
+      },
+    }))
+
+  // Fast-fail subject mismatch when state bound an expectedSubject for reconnect
+  // before touching the database or persisting credentials.
+  const exchangeSubject =
+    typeof exchange.providerSubject === 'string' && exchange.providerSubject.trim().length > 0
+      ? exchange.providerSubject.trim()
+      : null
+  if (statePayload.expectedSubject && exchangeSubject !== statePayload.expectedSubject) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'account_mismatch',
+      provider,
+    })
   }
 
   const externalIdentifier = exchange.externalIdentifier ?? null
@@ -294,12 +387,30 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       providerKey: provider,
       displayName,
       externalIdentifier,
-      credentialsRefId,
+      credentialsRefId: null,
+      persistCredentials,
       userId: auth.sub as string,
       scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
-      adoptUnidentifiedChannel: Boolean(externalIdentifier),
+      adoptUnidentifiedChannel: Boolean(externalIdentifier) && !statePayload.reconnectChannelId,
+      initialChannelState: exchange.initialChannelState,
+      ...(exchangeSubject ? { providerSubject: exchangeSubject } : {}),
+      ...(statePayload.reconnectChannelId ? { reconnectChannelId: statePayload.reconnectChannelId } : {}),
     })
   } catch (err) {
+    if (err instanceof ChannelSubjectMismatchError) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'account_mismatch',
+        provider,
+      })
+    }
+    if (err instanceof ReconnectTargetInvalidError) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'reconnect_target_invalid',
+        provider,
+      })
+    }
     // Same mailbox already connected via another provider — don't create a second
     // channel that double-ingests every message; send the user back with a flash.
     if (err instanceof MailboxAlreadyConnectedError) {
@@ -313,9 +424,34 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     throw err
   }
 
-  if (credentialsRefId === null) {
+  if (!persistedRef) {
+    await emitCommunicationChannelsEvent(
+      'communication_channels.channel.requires_reauth',
+      {
+        channelId: channel.id,
+        providerKey: channel.providerKey,
+        channelType: channel.channelType,
+        reason: 'credentials_persist_failed',
+        tenantId: statePayload.tenantId,
+        organizationId: channel.organizationId ?? null,
+      },
+      { persistent: true },
+    )
     return redirectWithFlash(req, returnUrl, { type: 'error', code: 'credentials_persist_failed', provider })
   }
+
+  await emitCommunicationChannelsEvent(
+    'communication_channels.channel.connected',
+    {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      channelType: channel.channelType,
+      userId: channel.userId ?? null,
+      tenantId: statePayload.tenantId,
+      organizationId: channel.organizationId ?? null,
+    },
+    { persistent: true },
+  )
 
   // Spec C § Phase C5 — best-effort push registration for OAuth providers
   // that support it (Gmail). Same shape as the credential-connect
@@ -324,18 +460,22 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // "Re-register push" on the channels page.
   const adapterSupportsPush =
     typeof adapter.registerPush === 'function' && typeof adapter.unregisterPush === 'function'
-  if (
-    adapterSupportsPush &&
-    statePayload.organizationId &&
-    provider === 'gmail'
-  ) {
+  const pushScopeOrgId = statePayload.organizationId
+  const pushUrlAllowed =
+    typeof adapter.resolvePushNotificationUrl !== 'function' ||
+    (pushScopeOrgId
+      ? adapter.resolvePushNotificationUrl({
+          scope: { tenantId: statePayload.tenantId, organizationId: pushScopeOrgId },
+        }) !== null
+      : false)
+  if (adapterSupportsPush && pushScopeOrgId && pushUrlAllowed) {
     try {
       const { pushRegister } = await import('../../../../../commands/push-register')
       await pushRegister({
         container,
         scope: {
           tenantId: statePayload.tenantId,
-          organizationId: statePayload.organizationId,
+          organizationId: pushScopeOrgId,
           userId: auth.sub as string,
         },
         input: { channelId: channel.id },

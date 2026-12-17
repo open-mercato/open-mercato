@@ -11,16 +11,20 @@ import {
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-} from './agentRuntime'
+} from './errors'
 import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
+  isAgentRunCancelledError,
+  isRuntimeOverrideDisabledError,
 } from './errors'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from './admission'
 import { invokeDeniedBody, principalMissingBody } from '../access/invokeDenial'
 import { integritySummarySchema, loadRunIntegritySummary, type IntegritySummary } from '../guardrails/integrity/summary'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 /**
  * The request/response/error contract shared by every HTTP door that runs one
@@ -45,6 +49,18 @@ export const guardrailBlockedErrorSchema = agentRunErrorSchema.extend({
 export const callSettingsUnsupportedErrorSchema = agentRunErrorSchema.extend({
   code: z.literal('agent_call_settings_unsupported'),
 })
+
+/** 400 body when per-call model settings target an agent declaring `allowRuntimeOverride: false`. */
+export const runtimeOverrideDisabledErrorSchema = agentRunErrorSchema.extend({
+  code: z.literal('runtime_override_disabled'),
+})
+
+export function runtimeOverrideDisabledResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'This agent does not allow per-call model settings', code: 'runtime_override_disabled' },
+    { status: 400 },
+  )
+}
 
 /** 500 body for a failure this route could not classify — it names itself. */
 export const unclassifiedErrorSchema = agentRunErrorSchema.extend({
@@ -192,12 +208,13 @@ export type AgentRunErrorResponseOptions = {
 }
 
 /** Maps a failed `agentRuntime.run` to the shared HTTP error contract. */
-export function agentRunErrorResponse(
+export async function agentRunErrorResponse(
   err: unknown,
   agentId: string,
   runId: string | null,
   options: AgentRunErrorResponseOptions = {},
-): NextResponse {
+): Promise<NextResponse> {
+  if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
   if (err instanceof AgentNotFoundError) {
     return NextResponse.json({ error: 'Agent not found', code: 'agent_not_found' }, { status: 404 })
   }
@@ -213,6 +230,7 @@ export function agentRunErrorResponse(
       { status: 422 },
     )
   }
+  if (isRuntimeOverrideDisabledError(err)) return runtimeOverrideDisabledResponse()
   // Subclass FIRST: a guardrail block is a policy verdict, not a model bug —
   // the typed reason (kind/phase/set version) must reach the client instead
   // of the generic invalid-output message (data-honesty spec §3.6).
@@ -239,6 +257,12 @@ export function agentRunErrorResponse(
     return NextResponse.json(
       { error: 'The agent run timed out before producing a result', code: 'agent_run_timeout' },
       { status: 422 },
+    )
+  }
+  if (isAgentRunCancelledError(err)) {
+    return NextResponse.json(
+      { error: 'The agent run was cancelled before producing a result', code: 'agent_run_cancelled' },
+      { status: 499 },
     )
   }
   if (isAgentCapacityError(err)) {

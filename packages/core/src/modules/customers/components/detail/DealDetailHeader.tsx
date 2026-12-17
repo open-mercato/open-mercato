@@ -4,7 +4,8 @@ import * as React from 'react'
 import Link from 'next/link'
 import { Save, Trash2, Users, Workflow } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -13,7 +14,9 @@ import { ObjectHistoryButton } from './ObjectHistoryButton'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { formatFallbackLabel } from './utils'
 import { isTerminalPipelineOutcomeLabel } from './pipelineStageUtils'
+import { formatCalendarDay } from '../../lib/displayDate'
 import { StageSelectMenu, type StageSelectOption } from './StageSelectMenu'
+import { CreatedByFact } from './CreatedByFact'
 
 type DealAssociation = {
   id: string
@@ -36,6 +39,8 @@ type DealDetailHeaderProps = {
     organizationId: string | null
   }
   owner?: { id: string; name: string; email: string } | null
+  createdByUserId?: string | null
+  createdByName?: string | null
   people: DealAssociation[]
   companies: DealAssociation[]
   pipelineName?: string | null
@@ -55,6 +60,7 @@ type DealDetailHeaderProps = {
   onStageChange?: (stageId: string) => Promise<void> | void
   /** @deprecated See `stageOptions`. */
   isStageSaving?: boolean
+  canManage?: boolean
   onSave: () => void
   onDelete: () => Promise<void> | void
   isDirty: boolean
@@ -74,11 +80,9 @@ function formatCurrency(amount: string | null, currency: string | null): string 
   }
 }
 
-function formatDate(value: string | null): string | null {
+function formatDate(value: string | null, locale: string): string | null {
   if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  return formatDisplayDate(value, locale)
 }
 
 type HeaderChipVariant = 'info' | 'warning' | 'success' | 'error' | 'neutral'
@@ -123,6 +127,8 @@ function HeaderChip({
 export function DealDetailHeader({
   deal,
   owner,
+  createdByUserId,
+  createdByName,
   people,
   companies,
   pipelineName,
@@ -132,6 +138,7 @@ export function DealDetailHeader({
   currentStageId = null,
   onStageChange,
   isStageSaving = false,
+  canManage = true,
   onSave,
   onDelete,
   isDirty,
@@ -139,12 +146,13 @@ export function DealDetailHeader({
   actions,
 }: DealDetailHeaderProps) {
   const t = useT()
+  const locale = useLocale()
   const amountLabel = React.useMemo(
     () => formatCurrency(deal.valueAmount, deal.valueCurrency),
     [deal.valueAmount, deal.valueCurrency],
   )
-  const createdAtLabel = React.useMemo(() => formatDate(deal.createdAt), [deal.createdAt])
-  const expectedCloseLabel = React.useMemo(() => formatDate(deal.expectedCloseAt), [deal.expectedCloseAt])
+  const createdAtLabel = React.useMemo(() => formatDate(deal.createdAt, locale), [deal.createdAt, locale])
+  const expectedCloseLabel = React.useMemo(() => formatCalendarDay(deal.expectedCloseAt, locale), [deal.expectedCloseAt, locale])
   const { data: statusDictionary } = useCustomerDictionary('deal-statuses', 0, deal.organizationId ?? null)
   const statusEntry = deal.status ? statusDictionary?.map?.[deal.status] : null
   const companyLabel = React.useMemo(() => {
@@ -162,7 +170,7 @@ export function DealDetailHeader({
   const statusLabel = statusEntry?.label ?? (deal.status ? formatFallbackLabel(deal.status) : null)
   const showStatusChip = statusLabel && (!deal.closureOutcome || !isTerminalPipelineOutcomeLabel(deal.status))
   const pipelineBadgeLabel = pipelineName ?? null
-  const legacyStageMenu = stageOptions.length > 0 && !deal.closureOutcome && typeof onStageChange === 'function' ? (
+  const legacyStageMenu = canManage && stageOptions.length > 0 && !deal.closureOutcome && typeof onStageChange === 'function' ? (
     <StageSelectMenu
       stages={stageOptions}
       currentStageId={currentStageId}
@@ -204,6 +212,12 @@ export function DealDetailHeader({
                 </span>
               </HeaderFact>
             ) : null}
+            <CreatedByFact
+              createdByUserId={createdByUserId}
+              createdByName={createdByName}
+              ownerUserId={owner?.id}
+              ownerName={owner?.name}
+            />
             {expectedCloseLabel ? (
               <HeaderFact label={t('customers.deals.detail.facts.expectedClose', 'Expected close')}>
                 <span className={cn(expectedCloseOverdue && 'text-status-error-text')}>{expectedCloseLabel}</span>
@@ -262,28 +276,32 @@ export function DealDetailHeader({
             organizationId={deal.organizationId ?? undefined}
             includeRelated
           />
-          <IconButton
-            variant="outline"
-            size="sm"
-            type="button"
-            aria-label={t('customers.deals.detail.actions.delete', 'Delete')}
-            className="h-8 w-8 rounded-md"
-            onClick={() => {
-              void onDelete()
-            }}
-          >
-            <Trash2 className="size-4" />
-          </IconButton>
-          <Button
-            type="button"
-            size="sm"
-            onClick={onSave}
-            disabled={!isDirty || isSaving}
-            className="h-8 rounded-md px-3"
-          >
-            <Save className="size-4" />
-            {t('customers.deals.detail.actions.save', 'Save')}
-          </Button>
+          {canManage ? (
+            <>
+              <IconButton
+                variant="outline"
+                size="sm"
+                type="button"
+                aria-label={t('customers.deals.detail.actions.delete', 'Delete')}
+                className="h-8 w-8 rounded-md"
+                onClick={() => {
+                  void onDelete()
+                }}
+              >
+                <Trash2 className="size-4" />
+              </IconButton>
+              <Button
+                type="button"
+                size="sm"
+                onClick={onSave}
+                disabled={!isDirty || isSaving}
+                className="h-8 rounded-md px-3"
+              >
+                <Save className="size-4" />
+                {t('customers.deals.detail.actions.save', 'Save')}
+              </Button>
+            </>
+          ) : null}
         </div>
         {secondaryActions}
       </div>

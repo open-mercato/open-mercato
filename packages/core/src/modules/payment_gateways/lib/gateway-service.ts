@@ -1,7 +1,9 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import { LockMode, QueryOrder } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { PrivacyRecordRef, PrivacyScope } from '@open-mercato/shared/modules/privacy'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -27,12 +29,14 @@ import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, t
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemainingExact,
   assertNothingCapturedBeforeCancel,
+  hasCapturedOrReservedFunds,
   releaseCaptureAmountExact,
   reserveCaptureAmountExact,
   settleCapturedAmountExact,
@@ -69,6 +73,12 @@ function assertManualActionAllowed(action: ManualGatewayAction, transaction: Gat
   if (!canApplyManualAction(action, current)) {
     throw conflict(`Cannot ${action} a payment in status "${current}"`)
   }
+}
+
+function wasRetryableFailure(transaction: GatewayTransaction): boolean {
+  const { status } = readGatewayMetadata(transaction.gatewayMetadata)
+  if (typeof status !== 'string' || !transaction.gatewayStatus) return false
+  return getGatewayAdapter(transaction.providerKey)?.mapStatus(status, transaction.gatewayStatus) === 'pending'
 }
 
 type AdapterResultStatusOutcome = 'applied' | 'unchanged' | 'incompatible'
@@ -186,18 +196,21 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     throw new Error('Transaction is missing provider session id')
   }
 
-  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown> & { tenantId: string; organizationId: string }) {
+  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown> & { tenantId: string; organizationId: string }, transaction: GatewayTransaction) {
     type PaymentGatewayEventId = Parameters<typeof emitPaymentGatewayEvent>[0]
     const eventMap: Partial<Record<UnifiedPaymentStatus, PaymentGatewayEventId>> = {
       authorized: 'payment_gateways.payment.authorized',
       captured: 'payment_gateways.payment.captured',
+      partially_captured: 'payment_gateways.payment.partially_captured',
+      partially_refunded: 'payment_gateways.payment.partially_refunded',
+      expired: 'payment_gateways.session.expired',
       failed: 'payment_gateways.payment.failed',
       refunded: 'payment_gateways.payment.refunded',
       cancelled: 'payment_gateways.payment.cancelled',
     }
     const eventId = eventMap[status]
     if (!eventId) return
-    await emitPaymentGatewayEvent(eventId, payload, { tenantId: payload.tenantId, organizationId: payload.organizationId })
+    await emitPaymentGatewayEvent(eventId, payload, organizationEventScope(transaction))
   }
 
   async function writeTransactionLog(
@@ -391,7 +404,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           providerKey: transaction.providerKey,
           organizationId: transaction.organizationId,
           tenantId: transaction.tenantId,
-        })
+        }, transaction)
       }
       await input.afterCommit(transaction, result)
       return result
@@ -465,7 +478,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       status: transaction.unifiedStatus,
       organizationId: transaction.organizationId,
       tenantId: transaction.tenantId,
-    })
+    }, organizationEventScope(transaction))
     await writeTransactionLog(
       transaction.providerKey,
       scope,
@@ -825,9 +838,16 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction.providerKey,
           { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
         )
+        const currencyCode = transaction.currencyCode?.trim().toUpperCase()
+        const currencyDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
+        const amount = parseDecimal(transaction.amount)
+        const expectedAmount = amount && currencyCode && currencyDecimalPlaces !== null
+          ? restoreMoney({ amount: amount.toFixed(), currencyCode, currencyDecimalPlaces })
+          : null
         status = await adapter.getStatus({
           sessionId: readProviderSessionId(transaction),
           credentials,
+          expectedAmount,
         })
       } catch (error) {
         try {
@@ -852,6 +872,9 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       const outcome = await em.fork().transactional(async (tx) => {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
         const lockedStatus = locked.unifiedStatus as UnifiedPaymentStatus
+        if (status.status === 'cancelled' && hasCapturedOrReservedFunds(locked)) {
+          return { applied: false, previousStatus: lockedStatus, retainedStatus: lockedStatus }
+        }
         if (!isValidTransition(lockedStatus, status.status)) {
           return { applied: false, previousStatus: lockedStatus }
         }
@@ -866,7 +889,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
 
       if (!outcome.applied) {
         await stampLastPolledAt(transaction, polledAt)
-        return status
+        return outcome.retainedStatus ? { ...status, status: outcome.retainedStatus } : status
       }
 
       try {
@@ -886,7 +909,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         previousStatus: outcome.previousStatus,
         organizationId: transaction.organizationId,
         tenantId: transaction.tenantId,
-      })
+      }, transaction)
       await writeTransactionLog(
         transaction.providerKey,
         { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
@@ -916,19 +939,26 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       const { transaction, previousStatus, impliedCaptureStatus, shouldApplyStatus } = await em.fork().transactional(async (tx) => {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
         const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
-        const implied = resolveImpliedCaptureStatus(currentStatus, update.unifiedStatus)
-        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null
+        const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
+        const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
+        const canRecoverCapture = recoverableFailure || (isTerminalUncaptured && update.webhookEvent?.processed === true)
+        const implied = resolveImpliedCaptureStatus(canRecoverCapture ? 'pending' : currentStatus, update.unifiedStatus)
+        const recordsProviderCapture = update.unifiedStatus === 'captured' && canRecoverCapture
+        const cancellationWouldHideCapturedFunds = update.unifiedStatus === 'cancelled' && hasCapturedOrReservedFunds(locked)
+        const canTransition = !cancellationWouldHideCapturedFunds && (
+          isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
+        )
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
           if (implied) alignCapturedAmountWithStatus(locked, implied)
           locked.unifiedStatus = update.unifiedStatus
           alignCapturedAmountWithStatus(locked, update.unifiedStatus)
         }
-        if (update.providerStatus) {
-          locked.gatewayStatus = update.providerStatus
-        }
-        if (update.providerData) {
-          locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), ...update.providerData }
+        if (applies || !recoverableFailure) {
+          if (update.providerStatus) locked.gatewayStatus = update.providerStatus
+          if (update.providerData) {
+            locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), ...update.providerData }
+          }
         }
         if (update.webhookEvent) {
           const webhookLog = readWebhookLog(locked.webhookLog)
@@ -959,18 +989,20 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           tenantId: transaction.tenantId,
         }
         if (impliedCaptureStatus) {
-          await emitStatusEvent(impliedCaptureStatus, { ...eventPayload, previousStatus })
+          await emitStatusEvent(impliedCaptureStatus, { ...eventPayload, previousStatus }, transaction)
         }
         await emitStatusEvent(update.unifiedStatus, {
           ...eventPayload,
           previousStatus: impliedCaptureStatus ?? previousStatus,
-        })
+        }, transaction)
       }
+      const captureNotApplied = !shouldApplyStatus && update.unifiedStatus === 'captured'
+        && previousStatus !== 'captured' && previousStatus !== 'partially_refunded' && previousStatus !== 'refunded'
       await writeTransactionLog(
         transaction.providerKey,
         { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
         transaction.id,
-        shouldApplyStatus ? 'info' : 'warn',
+        shouldApplyStatus ? 'info' : captureNotApplied ? 'error' : 'warn',
         shouldApplyStatus ? 'Payment status synchronized from webhook' : 'Webhook received with no status transition',
         {
           previousStatus,
@@ -980,6 +1012,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           eventType: update.webhookEvent?.eventType ?? null,
           idempotencyKey: update.webhookEvent?.idempotencyKey ?? null,
         },
+        captureNotApplied ? 'payment_gateways.webhook_capture_not_applied' : undefined,
       )
     },
 
@@ -1042,6 +1075,67 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         },
         scope,
       )
+    },
+
+    async clearPersonalData(
+      scope: PrivacyScope,
+      transactionIds: readonly string[],
+      options?: { dryRun?: boolean; em?: EntityManager },
+    ): Promise<PrivacyRecordRef[]> {
+      if (!scope.tenantId || transactionIds.length === 0) return []
+      const normalizedIds = Array.from(
+        new Set(transactionIds.filter((id) => typeof id === 'string' && id.trim().length > 0)),
+      )
+      if (normalizedIds.length === 0) return []
+
+      const targetEm = options?.em ?? em
+      const baseWhere: Record<string, unknown> = {
+        tenantId: scope.tenantId,
+        ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+      }
+
+      const transactions = await findWithDecryption(
+        targetEm,
+        GatewayTransaction,
+        { ...baseWhere, id: { $in: normalizedIds } },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )
+      if (transactions.length === 0) return []
+
+      const foundTxIds = transactions.map((tx) => tx.id)
+      const operations = await targetEm.find(GatewayPaymentOperation, {
+        ...baseWhere,
+        transactionId: { $in: foundTxIds },
+      })
+
+      const touched: PrivacyRecordRef[] = [
+        ...transactions.map((tx) => ({
+          entityType: 'payment_gateways:gateway_transaction',
+          recordId: tx.id,
+          organizationId: tx.organizationId ?? null,
+        })),
+        ...operations.map((op) => ({
+          entityType: 'payment_gateways:gateway_payment_operation',
+          recordId: op.id,
+          organizationId: op.organizationId ?? null,
+        })),
+      ]
+
+      if (!options?.dryRun) {
+        for (const tx of transactions) {
+          tx.gatewayMetadata = null
+          tx.webhookLog = null
+          tx.redirectUrl = null
+          tx.clientSecret = null
+        }
+        for (const op of operations) {
+          op.result = null
+        }
+        await targetEm.flush()
+      }
+
+      return touched
     },
   }
 }

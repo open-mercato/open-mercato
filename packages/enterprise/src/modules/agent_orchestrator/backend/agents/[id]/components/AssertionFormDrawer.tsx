@@ -19,11 +19,14 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 // TYPE-ONLY import — erased at compile time, so the scorer registry (zod schemas,
 // score bodies, PII regexes) never enters the client bundle. Descriptors arrive at
 // runtime from GET /eval-scorers.
 import type { ScorerDescriptor, ScorerField } from '../../../../lib/eval/types'
 import type { AssertionRow } from './EvaluationTab'
+import { TargetedRubricLibraryField } from './RubricLibraryField'
+import { findConfigLengthError, mapAssertionConfigError } from './assertionConfigErrors'
 
 /** Namespaced so two scorers can expose a field of the same name. */
 const CONFIG_FIELD_PREFIX = 'cfg__'
@@ -123,11 +126,11 @@ function ScorerSliderField({
  */
 export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, onSaved }: AssertionFormDrawerProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const isEdit = !!assertion
   const [agents, setAgents] = React.useState<CrudFieldOption[]>([])
   const [descriptors, setDescriptors] = React.useState<ScorerDescriptor[]>([])
   const [toolNames, setToolNames] = React.useState<string[]>([])
-  const [rubricKeys, setRubricKeys] = React.useState<string[]>([])
 
   React.useEffect(() => {
     if (!open) return
@@ -137,31 +140,36 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       undefined,
       { fallback: { tools: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setToolNames([])
+        return
+      }
       const names = (Array.isArray(call.result?.tools) ? call.result.tools : [])
         .map((tool) => (typeof tool?.name === 'string' ? tool.name : ''))
         .filter(Boolean)
       setToolNames(Array.from(new Set(names)).sort((a, b) => a.localeCompare(b)))
     })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, scopeVersion])
 
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
-    const query = agentId ? `?agentDefinitionId=${encodeURIComponent(agentId)}` : ''
-    void apiCall<{ scorers?: ScorerDescriptor[]; rubrics?: Array<{ key?: unknown }> }>(
-      `/api/agent_orchestrator/eval-scorers${query}`,
+    void apiCall<{ scorers?: ScorerDescriptor[] }>(
+      '/api/agent_orchestrator/eval-scorers',
       undefined,
-      { fallback: { scorers: [], rubrics: [] } },
+      { fallback: { scorers: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setDescriptors([])
+        return
+      }
       setDescriptors(Array.isArray(call.result?.scorers) ? call.result.scorers : [])
-      const rubrics = Array.isArray(call.result?.rubrics) ? call.result.rubrics : []
-      setRubricKeys(rubrics.map((rubric) => (typeof rubric?.key === 'string' ? rubric.key : '')).filter(Boolean))
     })
     return () => { cancelled = true }
-  }, [open, agentId])
+  }, [open, scopeVersion])
 
   React.useEffect(() => {
     if (!open) return
@@ -171,7 +179,11 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       undefined,
       { fallback: { items: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result.items : []
       setAgents(
         items
@@ -184,7 +196,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       )
     })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, scopeVersion])
 
   const formSchema = React.useMemo(
     () =>
@@ -212,9 +224,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
     () =>
       descriptors.map((descriptor) => ({
         value: descriptor.scorerKey,
-        label: descriptor.deprecated
-          ? `${t(descriptor.labelKey, descriptor.scorerKey)} (${t('agent_orchestrator.evalAssertions.form.deprecated')})`
-          : t(descriptor.labelKey, descriptor.scorerKey),
+        label: t(descriptor.labelKey, descriptor.scorerKey),
       })),
     [descriptors, t],
   )
@@ -230,6 +240,23 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
             description: field.hintKey ? t(field.hintKey, '') || undefined : undefined,
             required: 'required' in field ? field.required : undefined,
             visibleWhen: { field: 'scorerKey', equals: descriptor.scorerKey } as const,
+          }
+
+          if ('suggest' in field && field.suggest === 'rubric') {
+            return {
+              ...base,
+              type: 'custom',
+              component: ({ id: controlId, value, setValue, disabled, values }) => (
+                <TargetedRubricLibraryField
+                  id={controlId}
+                  value={value}
+                  onChange={setValue}
+                  disabled={disabled}
+                  appliesTo={values?.appliesTo}
+                  fallbackAgentId={agentId || null}
+                />
+              ),
+            }
           }
 
           if (field.kind === 'slider') {
@@ -260,9 +287,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
             suggestions:
               'suggest' in field && field.suggest === 'tool'
                 ? toolNames
-                : 'suggest' in field && field.suggest === 'rubric'
-                  ? rubricKeys
-                  : undefined,
+                : undefined,
             options:
               field.kind === 'select'
                 ? field.options.map((option) => ({ value: option.value, label: t(option.labelKey, option.value) }))
@@ -270,7 +295,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
           }
         }),
       ),
-    [descriptors, t, toolNames, rubricKeys],
+    [descriptors, t, toolNames, agentId],
   )
 
   const fields = React.useMemo<CrudField[]>(
@@ -399,6 +424,15 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
                 const message = t('agent_orchestrator.evalAssertions.form.errors.keyRequired')
                 throw createCrudFormError(message, { key: message })
               }
+              const scorerFields = descriptors.find((entry) => entry.scorerKey === values.scorerKey)?.fields ?? []
+              const lengthError = findConfigLengthError(
+                scorerFields,
+                (configField) => values[configFieldId(values.scorerKey, configField)],
+                isEdit && assertion!.scorerKey === values.scorerKey ? assertion!.config : null,
+                (configField) => configFieldId(values.scorerKey, configField),
+                t,
+              )
+              if (lengthError) throw createCrudFormError(lengthError.message, lengthError.fieldErrors)
               const body = buildBody(values)
               try {
                 if (isEdit) {
@@ -411,6 +445,12 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
                 }
               } catch (err) {
                 if (surfaceRecordConflict(err, t)) return
+                const configError = mapAssertionConfigError(
+                  err,
+                  (configField) => configFieldId(values.scorerKey, configField),
+                  t,
+                )
+                if (configError) throw createCrudFormError(configError.message, configError.fieldErrors)
                 throw err
               }
               flash(t('agent_orchestrator.evalAssertions.flash.saved'), 'success')

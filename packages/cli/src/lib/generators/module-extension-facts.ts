@@ -147,6 +147,32 @@ const FRAMEWORK_HOSTS: ModuleExtensionHostFact[] = [
       symbol: 'MARKDOWN_FIELD_COMPONENT_HANDLE',
     },
   },
+  {
+    ...frameworkHost(
+      'framework.record-access-masked-value',
+      'section:record-access.masked-value',
+      'component-handle',
+      ['component-replacement'],
+    ),
+    source: {
+      kind: 'framework',
+      path: 'packages/ui/src/backend/access/RecordAccessMaskedValue.tsx',
+      symbol: 'RECORD_ACCESS_MASKED_VALUE_HANDLE',
+    },
+  },
+  {
+    ...frameworkHost(
+      'framework.record-access-field-lock',
+      'section:record-access.field-lock',
+      'component-handle',
+      ['component-replacement'],
+    ),
+    source: {
+      kind: 'framework',
+      path: 'packages/ui/src/backend/access/FieldAccessLockIcon.tsx',
+      symbol: 'FIELD_ACCESS_LOCK_HANDLE',
+    },
+  },
 ]
 
 function frameworkHost(
@@ -847,16 +873,11 @@ function apiExtensionHostIds(moduleId: string, moduleRoot: string): ApiExtension
           }
         }
       }
-      if (
-        ts.isCallExpression(node)
-        && ts.isIdentifier(node.expression)
-        && node.expression.text === 'validateCrudMutationGuard'
-      ) {
-        const input = node.arguments[1] ? staticValue(node.arguments[1], context) : undefined
-        const entityId = isStaticObject(input) ? stringValue(input.resourceKind) : undefined
-        if (entityId) {
-          entityIds.add(entityId)
-          if (!entitySourceFiles[entityId]) entitySourceFiles[entityId] = filePath
+      if (ts.isCallExpression(node)) {
+        const bridge = readMutationGuardBridge(node, context)
+        if (bridge) {
+          entityIds.add(bridge.entityId)
+          if (!entitySourceFiles[bridge.entityId]) entitySourceFiles[bridge.entityId] = filePath
         }
       }
       node.forEachChild(visit)

@@ -20,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/encryption/toggles', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek: async (tenantId: string) => ({ tenantId, key: 'current-key', fetchedAt: 0 }),
+    getWriteDek: async (tenantId: string) => ({ tenantId, key: 'current-key', fetchedAt: 0 }),
     encryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => ({
       email: `encrypted:${payload.email}`,
       emailHash: 'replacement-hash',

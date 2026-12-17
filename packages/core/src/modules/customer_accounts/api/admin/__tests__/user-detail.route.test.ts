@@ -1,8 +1,8 @@
 /** @jest-environment node */
+import { LockMode } from '@mikro-orm/core'
 import {
   CustomerRole,
   CustomerUser,
-  CustomerUserRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 
 const mockGetAuth = jest.fn()
@@ -16,10 +16,12 @@ const mockEmNativeUpdate = jest.fn()
 const mockEmNativeDelete = jest.fn()
 const mockInvalidateUserCache = jest.fn()
 const mockSoftDelete = jest.fn()
+const mockUpdateProfile = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockEmit = jest.fn(async () => undefined)
 
 const mockEm: Record<string, unknown> = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
   find: mockEmFind,
   findOne: mockEmFindOne,
   getMetadata: () => ({ find: (entity: unknown) => ({ class: entity }) }),
@@ -35,7 +37,7 @@ const mockContainer = {
     if (token === 'rbacService') return mockRbac
     if (token === 'em') return mockEm
     if (token === 'customerRbacService') return { invalidateUserCache: mockInvalidateUserCache }
-    if (token === 'customerUserService') return { softDelete: mockSoftDelete }
+    if (token === 'customerUserService') return { softDelete: mockSoftDelete, updateProfile: mockUpdateProfile }
     if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
     return null
   }),
@@ -141,7 +143,27 @@ describe('admin customer-user detail routes — target organization scope', () =
     expect(res.status).toBe(404)
     expect(mockSoftDelete).not.toHaveBeenCalled()
     expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('anonymizes/soft-deletes, revokes sessions, invalidates RBAC cache, and emits delete event for an in-scope DELETE target', async () => {
+    mockEmFindOne.mockResolvedValueOnce(targetUser)
+
+    const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ ok: true })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId })
+    expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(userId)
+    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.deleted', {
+      id: userId,
+      email: targetUser.email,
+      tenantId,
+      organizationId: orgId,
+      deletedBy: adminId,
+    }, { tenantId, organizationId: orgId })
   })
 })
 
@@ -171,20 +193,24 @@ describe('admin PUT /api/customer_accounts/admin/users/[id] — scoped role + co
       organizationId: orgId,
       deletedAt: null,
     })
+    expect(roleFinds[0][2]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
   })
 
   it('rejects with 400 when a requested role is out of scope', async () => {
     mockEmFindOne.mockResolvedValue(targetUser)
     mockEmFind.mockResolvedValue([])
 
-    const res = await PUT(buildRequest({ roleIds: [roleId] }), { params: { id: userId } })
+    const res = await PUT(buildRequest({ roleIds: [roleId], displayName: 'Rejected', isActive: false }), { params: { id: userId } })
     const body = await res.json()
 
     expect(res.status).toBe(400)
     expect(body.ok).toBe(false)
     expect(body.error).toContain(roleId)
-    const roleLinkDeletes = mockEmNativeDelete.mock.calls.filter((call) => call[0] === CustomerUserRole)
-    expect(roleLinkDeletes).toHaveLength(0)
+    expect(mockUpdateProfile).not.toHaveBeenCalled()
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+    expect(mockEmNativeDelete).not.toHaveBeenCalled()
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it('rejects with 400 when customerEntityId is not an owned company in the caller scope', async () => {

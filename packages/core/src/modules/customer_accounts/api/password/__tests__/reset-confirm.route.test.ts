@@ -29,6 +29,7 @@ const mockEm = {
 }
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'customerTokenService') return customerTokenService
     if (token === 'customerUserService') return customerUserService
@@ -74,6 +75,17 @@ describe('customer /api/customer_accounts/password/reset-confirm — atomicity a
     mockEmit.mockResolvedValue(undefined)
   })
 
+  it.each(['longpassword', 'LongPassword1', 'long-password-1!', 'Long-password!'])(
+    'rejects a sub-policy credential before mutation: %s',
+    async (password) => {
+      const response = await POST(makeRequest({ token: 'a'.repeat(40), password: password }))
+      expect(response.status).toBe(400)
+      expect(mockUpdatePassword).not.toHaveBeenCalled()
+      expect(mockTransactional).not.toHaveBeenCalled()
+      expect(mockEmit).not.toHaveBeenCalled()
+    },
+  )
+
   it('runs updatePassword + revokeAllUserSessions inside em.transactional and emits the audit event after commit', async () => {
     const res = await POST(
       makeRequest({ token: 'a'.repeat(40), password: 'new-strong-Passw0rd!' }),
@@ -91,8 +103,9 @@ describe('customer /api/customer_accounts/password/reset-confirm — atomicity a
     const emitOrder = mockEmit.mock.invocationCallOrder[0]
     expect(txOrder).toBeLessThan(emitOrder)
 
-    const [eventId, payload] = mockEmit.mock.calls[0]
+    const [eventId, payload, options] = mockEmit.mock.calls[0]
     expect(eventId).toBe('customer_accounts.password.changed')
+    expect(options).toEqual({ tenantId, organizationId: orgId })
     expect(payload).toMatchObject({
       userId,
       tenantId,

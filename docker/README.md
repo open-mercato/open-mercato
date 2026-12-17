@@ -152,6 +152,8 @@ Copy `.env.example` to `.env` and adjust as needed:
 cp .env.example .env
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy. On a fresh, empty database `yarn mercato init` generates a key into `apps/mercato/.env`; keep it, because data encrypted with it is unreadable without it. The production-style `docker-compose.fullapp.yml` never generates a key and refuses to start without one: set the key (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` first.
+
 The infra stack (`starters/docker/compose.infra.yml`) publishes Postgres, Redis,
 Meilisearch, OpenCode, Keycloak, LocalStack and Verdaccio on `127.0.0.1` only.
 They use dev-default credentials, and on Linux Docker-published ports bypass
@@ -238,7 +240,7 @@ Windows users who develop through Docker can run any monorepo command using the 
 2. Keep it running. All `docker:*` exec commands route into the running container.
 3. When done: `yarn docker:dev:down`
 
-> **Note:** There is no `docker:dev:greenfield` command. The native `yarn dev:greenfield` runs build → generate → initialize → dev as a startup sequence. In Docker, `yarn docker:dev:up` already does all of this automatically via the container entrypoint (`docker/scripts/dev-entrypoint.sh`). There is nothing extra to run.
+For host development, `yarn setup` prepares the environment and starts the app. For the fully containerized workflow, `yarn docker:dev:up` handles startup through `docker/scripts/dev-entrypoint.sh`.
 
 ### Command Reference
 
@@ -373,9 +375,8 @@ docker exec -it mercato-redis redis-cli
 **Image builds fail with TLS/certificate errors (corporate proxy):**
 Your network intercepts HTTPS with a corporate root CA that containers do not
 trust. Drop the CA as a PEM file into `docker/certs/` — both the app and
-opencode image builds pick it up. See `docker/certs/README.md`; the Windows
-launcher (`starters/docker/windows/start-windows.bat`) detects and repairs this
-automatically.
+opencode image builds pick it up. The starter used by `yarn setup` can detect
+and provision the corporate CA. See `docker/certs/README.md`.
 
 ## Production storage privilege smoke test
 

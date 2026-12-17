@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createHash } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -16,12 +17,14 @@ import { AiPendingActionRepository } from '../data/repositories/AiPendingActionR
 import type { AiPendingAction } from '../data/entities'
 import {
   AI_RAW_TOOL_AGENT_ID,
+  NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
   resolveMcpPendingActionTtlSeconds,
   type AiPendingActionChannel,
   type AiPendingActionFieldDiff,
   type AiPendingActionRecordDiff,
 } from './pending-action-types'
 import { notifyPendingActionAwaitingApproval } from './pending-action-notify'
+import { readToolAttachmentIds } from './tool-input'
 
 const logger = createLogger('ai_assistant')
 
@@ -48,6 +51,8 @@ export class AiMutationPreparationError extends Error {
     this.name = 'AiMutationPreparationError'
   }
 }
+
+export class RawToolPreviewRefusal extends Error {}
 
 export interface PrepareMutationInput {
   agent: AiAgentDefinition
@@ -91,9 +96,6 @@ export interface PrepareMutationResult {
 
 const MUTATION_PREVIEW_CARD_COMPONENT_ID = 'mutation-preview-card'
 
-const NO_RESOLVER_SIDE_EFFECTS_MESSAGE =
-  'Tool did not declare a field-diff resolver; action will proceed without a preview.'
-
 function assertTenantScope(ctx: { tenantId: string | null }): string {
   if (!ctx.tenantId) {
     throw new AiMutationPreparationError(
@@ -131,6 +133,8 @@ function toolHandlerContext(ctx: PrepareMutationContext): McpToolContext {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,
+    ...(ctx.principalApiKeyId ? { principalApiKeyId: ctx.principalApiKeyId } : {}),
+    ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { apiKeyUserId: ctx.apiKeyUserId } : {}),
     container: ctx.container,
     userFeatures: ctx.features,
     isSuperAdmin: ctx.isSuperAdmin,
@@ -222,9 +226,15 @@ function computeFieldDiff(
   return diff
 }
 
-function extractPatchFromArgs(
-  args: Record<string, unknown>,
-): Record<string, unknown> {
+function readArgsRecord(args: unknown): Record<string, unknown> {
+  if (args && typeof args === 'object' && !Array.isArray(args)) {
+    return args as Record<string, unknown>
+  }
+  return {}
+}
+
+function extractPatchFromArgs(input: unknown): Record<string, unknown> {
+  const args = readArgsRecord(input)
   const raw = args?.patch
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     return raw as Record<string, unknown>
@@ -254,11 +264,8 @@ function extractPatchFromArgs(
   return reduced
 }
 
-function matchBatchPatch(
-  args: Record<string, unknown>,
-  recordId: string,
-): Record<string, unknown> {
-  const rawList = args?.records
+function matchBatchPatch(input: unknown, recordId: string): Record<string, unknown> {
+  const rawList = readArgsRecord(input).records
   if (Array.isArray(rawList)) {
     const match = rawList.find((entry) => {
       if (!entry || typeof entry !== 'object') return false
@@ -282,16 +289,36 @@ function matchBatchPatch(
   return {}
 }
 
-function normalizeAttachmentIds(args: Record<string, unknown>): string[] {
-  const raw = args?.attachmentIds
-  if (!Array.isArray(raw)) return []
-  return raw.filter((value): value is string => typeof value === 'string' && value.length > 0)
+export function resolvePreviewFieldDiff(
+  snapshot: AiToolLoadBeforeSingleRecord,
+  input: unknown,
+  batchRecordId?: string,
+): AiPendingActionFieldDiff[] {
+  const patch = snapshot.after ?? (batchRecordId === undefined
+    ? extractPatchFromArgs(input)
+    : matchBatchPatch(input, batchRecordId))
+  return computeFieldDiff(
+    snapshot.before,
+    patch,
+    snapshot.display,
+    snapshot.after != null ? undefined : { keys: Object.keys(patch) },
+  )
+}
+
+export function matchesPreviewedValues(
+  previewed: AiPendingActionFieldDiff[],
+  current: AiPendingActionFieldDiff[],
+): boolean {
+  const approvedValues = Object.fromEntries(previewed.map(({ field, after }) => [field, { after }]))
+  const currentValues = Object.fromEntries(current.map(({ field, after }) => [field, { after }]))
+  return safeStringify(approvedValues) === safeStringify(currentValues)
 }
 
 async function buildSingleRecordDiff(
   tool: AiToolDefinition,
-  toolCallArgs: Record<string, unknown>,
+  toolCallArgs: unknown,
   handlerContext: McpToolContext,
+  resolverInput: unknown = toolCallArgs,
 ): Promise<{
   fieldDiff: AiPendingActionFieldDiff[]
   targetEntityType: string | null
@@ -311,7 +338,7 @@ async function buildSingleRecordDiff(
     }
   }
   const before: AiToolLoadBeforeSingleRecord | null = await resolver(
-    toolCallArgs as never,
+    resolverInput as never,
     handlerContext,
   )
   if (!before) {
@@ -323,16 +350,8 @@ async function buildSingleRecordDiff(
       sideEffectsSummary: null,
     }
   }
-  const hasExplicitAfter = before.after != null
-  const patch = before.after ?? extractPatchFromArgs(toolCallArgs)
-  const fieldDiff = computeFieldDiff(
-    before.before,
-    patch,
-    before.display,
-    hasExplicitAfter ? undefined : { keys: Object.keys(patch) },
-  )
   return {
-    fieldDiff,
+    fieldDiff: resolvePreviewFieldDiff(before, toolCallArgs),
     targetEntityType: before.entityType,
     targetRecordId: before.recordId,
     recordVersion: before.recordVersion,
@@ -342,8 +361,9 @@ async function buildSingleRecordDiff(
 
 async function buildBatchRecords(
   tool: AiToolDefinition,
-  toolCallArgs: Record<string, unknown>,
+  toolCallArgs: unknown,
   handlerContext: McpToolContext,
+  resolverInput: unknown = toolCallArgs,
 ): Promise<{
   records: AiPendingActionRecordDiff[] | null
   targetEntityType: string | null
@@ -359,7 +379,7 @@ async function buildBatchRecords(
     }
   }
   const rows: AiToolLoadBeforeRecord[] = await resolver(
-    toolCallArgs as never,
+    resolverInput as never,
     handlerContext,
   )
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -369,22 +389,13 @@ async function buildBatchRecords(
       sideEffectsSummary: null,
     }
   }
-  const diffs: AiPendingActionRecordDiff[] = rows.map((row) => {
-    const hasExplicitAfter = row.after != null
-    const patch = row.after ?? matchBatchPatch(toolCallArgs, row.recordId)
-    return {
-      recordId: row.recordId,
-      entityType: row.entityType,
-      label: row.label,
-      fieldDiff: computeFieldDiff(
-        row.before,
-        patch,
-        row.display,
-        hasExplicitAfter ? undefined : { keys: Object.keys(patch) },
-      ),
-      recordVersion: row.recordVersion ?? null,
-    }
-  })
+  const diffs: AiPendingActionRecordDiff[] = rows.map((row) => ({
+    recordId: row.recordId,
+    entityType: row.entityType,
+    label: row.label,
+    fieldDiff: resolvePreviewFieldDiff(row, toolCallArgs, row.recordId),
+    recordVersion: row.recordVersion ?? null,
+  }))
   const [firstEntity] = rows
   return {
     records: diffs,
@@ -404,11 +415,13 @@ type MutationPreview = {
 
 async function buildMutationPreview(
   tool: AiToolDefinition,
-  toolCallArgs: Record<string, unknown>,
+  toolCallArgs: unknown,
   handlerContext: McpToolContext,
+  resolverInput: unknown = toolCallArgs,
 ): Promise<MutationPreview> {
+  const scopedHandlerContext = { ...handlerContext, tool }
   if (tool.isBulk === true) {
-    const batch = await buildBatchRecords(tool, toolCallArgs, handlerContext)
+    const batch = await buildBatchRecords(tool, toolCallArgs, scopedHandlerContext, resolverInput)
     return {
       fieldDiff: [],
       records: batch.records,
@@ -418,7 +431,7 @@ async function buildMutationPreview(
       sideEffectsSummary: batch.sideEffectsSummary,
     }
   }
-  const single = await buildSingleRecordDiff(tool, toolCallArgs, handlerContext)
+  const single = await buildSingleRecordDiff(tool, toolCallArgs, scopedHandlerContext, resolverInput)
   return {
     fieldDiff: single.fieldDiff,
     records: null,
@@ -467,6 +480,8 @@ export async function prepareMutation(
   const em = resolveEm(ctx.container)
   const repo = new AiPendingActionRepository(em)
 
+  const normalizedInput = input.toolCallArgs ?? {}
+  const previewInput = tool.inputSchema.parse(normalizedInput)
   const {
     fieldDiff,
     records,
@@ -474,9 +489,11 @@ export async function prepareMutation(
     targetRecordId,
     recordVersion,
     sideEffectsSummary,
-  } = await buildMutationPreview(tool, input.toolCallArgs, toolHandlerContext(ctx))
+  } = await buildMutationPreview(tool, previewInput, {
+    ...toolHandlerContext(ctx),
+    apiKeyId: input.apiKeyId,
+  }, tool.approvalInput === 'parsed' ? previewInput : normalizedInput)
 
-  const normalizedInput = input.toolCallArgs ?? {}
   const conversationId = input.conversationId ?? null
   const idempotencyKey = computeMutationIdempotencyKey({
     tenantId,
@@ -502,7 +519,7 @@ export async function prepareMutation(
       records,
       sideEffectsSummary,
       recordVersion,
-      attachmentIds: normalizeAttachmentIds(normalizedInput),
+      attachmentIds: [...new Set(readToolAttachmentIds(previewInput))],
       channel: input.channel ?? 'agent',
       apiKeyId: input.apiKeyId ?? null,
       correlationId: input.correlationId ?? null,
@@ -526,8 +543,10 @@ export async function prepareMutation(
     props: {
       pendingActionId: pendingAction.id,
       expiresAt: pendingAction.expiresAt.toISOString(),
-      ...(records ? { records } : { fieldDiff }),
-      ...(sideEffectsSummary ? { sideEffectsSummary } : {}),
+      ...(pendingAction.records
+        ? { records: pendingAction.records }
+        : { fieldDiff: pendingAction.fieldDiff }),
+      ...(pendingAction.sideEffectsSummary ? { sideEffectsSummary: pendingAction.sideEffectsSummary } : {}),
     },
   }
 
@@ -622,7 +641,18 @@ export async function prepareRawToolMutation(
   const organizationId = ctx.organizationId ?? null
   const normalizedInput = input.toolCallArgs ?? {}
 
-  const preview = await buildMutationPreview(tool, normalizedInput, ctx)
+  const preview = await buildMutationPreview(tool, normalizedInput, {
+    ...ctx,
+    apiKeyId: input.apiKeyId ?? ctx.apiKeyId,
+  }).catch((error: unknown) => {
+    if (isCrudHttpError(error) && error.status >= 400 && error.status < 500) {
+      const message: unknown = error.body.error
+      if (typeof message === 'string' && message.trim() && !message.trimStart().startsWith('[internal]')) {
+        throw new RawToolPreviewRefusal(message)
+      }
+    }
+    throw error
+  })
 
   const idempotencyKey = computeRawToolIdempotencyKey({
     tenantId,
@@ -648,7 +678,7 @@ export async function prepareRawToolMutation(
       records: preview.records,
       sideEffectsSummary: preview.sideEffectsSummary,
       recordVersion: preview.recordVersion,
-      attachmentIds: normalizeAttachmentIds(normalizedInput),
+      attachmentIds: readToolAttachmentIds(normalizedInput),
       channel: input.channel,
       apiKeyId: input.apiKeyId ?? null,
       correlationId: input.correlationId ?? null,

@@ -37,6 +37,7 @@ import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverE
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 import { deleteAvailabilityRuleSet } from '@open-mercato/core/modules/planner/lib/deleteAvailabilityRuleSet'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { Calendar, Clock, List, PencilLine, Plus, Trash2 } from 'lucide-react'
 import {
   resolveRuleSetSelectValue,
@@ -44,6 +45,7 @@ import {
   selectCustomRuleIdsToDelete,
 } from './availabilityRulesEditorState'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 
 const logger = createLogger('planner').child({ component: 'AvailabilityRulesEditor' })
 
@@ -215,8 +217,7 @@ function buildNextWindow(windows: TimeWindow[]): TimeWindow {
 
 function getTimezoneOptions(): string[] {
   const options = new Set<string>()
-  const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone
-  if (resolved) options.add(resolved)
+  options.add(resolveDisplayTimeZone())
   options.add('UTC')
   const intlWithSupportedValues = Intl as typeof Intl & { supportedValuesOf?: (input: 'timeZone') => string[] }
   if (typeof intlWithSupportedValues.supportedValuesOf === 'function') {
@@ -490,7 +491,7 @@ export function AvailabilityRulesEditor({
     return () => controller.abort()
   }, [loadOverlay, rangeStart, rangeEnd, viewMode])
   const [timezone, setTimezone] = React.useState<string>(
-    () => initialTimezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+    () => initialTimezone ?? resolveDisplayTimeZone(),
   )
   const [timezoneDirty, setTimezoneDirty] = React.useState(false)
   const [editorOpen, setEditorOpen] = React.useState(false)
@@ -1724,7 +1725,7 @@ export function AvailabilityRulesEditor({
                               const errorClass = windowError ? 'border-status-error-border aria-invalid:ring-destructive' : ''
                               return (
                                 <div key={`${day.code}-${windowIndex}`} className="space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2" {...tourAnchorProps('planner.schedule.slot', { weekday: index, time: window.start })}>
                                     <TimePicker
                                       value={window.start}
                                       onChange={(value) => handleWeeklyWindowChange(index, windowIndex, { ...window, start: value ?? '' })}
@@ -1745,6 +1746,7 @@ export function AvailabilityRulesEditor({
                                       variant="outline"
                                       size="icon"
                                       onClick={() => handleWeeklyWindowRemove(index, windowIndex)}
+                                      {...tourAnchorProps('planner.schedule.slot-remove', { weekday: index, time: window.start })}
                                       disabled={usingRuleSet || isReadOnly}
                                       aria-label={listLabels.removeWindow}
                                     >

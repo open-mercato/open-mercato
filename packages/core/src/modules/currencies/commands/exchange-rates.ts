@@ -476,6 +476,7 @@ const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { excha
   atomicReplay: true,
   async prepare(input, ctx) {
     requireId(input.id, 'Exchange rate ID is required')
+    exchangeRateDeleteSchema.shape.id.parse(input.id)
     const em = ctx.container.resolve('em') as EntityManager
     const before = await loadExchangeRateSnapshot(em, input.id, ctx)
     return { before }

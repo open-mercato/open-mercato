@@ -9,6 +9,11 @@ import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 
 const createRequestContainerMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const getGrantedFeaturesMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/messages/lib/message-objects-registry', () => ({
+  getMessageObjectType: () => ({ previewRequiredFeatures: ['sales.orders.view'] }),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
@@ -31,6 +36,7 @@ describe('messages /api/messages/token/[token]', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     getAuthFromRequestMock.mockResolvedValue(null)
+    getGrantedFeaturesMock.mockResolvedValue([])
   })
 
   function setupContainer(findOneImpl: (entity: unknown, where: Record<string, unknown>) => Promise<unknown>) {
@@ -50,6 +56,7 @@ describe('messages /api/messages/token/[token]', () => {
       resolve: (name: string) => {
         if (name === 'commandBus') return commandBus
         if (name === 'em') return em
+        if (name === 'rbacService') return { getGrantedFeatures: getGrantedFeaturesMock }
         return null
       },
     })
@@ -71,6 +78,8 @@ describe('messages /api/messages/token/[token]', () => {
   function createMessage() {
     return {
       id: 'message-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
       type: 'default',
       subject: 'Subject',
       body: 'Body',
@@ -159,6 +168,7 @@ describe('messages /api/messages/token/[token]', () => {
         actionRequired: false,
         actionType: 'approve',
         actionLabel: 'Approve',
+        entitySnapshot: { title: 'Private attachment' },
       },
     ] satisfies Partial<MessageObject>[])
 
@@ -174,6 +184,7 @@ describe('messages /api/messages/token/[token]', () => {
         subject: 'Subject',
         requiresAuth: false,
         recipientUserId: 'user-1',
+        objects: [expect.objectContaining({ id: 'obj-1', snapshot: null })],
       }),
     )
     expect(commandBus.execute).toHaveBeenCalledWith('messages.tokens.consume', expect.any(Object))
@@ -234,7 +245,8 @@ describe('messages /api/messages/token/[token]', () => {
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
-  it('returns protected payload for the authenticated recipient', async () => {
+  it.each([true, false])('applies linked-record authorization to authenticated recipients (allowed: %s)', async (allowed) => {
+    getGrantedFeaturesMock.mockResolvedValueOnce(allowed ? ['sales.orders.view'] : [])
     getAuthFromRequestMock.mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     const { em, commandBus } = setupContainer(async (entity, where) => {
       if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
@@ -266,7 +278,8 @@ describe('messages /api/messages/token/[token]', () => {
         recipientUserId: 'user-1',
       }),
     )
-    expect(body.objects[0].snapshot).toEqual({ secret: 'protected snapshot' })
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith('user-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(body.objects[0].snapshot).toEqual(allowed ? { secret: 'protected snapshot' } : null)
     expect(commandBus.execute).toHaveBeenCalledWith(
       'messages.tokens.consume',
       expect.objectContaining({

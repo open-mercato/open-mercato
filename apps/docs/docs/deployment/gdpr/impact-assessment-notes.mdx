@@ -1,0 +1,69 @@
+---
+title: Impact assessment notes (Art. 35)
+description: DPIA triggers, exact inventory of what Open Mercato AI routes send to models, provider choices, GDPR Art. 22 safeguards, and EU AI Act Art. 50(1) transparency.
+---
+
+> **Not legal advice:** This page supplies technical facts for your Data Protection Impact Assessment (DPIA) and AI governance review. It is not legal advice and does not perform a DPIA or certify GDPR or EU AI Act compliance. The controller decides whether a DPIA is required and assesses its own risks.
+
+References: [GDPR Art. 22 and Art. 35](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [WP248 rev.01 (Guidelines on DPIA)](https://ec.europa.eu/newsroom/article29/items/611236), and the [EU AI Act (Regulation (EU) 2024/1689)](https://eur-lex.europa.eu/eli/reg/2024/1689/oj).
+
+## Common DPIA triggers
+
+Under [WP248](https://ec.europa.eu/newsroom/article29/items/611236), processing that meets **two or more** high-risk criteria generally requires a DPIA under Art. 35. Typical Open Mercato configurations that commonly trigger a DPIA include:
+
+- **AI assistant or Enterprise agents over CRM / order data** (innovative technology + large-scale processing or combining datasets);
+- **Employee / staff and planner modules** (vulnerable data subjects — employees — plus monitoring/scheduling data);
+- **Call recording and telephony ingestion** (`phone_calls` / `tillio`);
+- **Lead scoring, segmentation, or profiling custom fields** (for example `marketing_automation` score entries or custom CRM profiling fields);
+- **Consumer-facing customer portals at scale** (`customer_accounts`, `forms`, `checkout`).
+
+## What the assistant sends to a model
+
+Every route below sends data to the configured AI provider. **Unless you run a local model on your own infrastructure, the data listed in each row may leave your installation.**
+
+| Route / caller | Data sent to the model | Source |
+|---|---|---|
+| Typed-agent chat (`POST /api/ai_assistant/ai/chat`) | System prompt, conversation history, user's own text, uploaded chat attachments, resolved page-context records (`resolvePageContext`), and every tool output returned to the model (including CRM/order/staff record fields and search titles/snippets) — may leave the installation | `packages/ai-assistant/src/modules/ai_assistant/api/ai/chat/route.ts:708`, `lib/agent-runtime.ts:1939,2309` |
+| Structured object runner (`POST /api/ai_assistant/ai/run-object`) & agent-as-tool calls | Input prompt, structured context, attachments, and delegated tool outputs for typed agents (`customers`, `catalog`, `eudr`, `staff`, `warranty_claims`, `workflows`, `channel_discord`, `agent_orchestrator`) — may leave the installation | `packages/ai-assistant/src/modules/ai_assistant/api/ai/run-object/route.ts:332`, `lib/agent-runtime.ts:2628,2861,3010`, `lib/agent-tool.ts:210` |
+| OpenCode over MCP (`POST /api/ai_assistant/chat`, `/api/ai_assistant/tools/*`) | User messages and every JSON payload returned by MCP tools invoked on the user's behalf — may leave the installation | `packages/ai-assistant/src/modules/ai_assistant/api/chat/route.ts:10-11,367`, `api/tools/execute/route.ts` |
+| Code mode (`execute` sandbox) | Any host API response read by sandboxed code and printed/returned to the model — may leave the installation | `packages/ai-assistant/src/modules/ai_assistant/lib/codemode-tools.ts:579,759,856`, `lib/tool-loader.ts:338` |
+| Command routing (`POST /api/ai_assistant/route`) | User command-palette query and active context metadata for intent classification — may leave the installation | `packages/ai-assistant/src/modules/ai_assistant/api/route/route.ts:138,178` |
+| Workflow AI drafts (`workflows`) | Workflow prompt, entity/business context, and user instructions sent via `runAiAgentObject` — may leave the installation | `packages/core/src/modules/workflows/lib/ai-draft-runner.ts:84` |
+| Discord auto-replies (`channel_discord`) | Inbound Discord message content, author/channel context, and tool outputs via `runAiAgentObject` — may leave the installation | `packages/channel-discord/src/modules/channel_discord/subscribers/ai-auto-reply.ts:354` |
+| `inbox_ops` extraction & translation | Full inbound email text (headers, sender/recipient names, body, thread text) for proposal extraction and translation — may leave the installation | `packages/core/src/modules/inbox_ops/lib/llmProvider.ts:224`, `lib/translationProvider.ts:31`, `ai-tools.ts:433` |
+| `warranty_claims` AI assist | Claim description, customer/product details, fault and inspection notes — may leave the installation | `packages/core/src/modules/warranty_claims/lib/aiAssist.ts:453,588` |
+| Attachment & document OCR (`attachments`, `ocr-provider-openai`, `enterprise-ocr-provider-*`) | Base64-encoded images and rendered PDF pages of uploaded attachments plus the OCR prompt — may leave the installation unless `OM_DOCUMENT_OCR_PROVIDER=off`, `open-mercato/tesseract`, or local loopback `open-mercato/ollama` | `packages/core/src/modules/attachments/lib/ocrHost.ts:235`, `ocrService.ts:110`, `packages/ocr-provider-openai/src/index.ts` |
+| Vector search embeddings (`search`) | Decrypted entity text chunks (constructed by each module's `buildSource`) and user search queries — may leave the installation unless using local Ollama or vector search is disabled | `packages/search/src/vector/services/embedding.ts:326` |
+| Input moderation (`ai_assistant`, opt-in) | Latest user chat message sent to OpenAI `/moderations` when `OM_AI_INPUT_MODERATION=true` (off by default) — leaves the installation to OpenAI | `packages/ai-assistant/src/modules/ai_assistant/lib/moderation.ts:110`, `lib/moderation-policy.ts:61` |
+| Decision model (`decisionModelService`, opt-in) | Prompt/decision context sent to OpenRouter `/alpha/decisions` when configured — leaves the installation | `packages/ai-assistant/src/modules/ai_assistant/lib/decision-adapters/openrouter.ts` |
+| Web research (`web-research-*`, opt-in) | Agent-generated search queries sent to Exa, Firecrawl, Tavily, DuckDuckGo, SearXNG, or Anthropic/OpenAI/Azure model-native web search — may leave the installation | `packages/web-research-model/src/adapter.ts:110`, `packages/web-research-*/src/adapter.ts` |
+| Enterprise `agent_orchestrator` (runner, OCR, eval judge, web search) | Packed record/document context bundles, run inputs/outputs, staged attachment images, and evaluation rubrics/transcripts — may leave the installation | `packages/enterprise/src/modules/agent_orchestrator/lib/runtime/nativeAgentRunner.ts:557`, `lib/context/documentOcrProvider.ts:212-213`, `lib/eval/llmJudge.ts:56`, `lib/webSearch/registry.ts:63` |
+
+## Provider choice and local-only operation (OSS / Enterprise)
+
+- **Verify vendor terms:** Each route uses the provider configured in your environment or tenant AI settings. Data residency, training opt-outs, and zero-data-retention (ZDR) terms are **vendor contract terms** — the controller must verify them for every provider enabled.
+- **Restrict custom base URLs:** Set `AI_RUNTIME_BASEURL_ALLOWLIST` so tenant administrators cannot point AI calls at unapproved endpoints (`packages/ai-assistant/src/modules/ai_assistant/lib/model-factory.ts:805`).
+- **Fully local / on-host configuration:** To keep all AI processing on infrastructure you control:
+  1. Configure **Ollama** or **LM Studio** for chat, typed agents, and `inbox_ops` extraction (`OM_AI_PROVIDER`, `OM_AI_MODEL`, `OPENAI_BASE_URL`).
+  2. Configure **Ollama** for embeddings (or disable vector auto-indexing with `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true`).
+  3. Set `OM_DOCUMENT_OCR_PROVIDER=off` (OSS) or use on-host Enterprise `open-mercato/tesseract` / loopback `open-mercato/ollama` — and leave `OPENAI_API_KEY` unset so no OpenAI fallback can trigger.
+  4. Keep `OM_AI_INPUT_MODERATION=false` and `OM_WEB_SEARCH_ADAPTERS` unset (or point only at self-hosted SearXNG).
+
+## No field-level masking before model calls
+
+:::warning Allowing a provider is not data minimization
+Open Mercato does **not** perform automatic PII redaction or field-level masking before passing tool results or page context to an LLM. Anything an authorized user's tool call returns — names, emails, phone numbers, addresses, notes, order lines — can be included in the model prompt. Control exposure through RBAC permissions, agent tool selection, and provider choice.
+:::
+
+## Automated decision-making (GDPR Art. 22)
+
+- **Built-in human-in-the-loop defaults:** AI assistant mutations require explicit user confirmation through pending-action approvals (`ai_assistant`), and Enterprise `agent_orchestrator` agents operate on a propose-only model requiring human review before side effects execute.
+- **No solely automated legal/similarly significant decisions ship by default.** If you build custom workflows, business rules, or auto-approved agent actions that produce legal or similarly significant effects on individuals (such as credit rejection, pricing exclusion, or employment decisions), the controller must assess Art. 22 safeguards (human intervention, right to express a point of view, right to contest) in its DPIA.
+
+## EU AI Act Art. 50(1) transparency
+
+Under [Regulation (EU) 2024/1689 (EU AI Act)](https://eur-lex.europa.eu/eli/reg/2024/1689/oj) **Art. 50(1)** (applicable from **2 August 2026**), providers and deployers must ensure that natural persons interacting directly with an AI system are informed that they are interacting with an AI system, unless this is obvious from the point of view of a reasonably well-informed person.
+
+- This applies whenever an operator exposes an AI agent, automated Discord/email responder, or customer-facing assistant to customers or portal users.
+- Include clear AI-interaction disclosures in any customer-facing channel where automated AI responses are enabled.
+- If an operator deploys Enterprise `agent_orchestrator` inside a **high-risk AI system** (Annex III), also review log-retention duties (`>= 6` months under Art. 19(1) / Art. 26(6); see [Retention](./retention#legal-and-statutory-retention)).

@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Trash2, X, GripVertical, ChevronDown } from 'lucide-react'
+import { Plus, Trash2, X, GripVertical, ChevronDown, Check } from 'lucide-react'
 import {
   DndContext,
   DragOverlay,
@@ -31,7 +31,8 @@ import {
   SelectValue,
 } from '../../primitives/select'
 import { Popover, PopoverContent, PopoverTrigger } from '../../primitives/popover'
-import { Checkbox } from '../../primitives/checkbox'
+import { checkboxVariants } from '../../primitives/checkbox'
+import { TagsInput } from '../inputs/TagsInput'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type {
   FilterFieldDef,
@@ -441,7 +442,7 @@ function SortableRow({
             type="button"
             {...dragHandleProps}
             data-testid="filter-drag-handle"
-            className="mt-1 text-muted-foreground/60 hover:text-muted-foreground cursor-grab outline-none focus-visible:shadow-focus rounded-sm"
+            className="mt-1 text-muted-foreground hover:text-foreground cursor-grab outline-none focus-visible:shadow-focus rounded-sm"
             aria-label={t('ui.advancedFilter.dragHandle', 'Drag to reorder')}
           >
             <GripVertical className="size-4" />
@@ -490,7 +491,7 @@ function RuleRow({
           type="button"
           {...dragHandleProps}
           data-testid="filter-drag-handle"
-          className="mt-1 text-muted-foreground/60 hover:text-muted-foreground cursor-grab outline-none focus-visible:shadow-focus rounded-sm"
+          className="mt-1 text-muted-foreground hover:text-foreground cursor-grab outline-none focus-visible:shadow-focus rounded-sm"
           aria-label={t('ui.advancedFilter.dragHandle', 'Drag to reorder')}
         >
           <GripVertical className="size-4" />
@@ -642,6 +643,17 @@ function ValueInput({
     )
   }
 
+  if (fieldType === 'tags' && getOperatorShape(rule.operator) === 'multi') {
+    return (
+      <MultiValueTagsInput
+        rule={rule}
+        fieldDef={fieldDef}
+        dispatch={dispatch}
+        errorClass={errorClass}
+      />
+    )
+  }
+
   // `Input` ships `w-full` by default — use `w-auto` so inputs don't stretch
   // inside the wrapping flex row. `between` needs a `[start, end]` pair, so it
   // gets its own component below.
@@ -700,6 +712,43 @@ function ValueInput({
       placeholder={t('ui.advancedFilter.textPlaceholder', 'Value...')}
       aria-label={t('ui.advancedFilter.textValue', 'Text value')}
     />
+  )
+}
+
+/**
+ * Free-form multi-value entry for `tags` fields (`has_any_of` / `has_all_of` /
+ * `has_none_of`). Stores the rule value as `string[]` so it satisfies the
+ * multi-value validation and compiles to array-aware operators. Static
+ * `options` and async `loadOptions` on the field feed the suggestions.
+ */
+function MultiValueTagsInput({
+  rule, fieldDef, dispatch, errorClass,
+}: {
+  rule: FilterRule
+  fieldDef: FilterFieldDef | undefined
+  dispatch: (a: TreeAction) => void
+  errorClass: string
+}) {
+  const selected = React.useMemo(
+    () => (Array.isArray(rule.value)
+      ? rule.value.map((entry) => String(entry)).filter((entry) => entry.trim().length > 0)
+      : []),
+    [rule.value],
+  )
+  const handleChange = React.useCallback(
+    (next: string[]) => dispatch({ type: 'updateRule', ruleId: rule.id, updates: { value: next } }),
+    [dispatch, rule.id],
+  )
+  return (
+    <div className={`min-w-48 max-w-sm flex-1 rounded ${errorClass}`} data-testid="tags-value-input">
+      <TagsInput
+        value={selected}
+        onChange={handleChange}
+        suggestions={fieldDef?.options}
+        loadSuggestions={fieldDef?.loadOptions}
+        selectedOptions={fieldDef?.options}
+      />
+    </div>
   )
 }
 
@@ -808,7 +857,13 @@ function MultiValuePicker({
                 onClick={() => toggle(opt.value)}
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
               >
-                <Checkbox checked={isOn} aria-hidden="true" tabIndex={-1} className="pointer-events-none" />
+                <span
+                  aria-hidden="true"
+                  data-state={isOn ? 'checked' : 'unchecked'}
+                  className={checkboxVariants({ className: 'pointer-events-none flex items-center justify-center' })}
+                >
+                  {isOn ? <Check className="size-3.5" /> : null}
+                </span>
                 {opt.tone ? (
                   <span className="inline-flex items-center gap-2">
                     <span className={toneDotClass(opt.tone)} aria-hidden="true" />

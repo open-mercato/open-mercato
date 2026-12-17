@@ -21,7 +21,7 @@ class ChannelAccessDeniedErrorMock extends Error {}
 
 const em = { fork: () => em }
 
-let credentialsService: { resolve: jest.Mock } | null = null
+let credentialsService: { resolve: jest.Mock; resolveById?: jest.Mock } | null = null
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -62,6 +62,14 @@ jest.mock('../../../../../../lib/route-mutation-guard', () => ({
   validateRouteMutationGuard: (...args: unknown[]) => validateRouteMutationGuardMock(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ t: (_key: string, fallback: string) => fallback })),
+}))
+
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polish from '../../../../../../i18n/pl.json'
+import { TEST_SEED_PROVIDER_KEY } from '../../../../../../lib/test-seed'
 import { POST } from '../route'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -69,6 +77,22 @@ const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const CHANNEL_ID = '44444444-4444-4444-8444-444444444444'
 const DISCORD_SNOWFLAKE = '1534331920463433771'
+const emailChannel = {
+  id: CHANNEL_ID,
+  providerKey: 'imap',
+  channelType: 'email',
+  organizationId: ORGANIZATION_ID,
+  userId: USER_ID,
+  isActive: true,
+  status: 'connected',
+  credentialsRef: null,
+}
+const testCaptureEnv = {
+  OM_TEST_MODE: '1',
+  OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
+  OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
+  SYSTEM_EMAIL_PROVIDER: TEST_SEED_PROVIDER_KEY,
+}
 
 function buildAdapter(recipientFormat: 'email' | 'provider-native' | undefined) {
   return {
@@ -108,17 +132,61 @@ describe('POST /api/communication_channels/channels/[id]/test-send — recipient
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
     assertCanManageChannelMock.mockImplementation(() => {})
-    findOneWithDecryptionMock.mockResolvedValue({
-      id: CHANNEL_ID,
-      providerKey: 'imap',
-      organizationId: ORGANIZATION_ID,
-      userId: USER_ID,
-      isActive: true,
-      status: 'connected',
-      credentialsRef: null,
-    })
+    findOneWithDecryptionMock.mockResolvedValue(emailChannel)
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
     refreshCredentialsIfNeededMock.mockResolvedValue({ credentials: {} })
+  })
+
+  describe('email delivery policy', () => {
+    let env: NodeJS.ProcessEnv
+
+    beforeEach(() => {
+      env = { ...process.env, OM_DISABLE_EMAIL_DELIVERY: '0', OM_TEST_MODE: '0' }
+      jest.replaceProperty(process, 'env', env)
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it.each([
+      ['delivery is explicitly disabled', 'imap', { OM_DISABLE_EMAIL_DELIVERY: '1' }],
+      ['test mode does not opt into capture', 'imap', { OM_TEST_MODE: 'on', OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: '0' }],
+      ['capture is configured for a different provider', 'imap', testCaptureEnv],
+      ['explicit disable takes precedence over capture', TEST_SEED_PROVIDER_KEY, { ...testCaptureEnv, OM_DISABLE_EMAIL_DELIVERY: '1' }],
+    ])('refuses email before adapter work when %s', async (_label, providerKey, policyEnv) => {
+      Object.assign(env, policyEnv)
+      findOneWithDecryptionMock.mockResolvedValue({ ...emailChannel, providerKey })
+
+      const response = await invoke('qa@example.test')
+
+      expect(response.status).toBe(503)
+      await expect(response.json()).resolves.toEqual({ error: 'Email delivery is disabled' })
+      expect(validateRouteMutationGuardMock).toHaveBeenCalledTimes(1)
+      expect(getChannelAdapterMock).not.toHaveBeenCalled()
+      expect(refreshCredentialsIfNeededMock).not.toHaveBeenCalled()
+      expect(afterSuccessMock).not.toHaveBeenCalled()
+    })
+
+    it('allows the configured test capture adapter', async () => {
+      Object.assign(env, testCaptureEnv)
+      findOneWithDecryptionMock.mockResolvedValue({ ...emailChannel, providerKey: TEST_SEED_PROVIDER_KEY })
+      const adapter = buildAdapter('email')
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      expect((await invoke('qa@example.test')).status).toBe(200)
+      expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows non-email delivery when email is disabled', async () => {
+      env.OM_DISABLE_EMAIL_DELIVERY = '1'
+      findOneWithDecryptionMock.mockResolvedValue({ ...emailChannel, providerKey: 'discord', channelType: 'discord' })
+      const adapter = buildAdapter('provider-native')
+      getChannelAdapterMock.mockReturnValue(adapter)
+
+      expect((await invoke(DISCORD_SNOWFLAKE)).status).toBe(200)
+      expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('an email-format provider', () => {
@@ -234,7 +302,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
   beforeEach(() => {
     jest.clearAllMocks()
-    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS) }
+    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS), resolveById: jest.fn(async () => SMTP_CREDENTIALS) }
     getAuthFromRequestMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
     assertCanManageChannelMock.mockImplementation(() => {})
@@ -292,6 +360,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
     await invoke('qa@example.com')
 
     expect(credentialsService?.resolve).not.toHaveBeenCalled()
+    expect(credentialsService?.resolveById).not.toHaveBeenCalled()
     expect(adapter.sendMessage.mock.calls[0][0].credentials).toEqual({})
   })
 
@@ -301,10 +370,28 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
     await invoke('qa@example.com')
 
-    expect(credentialsService?.resolve).toHaveBeenCalledWith('channel_gmail', {
+    expect(credentialsService?.resolve).not.toHaveBeenCalled()
+    expect(credentialsService?.resolveById).toHaveBeenCalledWith('cred-1', 'channel_gmail', {
       tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
       userId: USER_ID,
+    })
+  })
+
+  it('localizes 409 responses when the channel is disabled or not connected', async () => {
+    const t = createTranslator(polish)
+    jest.mocked(resolveTranslations).mockResolvedValue({ locale: 'pl', dict: polish, t, translate: t })
+
+    mockChannel({ isActive: false, status: 'connected' })
+    const disabledResponse = await invoke('qa@example.com')
+    expect(disabledResponse.status).toBe(409)
+    await expect(disabledResponse.json()).resolves.toEqual({ error: 'Kanał jest wyłączony.' })
+
+    mockChannel({ isActive: true, status: 'error' })
+    const errorStatusResponse = await invoke('qa@example.com')
+    expect(errorStatusResponse.status).toBe(409)
+    await expect(errorStatusResponse.json()).resolves.toEqual({
+      error: 'Kanał ma status „Błąd” i nie jest połączony.',
     })
   })
 })

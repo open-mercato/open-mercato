@@ -27,6 +27,7 @@ import type { SubscriberHandler } from '@open-mercato/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY } from '@open-mercato/shared/lib/crud/types'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { databaseTenantInferred } from '@open-mercato/shared/lib/events/organization-scope'
 import { QueryIndexScopeError } from '../lib/subscriber-scope'
 import { register, setupQueryIndexCrudBridge } from '../di'
 import { getProcessDiRegistrar, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
@@ -128,10 +129,20 @@ const scopedMetadata = createMetadata({
   tenantColumn: 'tenant_id',
 })
 
+const organizationMetadata: MetadataShape = {
+  className: 'Organization',
+  tableName: 'organizations',
+  properties: {
+    id: { fieldNames: ['id'] },
+    tenant: { fieldNames: ['tenant_id'] },
+  },
+}
+
 describe('query_index DI CRUD bridge', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     registerEntityIds({
+      directory: { organization: 'directory:organization' },
       feature_toggles: { feature_toggle: 'feature_toggles:feature_toggle' },
       customers: { customer_person: 'customers:customer_person' },
     })
@@ -139,6 +150,63 @@ describe('query_index DI CRUD bridge', () => {
 
   afterAll(() => {
     registerEntityIds({})
+  })
+
+  it.each([
+    ['updated', 'upsert_one'],
+    ['deleted', 'delete_one'],
+  ])('keeps organization %s events in the source row scope', async (action, targetEvent) => {
+    const entityType = 'directory:organization'
+    const { handlers, emitEvent, container } = createBridgeHarness({
+      entityType, metadata: organizationMetadata, sourceRow: { id: 'org-1', tenant_id: 'tenant-1' },
+    })
+    register(container as never)
+    await flushRegistration()
+
+    const handler = handlers.get(`directory.organization.${action}`)
+    expect(handler).toBeDefined()
+    await handler!({ id: 'org-1', organizationId: 'org-1' }, { resolve: container.resolve })
+
+    if (action === 'deleted') {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType, recordId: 'org-1', organizationId: 'org-1', tenantId: 'tenant-1',
+      }, {
+        organizationId: 'org-1', tenantId: 'tenant-1',
+      })
+    } else {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType, recordId: 'org-1', organizationId: 'org-1', tenantId: 'tenant-1',
+      })
+    }
+    expect(mockRecordIndexerError).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['tenantId', 'other-tenant'],
+    ['organizationId', 'other-org'],
+  ])('rejects an organization update with a mismatched %s assertion', async (scopeKey, scopeValue) => {
+    const { handlers, emitEvent, container } = createBridgeHarness({
+      entityType: 'directory:organization',
+      metadata: organizationMetadata,
+      sourceRow: { id: 'org-1', tenant_id: 'tenant-1' },
+    })
+    register(container as never)
+    await flushRegistration()
+
+    const handler = handlers.get('directory.organization.updated')
+    expect(handler).toBeDefined()
+    await handler!({ id: 'org-1', [scopeKey]: scopeValue }, { resolve: container.resolve })
+
+    expect(emitEvent).not.toHaveBeenCalled()
+    expect(mockRecordIndexerError).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        error: expect.objectContaining({
+          name: 'QueryIndexScopeError',
+          message: expect.stringContaining(`${scopeKey} does not match source row scope`),
+        }),
+      }),
+    )
   })
 
   it('reports a scoped custom-field gate failure while preserving the existing upsert fallback', async () => {
@@ -246,6 +314,50 @@ describe('query_index DI CRUD bridge', () => {
       recordId: 'person-1',
       organizationId: 'row-org',
       tenantId: 'row-tenant',
+    }, {
+      organizationId: 'row-org',
+      tenantId: 'row-tenant',
+    })
+  })
+
+  it('forwards trusted eventScope on delete events when eventScope matches payload and is not database-inferred', async () => {
+    const entityType = 'customers:customer_person'
+    const { handlers, emitEvent, container } = createBridgeHarness({
+      entityType,
+      metadata: scopedMetadata,
+    })
+    register(container as never)
+    await flushRegistration()
+
+    const handler = handlers.get('customers.customer_person.deleted')
+    expect(handler).toBeDefined()
+    await handler!({ id: 'person-1', organizationId: 'org-1', tenantId: 'tenant-1' }, {
+      resolve: container.resolve,
+      eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+    })
+
+    expect(emitEvent).toHaveBeenLastCalledWith('query_index.delete_one', {
+      entityType,
+      recordId: 'person-1',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+    }, {
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+    })
+
+    // Inferred tenant context must NEVER fabricate trusted scope options.
+    emitEvent.mockClear()
+    await handler!({ id: 'person-1', organizationId: 'org-1', tenantId: 'tenant-1' }, {
+      resolve: container.resolve,
+      eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+      ...databaseTenantInferred,
+    })
+    expect(emitEvent).toHaveBeenLastCalledWith('query_index.delete_one', {
+      entityType,
+      recordId: 'person-1',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
     })
   })
 
@@ -338,12 +450,24 @@ describe('query_index DI CRUD bridge', () => {
     })
 
     expect(db.selectFrom).not.toHaveBeenCalledWith('feature_toggles')
-    expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
-      entityType,
-      recordId: 'toggle-1',
-      organizationId: null,
-      tenantId: null,
-    })
+    if (action === 'deleted') {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType,
+        recordId: 'toggle-1',
+        organizationId: null,
+        tenantId: null,
+      }, {
+        organizationId: null,
+        tenantId: null,
+      })
+    } else {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType,
+        recordId: 'toggle-1',
+        organizationId: null,
+        tenantId: null,
+      })
+    }
     expect(mockRecordIndexerError).not.toHaveBeenCalled()
   })
 
@@ -525,8 +649,8 @@ describe('query_index process registrations', () => {
     expect(firstEngine).not.toBe(secondEngine)
     expect(first.resolve('queryEngine')).toBe(firstEngine)
     const { BasicQueryEngine } = await import('@open-mercato/shared/lib/query/engine')
-    expect(BasicQueryEngine).toHaveBeenCalledWith(firstEm, undefined, expect.any(Function))
-    expect(BasicQueryEngine).toHaveBeenCalledWith(secondEm, undefined, expect.any(Function))
+    expect(BasicQueryEngine).toHaveBeenCalledWith(firstEm, undefined, expect.any(Function), expect.any(Function))
+    expect(BasicQueryEngine).toHaveBeenCalledWith(secondEm, undefined, expect.any(Function), expect.any(Function))
   })
 
   it('covers new custom-field entities after startup and resolves the emitting caller', async () => {

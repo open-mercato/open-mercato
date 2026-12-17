@@ -23,7 +23,7 @@ import {
 } from '@open-mercato/core/helpers/integration/salesFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'sales', 'catalog'],
+  dependsOnModules: ['wms', 'sales', 'catalog', 'wms_sales', 'feature_toggles'],
 }
 
 type RolesResponse = {

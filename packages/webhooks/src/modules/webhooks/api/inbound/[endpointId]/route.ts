@@ -20,6 +20,8 @@ import { getWebhookSource } from '../../../lib/inbound-registry'
 import { receiveInboundWebhook } from '../../../lib/inbound-receipt'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from '../../../lib/integration-state'
 import { json } from '../../helpers'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { InboundEndpointConfigEntity } from '../../../data/entities'
 
 type IntegrationCredentialsService = {
@@ -27,6 +29,15 @@ type IntegrationCredentialsService = {
     integrationId: string,
     scope: { organizationId: string; tenantId: string },
   ) => Promise<Record<string, unknown> | null>
+}
+
+const logger = createLogger('webhooks').child({ component: 'inbound-webhook' })
+
+const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+
+function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { reason?: string } {
+  return error instanceof Error
+    && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
 }
 
 function toStringCredentials(credentials: Record<string, unknown> | null): Record<string, string> {
@@ -54,6 +65,7 @@ const inboundResponseSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 const INBOUND_TIMESTAMP_TOLERANCE_ENV = 'OM_WEBHOOKS_INBOUND_TIMESTAMP_TOLERANCE_SECONDS'
 const STALE_TIMESTAMP_ERROR = 'Webhook timestamp is outside the allowed replay window'
+const sourceTimestampSchema = z.iso.datetime({ offset: true })
 
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
   const params = await context.params
@@ -90,7 +102,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     throw error
   }
   const headers = Object.fromEntries(request.headers.entries())
-  if (!isInboundWebhookTimestampFresh(headers)) {
+  if (!source?.timestampExtractor && !isInboundWebhookTimestampFresh(headers)) {
     return json({ error: STALE_TIMESTAMP_ERROR }, { status: 400 })
   }
 
@@ -113,11 +125,30 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     )
 
     let verifiedScope: { organizationId: string; tenantId: string } | null = null
+    let skippedForMissingKey = false
     for (const config of configs) {
       const scope = { organizationId: config.organizationId, tenantId: config.tenantId }
-      const credentials = credentialsService
-        ? await credentialsService.resolve(`webhook_source_${params.endpointId}`, scope)
-        : null
+      let credentials: Record<string, unknown> | null = null
+      try {
+        credentials = credentialsService
+          ? await credentialsService.resolve(`webhook_source_${params.endpointId}`, scope)
+          : null
+      } catch (error) {
+        if (!isCredentialsEncryptionUnavailable(error)) throw error
+        logger.warn('Inbound webhook config skipped: its source credentials cannot be opened', {
+          endpointId: params.endpointId,
+          tenantId: config.tenantId,
+          organizationId: config.organizationId,
+          reason: error.reason,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'webhooks',
+          code: 'webhooks.inbound_credentials_unavailable',
+          attributes: { endpointId: params.endpointId, tenantId: config.tenantId, reason: error.reason },
+        })
+        if (error.reason === 'no-dek') skippedForMissingKey = true
+        continue
+      }
       let valid = false
       try {
         valid = await source.verifier(inboundRequest, toStringCredentials(credentials))
@@ -130,8 +161,29 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       }
     }
 
+    if (!verifiedScope && skippedForMissingKey) {
+      return json({ error: 'Webhook credentials temporarily unavailable' }, { status: 503, headers: { 'Retry-After': '30' } })
+    }
     if (!verifiedScope) {
       return json({ error: 'Signature verification failed' }, { status: 401 })
+    }
+
+    if (source.timestampExtractor) {
+      let timestamp: unknown
+      try {
+        timestamp = source.timestampExtractor(parsedBody, headers)
+      } catch {
+        getTelemetryRuntime()?.reportError(new Error('[internal] Inbound webhook timestamp extractor failed'), {
+          module: 'webhooks',
+          code: 'webhooks.inbound_timestamp_extraction_failed',
+          attributes: { endpointId: params.endpointId },
+        })
+        return json({ error: STALE_TIMESTAMP_ERROR }, { status: 400 })
+      }
+      const toleranceSeconds = source.toleranceSeconds ?? resolveInboundTimestampTolerance()
+      if (!isSourceTimestampFresh(timestamp, toleranceSeconds)) {
+        return json({ error: STALE_TIMESTAMP_ERROR }, { status: 400 })
+      }
     }
 
     const eventType = source.eventTypeExtractor(parsedBody, headers)
@@ -139,7 +191,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       ?? resolveInboundReceiptMessageId({
         endpointId: params.endpointId,
         providerKey: params.endpointId,
-        headers,
+        headers: source.timestampExtractor ? {} : headers,
         body,
       })
 
@@ -228,7 +280,12 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Signature verification failed (source flow)', schema: errorSchema },
         { status: 404, description: 'Endpoint not found', schema: errorSchema },
         { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
-        { status: 503, description: 'Webhook integration disabled', schema: errorSchema },
+        {
+          status: 503,
+          description:
+            'Webhook integration disabled (adapter flow), or the encryption key for the source credentials is temporarily unavailable and no other configuration verified the request (source flow); the key outage answer carries a Retry-After header and the same delivery should be retried',
+          schema: errorSchema,
+        },
       ],
     },
   },
@@ -252,12 +309,40 @@ function isInboundWebhookTimestampFresh(headers: Record<string, string>): boolea
     return true
   }
 
-  const toleranceSeconds = parseNumberWithDefault(
+  const toleranceSeconds = resolveInboundTimestampTolerance()
+  return timestamps.every((timestamp) => isWebhookTimestampWithinTolerance(timestamp.trim(), toleranceSeconds))
+}
+
+function resolveInboundTimestampTolerance(): number {
+  return parseNumberWithDefault(
     process.env[INBOUND_TIMESTAMP_TOLERANCE_ENV],
     WEBHOOK_SIGNATURE_TOLERANCE_SECONDS,
     { integer: true, min: 0 },
   )
-  return timestamps.every((timestamp) => isWebhookTimestampWithinTolerance(timestamp.trim(), toleranceSeconds))
+}
+
+function isSourceTimestampFresh(timestamp: unknown, toleranceSeconds: number): boolean {
+  if (!Number.isSafeInteger(toleranceSeconds) || toleranceSeconds < 0) return false
+
+  let seconds: number
+  if (typeof timestamp === 'number') {
+    seconds = timestamp
+  } else if (timestamp instanceof Date) {
+    seconds = Math.floor(timestamp.getTime() / 1000)
+  } else if (typeof timestamp === 'string') {
+    const value = timestamp.trim()
+    if (/^\d+$/.test(value)) {
+      seconds = Number(value)
+    } else {
+      if (!sourceTimestampSchema.safeParse(value).success) return false
+      seconds = Math.floor(Date.parse(value) / 1000)
+    }
+  } else {
+    return false
+  }
+
+  return Number.isSafeInteger(seconds) && seconds >= 0
+    && isWebhookTimestampWithinTolerance(String(seconds), toleranceSeconds)
 }
 
 type ResolveInboundReceiptMessageIdInput = {

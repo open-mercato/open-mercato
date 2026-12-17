@@ -26,7 +26,7 @@ import {
 } from './helpers/documentStructure'
 
 export const integrationMeta = {
-  dependsOnModules: ['attachments', 'search'],
+  dependsOnModules: ['attachments', 'documents', 'search'],
 }
 
 /**

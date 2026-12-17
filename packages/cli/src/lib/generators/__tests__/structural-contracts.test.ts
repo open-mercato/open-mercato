@@ -202,6 +202,8 @@ function scaffoldFixture(): ModuleEntry[] {
   touchFile(pkgModulePath('orders', 'acl.ts'), "export const features = ['orders.view', 'orders.create', 'orders.edit', 'orders.delete']\n")
   touchFile(pkgModulePath('orders', 'setup.ts'), "export const setup = { defaultRoleFeatures: ['orders.view'] }\n")
   touchFile(pkgModulePath('orders', 'encryption.ts'), "export const defaultEncryptionMaps = [{ entityId: 'orders:sales_order', fields: [{ field: 'customer_email', hashField: 'customer_email_hash' }] }]\nexport default defaultEncryptionMaps\n")
+  touchFile(pkgModulePath('orders', 'data-exit.ts'), "export const dataExit = { exclude: { 'orders:order_cache': { reason: 'derived cache' } } }\nexport default dataExit\n")
+  touchFile(pkgModulePath('orders', 'privacy.ts'), "export const privacy = { dataClasses: [{ id: 'orders.orders', subjectKinds: ['customers:person'], tables: ['sales_orders'], handler: 'ordersPrivacyHandler', eraseMode: 'anonymize', identifierKinds: ['person_id'] }] }\nexport default privacy\n")
   touchFile(pkgModulePath('orders', 'di.ts'), 'export function register(container: any) {}\n')
   touchFile(pkgModulePath('orders', 'i18n', 'en.json'), JSON.stringify({ orders: { list: { title: 'Orders' } } }))
   touchFile(pkgModulePath('orders', 'i18n', 'pl.json'), JSON.stringify({ orders: { list: { title: 'Zamówienia' } } }))
@@ -505,6 +507,18 @@ describe('modules.generated.ts', () => {
   it('modules include default encryption maps from encryption.ts', () => {
     expect(content).toContain('defaultEncryptionMaps:')
     expect(content).toContain('ENCRYPTION_orders_')
+  })
+
+  it('modules include the inert data-exit declaration from data-exit.ts', () => {
+    expect(content).toContain('dataExit:')
+    expect(content).toContain('DATA_EXIT_orders_')
+    expect(content).not.toMatch(/DATA_EXIT_products_/)
+  })
+
+  it('modules include the inert privacy declaration from privacy.ts', () => {
+    expect(content).toContain('privacy:')
+    expect(content).toContain('PRIVACY_orders_')
+    expect(content).not.toMatch(/PRIVACY_products_/)
   })
 
   it('modules include translation locale keys', () => {
@@ -1083,6 +1097,24 @@ describe('dashboard-widgets.generated.ts', () => {
     expect(content).toContain('source: "package"')
     expect(content).toContain('source: "app"')
     expect(content).toContain('loader: () =>')
+  })
+
+  it.each([
+    "export const dashboardWidgetKey = 'dashboards:revenue:widget'; export default {}",
+    "const key = 'dashboards:revenue:widget'; export { key as dashboardWidgetKey }; export default {}",
+  ])('keeps a relocated dashboard key in both registries with an app override (%s)', async (source) => {
+    const enabled = scaffoldFixture()
+    const resolver = createMockResolver(enabled)
+    touchFile(pkgModulePath('orders', 'widgets', 'dashboard', 'revenue', 'widget.ts'), source)
+    touchFile(appModulePath('orders', 'widgets', 'dashboard', 'revenue', 'widget.ts'), 'export default {}')
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    for (const name of ['dashboard-widgets.generated.ts', 'modules.generated.ts']) {
+      const registry = readGenerated(name)
+      expect(registry).toContain('key: "dashboards:revenue:widget"')
+      expect(registry).not.toContain('key: "orders:revenue:widget"')
+      expect(registry).toContain('@/modules/orders/widgets/dashboard/revenue/widget')
+    }
   })
 })
 
