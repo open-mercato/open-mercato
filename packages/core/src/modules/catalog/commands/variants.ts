@@ -689,6 +689,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       updatedAt: now,
     })
     em.persist(record)
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     let previousDefaultVariantId: string | null = null
     try {
       await withAtomicFlush(
@@ -702,20 +703,21 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
             }
           },
           () => aggregateVariantMediaToProduct(em, record),
+          ...(Object.keys(custom).length ? [() => setCustomFieldsIfAny({
+            dataEngine,
+            entityId: E.catalog.catalog_product_variant,
+            recordId: record.id,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            values: custom,
+            transactionalEm: em,
+          })] : []),
         ],
         { transaction: true }
       )
     } catch (error) {
       await rethrowVariantUniqueConstraint(error)
     }
-    await setCustomFieldsIfAny({
-      dataEngine: ctx.container.resolve('dataEngine'),
-      entityId: E.catalog.catalog_product_variant,
-      recordId: record.id,
-      organizationId: record.organizationId,
-      tenantId: record.tenantId,
-      values: custom,
-    })
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_product_variant,
       recordId: record.id,
@@ -724,7 +726,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       action: 'created',
     })
     await emitCrudSideEffects({
-      dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+      dataEngine,
       action: 'created',
       entity: record,
       identifiers: {
@@ -949,6 +951,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
       }
     }
 
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     let previousDefaultVariantId: string | null = null
     try {
       await withAtomicFlush(
@@ -998,21 +1001,20 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
             }
           },
           () => aggregateVariantMediaToProduct(em, record),
+          ...(Object.keys(custom).length ? [() => setCustomFieldsIfAny({
+            dataEngine,
+            entityId: E.catalog.catalog_product_variant,
+            recordId: record.id,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            values: custom,
+            transactionalEm: em,
+          })] : []),
         ],
         { transaction: true }
       )
     } catch (error) {
       await rethrowVariantUniqueConstraint(error)
-    }
-    if (custom && Object.keys(custom).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
-        entityId: E.catalog.catalog_product_variant,
-        recordId: record.id,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        values: custom,
-      })
     }
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_product_variant,
@@ -1022,7 +1024,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
       action: 'updated',
     })
     await emitCrudSideEffects({
-      dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+      dataEngine,
       action: 'updated',
       entity: record,
       identifiers: {

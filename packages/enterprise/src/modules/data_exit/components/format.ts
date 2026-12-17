@@ -1,4 +1,5 @@
 import type { StatusMap, StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
 import type { DataExitRunRow } from './types'
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -14,8 +15,12 @@ export function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value)
 }
 
-export function formatDateTime(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : '—'
+export function formatDateTime(
+  value: string | null,
+  locale?: string,
+  settings?: DisplaySettings,
+): string {
+  return formatDisplayDateTime(value, locale, settings) ?? '—'
 }
 
 const STATUS_VARIANTS: StatusMap = {

@@ -31,6 +31,9 @@ export const AI_RAW_TOOL_AGENT_ID = 'ai_assistant.raw_tool'
 
 export const AI_PENDING_ACTION_APPROVE_FEATURE = 'ai_assistant.pending_actions.approve'
 
+export const NO_RESOLVER_SIDE_EFFECTS_MESSAGE =
+  'Tool did not declare a field-diff resolver; action will proceed without a preview.'
+
 /**
  * Allowed state-machine edges for `AiPendingAction.status`:
  *

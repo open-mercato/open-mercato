@@ -52,6 +52,8 @@ import {
 } from '../data/validators'
 import { emitStaffEvent } from '../events'
 import { resolveTimesheetAuditUserId, resolveTimesheetStaffUserId } from '../lib/time-tracking/principal'
+import { assertProjectAccess } from '../lib/time-tracking/access'
+import { resolveListProjectAccess } from '../lib/time-tracking/listProjectAccess'
 import { nextStatusPosition } from '../lib/timesheets-tasks/statusPositions'
 import {
   allocateTaskReference,
@@ -472,6 +474,24 @@ export function applyStatusToTask(task: StaffTimeTask, status: StaffTimeTaskStat
   }
 }
 
+async function assertTaskProjectWriteAccess(
+  ctx: CommandRuntimeContext,
+  timeProjectId: string,
+  scope: { tenantId?: string | null; organizationId?: string | null },
+  onDenied: () => Error,
+): Promise<void> {
+  if (!ctx.auth) return
+  const access = await resolveListProjectAccess({
+    container: ctx.container,
+    auth: ctx.auth,
+    selectedOrganizationId: scope.organizationId ?? ctx.selectedOrganizationId ?? null,
+    request: ctx.request,
+  })
+  if (!assertProjectAccess(access, timeProjectId)) {
+    throw onDenied()
+  }
+}
+
 const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: string }> = {
   id: staffTimeTaskCommandIds.create,
   async execute(rawInput, ctx) {
@@ -480,6 +500,7 @@ const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: stri
     ensureOrganizationScope(ctx, parsed.organizationId)
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
     const { translate } = await resolveTranslations()
+    await assertTaskProjectWriteAccess(ctx, parsed.timeProjectId, scope, () => projectNotFoundError(translate))
     const baseEm = ctx.container.resolve('em') as EntityManager
     const createdByUserId = resolveTimesheetAuditUserId(ctx.auth)
     const staffUserId = resolveTimesheetStaffUserId(ctx.auth)
@@ -673,6 +694,12 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
     if (!task) throw notFoundError(translate)
     ensureTenantScope(ctx, task.tenantId)
     ensureOrganizationScope(ctx, task.organizationId)
+    await assertTaskProjectWriteAccess(
+      ctx,
+      task.timeProjectId,
+      { tenantId: task.tenantId, organizationId: task.organizationId },
+      () => notFoundError(translate),
+    )
     assertNoProjectMove(rawInput, task, translate)
 
     let targetStatus: StaffTimeTaskStatus | null = null
@@ -835,6 +862,12 @@ const deleteTaskCommand: CommandHandler<{ id?: string }, StaffTimeTaskDeleteResu
     if (!task) throw notFoundError(translate)
     ensureTenantScope(ctx, task.tenantId)
     ensureOrganizationScope(ctx, task.organizationId)
+    await assertTaskProjectWriteAccess(
+      ctx,
+      task.timeProjectId,
+      { tenantId: task.tenantId, organizationId: task.organizationId },
+      () => notFoundError(translate),
+    )
 
     let children: StaffTimeTask[] = []
     let childIds: string[] = []

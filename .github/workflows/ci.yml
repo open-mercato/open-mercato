@@ -1527,7 +1527,7 @@ jobs:
   # Required check: a failed or cancelled audit makes it fail at its first step
   # rather than skip (a skip reads as passing). See the audit gate on `test`.
   documents-multi-instance:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     services:
       webhook_postgres:
@@ -1584,6 +1584,7 @@ jobs:
           echo "documents-multi-instance · ${SCOPE_REASON:-out of scope}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout repository
+        id: checkout
         if: env.IN_SCOPE == 'true'
         uses: actions/checkout@v7
 
@@ -1631,52 +1632,52 @@ jobs:
         run: yarn workspace @open-mercato/documents test:multi-instance
 
       - name: Run advisory lock suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: yarn workspace @open-mercato/shared test:pg-integration
 
       - name: Run integrations module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
         run: yarn workspace @open-mercato/core test:pg-integration
 
       - name: Run Discord auto-reply repeat-delivery suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
         run: yarn workspace @open-mercato/channel-discord test:pg-integration
 
       - name: Run checkout migration suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
         run: yarn workspace @open-mercato/checkout test:pg-integration
 
       - name: Run webhook delivery claim suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
         run: yarn workspace @open-mercato/webhooks test:pg-integration
 
       - name: Run availability module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/availability,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/availability,')) }}
         run: yarn workspace @open-mercato/availability test:pg-integration
 
       - name: Run cart module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/cart,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/cart,')) }}
         run: yarn workspace @open-mercato/cart test:pg-integration
 
       - name: Run customer groups module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/customer-groups,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/customer-groups,')) }}
         run: yarn workspace @open-mercato/customer-groups test:pg-integration
 
       - name: Run eCommerce module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
         run: yarn workspace @open-mercato/ecommerce test:pg-integration
 
       - name: Run promotions module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
         run: yarn workspace @open-mercato/promotions test:pg-integration
 
       - name: Install Redis durability test client
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y redis-tools
 
       - name: Run webhook receipt and queue durability against real services
         id: webhook-durability
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         env:
           OM_WEBHOOKS_TEST_DATABASE_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
           OM_QUEUE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.webhook_redis.ports[6379] }}
@@ -1688,7 +1689,7 @@ jobs:
           node scripts/ci/check-webhook-durability-results.mjs .ai/qa/test-results/webhook-durability/receipts.json .ai/qa/test-results/webhook-durability/queues.json
 
       - name: Upload webhook durability results
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) && steps.webhook-durability.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) && steps.webhook-durability.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: webhook-durability-results
@@ -1697,7 +1698,7 @@ jobs:
           if-no-files-found: error
 
       - name: Check OAuth grant import paths resolve against the built dist
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: node scripts/check-oauth-publish-shape.mjs
 
   # ── Autopay scheduled reconciliation (in-process worker lane) ───────────────

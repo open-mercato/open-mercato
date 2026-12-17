@@ -106,6 +106,7 @@
   "privacy.errors.not_found": "The privacy request was not found.",
   "privacy.errors.optimistic_lock_conflict": "This request changed since you loaded it. Refresh and review again.",
   "privacy.errors.origin_mismatch": "Request origin could not be verified.",
+  "privacy.errors.payload_too_large": "Request body is too large.",
   "privacy.errors.plan_blocked": "Data Exit reported blockers preventing this action.",
   "privacy.errors.plan_expired": "The Data Exit preview expired. Run preview again.",
   "privacy.errors.plan_mismatch": "The target or scope changed after preview. Run preview again.",

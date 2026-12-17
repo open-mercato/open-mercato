@@ -37,6 +37,7 @@ jest.mock('../../lib/reindex-lock', () => ({
 }))
 jest.mock('../../lib/embedding-config', () => ({
   resolveEmbeddingConfigResult: jest.fn(async () => ({ config: null, source: 'env' })),
+  resolveEmbeddingRuntimeConfig: jest.fn(async () => ({ config: null, source: 'env' })),
   resolveEmbeddingConfig: jest.fn(async () => null),
   getConfiguredProviders: jest.fn(() => ['openai']),
   getEffectiveDimension: jest.fn(() => 1536),

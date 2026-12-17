@@ -34,8 +34,8 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   ),
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
-jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ fields }: { fields: Array<{ id: string; seedOptions?: Array<{ value: string }> }> }) => (
-  <output>{fields.find((field) => field.id === 'workflowId')?.seedOptions?.map((option) => option.value)}</output>
+jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ fields }: { fields: Array<{ id: string; seedOptions?: Array<{ value: string; label?: string }> }> }) => (
+  <output>{fields.find((field) => field.id === 'workflowId')?.seedOptions?.map((option) => option.label ?? option.value).join('|')}</output>
 ) }))
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({ useAppEvent: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -101,14 +101,24 @@ it.each([
   ])
 })
 
-it('clears workflow choices while the next organization’s lookup is pending', async () => {
+it('loads workflow choices from the definitions data shape, deduplicates versions, and refreshes across org switches', async () => {
   jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: [view, manage] })
   const original = jest.mocked(apiCall).getMockImplementation()!
   let switched = false
+  let resolveOrgB: ((value: Awaited<ReturnType<typeof apiCall>>) => void) | null = null
   jest.mocked(apiCall).mockImplementation(async (path) => {
-    if (path !== '/api/workflows/definitions?pageSize=100') return original(path)
-    if (switched) return new Promise<never>(() => {})
-    const result = { items: [{ workflowId: 'workflow-a' }] }
+    if (path !== '/api/workflows/definitions?limit=100') return original(path)
+    if (switched) {
+      return new Promise<Awaited<ReturnType<typeof apiCall>>>((resolve) => {
+        resolveOrgB = resolve
+      })
+    }
+    const result = {
+      data: [
+        { workflowId: 'workflow-a', workflowName: 'Org A Workflow' },
+        { workflowId: 'workflow-a', workflowName: 'Org A Workflow' },
+      ],
+    }
     return { ok: true, status: 200, result } as Awaited<ReturnType<typeof apiCall>>
   })
   renderWithProviders(<ProcessDefinitionsPage />)
@@ -117,12 +127,21 @@ it('clears workflow choices while the next organization’s lookup is pending', 
     fireEvent.click(screen.getByRole('button', { name: `${translations}.actions.new` }))
   }
   await openForm()
-  expect(await screen.findByText('workflow-a')).toBeTruthy()
+  expect(await screen.findByText('Org A Workflow (workflow-a)')).toBeTruthy()
 
   switched = true
   act(() => emitOrganizationScopeChanged({ organizationId: 'org-b', tenantId: 'tenant-1' }))
   await openForm()
   expect(screen.getByRole('status').textContent).toBe('')
+
+  await act(async () => {
+    resolveOrgB?.({
+      ok: true,
+      status: 200,
+      result: { data: [{ workflowId: 'workflow-b', workflowName: 'Org B Workflow' }] },
+    } as Awaited<ReturnType<typeof apiCall>>)
+  })
+  expect(await screen.findByText('Org B Workflow (workflow-b)')).toBeTruthy()
 })
 
 it.each([manage, 'agent_orchestrator.processes.*', '*'])(
