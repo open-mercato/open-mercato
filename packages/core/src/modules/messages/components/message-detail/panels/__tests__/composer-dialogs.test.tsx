@@ -10,7 +10,6 @@ jest.mock('@open-mercato/ui/backend/messages', () => ({
     return null
   },
 }))
-jest.mock('../../../useComposeSenderOptions', () => ({ useComposeSenderOptions: () => [] }))
 
 it.each([null, 'internal', 'public'] as const)('preserves the stored draft visibility when opening the editor: %s', (visibility) => {
   const detail = {

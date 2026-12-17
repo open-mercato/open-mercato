@@ -29,6 +29,7 @@
   "directory.branding.url.hint": "Verwenden Sie eine externe Bild-URL oder lassen Sie das Feld leer, um auf das Standardlogo von Open Mercato zurückzufallen.",
   "directory.branding.url.label": "Logo-URL",
   "directory.branding.url.placeholder": "https://example.com/logo.svg",
+  "directory.errors.organizationSelectionInvalid": "Die ausgewählte Organisation ist nicht mehr verfügbar. Wählen Sie eine Organisation erneut aus und versuchen Sie es noch einmal.",
   "directory.nav.group": "Verzeichnis",
   "directory.nav.organizations": "Organisationen",
   "directory.nav.organizations.create": "Organisation erstellen",

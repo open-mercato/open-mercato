@@ -702,16 +702,13 @@ export async function resolveAuthorizedOrganizationIdForRequest({
   if (Array.isArray(scope.filterIds) && scope.filterIds.length === 0) throw forbidden()
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
-    const headers = 'method' in request && request.method === 'GET'
-      ? { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' }
-      : undefined
     throw new CrudHttpError(422, {
       error: translate(
         'directory.errors.organizationSelectionInvalid',
         'Your selected organization is no longer available. Please re-select an organization and try again.',
       ),
       code: 'organization_selection_invalid',
-    }, { headers })
+    })
   }
   return organizationId
 }

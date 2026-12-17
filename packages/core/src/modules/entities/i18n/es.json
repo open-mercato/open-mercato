@@ -257,6 +257,7 @@
   "entities.userEntities.help.title": "Diseña tus propias entidades de usuario",
   "entities.userEntities.records.actions.delete": "Eliminar",
   "entities.userEntities.records.actions.edit": "Editar",
+  "entities.userEntities.records.actions.editDefinition": "Editar definición de entidad",
   "entities.userEntities.records.confirm.delete": "¿Eliminar este registro?",
   "entities.userEntities.records.errors.deleteFailed": "No se pudo eliminar el registro",
   "entities.userEntities.records.errors.entityIdRequired": "Se requiere el identificador de la entidad",

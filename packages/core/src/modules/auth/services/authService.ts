@@ -162,7 +162,7 @@ export class AuthService {
     const now = new Date()
     const hashedToken = hashAuthToken(token)
     const sess = await this.em.findOne(Session, { token: hashedToken })
-    if (!sess || sess.expiresAt <= now) return null
+    if (!sess || sess.deletedAt || sess.expiresAt <= now) return null
     const user = await findOneWithDecryption(this.em, User, { id: sess.user.id, deletedAt: null })
     if (!user) return null
     if (!(await isStaffTenantActive(this.em, user.tenantId))) return null

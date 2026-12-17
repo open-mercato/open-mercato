@@ -914,13 +914,11 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           }
           targetGuard = await runRouteMutationGuards({
             container: commandCtx.container,
-            req: ctx.request ?? { method: 'POST', headers: new Headers() },
-            legacyOperation: target.operation,
+            req: ctx.request ?? new Request('http://localhost/api/notifications/action', { method: 'POST' }),
             auth: {
               userId: target.userId,
               tenantId: ctx.tenantId,
               organizationId: targetOrganizationId,
-              organizationScope: targetOrganizationScope,
             },
             input: {
               resourceKind: target.resourceKind,

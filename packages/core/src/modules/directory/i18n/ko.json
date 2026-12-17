@@ -29,6 +29,7 @@
   "directory.branding.url.hint": "외부 이미지 URL을 사용하거나 비워 두면 기본 Open Mercato 로고로 대체됩니다.",
   "directory.branding.url.label": "로고 URL",
   "directory.branding.url.placeholder": "https://example.com/logo.svg",
+  "directory.errors.organizationSelectionInvalid": "선택한 조직을 더 이상 사용할 수 없습니다. 조직을 다시 선택한 후 다시 시도하세요.",
   "directory.nav.group": "디렉터리",
   "directory.nav.organizations": "조직",
   "directory.nav.organizations.create": "조직 생성",
