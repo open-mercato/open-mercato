@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createProductFixture,
