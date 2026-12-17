@@ -14,6 +14,7 @@ import { useFormRunner } from '../ui/public/state/useFormRunner'
 import invitationPageMeta from '../frontend/i/[token]/page.meta'
 import openLinkPageMeta from '../frontend/f/[slug]/page.meta'
 import enDict from '../i18n/en.json'
+import plDict from '../i18n/pl.json'
 
 const refresh = jest.fn()
 const formRunnerProps: FormRunnerProps[] = []
@@ -141,19 +142,21 @@ describe('useFormRunner initial locale (#12044)', () => {
     } as unknown as jest.Mocked<RuntimeClient>
   }
 
-  function renderRunner(initialLocale?: string | null) {
+  function renderRunner(initialLocale?: string | null, i18nLocale: 'en' | 'pl' = 'en') {
     const client = runtimeClient()
+    const dict = i18nLocale === 'pl' ? plDict : enDict
     return renderHook(() => useFormRunner({
       formKey: 'survey', subjectType: 'forms_invitation', subjectId: 'invitation', client, initialLocale,
     }), {
-      wrapper: ({ children }) => <TestI18n>{children}</TestI18n>,
+      wrapper: ({ children }) => <I18nProvider locale={i18nLocale} dict={dict}>{children}</I18nProvider>,
     })
   }
 
-  it('renders field content in a supported initial locale', async () => {
-    const { result } = renderRunner('pl')
+  it('renders field content and synthetic default section title in a supported initial locale', async () => {
+    const { result } = renderRunner('pl', 'pl')
     await waitFor(() => expect(result.current.stage).toBe('ready'))
     expect(result.current.locale).toBe('pl')
+    expect(result.current.sections[0]?.title).toEqual({ pl: plDict['forms.runner.title'] })
   })
 
   it('keeps the form default locale without an initial locale', async () => {
@@ -245,7 +248,3 @@ describe('public runner route titles (#12044)', () => {
     expect((enDict as Record<string, string>)[meta.titleKey!]).toBe('Form')
   })
 })
-
-function TestI18n({ children }: { children: React.ReactNode }) {
-  return <I18nProvider locale="en" dict={{}}>{children}</I18nProvider>
-}

@@ -156,11 +156,11 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
     if (schema.properties) {
       const allKeys = Object.keys(schema.properties)
       return [
-        { key: '__default', title: { en: 'Form' }, fieldKeys: allKeys },
+        { key: '__default', title: { [locale]: t('forms.runner.title', { fallback: 'Form' }) }, fieldKeys: allKeys },
       ]
     }
     return []
-  }, [schema])
+  }, [schema, locale, t])
 
   const fieldOrder = useMemo(() => {
     if (!schema?.properties) return []

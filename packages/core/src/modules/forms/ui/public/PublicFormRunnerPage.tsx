@@ -81,6 +81,7 @@ function useAdoptInvitationLocale() {
       if (localeLocked || hasStoredLocalePreference()) return
       const target = resolveSupportedLocale(invitationLocale, supportedLocales)
       if (!target || target === locale) return
+      // eslint-disable-next-line om-ds/require-loading-state -- EmbeddedForm owns loading presentation; this call only persists the invitation locale preference.
       apiCall('/api/auth/locale', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
