@@ -86,14 +86,13 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { afterCompanyCommit } from './companyCommit'
+import { afterCompanyCommit, emitCompanyIdentifierEffects } from './companyCommit'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { assertValidCompanyParent, lockCompanyHierarchy } from '../lib/companyHierarchy'
 import { identifierConflict, initialCompanyIdentifiers } from '../lib/companyIdentifierValues'
 import {
-  identifierIndexEntries,
   identifierScope,
   identifierSnapshot,
   removeCompanyIdentifiers,
@@ -102,7 +101,7 @@ import {
   stageInitialIdentifiers,
   type IdentifierSnapshot,
 } from './companyIdentifierRecords'
-import { restoreCompanyTaxId, writeCompanyTaxId, type CompanyTaxChange, type CompanyTaxReplay } from './companyIdentifierMirror'
+import { restoreCompanyTaxId, writeCompanyTaxId, type CompanyTaxChange, type CompanyTaxReplay, type CompanyTaxWrite } from './companyIdentifierMirror'
 import {
   canonicalizeCompanyRelationshipTypes,
   loadCompanyRelationshipTypeRows,
@@ -345,6 +344,14 @@ type CompanyUpdateResult = {
 
 const companyIdentifierSnapshots = new WeakMap<{ entityId: string }, IdentifierSnapshot[]>()
 const companyTaxChanges = new WeakMap<CompanyUpdateResult, CompanyTaxChange>()
+
+async function emitActiveIdentifierEffects(
+  ctx: CommandRuntimeContext, dataEngine: DataEngine, rows: readonly IdentifierSnapshot[], action: 'created' | 'deleted', undo = false,
+) {
+  for (const row of rows) {
+    if (!row.deletedAt) await emitCompanyIdentifierEffects(ctx, dataEngine, row, action, undo)
+  }
+}
 
 type CompanyUpdateUndoPayload = {
   taxChange?: CompanyTaxChange | null
@@ -886,7 +893,8 @@ const createCompanyCommand: CommandHandler<
         indexer: companyCrudIndexer,
         events: companyCrudEvents,
       })
-      await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(entity), ...identifierIndexEntries(identifiers)])
+      await emitActiveIdentifierEffects(ctx, dataEngine, identifiers, 'created')
+      await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(entity)])
     })
 
     const result = { entityId: entity.id, companyId: profile.id, relationshipTypes }
@@ -922,7 +930,7 @@ const createCompanyCommand: CommandHandler<
     const entityId = logEntry?.resourceId
     if (!entityId) return
     const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
-    let removed: { entity: CustomerEntity; profileId: string; indexDeletes: QueryIndexEventEntry[] } | undefined
+    let removed: { entity: CustomerEntity; profileId: string; indexDeletes: QueryIndexEventEntry[]; identifiers: IdentifierSnapshot[] } | undefined
     const target = await findScopedCustomerCommandRecord(em, CustomerEntity, { id: entityId, kind: 'company' }, undefined, ctx)
     const { translate } = await resolveTranslations()
     if (!target) {
@@ -948,7 +956,6 @@ const createCompanyCommand: CommandHandler<
       }
       const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
       const identifiers = await removeCompanyIdentifiers(em, identifierScope(entity), translate, payload?.identifiers ?? [])
-      indexDeletes.push(...identifierIndexEntries(identifiers.filter((row) => !row.deletedAt)))
       const labels = await removeEntityLabelAssignments(em, entity)
       await removeEntityChildren(em, entity)
       await em.nativeDelete(CustomerPersonCompanyLink, deletedPersonLinks)
@@ -957,12 +964,13 @@ const createCompanyCommand: CommandHandler<
       em.remove(entity)
       removed = {
         entity,
+        identifiers,
         profileId: payload?.after?.profile.id ?? profile?.id ?? entity.id,
         indexDeletes: [...indexDeletes, ...labelAssignmentIndexEntries(entity, labels)],
       }
     }], { transaction: true })
     if (!removed) return
-    const { entity, profileId, indexDeletes } = removed
+    const { entity, profileId, indexDeletes, identifiers } = removed
 
     await afterCompanyCommit(ctx, async (dataEngine) => {
       await emitCrudUndoSideEffects({
@@ -973,6 +981,7 @@ const createCompanyCommand: CommandHandler<
         indexer: companyCrudIndexer,
         events: companyCrudEvents,
       })
+      await emitActiveIdentifierEffects(ctx, dataEngine, identifiers, 'deleted', true)
       await emitQueryIndexDeleteEvents(ctx, [companyEntityIndexEntry(entity)])
       await emitEntityChildDeleteEffects(ctx, entity, indexDeletes)
     })
@@ -1032,7 +1041,8 @@ const createCompanyCommand: CommandHandler<
         indexer: companyCrudIndexer,
         events: companyCrudEvents,
       })
-      await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(restoredEntity), ...identifierIndexEntries(identifiers)])
+      await emitActiveIdentifierEffects(ctx, dataEngine, identifiers, 'created')
+      await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(restoredEntity)])
     })
 
     const result = {
@@ -1043,13 +1053,6 @@ const createCompanyCommand: CommandHandler<
     companyIdentifierSnapshots.set(result, identifiers)
     return result
   },
-}
-
-async function emitTaxIdentifierChange(ctx: CommandRuntimeContext, row?: IdentifierSnapshot | null) {
-  if (!row) return
-  const entries = identifierIndexEntries([row])
-  if (row.deletedAt) await emitQueryIndexDeleteEvents(ctx, entries)
-  else await emitQueryIndexUpsertEvents(ctx, entries)
 }
 
 const updateCompanyCommand = {
@@ -1084,7 +1087,7 @@ const updateCompanyCommand = {
     let current: CompanyRelationshipTypeRow[] = []
     let relationshipTypes: CompanyRelationshipTypeChange | undefined
     let relationshipTypesChanged = false
-    const changes: { taxChange?: CompanyTaxChange | null } = {}
+    const changes: { taxChange?: CompanyTaxWrite | null } = {}
     await withAtomicFlush(em, [
       async () => {
         const { translate } = await resolveTranslations()
@@ -1184,14 +1187,19 @@ const updateCompanyCommand = {
         indexer: companyCrudIndexer,
         events: companyCrudEvents,
       })
+      if (changes.taxChange?.action) {
+        await emitCompanyIdentifierEffects(ctx, dataEngine, changes.taxChange.after, changes.taxChange.action)
+      }
       await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(record)])
-      await emitTaxIdentifierChange(ctx, changes.taxChange?.after)
     })
 
     // Expose the freshly-bumped updatedAt so the CRUD update response can hand it to
     // inline-edit detail pages for sequential-save lock-token refresh (#2055).
     const result = { entityId: record.id, updatedAt: record.updatedAt, ...(relationshipTypes ? { relationshipTypes } : {}) }
-    if (changes.taxChange) companyTaxChanges.set(result, changes.taxChange)
+    if (changes.taxChange) {
+      const { before, after } = changes.taxChange
+      companyTaxChanges.set(result, { before, after })
+    }
     return result
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1416,8 +1424,10 @@ const updateCompanyCommand = {
         indexer: companyCrudIndexer,
         events: companyCrudEvents,
       })
+      if (restoredTax?.action) {
+        await emitCompanyIdentifierEffects(ctx, dataEngine, restoredTax.after, restoredTax.action, true)
+      }
       await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(entity)])
-      await emitTaxIdentifierChange(ctx, restoredTax)
     })
   },
   redo({ input, ctx, logEntry }): Promise<CompanyUpdateResult> {
@@ -1562,7 +1572,7 @@ const deleteCompanyCommand =
         return { record, profile, labelAssignments, dependencies, relationshipTypes, snapshot, identifiers }
       })
 
-      const indexDeletes = identifierIndexEntries(identifiers.filter((row) => !row.deletedAt))
+      const indexDeletes: QueryIndexEventEntry[] = []
       const memberUpserts: QueryIndexEventEntry[] = []
       const dealUpserts: QueryIndexEventEntry[] = []
       if (snapshot) {
@@ -1642,6 +1652,7 @@ const deleteCompanyCommand =
           events: companyCrudEvents,
         })
 
+        await emitActiveIdentifierEffects(ctx, dataEngine, identifiers, 'deleted')
         await emitQueryIndexDeleteEvents(ctx, [companyEntityIndexEntry(record)])
         await emitQueryIndexDeleteEvents(ctx, indexDeletes)
         await emitQueryIndexDeleteEvents(ctx, labelAssignmentIndexEntries(record, labelAssignments))
@@ -1915,7 +1926,7 @@ const deleteCompanyCommand =
         },
       ], { transaction: true })
 
-      const childUpserts = identifierIndexEntries(restoredIdentifiers.filter((row) => !row.deletedAt))
+      const childUpserts: QueryIndexEventEntry[] = []
       for (const activity of beforeActivities ?? []) {
         childUpserts.push({
           entityType: E.customers.customer_activity,
@@ -1993,6 +2004,7 @@ const deleteCompanyCommand =
           events: companyCrudEvents,
         })
 
+        await emitActiveIdentifierEffects(ctx, dataEngine, restoredIdentifiers, 'created', true)
         await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(entity)])
         await emitQueryIndexUpsertEvents(ctx, childUpserts)
         await emitQueryIndexUpsertEvents(ctx, labelAssignmentIndexEntries(entity, restoredLabelAssignments))

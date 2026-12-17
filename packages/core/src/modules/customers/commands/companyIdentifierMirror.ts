@@ -1,6 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CrudEventAction } from '@open-mercato/shared/lib/crud/types'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerCompanyIdentifier, type CustomerCompanyProfile } from '../data/entities'
@@ -17,6 +18,7 @@ import {
 } from './companyIdentifierRecords'
 
 export type CompanyTaxChange = { before: IdentifierSnapshot | null; after: IdentifierSnapshot }
+export type CompanyTaxWrite = CompanyTaxChange & { action: CrudEventAction | null }
 
 export type CompanyTaxReplay = {
   change?: CompanyTaxChange | null
@@ -25,6 +27,14 @@ export type CompanyTaxReplay = {
 }
 
 const locked = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+
+function taxWrite(before: IdentifierSnapshot | null, row: CustomerCompanyIdentifier, wasActive = !!before && !before.deletedAt): CompanyTaxWrite {
+  const after = identifierSnapshot(row)
+  const action = after.deletedAt
+    ? (wasActive ? 'deleted' : null)
+    : (wasActive ? 'updated' : 'created')
+  return { before, after, action }
+}
 
 function loadPrimary(em: EntityManager, scope: IdentifierScope) {
   return findOneWithDecryption(em, CustomerCompanyIdentifier, {
@@ -50,7 +60,7 @@ export async function writeCompanyTaxId(
   translate: TranslateWithFallbackFn,
   ctx: CommandRuntimeContext,
   replay?: CompanyTaxReplay,
-): Promise<CompanyTaxChange | null> {
+): Promise<CompanyTaxWrite | null> {
   if (replay?.change === null || (!replay && (profile.taxId ?? null) === taxId)) return null
   let primary = await loadPrimary(em, scope)
   await requireIdentifierWriteAccess(ctx, em, scope, primary?.id ?? replay?.change?.after.id)
@@ -67,7 +77,7 @@ export async function writeCompanyTaxId(
       Object.assign(row, restoreIdentifierValues(after))
       profile.taxId = taxId
       await em.flush()
-      return { before: null, after: identifierSnapshot(row) }
+      return taxWrite(null, row)
     }
   } else if (replay) {
     if ((replay.previousTaxId !== undefined && (profile.taxId ?? null) !== replay.previousTaxId) ||
@@ -75,6 +85,7 @@ export async function writeCompanyTaxId(
           primary.verifiedAt || primary.verificationSource))) throw identifierConflict(translate)
   }
   if ((profile.taxId ?? null) === taxId) return null
+  const wasActive = !!primary
   if (!primary && profile.taxId && profile.taxId !== taxId) {
     const prior = legacyTaxIdentifier(profile.taxId, scope.organizationId)
     await assertIdentifierAvailable(em, scope, prior, translate)
@@ -92,7 +103,7 @@ export async function writeCompanyTaxId(
   } else return null
   profile.taxId = taxId
   await em.flush()
-  return { before, after: identifierSnapshot(primary) }
+  return taxWrite(before, primary, wasActive)
 }
 
 export async function restoreCompanyTaxId(
@@ -104,10 +115,9 @@ export async function restoreCompanyTaxId(
   translate: TranslateWithFallbackFn,
   ctx: CommandRuntimeContext,
   previousTaxId?: string | null,
-): Promise<IdentifierSnapshot | null> {
+): Promise<CompanyTaxWrite | null> {
   if (!change) {
-    const legacy = await writeCompanyTaxId(em, scope, profile, taxId, translate, ctx, { previousTaxId })
-    return legacy?.after ?? null
+    return writeCompanyTaxId(em, scope, profile, taxId, translate, ctx, { previousTaxId })
   }
   const { before, after } = change
   await requireIdentifierWriteAccess(ctx, em, scope, after.id)
@@ -129,5 +139,5 @@ export async function restoreCompanyTaxId(
   }
   profile.taxId = taxId
   await em.flush()
-  return identifierSnapshot(row)
+  return taxWrite(after, row)
 }

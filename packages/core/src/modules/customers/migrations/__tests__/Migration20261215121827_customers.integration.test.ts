@@ -271,8 +271,20 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     const count = outcome === 'commit' ? 1 : 0
     expect(await reader.count(customers.CustomerEntity, scope)).toBe(count)
     expect(await reader.count(customers.CustomerCompanyProfile, scope)).toBe(count)
-    expect(await reader.count(customers.CustomerCompanyIdentifier, scope)).toBe(count)
+    const identifiers = await findWithDecryption(reader, customers.CustomerCompanyIdentifier, scope, {
+      fields: ['id', 'companyEntityId'],
+    }, scope)
+    expect(identifiers).toHaveLength(count)
     expect(emitted.mock.calls.filter(([name]) => name === 'customers.company.created')).toHaveLength(count)
+    const events = emitted.mock.calls.filter(([name]) => name.startsWith('customers.company_identifier.'))
+    expect(events.map(([name, payload]) => [name, payload])).toEqual(identifiers.map(({ id, companyEntityId }) => [
+      'customers.company_identifier.created', { ...scope, id, companyEntityId },
+    ]))
+    const indexes = emitted.mock.calls.filter(([name, payload]) =>
+      (name === 'query_index.upsert_one' || name === 'query_index.delete_one') && payload.entityType === identifierEntity)
+    expect(indexes.map(([name, payload]) => [name, payload])).toEqual(identifiers.map(({ id }) => [
+      'query_index.upsert_one', { ...scope, entityType: identifierEntity, recordId: id, crudAction: 'created', coverageBaseDelta: 1 },
+    ]))
     expect(emitted.mock.calls.length > 0).toBe(outcome === 'commit')
     const delivered = emitted.mock.calls.length
     await engine.flushOrmEntityChanges()

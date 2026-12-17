@@ -18,7 +18,6 @@ import {
   sameIdentifier,
   type IdentifierValues,
 } from '../lib/companyIdentifierValues'
-import type { QueryIndexEventEntry } from './shared'
 
 export type IdentifierScope = Pick<CustomerCompanyIdentifier, 'tenantId' | 'organizationId' | 'companyEntityId'>
 export type IdentifierSnapshot = Omit<CustomerCompanyIdentifier, 'valueHash'>
@@ -98,12 +97,6 @@ export function matchesUndoVersion(current: Date, after: Date, undoneAt: Date | 
   const logged = new Date(undoneAt ?? '').getTime()
   const prior = new Date(after).getTime()
   return Number.isFinite(logged) && current.getTime() > prior && current.getTime() <= Math.max(logged, prior + 1)
-}
-
-export function identifierIndexEntries(rows: readonly IdentifierSnapshot[]): QueryIndexEventEntry[] {
-  return rows.map(({ id, tenantId, organizationId }) => ({
-    entityType: 'customers:customer_company_identifier', recordId: id, tenantId, organizationId,
-  }))
 }
 
 export async function assertIdentifierAvailable(

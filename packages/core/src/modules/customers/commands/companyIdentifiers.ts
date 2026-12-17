@@ -7,9 +7,8 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { assertFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import type { CrudEventAction, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
+import type { CrudEventAction } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { afterCompanyCommit } from './companyCommit'
 import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -44,6 +43,7 @@ import {
   restoreIdentifierValues,
   type IdentifierSnapshot,
 } from './companyIdentifierRecords'
+import { afterCompanyCommit, companyCacheAliases as cacheAliases, emitCompanyIdentifierEffects } from './companyCommit'
 
 type IdentifierResult = { id: string; updatedAt: Date }
 type IdentifierChange = { before: IdentifierSnapshot | null; after: IdentifierSnapshot }
@@ -55,13 +55,6 @@ type Write =
   | { operation: 'undo' | 'redo'; original: Operation; logEntry: CommandUndoLogEntry }
 
 const changes = new WeakMap<IdentifierResult, IdentifierChange>()
-const cacheAliases = ['customers.company']
-const identifierEvents: CrudEventsConfig<CustomerCompanyIdentifier> = {
-  module: 'customers',
-  entity: 'company_identifier',
-  persistent: true,
-  buildPayload: ({ identifiers, entity }) => ({ ...identifiers, companyEntityId: entity.companyEntityId }),
-}
 
 function editedValues(before: IdentifierSnapshot, input: CompanyIdentifierUpdateInput, hasPrimary: boolean, translate: TranslateWithFallbackFn) {
   const category = input.category ?? before.category
@@ -108,11 +101,7 @@ async function queueEffects(
   const emit = undo ? emitCrudUndoSideEffects : emitCrudSideEffects
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
   const options = { dataEngine, syncOrigin: ctx.syncOrigin, actorUserId: ctx.auth?.sub }
-  await emit({
-    ...options, action, entity: row, identifiers: { ...scope, id: row.id },
-    indexer: { entityType: E.customers.customer_company_identifier, cacheAliases },
-    events: identifierEvents,
-  })
+  await emitCompanyIdentifierEffects(ctx, dataEngine, row, action, undo)
   await emit({
     ...options, action: 'updated', entity: company, identifiers: { ...scope, id: company.id },
     indexer: { entityType: E.customers.customer_entity, cacheAliases },

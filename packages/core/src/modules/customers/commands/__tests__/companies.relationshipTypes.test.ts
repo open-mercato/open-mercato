@@ -132,6 +132,10 @@ class CompanyStore {
     if (model === Organization) return { id: scope.organizationId }
     if (model === CustomerCompanyIdentifier) {
       expect(this.inTransaction).toBe(true)
+      if ('id' in where) {
+        expect(where).toMatchObject({ ...scope, companyEntityId: companyId })
+        return this.identifiers.find((row) => row.id === where.id) ?? null
+      }
       expect(where).toMatchObject({ ...scope, companyEntityId: companyId, isPrimary: true, deletedAt: null })
       return this.identifiers.find((row) => row.isPrimary && !row.deletedAt) ?? null
     }
@@ -242,6 +246,9 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     store.trace.push('guard')
   })
   const markOrmEntityChange = jest.fn()
+  const identifierActions = () => markOrmEntityChange.mock.calls
+    .filter(([entry]) => entry.events?.entity === 'company_identifier')
+    .map(([entry]) => [entry.action, entry.identifiers.id])
   const markUndone = jest.fn(async () => undefined)
   const logs = new Map<string, CommandUndoLogEntry>()
   const services: Record<string, unknown> = {
@@ -268,10 +275,44 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     selectedOrganizationId: scope.organizationId, organizationIds: null, organizationScope: null,
     request: expected && new Request('http://localhost', { headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() } }),
   } as unknown as CommandRuntimeContext
-  return { ctx, store, guard, markUndone, markOrmEntityChange, bus: new CommandBus() }
+  return { ctx, store, guard, markUndone, markOrmEntityChange, identifierActions, bus: new CommandBus() }
 }
 
 describe('company relationship type commands', () => {
+  it('creates, removes and restores each active identifier exactly once when replaying company creation', async () => {
+    const { ctx, store, bus, identifierActions } = fixture()
+    const input = {
+      ...createInput, taxId: 'DE 004',
+      identifiers: [{ category: 'registration', type: 'de_hrb', country: 'DE', value: 'HRB 407' }],
+    }
+    const first = await bus.execute(create.id, { ctx, input })
+    const ids = store.identifiers.map((row) => row.id)
+    expect(ids).toHaveLength(2)
+    await bus.undo(first.logEntry.undoToken, ctx)
+    await bus.execute(create.id, { ctx, input, redoLogEntry: first.logEntry })
+    expect(identifierActions()).toEqual(['created', 'deleted', 'created'].flatMap(action => ids.map(id => [action, id])))
+  })
+
+  it('publishes the VAT identifier lifecycle only on active changes, including undo of a clear', async () => {
+    const { ctx, store, bus, identifierActions } = fixture(new CompanyStore().seed())
+    const input = { id: companyId, taxId: 'DE 007' }
+    await update.execute(input, ctx)
+    const [{ id }] = store.identifiers
+    await update.execute(input, ctx)
+    await update.execute({ id: companyId, legalName: 'Renamed' }, ctx)
+    await update.execute({ id: companyId, taxId: 'DE 008' }, ctx)
+    const cleared = await bus.execute(update.id, { ctx, input: { id: companyId, taxId: null } })
+    await bus.undo(cleared.logEntry.undoToken, ctx)
+    expect(identifierActions()).toEqual([['created', id], ['updated', id], ['deleted', id], ['created', id]])
+  })
+
+  it.each(['DE 008', null])('counts only active rows when a legacy VAT ID changes to %s before backfill', async (taxId) => {
+    const { ctx, store, identifierActions } = fixture(new CompanyStore().seed())
+    store.profile!.taxId = 'DE 007'
+    await update.execute({ id: companyId, taxId }, ctx)
+    expect(identifierActions()).toEqual(taxId ? [['created', store.identifiers[0].id]] : [])
+  })
+
   it('writes VAT in an explicitly targeted permitted organization without changing the current selection', async () => {
     const { ctx, store } = fixture()
     const selected = '77777777-7777-4777-8777-777777777777'
@@ -589,19 +630,21 @@ describe('company relationship type commands', () => {
   })
 
   it('checks the restored identifier versions under the company lock on every delete redo', async () => {
-    const { ctx, store, bus, markOrmEntityChange } = fixture(new CompanyStore().seed())
+    const { ctx, store, bus, markOrmEntityChange, identifierActions } = fixture(new CompanyStore().seed())
     const taxId = 'DE 004'
     store.profile!.taxId = taxId
     const primary = Object.assign(new CustomerCompanyIdentifier(), {
       ...scope, companyEntityId: companyId, id: randomUUID(), ...legacyTaxIdentifier(taxId, scope.organizationId),
     })
-    store.identifiers = [primary]
+    const deleted = Object.assign(new CustomerCompanyIdentifier(), primary, { id: randomUUID(), deletedAt: new Date() })
+    store.identifiers = [primary, deleted]
     const first = await bus.execute(remove.id, { ctx, input: deleteInput })
     await bus.undo(first.logEntry.undoToken, ctx)
     const replay = await bus.execute(remove.id, { ctx, input: deleteInput, redoLogEntry: first.logEntry })
     expect(store.identifiers).toHaveLength(0)
     await bus.undo(replay.logEntry.undoToken, ctx)
-    expect(store.identifiers).toEqual([primary])
+    expect(store.identifiers).toEqual([primary, deleted])
+    expect(identifierActions()).toEqual(['deleted', 'created', 'deleted', 'created'].map(action => [action, primary.id]))
 
     const [edited] = store.identifiers
     edited.updatedAt = new Date(edited.updatedAt.getTime() + 1)
@@ -613,7 +656,7 @@ describe('company relationship type commands', () => {
     expect(store.trace.indexOf('read identifiers')).toBeGreaterThan(store.trace.indexOf('company lock'))
     expect(store.trace).not.toContain('delete identifiers')
     expect(store.entity?.id).toBe(companyId)
-    expect(store.identifiers).toEqual([edited])
+    expect(store.identifiers).toEqual([edited, deleted])
     expect(markOrmEntityChange).not.toHaveBeenCalled()
   })
 
