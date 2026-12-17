@@ -96,12 +96,16 @@ function isInCurrencyCommandScope(
   ctx: CommandRuntimeContext,
   scope: { tenantId: string; organizationId: string },
 ): boolean {
-  if (ctx.auth?.tenantId && scope.tenantId !== ctx.auth.tenantId) return false
-  const selectedOrg = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (selectedOrg && scope.organizationId !== selectedOrg) return false
-  if (!selectedOrg && Array.isArray(ctx.organizationIds) && !ctx.organizationIds.includes(scope.organizationId)) {
-    return false
+  const expectedTenantId = ctx.auth?.tenantId ?? undefined
+  if (expectedTenantId !== undefined && scope.tenantId !== expectedTenantId) return false
+  if (ctx.organizationIds != null) {
+    const allowedIds = ctx.organizationIds
+      .map((id) => (typeof id === 'string' ? id.trim() : id))
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return allowedIds.includes(scope.organizationId)
   }
+  const expectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined
+  if (expectedOrgId !== undefined && scope.organizationId !== expectedOrgId) return false
   return true
 }
 
@@ -297,6 +301,10 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
     buildResult: (entity) => ({ exchangeRateId: entity.id }),
     events: exchangeRateCrudEvents,
     transaction: true,
+    beforeRestore: async ({ ctx, snapshot }) => {
+      ensureCurrencyCommandScope(ctx, snapshot)
+      return undefined
+    },
     findRow: async ({ em, ctx, id, snapshot }) => {
       if (snapshot.isActive && isInCurrencyCommandScope(ctx, snapshot)) {
         await lockCurrencyWriteScope(em, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })

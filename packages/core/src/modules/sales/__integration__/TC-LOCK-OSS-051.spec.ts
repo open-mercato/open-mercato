@@ -21,9 +21,14 @@ const CREDIT_MEMOS = '/api/sales/credit-memos'
 
 type CreditMemoRow = { reason: string | null; deleted_at: Date | null; updated_at: Date }
 
-async function waitForLockWaiters(client: IntegrationDbClient, expected: number, timeoutMs = 15_000): Promise<void> {
+async function waitForLockWaiters(
+  client: IntegrationDbClient,
+  expected: number,
+  isStopped: () => boolean,
+  timeoutMs = 15_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
-  for (;;) {
+  while (!isStopped()) {
     const result = await client.query<{ waiting: string }>(
       `select count(*)::text as waiting from pg_stat_activity
         where datname = current_database()
@@ -103,19 +108,26 @@ async function raceAgainstConcurrentEdit(
     await client.query('begin')
     await client.query('select id from sales_credit_memos where id = $1 for update', [creditMemoId])
     const pending = sendWrite(request, token, method, creditMemoId, expectedVersion)
+    let waitingDone = false
     const earlySettlement = pending.then(
       async (response) => {
+        if (waitingDone) return
         const body = await readJsonSafe(response)
         throw new Error(
           `expected ${method} ${CREDIT_MEMOS} to wait on row lock, but it returned early with HTTP ${response.status()}: ${JSON.stringify(body)}`,
         )
       },
       (err) => {
+        if (waitingDone) return
         throw new Error(`expected ${method} ${CREDIT_MEMOS} to wait on row lock, but it failed early: ${String(err)}`)
       },
     )
     earlySettlement.catch(() => undefined)
-    await Promise.race([waitForLockWaiters(client, 1), earlySettlement])
+    try {
+      await Promise.race([waitForLockWaiters(client, 1, () => waitingDone), earlySettlement])
+    } finally {
+      waitingDone = true
+    }
     await client.query(
       `update sales_credit_memos set reason = 'concurrent edit', updated_at = updated_at + interval '1 second' where id = $1`,
       [creditMemoId],

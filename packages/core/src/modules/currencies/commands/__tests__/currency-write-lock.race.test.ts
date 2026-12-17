@@ -414,4 +414,106 @@ describe('currency write lock — exchange-rate creation vs. currency rename, tw
     await expectRefused(deleteUndo, 400, 'does not exist or is inactive')
     expect(db.rates.get(rateId)).toMatchObject({ isActive: false })
   })
+
+  it('honors multi-org organizationIds precedence (All Organizations) on undo and redo', async () => {
+    const HOME_ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const db = buildDatabase()
+    const rateId = seedInactiveUsdEurRate(db)
+    const now = new Date('2026-01-01T00:00:00Z')
+    db.rates.get(rateId)!.deletedAt = now
+
+    // Multi-org actor whose home org is HOME_ORG, viewing "All Organizations" (selectedOrganizationId = null)
+    // with ORG in organizationIds and organizationScope.
+    const multiOrgContender = db.contender()
+    multiOrgContender.ctx.auth = { sub: 'user-1', tenantId: TENANT, orgId: HOME_ORG }
+    multiOrgContender.ctx.selectedOrganizationId = null
+    multiOrgContender.ctx.organizationIds = [HOME_ORG, ORG]
+    multiOrgContender.ctx.organizationScope = {
+      tenantId: TENANT,
+      selectedId: null,
+      filterIds: [HOME_ORG, ORG],
+      allowedIds: [HOME_ORG, ORG],
+    }
+
+    // Rename ORG's EUR -> GBP first, then verify multi-org redo still locks and refuses the retired code.
+    const renamer = db.contender()
+    await expect(renameTarget(renamer, 'GBP')).resolves.toMatchObject({ currencyId: TARGET_ID })
+
+    const snapshot = {
+      id: rateId,
+      organizationId: ORG,
+      tenantId: TENANT,
+      fromCurrencyCode: 'USD',
+      toCurrencyCode: 'EUR',
+      rate: '1.25',
+      date: now.toISOString(),
+      source: 'race-test',
+      type: null,
+      externalReference: null,
+      metadata: null,
+      isActive: true,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    }
+
+    const redoCmd = commandRegistry.get('currencies.exchange_rates.create')!
+    await expectRefused(
+      redoCmd.redo!({
+        input: {},
+        ctx: multiOrgContender.ctx,
+        logEntry: { id: '66666666-6666-4666-8666-666666666666', resourceId: rateId, snapshotAfter: snapshot } as never,
+      }),
+      400,
+      'does not exist or is inactive',
+    )
+    expect(multiOrgContender.em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('pg_advisory_xact_lock'),
+      [expect.stringContaining(`currencies:base:${TENANT}:${ORG}`)],
+    )
+
+    // Delete undo on the same multi-org actor must NOT silently no-op; it must lock and refuse the retired code.
+    const deleteUndoCmd = commandRegistry.get('currencies.exchange_rates.delete')!
+    await expectRefused(
+      deleteUndoCmd.undo!({
+        input: {},
+        ctx: multiOrgContender.ctx,
+        logEntry: {
+          id: '77777777-7777-4777-8777-777777777777',
+          resourceId: rateId,
+          commandPayload: { undo: { before: snapshot } },
+        } as never,
+      }),
+      400,
+      'does not exist or is inactive',
+    )
+
+    // Empty organizationIds denies all orgs and must not acquire any advisory lock.
+    const emptyScopeContender = db.contender()
+    emptyScopeContender.ctx.organizationIds = []
+    await deleteUndoCmd.undo!({
+      input: {},
+      ctx: emptyScopeContender.ctx,
+      logEntry: {
+        id: '88888888-8888-4888-8888-888888888888',
+        resourceId: rateId,
+        commandPayload: { undo: { before: snapshot } },
+      } as never,
+    })
+    expect(emptyScopeContender.em.execute).not.toHaveBeenCalled()
+
+    // Foreign-scope create.redo rejects with 403 before locking or inserting.
+    const foreignContender = db.contender()
+    foreignContender.ctx.auth = { sub: 'user-2', tenantId: '99999999-9999-4999-8999-999999999999', orgId: HOME_ORG }
+    foreignContender.ctx.selectedOrganizationId = HOME_ORG
+    await expectRefused(
+      redoCmd.redo!({
+        input: {},
+        ctx: foreignContender.ctx,
+        logEntry: { id: '99999999-9999-4999-8999-999999999998', resourceId: rateId, snapshotAfter: snapshot } as never,
+      }),
+      403,
+      'Forbidden',
+    )
+    expect(foreignContender.em.execute).not.toHaveBeenCalled()
+  })
 })
