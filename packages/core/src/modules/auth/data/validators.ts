@@ -13,6 +13,7 @@ export const userLoginSchema = z.object({
 
 export const requestPasswordResetSchema = z.object({
   email: z.string().email(),
+  tenantId: z.string().uuid().optional(),
 })
 
 export const confirmPasswordResetSchema = z.object({

@@ -52,6 +52,13 @@ explicit weak pepper is rejected even if the encryption key is strong. Compose
 forwards the configured pepper to all consumers.
 Setting a pepper on an existing installation requires the lookup migration below.
 
+Set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` to require an explicit
+pepper that passes the existing secret checks and differs from both configured
+encryption key variables. The default is `false`. This setting is checked by the
+production Compose preflight service. For an existing installation, enable it
+after completing the tenant and tenantless lookup rehashes and verifying lookup
+and search continuity. See [Rotating the lookup hash pepper](../../apps/docs/docs/user-guide/encryption.mdx#rotating-the-lookup-hash-pepper).
+
 If both key variables are set, the preferred fallback wins. With Vault configured,
 the existing runtime prefers Vault and can fall back to an explicitly supplied key.
 Do not invent a new fallback for an existing Vault installation: a different DEK
@@ -146,9 +153,10 @@ or bypass startup safety to get traffic flowing.
   decrypts and reseals that field. Inventory and recompute every keyed hash from
   verified plaintext under the intended target pepper and original field/context
   convention. This includes login email hashes, portal/customer hashes, system
-  records, non-mapped fields and custom module hashes. Current lookup candidates
-  cover the current keyed hash and legacy unkeyed hash, **not an old keyed pepper**.
-  There is no universal pepper-rotation/backfill CLI. A same-key rerun may skip
+  records, non-mapped fields and custom module hashes. Use the existing tenant and
+  tenantless `entities rehash-lookups` sweeps for supported fields. The
+  `LOOKUP_HASH_OLD_PEPPER` read candidate can bridge a rotation for callers that
+  use dual-pepper lookup. Reconcile module-specific coverage separately. A same-key rerun may skip
   already-current ciphertext and does not prove hashes were refreshed. Preserve
   contexts, normalization, tenant/org isolation and unique indexes; resolve collisions
   before enabling traffic. Do not temporarily preserve the publicly known pepper
@@ -195,3 +203,14 @@ published-default server configuration to public service. Retain old key version
 under restricted access as long as retained backups require them; delete only under
 an approved retention/recovery policy. Treat historical dumps sealed with the
 published key as exposed: rotation cannot retroactively secure copies already taken.
+
+## Large databases
+
+The database compatibility check that runs before init and migrations has a time budget of
+five minutes. A large database can need longer: set `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS`
+(milliseconds, 1000-3600000) in `.env` and recreate the containers. Running out of time
+blocks setup with exit status 78; so does an invalid value. The check runs on every start,
+before migrations and again before the role ACL sync, so a large database also starts more
+slowly. A hosting platform's own start deadline still applies: the bundled `railway.toml` sets
+`healthcheckTimeout = 360` seconds, and its start command runs the check before the app serves.
+Raising the budget does not change what is verified.

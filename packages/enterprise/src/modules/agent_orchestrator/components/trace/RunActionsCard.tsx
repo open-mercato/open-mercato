@@ -4,10 +4,11 @@ import * as React from 'react'
 import Link from 'next/link'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { InspectorCard } from './InspectorCard'
 import { OPTIONAL_REQUEST_INIT } from '../optionalRequest'
 import { formatDateTime } from '../types'
-import { loadAuditDealLabels, loadAuditUserLabels } from '../auditLabels'
+import { loadAuditDealLabels } from '../auditLabels'
 import { buildAuditEntryHref, buildProposalHref } from '../../lib/identity/auditEntryLinks'
 
 export type RunActionRow = {
@@ -17,7 +18,9 @@ export type RunActionRow = {
   resourceKind: string | null
   resourceId: string | null
   actorUserId: string | null
+  actorUserName: string | null
   onBehalfOfUserId: string | null
+  onBehalfOfUserName: string | null
   sourceKey: string | null
   correlation: Record<string, string>
   createdAt: string
@@ -32,7 +35,6 @@ type LoadState =
       status: 'ready'
       items: RunActionRow[]
       total: number
-      users: ReadonlyMap<string, string>
       deals: ReadonlyMap<string, string>
     }
 
@@ -45,6 +47,7 @@ function shortId(value: string): string {
 export function RunActionsCard({ runId }: { runId: string }) {
   const t = useT()
   const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
   const [state, setState] = React.useState<LoadState>({ status: 'loading' })
 
   React.useEffect(() => {
@@ -62,11 +65,10 @@ export function RunActionsCard({ runId }: { runId: string }) {
           return
         }
         const items = call.result.items ?? []
-        const [users, deals] = await Promise.all([
-          loadAuditUserLabels(items.flatMap((row) => [row.actorUserId, row.onBehalfOfUserId])),
-          loadAuditDealLabels(items.filter((row) => row.resourceKind === 'customers.deal').map((row) => row.resourceId)),
-        ])
-        if (active) setState({ status: 'ready', items, total: call.result.total ?? 0, users, deals })
+        const deals = await loadAuditDealLabels(
+          items.filter((row) => row.resourceKind === 'customers.deal').map((row) => row.resourceId),
+        )
+        if (active) setState({ status: 'ready', items, total: call.result.total ?? 0, deals })
       } catch {
         if (active) setState({ status: 'hidden' })
       }
@@ -74,7 +76,7 @@ export function RunActionsCard({ runId }: { runId: string }) {
     return () => {
       active = false
     }
-  }, [runId])
+  }, [runId, scopeVersion])
 
   if (state.status === 'hidden') return null
 
@@ -113,13 +115,13 @@ export function RunActionsCard({ runId }: { runId: string }) {
                 {row.actorUserId ? (
                   <div className="flex min-w-0 gap-1">
                     <dt className="text-muted-foreground">{t('agent_orchestrator.traces.actions.columns.actor')}</dt>
-                    <dd className="truncate font-mono text-foreground" title={row.actorUserId}>{state.users.get(row.actorUserId) ?? shortId(row.actorUserId)}</dd>
+                    <dd className="truncate font-mono text-foreground" title={row.actorUserId}>{row.actorUserName ?? shortId(row.actorUserId)}</dd>
                   </div>
                 ) : null}
                 {row.onBehalfOfUserId ? (
                   <div className="flex min-w-0 gap-1">
                     <dt className="text-muted-foreground">{t('agent_orchestrator.traces.actions.columns.onBehalfOf')}</dt>
-                    <dd className="truncate font-mono text-foreground" title={row.onBehalfOfUserId}>{state.users.get(row.onBehalfOfUserId) ?? shortId(row.onBehalfOfUserId)}</dd>
+                    <dd className="truncate font-mono text-foreground" title={row.onBehalfOfUserId}>{row.onBehalfOfUserName ?? shortId(row.onBehalfOfUserId)}</dd>
                   </div>
                 ) : null}
                 {row.correlation.proposalId ? (

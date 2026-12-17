@@ -1,5 +1,6 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { readAccessSubject } from '@open-mercato/shared/lib/access/job'
 import type { ProgressService } from '../../progress/lib/progressService'
 import {
   CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE,
@@ -26,6 +27,7 @@ export default async function handle(
       ids: job.payload.ids,
       ownerUserId: job.payload.ownerUserId,
       scope: job.payload.scope,
+      accessSubject: readAccessSubject(job.payload),
     })
   } catch (error) {
     const progressService = container.resolve('progressService') as ProgressService

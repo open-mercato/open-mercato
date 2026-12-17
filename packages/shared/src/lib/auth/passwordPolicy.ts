@@ -54,6 +54,7 @@ const ENV_KEYS = {
 } as const
 
 const PUBLIC_PREFIX = 'NEXT_PUBLIC_'
+const AUTH_REQUIREMENTS_KEY_PREFIX = 'auth.password.requirements'
 
 function readEnvValue(env: NodeJS.ProcessEnv, key: keyof typeof ENV_KEYS): string | undefined {
   const rawKey = ENV_KEYS[key]
@@ -109,7 +110,7 @@ export function getPasswordRequirements(policy: PasswordPolicy = getPasswordPoli
 export function formatPasswordRequirements(
   policy: PasswordPolicy,
   translate: PasswordRequirementFormatter,
-  keyPrefix = 'auth.password.requirements',
+  keyPrefix = AUTH_REQUIREMENTS_KEY_PREFIX,
 ): string {
   const items = getPasswordRequirements(policy).map((requirement) => {
     switch (requirement.id) {
@@ -119,8 +120,12 @@ export function formatPasswordRequirements(
           'At least {min} characters',
           { min: requirement.value ?? policy.minLength },
         )
-      case 'maxBytes':
-        return translate(`${keyPrefix}.maxBytes`, 'At most {max} bytes (UTF-8)', { max: PASSWORD_MAX_BYTES })
+      case 'maxBytes': {
+        const fallback = keyPrefix === AUTH_REQUIREMENTS_KEY_PREFIX
+          ? 'Up to {max} characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)'
+          : 'At most {max} bytes (UTF-8)'
+        return translate(`${keyPrefix}.maxBytes`, fallback, { max: PASSWORD_MAX_BYTES })
+      }
       case 'digit':
         return translate(`${keyPrefix}.digit`, 'One number')
       case 'uppercase':

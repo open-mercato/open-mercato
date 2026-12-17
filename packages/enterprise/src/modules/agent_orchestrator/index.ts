@@ -16,14 +16,14 @@ export { features } from './acl'
 // Public re-exports (single source of the SDK + result contract).
 export { defineAgent, getAgentEntry, listAgentEntries } from './lib/sdk/defineAgent'
 export type { DefineAgentInput, AgentRegistryEntry, AgentResultKind } from './lib/sdk/defineAgent'
+export { AgentRuntimeService } from './lib/runtime/agentRuntime'
 export {
-  AgentRuntimeService,
   AgentNotFoundError,
   AgentInvokeDeniedError,
   AgentPrincipalMissingError,
   AgentOutputInvalidError,
   AgentGuardrailBlockedError,
-} from './lib/runtime/agentRuntime'
+} from './lib/runtime/errors'
 export type { AgentRunCtx } from './lib/runtime/agentRuntime'
 export type { AgentInvoker, AgentEntryPoint } from './lib/runtime/persistence'
 export { AgentWorkflowBridgeService } from './lib/runtime/invokeAgentForWorkflow'
@@ -138,6 +138,7 @@ export type {
   AssembleResult,
   RetrieveScope,
   RetrievedSnippet,
+  ContextViewerInput,
   ContextModule,
   ContextSourceDecl,
   ContextSourceHit,

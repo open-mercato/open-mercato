@@ -516,7 +516,7 @@ export async function POST(req: Request) {
         throw submitError
       }
 
-      await guarded.runAfterSuccess()
+      await guarded.runAfterSuccess(claimId)
 
       return NextResponse.json({ ok: true, claimId }, { status: 201 })
     } catch (err) {

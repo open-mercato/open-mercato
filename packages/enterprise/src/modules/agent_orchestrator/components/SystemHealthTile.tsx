@@ -8,6 +8,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   deriveOtelExportIndicator,
   deriveRuntimeIndicators,
@@ -67,6 +68,8 @@ function isDenied(call: { status?: number } | null): boolean {
  */
 export function SystemHealthTile() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const requestSeqRef = React.useRef(0)
   const { payload } = useBackendChrome()
   const canProbe = hasFeature(payload?.grantedFeatures, 'agent_orchestrator.agents.manage')
   const canViewTraces = hasFeature(payload?.grantedFeatures, 'agent_orchestrator.trace.view')
@@ -80,6 +83,7 @@ export function SystemHealthTile() {
   const [probingAdapterId, setProbingAdapterId] = React.useState<string | null>(null)
 
   const load = React.useCallback(async (url: string) => {
+    const seq = ++requestSeqRef.current
     setIsLoading(true)
     // Both probes opt out of the throwing 403 path: a denial has to reach
     // `isDenied` as a status, or the panel reports "not permitted" as "broken".
@@ -90,6 +94,7 @@ export function SystemHealthTile() {
         ? apiCall<unknown>(OTEL_EXPORT_SETTINGS_URL, OPTIONAL_REQUEST_INIT).catch(() => null)
         : Promise.resolve(null),
     ])
+    if (seq !== requestSeqRef.current) return
     setOtelExport(
       otelExportCall?.ok && isOtelExportHealthPayload(otelExportCall.result) ? otelExportCall.result : null,
     )
@@ -107,8 +112,16 @@ export function SystemHealthTile() {
   }, [canViewTraces])
 
   React.useEffect(() => {
+    setWebSearch(null)
+    setRuntime(null)
+    setOtelExport(null)
+    setWebSearchFailed(false)
+    setRuntimeFailed(false)
     void load(`${WEB_SEARCH_HEALTH_URL}?probe=auto`)
-  }, [load])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   const recheck = React.useCallback(() => {
     void load(`${WEB_SEARCH_HEALTH_URL}?probe=1&force=1`)

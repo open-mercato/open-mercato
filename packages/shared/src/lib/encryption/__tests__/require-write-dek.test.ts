@@ -101,6 +101,7 @@ describe('requireWriteDek', () => {
 
   it('adds Retry-After to the 503 while Vault is configured', async () => {
     process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    process.env.VAULT_TOKEN = 'test-token'
     try {
       const { service } = buildService(stubKms({}))
       const error = await service.requireWriteDek('tenant-x').catch((err: unknown) => err)
@@ -108,6 +109,7 @@ describe('requireWriteDek', () => {
       expect((error as { headers?: Record<string, string> }).headers?.['Retry-After']).toMatch(/^\d+$/)
     } finally {
       delete process.env.VAULT_ADDR
+      delete process.env.VAULT_TOKEN
     }
   })
 

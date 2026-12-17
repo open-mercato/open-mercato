@@ -18,6 +18,10 @@ const execute = jest.fn()
 const find = jest.fn()
 const getAllMetadata = jest.fn()
 
+jest.mock('../lib/rotate-unmapped-stores', () => ({
+  rotateUnmappedStores: jest.fn(async () => 0),
+}))
+
 jest.mock('@open-mercato/core/modules/entities/lib/install-from-ce', () => ({
   installCustomEntitiesFromModules: jest.fn(async () => ({ processed: 0, synchronized: 0, fieldChanges: 0, skipped: 0 })),
   getAggregatedCustomEntityConfigs: jest.fn(() => []),
@@ -41,6 +45,7 @@ const shapeValidCiphertext = (value: string) => {
 }
 
 const getDek = jest.fn()
+const requireWriteDek = jest.fn()
 const encryptEntityPayload = jest.fn()
 
 const defaultGetDek = async (tenantId: string) => ({ tenantId, key: 'new-key', fetchedAt: 0 })
@@ -61,6 +66,7 @@ jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () 
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
     getWriteDek: (...args: unknown[]) => getDek(...args),
+    requireWriteDek: (...args: unknown[]) => requireWriteDek(...args),
     encryptEntityPayload: (...args: unknown[]) => encryptEntityPayload(...args),
   })),
   resolveEncryptionKeyId: (entityId: string, keyScope: string | undefined, tenantId: string | null | undefined) =>
@@ -112,6 +118,7 @@ describe('entities rotate-encryption-key CLI', () => {
     execute.mockImplementation(async (sql: string) => sql.includes('RETURNING') ? [{ id: 'row-1' }] : [])
     getAllMetadata.mockReturnValue([accessLogMetadata])
     getDek.mockImplementation(defaultGetDek)
+    requireWriteDek.mockImplementation(defaultGetDek)
     encryptEntityPayload.mockImplementation(defaultEncryptEntityPayload)
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
@@ -728,6 +735,204 @@ describe('entities rotate-encryption-key CLI', () => {
     await cli.find(entry=>entry.command==='rotate-encryption-key')!.run(['--allow-unsafe-old-key','--old-key','old-secret','--tenant','tenant-1','--org','org-1'])
     expect(encryptEntityPayload.mock.calls[0]![1]).toEqual({resourceId:plaintext})
     expect(execute.mock.calls.find(([sql])=>String(sql).startsWith('UPDATE'))![1]).toContain(`enc:${plaintext}`)
+  })
+
+  describe('with Vault write keys and the env fallback key as the previous key (Phase 3, D60, D67)', () => {
+    const fallbackSecret = 'b7c1e9f04d2a6e8135c7a9d0f2b4e6a8c0d2f4b6'
+    const vaultKey = Buffer.alloc(32, 5).toString('base64')
+    const actualAes = jest.requireActual('@open-mercato/shared/lib/encryption/aes')
+    const vaultEnv = { VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: 'rotation-token', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: fallbackSecret }
+    const saved: Record<string, string | undefined> = {}
+
+    beforeEach(() => {
+      for (const [name, value] of Object.entries(vaultEnv)) {
+        saved[name] = process.env[name]
+        process.env[name] = value
+      }
+      jest.mocked(decryptWithAesGcm).mockImplementation((value: string, key: string) => actualAes.decryptWithAesGcm(value, key))
+      getDek.mockResolvedValue({ tenantId: 'tenant-1', key: vaultKey, fetchedAt: 0 })
+      requireWriteDek.mockResolvedValue({ tenantId: 'tenant-1', key: vaultKey, fetchedAt: 0 })
+    })
+
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+      jest.mocked(decryptWithAesGcm).mockReset()
+    })
+
+    const derivedKey = async () => {
+      const { createDerivedKeyKmsService } = jest.requireActual('@open-mercato/shared/lib/encryption/kms')
+      return (await createDerivedKeyKmsService(fallbackSecret).getTenantDek('tenant-1')).key as string
+    }
+    const rotate = () => cli.find((entry) => entry.command === 'rotate-encryption-key')!
+
+    it('does not count a derived-sealed value as current and re-seals it under the Vault write key', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      const sealed = actualAes.encryptWithAesGcm('derived-value', await derivedKey()).value
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: sealed, context_json: null }])
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
+
+      expect(encryptEntityPayload).toHaveBeenCalledWith('audit_logs:access_log', { resource_id: 'derived-value' }, 'tenant-1', 'org-1', { createMissingDek: true })
+      const update = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
+      expect(update?.[1]).toContain('enc:derived-value')
+    })
+
+    it('leaves a value already sealed with the Vault write key in the payload so the service skips it', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      const sealed = actualAes.encryptWithAesGcm('vault-value', vaultKey).value
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: sealed, context_json: null }])
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
+
+      expect(encryptEntityPayload.mock.calls[0][1]).toEqual({ resource_id: sealed })
+    })
+
+    it('reports and skips a derived-sealed value when the previous key is another key, and fails the run', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'a-different-previous-secret-0123456789abcdef'
+      const sealed = actualAes.encryptWithAesGcm('derived-value', await derivedKey()).value
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: sealed, context_json: null }])
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+      await expect(rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toThrow('could not be rotated')
+
+      expect(encryptEntityPayload.mock.calls[0][1]).not.toHaveProperty('resource_id')
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('opens under neither the previous nor the current tenant key'))
+      warnSpy.mockRestore()
+    })
+
+    it('dry run: reports a tenant without a Vault key as created on the real run and provisions nothing', async () => {
+      getDek.mockResolvedValue(null)
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: 'plain-value', context_json: null }])
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('has no Vault key yet, created on the real run'))
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute).toHaveBeenCalledTimes(2)
+      warnSpy.mockRestore(); logSpy.mockRestore()
+    })
+
+    it('dry run: reports no write key when Vault refuses the lookup and writes nothing', async () => {
+      getDek.mockRejectedValue(new Error('[internal] Vault denied the tenant key read (HTTP 403)'))
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: 'plain-value', context_json: null }])
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('no write key available (Vault unreachable or denied)'))
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute).toHaveBeenCalledTimes(2)
+      warnSpy.mockRestore(); logSpy.mockRestore()
+    })
+
+    it('dry run: reports no write key when Vault refuses the lookup across mapped and unmapped stores and writes nothing', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      getDek.mockRejectedValue(new Error('[internal] Vault denied the tenant key read (HTTP 403)'))
+      const { rotateUnmappedStores } = require('../lib/rotate-unmapped-stores') as { rotateUnmappedStores: jest.Mock }
+      let resolvedUnmappedTarget: string | undefined = 'sentinel'
+      rotateUnmappedStores.mockImplementationOnce(async (options: { targetKey: (id: string) => Promise<string | undefined> }) => {
+        resolvedUnmappedTarget = await options.targetKey('tenant-1')
+        return 1
+      })
+      const sealed = actualAes.encryptWithAesGcm('derived-value', await derivedKey()).value
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: sealed, context_json: null }])
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+
+      expect(resolvedUnmappedTarget).toBeUndefined()
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Tenant tenant-1: no write key available (Vault unreachable or denied)'))
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+      warnSpy.mockRestore(); logSpy.mockRestore()
+    })
+
+    it('real run: provisions a missing Vault write key via requireWriteDek for unmapped stores', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      getDek.mockResolvedValue(null)
+      requireWriteDek.mockResolvedValue({ tenantId: 'tenant-1', key: vaultKey, fetchedAt: 0 })
+      const { rotateUnmappedStores } = require('../lib/rotate-unmapped-stores') as { rotateUnmappedStores: jest.Mock }
+      let resolvedUnmappedTarget: string | undefined
+      rotateUnmappedStores.mockImplementationOnce(async (options: { targetKey: (id: string) => Promise<string | undefined> }) => {
+        resolvedUnmappedTarget = await options.targetKey('tenant-1')
+        return 1
+      })
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
+
+      expect(resolvedUnmappedTarget).toBe(vaultKey)
+      expect(requireWriteDek).toHaveBeenCalledWith('tenant-1', { createIfMissing: true })
+      logSpy.mockRestore()
+    })
+
+    it('dry run: never provisions a missing Vault write key for unmapped stores and passes createIfMissing: false when present', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      const { rotateUnmappedStores } = require('../lib/rotate-unmapped-stores') as { rotateUnmappedStores: jest.Mock }
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        getDek.mockResolvedValue(null)
+        let missingTarget: string | undefined = 'sentinel'
+        rotateUnmappedStores.mockImplementationOnce(async (options: { targetKey: (id: string) => Promise<string | undefined> }) => {
+          missingTarget = await options.targetKey('tenant-1')
+          return 1
+        })
+        singleMapFixture()
+        execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+
+        await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+
+        expect(missingTarget).toBeUndefined()
+        expect(requireWriteDek).not.toHaveBeenCalled()
+
+        getDek.mockResolvedValue({ tenantId: 'tenant-1', key: vaultKey, fetchedAt: 0 })
+        let existingTarget: string | undefined
+        rotateUnmappedStores.mockImplementationOnce(async (options: { targetKey: (id: string) => Promise<string | undefined> }) => {
+          existingTarget = await options.targetKey('tenant-1')
+          return 1
+        })
+        execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+
+        await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+
+        expect(existingTarget).toBe(vaultKey)
+        expect(requireWriteDek).toHaveBeenCalledWith('tenant-1', { createIfMissing: false })
+      } finally {
+        logSpy.mockRestore()
+        warnSpy.mockRestore()
+      }
+    })
+
+    it('real run: a 403 on the write key stops the run with no update and no derived write', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      getDek.mockRejectedValue(new Error('[internal] Vault denied the tenant key read (HTTP 403)'))
+      const sealed = actualAes.encryptWithAesGcm('derived-value', await derivedKey()).value
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: sealed, context_json: null }])
+
+      await expect(rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toThrow('HTTP 403')
+
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+    })
   })
 
 })

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -221,5 +222,80 @@ describe('test:integration --app-only against a real Playwright config', () => {
           listPlaywrightSelectedSpecPaths(withoutJestEnvironment(environment), fileFilters, customTarget),
       ),
     ).resolves.toBeNull()
+  }, 60_000)
+
+  it('skips transient .mercato queue.lock directories during Playwright collection when respectGitIgnore is enabled', () => {
+    const playwrightCli = require.resolve('@playwright/test/cli')
+    const scenarios = [
+      {
+        gitignore: '.mercato\n',
+        lockDir: 'apps/mercato/.mercato/queue/cart-mark-abandoned/queue.lock',
+        specPath: 'apps/mercato/src/modules/example/__integration__/TC-LOCK-SAFE.spec.ts',
+      },
+      {
+        gitignore: '.mercato/*\n!.mercato/railway.json\n',
+        lockDir: '.mercato/queue/cart-mark-abandoned/queue.lock',
+        specPath: 'src/modules/orders/__integration__/TC-LOCK-SAFE.spec.ts',
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      const fixtureRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'om-pw-gitignore-')))
+      try {
+        symlinkSync(REPOSITORY_NODE_MODULES, path.join(fixtureRoot, 'node_modules'), 'dir')
+        writeProjectFile(fixtureRoot, '.gitignore', scenario.gitignore)
+        mkdirSync(path.join(fixtureRoot, scenario.lockDir), { recursive: true })
+        writeProjectFile(
+          fixtureRoot,
+          scenario.specPath,
+          ["import { test } from '@playwright/test'", "test('collects without scanning queue.lock', async () => {})", ''].join('\n'),
+        )
+        const preloadPath = path.join(fixtureRoot, 'fail-on-queue-lock-scandir.cjs')
+        writeFileSync(
+          preloadPath,
+          [
+            "const fs = require('node:fs')",
+            'const originalReaddir = fs.readdir',
+            'fs.readdir = function patchedReaddir(target, ...rest) {',
+            "  if (String(target).endsWith('queue.lock')) {",
+            '    const cb = rest[rest.length - 1]',
+            "    const err = Object.assign(new Error(`ENOENT: no such file or directory, scandir '${target}'`), { code: 'ENOENT' })",
+            "    if (typeof cb === 'function') return process.nextTick(() => cb(err))",
+            '    throw err',
+            '  }',
+            '  return originalReaddir.call(this, target, ...rest)',
+            '}',
+            '',
+          ].join('\n'),
+        )
+        const configPath = path.join(fixtureRoot, 'playwright.config.ts')
+        writeFileSync(
+          configPath,
+          [
+            "import { defineConfig } from '@playwright/test'",
+            'export default defineConfig({',
+            `  testDir: ${JSON.stringify(fixtureRoot)},`,
+            '  respectGitIgnore: true,',
+            `  testMatch: [${JSON.stringify(scenario.specPath)}],`,
+            '})',
+            '',
+          ].join('\n'),
+        )
+
+        const env = {
+          ...withoutJestEnvironment(process.env),
+          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${preloadPath}`].filter(Boolean).join(' '),
+        }
+        const result = spawnSync(
+          process.execPath,
+          [playwrightCli, 'test', '--config', configPath, '--list'],
+          { cwd: fixtureRoot, env, encoding: 'utf8' },
+        )
+        expect(result.status).toBe(0)
+        expect(result.stdout).toContain(scenario.specPath)
+      } finally {
+        rmSync(fixtureRoot, { recursive: true, force: true })
+      }
+    }
   }, 60_000)
 })

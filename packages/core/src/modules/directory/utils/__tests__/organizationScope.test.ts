@@ -152,6 +152,33 @@ describe('resolveOrganizationScope', () => {
       expect(result.selectedId).toBe(ORG_B_ID)
       expect(result.filterIds).toEqual(expect.arrayContaining([ORG_B_ID, 'org-b-child']))
     })
+
+    it('honors the home organization selected for a create with no org cookie (#11834)', async () => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = createMockRbac({ isSuperAdmin: true, features: ['*'], organizations: null })
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-1', isSuperAdmin: true }),
+        selectedId: HOME_ID,
+      })
+      expect(result.selectedId).toBe(HOME_ID)
+      expect(result.filterIds).toEqual([HOME_ID, 'org-home-child'])
+      expect(result.selectionRejected).toBeFalsy()
+    })
+
+    it('rejects the home organization selected for a create when it no longer exists (#11834)', async () => {
+      const em = createMockEm([ORG_A, ORG_B])
+      const rbac = createMockRbac({ isSuperAdmin: true, features: ['*'], organizations: null })
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-1', isSuperAdmin: true }),
+        selectedId: HOME_ID,
+      })
+      expect(result.selectedId).toBeNull()
+      expect(result.selectionRejected).toBe(true)
+    })
   })
 
   describe('non-superAdmin with __all__ ACL access (issue #1112)', () => {

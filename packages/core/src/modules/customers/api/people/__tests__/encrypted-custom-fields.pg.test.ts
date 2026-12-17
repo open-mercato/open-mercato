@@ -21,6 +21,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { CUSTOMER_ENTITY_ID, PERSON_ENTITY_ID } from '../../../lib/customFieldRouting'
 import '../../../commands/people'
@@ -63,7 +64,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
   let orm: MikroORM<PostgreSqlDriver>
 
   beforeAll(async () => {
-    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes', VAULT_ADDR: 'http://vault.invalid:8200' })
+    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes', VAULT_ADDR: 'http://vault.invalid:8200', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' })
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
       .withEnvironment({ POSTGRES_DB: 'customer_test', POSTGRES_USER: 'customer_test', POSTGRES_PASSWORD: 'customer_test' })
@@ -71,7 +72,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     orm = await MikroORM.init({
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap],
+      entities: [...Object.values(customerEntities), Organization, Tenant, CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'customer_test',
@@ -79,6 +80,10 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
       password: 'customer_test',
     })
     await orm.schema.create()
+    const em = orm.em.fork()
+    const tenant = em.create(Tenant, { id: mockActor.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: mockActor.orgId, tenant, name: 'Encryption test organization' })
+    await em.flush()
   }, 120_000)
 
   afterAll(async () => {
@@ -117,6 +122,8 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
         case 'rbacService': return { userHasAllFeatures: async () => true }
         case 'commandBus': return commandBus
         case 'queryEngine': return queryEngine
+        case 'accessScopeQueryHook': return null
+        case 'accessScopeFieldHook': return null
         default: throw new Error(`[internal] unexpected resolve(${name})`)
       }
     })
@@ -139,7 +146,9 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     const create = { firstName: 'Ada', lastName: 'Example', cf_reference: 'original', cf_protected: 'initial' }
 
     rejectKey()
+    process.env.VAULT_TOKEN = 'retry-after-token'
     const rejectedCreate = await POST(request('POST', create))
+    delete process.env.VAULT_TOKEN
     expect(rejectedCreate.status).toBe(503)
     expect(rejectedCreate.headers.get('Retry-After')).toMatch(/^\d+$/)
     expect(await rejectedCreate.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
@@ -241,6 +250,8 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
       registerEntityIds({ customers: { customer_entity: CUSTOMER_ENTITY_ID } } as never)
       registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em))
       const em = orm.em.fork()
+      const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Driver test tenant' })
+      em.create(Organization, { id: scope.organizationId, tenant, name: 'Driver test organization' })
       em.create(EncryptionMap, { ...scope, entityId: CUSTOMER_ENTITY_ID, fieldsJson: [{ field: 'display_name' }], isActive: true })
       await em.flush()
       const encryption = new TenantDataEncryptionService(em)
@@ -257,6 +268,8 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
           case 'rbacService': return { userHasAllFeatures: async () => true }
           case 'commandBus': return commandBus
           case 'queryEngine': return queryEngine
+          case 'accessScopeQueryHook': return null
+          case 'accessScopeFieldHook': return null
           default: throw new Error(`[internal] unexpected resolve(${name})`)
         }
       })

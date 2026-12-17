@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { enqueueBulkJob } from '../../lib/enqueueBulkJob'
@@ -74,7 +77,15 @@ export async function POST(req: Request) {
       message: 'Your selected organization is no longer available. Please re-select an organization and try again.',
     }), { status: 422 })
   }
-  const organizationId = orgScope?.selectedId ?? auth.orgId
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: translate('api.errors.unauthorized', 'Unauthorized'),
+    }), { status: 401 })
+  }
 
   const progressJob = await progressService.createJob(
     {
@@ -98,7 +109,7 @@ export async function POST(req: Request) {
   )
 
   const { translate } = await resolveTranslations()
-  const queued = await enqueueBulkJob({
+  const enqueueResult = await enqueueBulkJob({
     queueName: CATALOG_PRODUCT_BULK_DELETE_QUEUE,
     getQueue: getCatalogQueue,
     payload: {
@@ -113,12 +124,16 @@ export async function POST(req: Request) {
     progressService,
     progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
     failureMessage: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+    uncertainFailureMessage: translate(
+      'catalog.bulk.errors.enqueueOutcomeUncertain',
+      'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+    ),
   })
-  if (!queued) {
+  if (!enqueueResult.ok) {
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: progressJob.id,
-      message: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+      message: enqueueResult.message,
     }), { status: 500 })
   }
 

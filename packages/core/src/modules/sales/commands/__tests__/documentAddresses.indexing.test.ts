@@ -10,6 +10,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ),
 }))
 
+jest.mock('../shared', () => ({
+  ...jest.requireActual('../shared'),
+  lockSalesDocumentRow: jest.fn().mockResolvedValue(true),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
+
 const identifiers = {
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -24,9 +33,11 @@ function fixture() {
     addressLine1: '1 Test Street',
   }
   const address = Object.assign(new SalesDocumentAddress(), input)
-  const quote = Object.assign(new SalesQuote(), { id: input.documentId })
+  const quote = Object.assign(new SalesQuote(), { ...identifiers, id: input.documentId })
   const em = {
-    findOne: jest.fn((entityClass: unknown) => entityClass === SalesDocumentAddress ? address : quote),
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
+    findOne: jest.fn((entityClass: unknown): SalesDocumentAddress | SalesQuote | null => entityClass === SalesDocumentAddress ? address : quote),
+    find: jest.fn(async () => []),
     fork: jest.fn().mockReturnThis(),
     create: jest.fn().mockReturnValue(address),
     persist: jest.fn().mockReturnThis(),
@@ -77,5 +88,58 @@ describe('sales document address indexing', () => {
     await expect(handler?.execute(input, ctx)).rejects.toThrow('test persistence failure')
 
     expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the creation snapshot fixed and refuses to undo a later custom value change', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.create')!
+    address.customValues = { note: 'Created' }
+    const result = await handler.execute(input, ctx)
+    address.customValues = { note: 'Changed' }
+    const after = await handler.captureAfter?.(input, result, ctx)
+    expect(after).toMatchObject({ addressCustomValues: { note: 'Created' } })
+    await expect(handler.undo?.({ ctx, input, logEntry: { commandPayload: { undo: { after } } } }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('uses the row at deletion for undo and refuses to overwrite a replacement', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.delete')!
+    const prepared = await handler.prepare?.(input, ctx)
+    address.customValues = { note: 'At deletion' }
+    const result = await handler.execute(input, ctx)
+    const log = await handler.buildLog?.({ ctx, input, result, snapshots: prepared ?? {} })
+    expect(log?.snapshotBefore).toMatchObject({ addressCustomValues: { note: 'At deletion' } })
+    address.customValues = { note: 'Restored elsewhere' }
+    await expect(handler.undo?.({ ctx, input, logEntry: { commandPayload: log?.payload } }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('keeps a subsequently deleted address deleted when undoing a postal-only edit', async () => {
+    const { input, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.update')!
+    const result = await handler.execute(input, ctx)
+    const log = await handler.buildLog?.({ ctx, input, result, snapshots: {} })
+    em.findOne.mockReturnValue(null)
+    await expect(handler.undo?.({ ctx, input, logEntry: { commandPayload: log?.payload } }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a stale additional-address patch or source change and validates a current patch against active definitions', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.update')!
+    const saved = { ...input, addressCustomValues: { note: 'After undo' } }
+    const logEntry = { commandPayload: { undo: { before: saved, after: { ...saved, addressCustomValues: { note: 'Direct patch' } } } } }
+    const patch = { ...input, customValues: { note: 'Direct patch' } }
+    address.customValues = { note: 'Later edit' }
+    await expect(handler.redo?.({ input: patch, ctx, logEntry })).rejects.toMatchObject({ status: 409 })
+    address.customerAddressId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    await expect(handler.redo?.({ input: { ...input, customerAddressId: null }, ctx, logEntry })).rejects.toMatchObject({ status: 409 })
+    address.customValues = saved.addressCustomValues
+    await expect(handler.redo?.({ input: patch, ctx, logEntry })).rejects.toMatchObject({ status: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

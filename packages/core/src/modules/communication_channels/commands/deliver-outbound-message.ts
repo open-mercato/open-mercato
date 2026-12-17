@@ -4,9 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
-import { classifyOutboundError, isReauthError } from '../lib/error-classification'
+import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
   buildBodyFooter,
   buildReferencesId,
@@ -43,6 +44,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -210,9 +212,11 @@ const deliverOutboundMessageCommand: CommandHandler<
       throw new Error(`[internal] Channel ${mapping.channelId} is inactive; refusing to deliver outbound`)
     }
 
-    const adapterRegistry = ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-    const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) {
+    const deliveryDisabled = isChannelEmailDeliveryDisabled(channel)
+    const adapter = deliveryDisabled
+      ? undefined
+      : (ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry).get(channel.providerKey)
+    if (!adapter && !deliveryDisabled) {
       throw new Error(
         `[internal] No ChannelAdapter registered for providerKey '${channel.providerKey}'. ` +
           'Check that the provider package is enabled in modules.ts.',
@@ -265,6 +269,40 @@ const deliverOutboundMessageCommand: CommandHandler<
       }
     }
 
+    if (!adapter) {
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const error = 'email_delivery_disabled'
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = {
+        ...previousMetadata,
+        lastError: error,
+        lastErrorAt: new Date().toISOString(),
+        transient: false,
+        requiresReauth: false,
+      }
+      await em.flush()
+      const failure = {
+        messageId: message.id,
+        channelLinkId: link.id,
+        providerKey: channel.providerKey,
+        error,
+        transient: false,
+      }
+      await emitCommunicationChannelsEvent(
+        'communication_channels.message.delivery_failed',
+        {
+          ...failure,
+          conversationId: mapping.externalConversationId,
+          channelId: channel.id,
+          channelType: channel.channelType,
+          status: null,
+          ...dscope,
+        },
+        { persistent: true },
+      )
+      return { status: 'failed', ...failure, requiresReauth: false }
+    }
+
     // (2 cont.) Decrypted credentials via the integrations module (if available).
     let credentialsService: CredentialsServiceLike | null = null
     try {
@@ -295,7 +333,10 @@ const deliverOutboundMessageCommand: CommandHandler<
       try {
         credentials =
           (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
-      } catch {
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) || isCredentialsKeyUnavailableError(error)) {
+          throw error
+        }
         credentials = {}
       }
     }

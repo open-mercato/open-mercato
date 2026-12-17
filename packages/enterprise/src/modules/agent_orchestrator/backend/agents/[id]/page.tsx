@@ -12,6 +12,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgentDetail,
   mapAgentWindowMetrics,
@@ -49,10 +50,14 @@ async function fetchItems(path: string): Promise<Array<Record<string, unknown>>>
 }
 
 export default function AgentDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedAgentDetail key={scopeVersion} agentId={params?.id ?? ''} />
+}
+
+function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const t = useT()
   const locale = useLocale()
   const searchParams = useSearchParams()
-  const agentId = params?.id ?? ''
 
   const initialTab = ((): WorkspaceTab => {
     const raw = searchParams?.get('tab')
@@ -79,6 +84,12 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     let cancelled = false
     async function load() {
       setState('loading')
+      setAgent(null)
+      setRuns([])
+      setProposals([])
+      setWindowMetrics(null)
+      setActiveSkill(null)
+      setConfigOpen(false)
       // `load()` has no catch, and a thrown 403 would leave the page spinning
       // forever — the `forbidden` state below is only reachable when the denial
       // comes back as a status.
@@ -308,10 +319,10 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
           </TabsList>
 
           <TabsContent value="overview" className="pt-4">
-            <OverviewTab agentId={agent.id} metrics={metrics} runs={runs} active={activeValue === 'overview'} onNavigate={selectTab} />
+            <OverviewTab agentId={agent.id} metrics={metrics} runs={runs} active={activeValue === 'overview'} integrityRuleCount={agent.integrityRules.length} onNavigate={selectTab} />
           </TabsContent>
           <TabsContent value="activity" className="pt-4">
-            <ActivityTab runs={runs} proposals={proposals} />
+            <ActivityTab agentId={agent.id} runs={runs} proposals={proposals} />
           </TabsContent>
           <TabsContent value="evaluation" className="pt-4">
             <EvaluationTab agentId={agent.id} agentLabel={agent.label || agent.id} active={activeValue === 'evaluation'} initialSection={evalSection} />

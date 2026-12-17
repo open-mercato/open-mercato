@@ -22,6 +22,8 @@ const ENV_KEYS = [
   'VAULT_TOKEN',
   'OM_KMS_DRIVER',
   'OM_ENCRYPTION_UNAVAILABLE_POLICY',
+  'OM_SEARCH_ENABLED',
+  'OM_SEARCH_TOKEN_INSTANCE_KEY',
   'OM_INIT_FLOW',
   'OM_INIT_REINSTALL',
   'OM_INIT_SUPERADMIN_PASSWORD',
@@ -86,7 +88,7 @@ describe('mercato init tenant encryption gate', () => {
     jest.doMock('../lib/resolver', () => ({ createResolver: () => ({ getAppDir: () => directory }) }))
     jest.doMock('../lib/resolver.js', () => ({ createResolver: () => ({ getAppDir: () => directory }) }), { virtual: true })
     generatorBoundary.mockReset().mockRejectedValue(new Error('[internal] Test boundary after the encryption gate.'))
-    jest.doMock('../lib/generators', () => ({ generateEntityIds: generatorBoundary, generateKmsDrivers: jest.fn() }))
+    jest.doMock('../lib/generators', () => ({ generateEntityIds: generatorBoundary, generateKmsDrivers: jest.fn(), generateOcrProviders: jest.fn() }))
     jest.doMock('../lib/db', () => ({ dbMigrate: jest.fn().mockRejectedValue(new Error('[internal] Test boundary prevents migrations.')) }))
     jest.doMock('@open-mercato/shared/lib/encryption/kms', () => ({
       HashicorpVaultKmsService: jest.fn().mockImplementation(() => ({
@@ -164,10 +166,20 @@ describe('mercato init tenant encryption gate', () => {
     expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
   })
 
-  it('warns and continues when Vault is down under the plaintext policy', async () => {
+  it('exits 78 when Vault is down under the plaintext policy while search is enabled without a search-token key', async () => {
     process.env.VAULT_ADDR = 'http://vault.invalid'
     process.env.VAULT_TOKEN = 'token'
     process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    await expect(runInit()).resolves.toBe(78)
+    expect(errors.join('\n')).toContain('Keyed search token hashing cannot fall back to plaintext')
+    expect(generatorBoundary).not.toHaveBeenCalled()
+  })
+
+  it('warns and continues when Vault is down under the plaintext policy with search disabled', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    process.env.OM_SEARCH_ENABLED = 'false'
     await expect(runInit()).resolves.toBe(1)
     expect(generatorBoundary).toHaveBeenCalledTimes(1)
   })

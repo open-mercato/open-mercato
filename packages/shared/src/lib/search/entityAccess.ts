@@ -1,4 +1,6 @@
 import type { SearchEntityConfig } from '../../modules/search'
+import { getSearchModuleConfigs } from '../../modules/search'
+import { parseBooleanWithDefault } from '../boolean'
 import { authorizeFeatures } from '../../security/featurePolicy'
 
 /**
@@ -9,6 +11,26 @@ import { authorizeFeatures } from '../../security/featurePolicy'
 export type SearchEntityConfigLookup = {
   getEntityConfig: (entityId: string) => SearchEntityConfig | undefined
   getAllEntityConfigs: () => SearchEntityConfig[]
+  isEntityDisabled?: (entityId: string) => boolean
+}
+
+function isOptedInCustomerBaseEntity(entityId: string): boolean {
+  return (
+    entityId === 'customers:customer_entity'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY, false)
+  )
+}
+
+function isDisabledInRegisteredSearchConfigs(entityId: string): boolean {
+  let hasDisabled = false
+  for (const moduleConfig of getSearchModuleConfigs()) {
+    for (const entity of moduleConfig.entities) {
+      if (String(entity.entityId) !== entityId) continue
+      if (entity.enabled !== false) return false
+      hasDisabled = true
+    }
+  }
+  return hasDisabled
 }
 
 export type SearchEntityAccessSubject = {
@@ -54,6 +76,19 @@ export function canReadSearchEntity(
   options: SearchEntityAccessOptions = {},
 ): boolean {
   const config = lookup.getEntityConfig(entityId)
+  const explicitlyDisabled = config?.enabled === false
+    || (
+      !config
+      && (
+        typeof lookup.isEntityDisabled === 'function'
+          ? lookup.isEntityDisabled(entityId)
+          : isDisabledInRegisteredSearchConfigs(entityId)
+      )
+    )
+  if (explicitlyDisabled && !isOptedInCustomerBaseEntity(entityId)) {
+    options.onDeny?.(entityId, 'unconfigured')
+    return false
+  }
   const mode = config?.aclFeaturesMode === undefined ? 'all' : config.aclFeaturesMode
   if (mode !== 'all' && mode !== 'any') {
     options.onDeny?.(entityId, 'insufficient-features')

@@ -8,7 +8,7 @@
 
 Each fix is a spec edit. Two of them need an owner decision first (D36 and rotation).
 
-Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · PR #11602 at `b47aa5a207` (stacked on #11582 head `351ac90fbe`, both open) · audited 2026-12-03.
+Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · PR #11602 at `b47aa5a207` (stacked on #11582 head `351ac90fbe`, both open) · audited 2026-12-03.
 - **Rules applied:** `BACKWARD_COMPATIBILITY.md` (§1–14 and the dated entries), spec template, root and `packages/shared` `AGENTS.md`, `.ai/qa/AGENTS.md`.
 - **Scope:** Phase 2 only, mainly the D27–D36 revision.
 

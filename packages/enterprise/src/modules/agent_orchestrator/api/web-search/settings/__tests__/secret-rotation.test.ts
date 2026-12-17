@@ -18,9 +18,13 @@ import { GET, PUT } from '../route'
 import { GET as getHealth } from '../../health/route'
 import { resolveWebSearchSettings, WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME } from '../../../../lib/webSearch/policy'
 import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
+import { makeModuleConfigTestEm, registerWebSearchCommandDoubles } from './support/webSearchSettingsFixture'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
+jest.mock('../../../../lib/requestOrganization', () => ({
+  resolveRequestOrganizationId: async () => '22222222-2222-4222-8222-222222222222',
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
@@ -52,18 +56,9 @@ function makeFixture() {
   )
   const flush = jest.fn(async () => {})
   const container = createContainer() as AppContainer
+  registerWebSearchCommandDoubles(container)
   container.register({
-    em: asValue({
-      getRepository: () => ({
-        findOne: async (query: Pick<ModuleConfig, 'moduleId' | 'name' | 'tenantId'>) =>
-          rows.find((row) => row.moduleId === query.moduleId && row.name === query.name && row.tenantId === query.tenantId) ?? null,
-        create: (fields: Omit<ModuleConfig, 'id'>) => ({ id: 'config-fixture', ...fields }),
-      }),
-      persist: (row: ModuleConfig) => {
-        rows.push(row)
-      },
-      flush,
-    }),
+    em: asValue(makeModuleConfigTestEm(rows, flush, { tail: Promise.resolve() })),
     tenantEncryptionService: asValue(withRequireWriteDek({
       isEnabled: () => true,
       getWriteDek: async (tenantId: string) => ({ key: deks.get(tenantId) }),
@@ -207,14 +202,18 @@ describe('web-search settings keep adapter credentials across a tenant key rotat
 
 describe('web-search settings without a tenant key (D8, D16)', () => {
   const originalVaultAddr = process.env.VAULT_ADDR
+  const originalVaultToken = process.env.VAULT_TOKEN
 
   beforeEach(() => {
     process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    process.env.VAULT_TOKEN = 'test-token'
   })
 
   afterEach(() => {
     if (originalVaultAddr === undefined) delete process.env.VAULT_ADDR
     else process.env.VAULT_ADDR = originalVaultAddr
+    if (originalVaultToken === undefined) delete process.env.VAULT_TOKEN
+    else process.env.VAULT_TOKEN = originalVaultToken
   })
 
   it('answers 503 with a translated message, the code and Retry-After, and stores nothing', async () => {

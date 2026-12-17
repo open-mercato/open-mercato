@@ -29,6 +29,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
   InventoryBalance,
@@ -36,6 +37,7 @@ import {
   InventoryMovement,
   InventoryReservation,
   Warehouse,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import type {
@@ -70,6 +72,7 @@ export type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  idempotencyKeyVersion?: 2
 }
 
 export type ReservationMetadata = {
@@ -104,6 +107,15 @@ export type ReleaseInTransactionResult = {
   organizationId: string
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
+  alreadyReleased?: boolean
+}
+
+export type ReleaseInTransactionOptions = {
+  /**
+   * Source types the caller may not release. The public `wms.inventory.release` command passes
+   * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
+   */
+  rejectSourceTypes?: InventoryReservationSourceType[]
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -286,7 +298,7 @@ async function emitBalanceDriftIfNeeded(
     clampedValue: '0',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined)
 }
 
 export function enforceNonNegativeBalance(
@@ -309,7 +321,7 @@ function resolveLotFromBalance(balance: InventoryBalance): InventoryLot | null {
   return lotRaw
 }
 
-function balanceHasEligibleLot(balance: InventoryBalance, now: Date): boolean {
+export function balanceHasEligibleLot(balance: InventoryBalance, now: Date): boolean {
   const lot = resolveLotFromBalance(balance)
   return isLotEligible(lot, now)
 }
@@ -416,6 +428,7 @@ async function loadReceivedAtByBucket(
     em,
     InventoryMovement,
     {
+      tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId,
       deletedAt: null,
@@ -506,38 +519,59 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
-      const reservationIdempotencyKey = buildReservationIdempotencyKey({
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        catalogVariantId: input.catalogVariantId,
-        warehouseId: input.warehouseId,
-        quantity: input.quantity,
-      })
-      const existingReservation = await findExistingActiveReservationByIdempotencyKey(
-        innerTrx,
-        scope,
-        reservationIdempotencyKey,
-      )
-      if (existingReservation) {
-        const metadata = extractReservationMetadata(existingReservation)
+      const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
+      const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
+      const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
+      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
+      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
+        const metadata = extractReservationMetadata(existing)
         const buckets = Array.isArray(metadata.allocatedBuckets)
           ? (metadata.allocatedBuckets as AllocationBucket[])
           : []
         return {
-          reservationId: existingReservation.id,
+          reservationId: existing.id,
           allocatedBuckets: serializeAllocationBuckets(buckets),
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
           warehouseId: input.warehouseId,
           catalogVariantId: input.catalogVariantId,
           quantity: input.quantity,
-          reservationEntity: existingReservation,
-          touchedBalances: [] as InventoryBalance[],
+          reservationEntity: existing,
+          touchedBalances: [],
           idempotentReplay: true,
         }
       }
+      const findReplay = async () => {
+        const reservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          reservationIdempotencyKey,
+        )
+        if (reservation || !legacyKey) return reservation
+        const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          legacyKey,
+        )
+        if (!legacyReservation) return null
+        const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+        const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+          (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+            (!targetLotId || bucket.lotId?.trim().toLowerCase() === targetLotId) &&
+            (!targetSerialNumber || bucket.serialNumber?.trim() === targetSerialNumber),
+        )
+        return matchesTargets ? legacyReservation : null
+      }
+      let existingReservation = await findReplay()
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && legacyKey) {
+        lockedBalances = await listCandidateBalances(innerTrx, ctx, input, scope)
+        existingReservation = await findReplay()
+      }
+      if (existingReservation) return replay(existingReservation)
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
-      const balances = await listCandidateBalances(innerTrx, ctx, input, scope)
+      const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
@@ -547,67 +581,78 @@ export class WmsReservationService {
         strategy,
         receiptMap,
       )
-      let remaining = input.quantity
-      const buckets: AllocationBucket[] = []
-      const touchedBalances: InventoryBalance[] = []
-      for (const balance of ordered) {
-        if (remaining <= 0) break
-        const available = getAvailableQuantity(balance)
-        if (available <= 0) continue
-        const quantity = Math.min(available, remaining)
-        const locationId = typeof balance.location === 'string' ? balance.location : balance.location.id
-        const lotIdRaw = balance.lot ?? null
-        const lotId = typeof lotIdRaw === 'string' ? lotIdRaw : lotIdRaw?.id ?? null
-        const persistedBalance = await findScopedExactBalanceForUpdate(innerTrx, scope, {
-          warehouseId: input.warehouseId,
-          locationId,
-          catalogVariantId: input.catalogVariantId,
-          lotId: lotId ?? undefined,
-          serialNumber: balance.serialNumber ?? undefined,
-        })
-        if (!persistedBalance) {
-          throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        }
-        setNumeric(
-          persistedBalance as unknown as Record<string, unknown>,
-          'quantityReserved',
-          toNumber(persistedBalance.quantityReserved) + quantity,
-        )
-        touchedBalances.push(persistedBalance)
-        buckets.push({
-          balanceId: persistedBalance.id,
-          locationId,
-          lotId,
-          serialNumber: balance.serialNumber ?? null,
-          quantity,
-        })
-        remaining -= quantity
-      }
-      requireSufficientAvailability(remaining)
-      let reservation: InventoryReservation
+      // The writes run in a savepoint with its own identity map: when the insert loses the
+      // active-key race on PostgreSQL, only the savepoint is rolled back, so the replay read
+      // below runs in a live transaction and no half-applied balance change is left dirty.
+      let written: { reservation: InventoryReservation; buckets: AllocationBucket[]; touchedBalances: InventoryBalance[] }
       try {
-        reservation = innerTrx.create(InventoryReservation, {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          warehouse: innerTrx.getReference(Warehouse, input.warehouseId),
-          catalogVariantId: input.catalogVariantId,
-          lot: buckets.length === 1 && buckets[0].lotId ? innerTrx.getReference(InventoryLot, buckets[0].lotId) : null,
-          serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-          quantity: toNumericString(input.quantity),
-          sourceType: input.sourceType,
-          sourceId: input.sourceId,
-          expiresAt: input.expiresAt ?? null,
-          status: 'active',
-          idempotencyKey: reservationIdempotencyKey,
-          metadata: {
-            ...(input.metadata ?? {}),
-            allocatedBuckets: buckets,
-            allocationState: 'reserved',
-            strategy,
+        written = await runInTransaction(
+          innerTrx,
+          async (writeTrx) => {
+            let remaining = input.quantity
+            const buckets: AllocationBucket[] = []
+            const touchedBalances: InventoryBalance[] = []
+            for (const balance of ordered) {
+              if (remaining <= 0) break
+              const available = getAvailableQuantity(balance)
+              if (available <= 0) continue
+              const quantity = Math.min(available, remaining)
+              const locationId = typeof balance.location === 'string' ? balance.location : balance.location.id
+              const lotIdRaw = balance.lot ?? null
+              const lotId = typeof lotIdRaw === 'string' ? lotIdRaw : lotIdRaw?.id ?? null
+              const persistedBalance = await findScopedExactBalanceForUpdate(writeTrx, scope, {
+                warehouseId: input.warehouseId,
+                locationId,
+                catalogVariantId: input.catalogVariantId,
+                lotId: lotId ?? undefined,
+                serialNumber: balance.serialNumber ?? undefined,
+              })
+              if (!persistedBalance) {
+                throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+              }
+              setNumeric(
+                persistedBalance as unknown as Record<string, unknown>,
+                'quantityReserved',
+                toNumber(persistedBalance.quantityReserved) + quantity,
+              )
+              touchedBalances.push(persistedBalance)
+              buckets.push({
+                balanceId: persistedBalance.id,
+                locationId,
+                lotId,
+                serialNumber: balance.serialNumber ?? null,
+                quantity,
+                idempotencyKeyVersion: 2,
+              })
+              remaining -= quantity
+            }
+            requireSufficientAvailability(remaining)
+            const reservation = writeTrx.create(InventoryReservation, {
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              warehouse: writeTrx.getReference(Warehouse, input.warehouseId),
+              catalogVariantId: input.catalogVariantId,
+              lot: buckets.length === 1 && buckets[0].lotId ? writeTrx.getReference(InventoryLot, buckets[0].lotId) : null,
+              serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
+              quantity: toNumericString(input.quantity),
+              sourceType: input.sourceType,
+              sourceId: input.sourceId,
+              expiresAt: input.expiresAt ?? null,
+              status: 'active',
+              idempotencyKey: reservationIdempotencyKey,
+              metadata: {
+                ...(input.metadata ?? {}),
+                allocatedBuckets: buckets,
+                allocationState: 'reserved',
+                strategy,
+              },
+            })
+            writeTrx.persist(reservation)
+            await writeTrx.flush()
+            return { reservation, buckets, touchedBalances }
           },
-        })
-        innerTrx.persist(reservation)
-        await innerTrx.flush()
+          { clear: true },
+        )
       } catch (error) {
         if (!isUniqueConstraintError(error)) throw error
         const raced = await findExistingActiveReservationByIdempotencyKey(
@@ -616,33 +661,18 @@ export class WmsReservationService {
           reservationIdempotencyKey,
         )
         if (!raced) throw error
-        const metadata = extractReservationMetadata(raced)
-        const racedBuckets = Array.isArray(metadata.allocatedBuckets)
-          ? (metadata.allocatedBuckets as AllocationBucket[])
-          : []
-        return {
-          reservationId: raced.id,
-          allocatedBuckets: serializeAllocationBuckets(racedBuckets),
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          warehouseId: input.warehouseId,
-          catalogVariantId: input.catalogVariantId,
-          quantity: input.quantity,
-          reservationEntity: raced,
-          touchedBalances: [] as InventoryBalance[],
-          idempotentReplay: true,
-        }
+        return replay(raced)
       }
       return {
-        reservationId: reservation.id,
-        allocatedBuckets: serializeAllocationBuckets(buckets),
+        reservationId: written.reservation.id,
+        allocatedBuckets: serializeAllocationBuckets(written.buckets),
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
         quantity: input.quantity,
-        reservationEntity: reservation,
-        touchedBalances,
+        reservationEntity: written.reservation,
+        touchedBalances: written.touchedBalances,
         idempotentReplay: false,
       }
     })
@@ -652,12 +682,29 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationReleaseInput,
+    options?: ReleaseInTransactionOptions,
   ): Promise<ReleaseInTransactionResult> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
+      // Checked inside the PESSIMISTIC_WRITE lock requireReservation just took: once the row is
+      // no longer active its balances were already decremented by whichever caller won, so a
+      // repeated or concurrent release changes nothing here.
       if (reservation.status !== 'active') {
-        throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
+        return {
+          reservationId: reservation.id,
+          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
+          catalogVariantId: reservation.catalogVariantId,
+          quantity: reservation.quantity,
+          tenantId: reservation.tenantId,
+          organizationId: reservation.organizationId,
+          reservationEntity: reservation,
+          touchedBalances: [],
+          alreadyReleased: true,
+        }
       }
       const reservationScope: Scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
       const metadata = extractReservationMetadata(reservation)
@@ -713,6 +760,7 @@ export class WmsReservationService {
         organizationId: reservation.organizationId,
         reservationEntity: reservation,
         touchedBalances,
+        alreadyReleased: false,
       }
     })
   }

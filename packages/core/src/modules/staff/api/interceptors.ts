@@ -2,6 +2,7 @@ import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/li
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
+import { denyMissingStaffMember, scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
@@ -40,15 +41,6 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
     ['staff.timesheets.manage_all'],
     { grantedFeatures: context.userFeatures ?? [] },
   )
-}
-
-async function denyMissingStaffMember() {
-  const { translate } = await resolveTranslations()
-  return {
-    ok: false as const,
-    statusCode: 403,
-    message: translate('staff.timesheets.errors.notStaffMember', 'User is not a staff member.'),
-  }
 }
 
 /**
@@ -110,45 +102,7 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['POST'],
     priority: 70,
     async before(request, context) {
-      const entityType = request.body?.entityType
-      if (entityType !== 'staff:staff_time_entries') {
-        return { ok: true }
-      }
-
-      if (await hasManageAllFeature(context)) {
-        return { ok: true }
-      }
-
-      const staffMembers = await getStaffMembersByUserId(
-        context.em,
-        context.userId,
-        context.tenantId || null,
-        null,
-      )
-
-      if (staffMembers.length === 0) {
-        return denyMissingStaffMember()
-      }
-
-      const ownStaffMemberFilter = staffMembers.length === 1
-        ? { field: 'staffMemberId', operator: 'eq', value: staffMembers[0].id }
-        : { field: 'staffMemberId', operator: 'in', value: staffMembers.map((member) => member.id) }
-
-      const existingFilters = Array.isArray(request.body?.filters) ? request.body.filters : []
-      const otherFilters = existingFilters.filter(
-        (f: Record<string, unknown>) => f.field !== 'staffMemberId',
-      )
-
-      return {
-        ok: true,
-        body: {
-          ...request.body,
-          filters: [
-            ...otherFilters,
-            ownStaffMemberFilter,
-          ],
-        },
-      }
+      return (request.body ? await scopeStaffProjectWidget(request.body, context) : null) ?? { ok: true }
     },
   },
   {
