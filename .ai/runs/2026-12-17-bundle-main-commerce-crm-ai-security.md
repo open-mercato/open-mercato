@@ -68,7 +68,7 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 
 ### Phase 2: Customers label write scope (#12825 / Closes #12791)
 
-- [ ] 2.1 Port #12825 changes and verify unit and route tests
+- [x] 2.1 Port #12825 changes and verify unit and route tests — 8cbec91a7c
 
 ### Phase 3: Catalog-WMS delete/stock synchronization (#12901 / Closes #12070)
 
