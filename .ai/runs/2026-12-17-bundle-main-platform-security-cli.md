@@ -224,3 +224,20 @@ fix(cli): support an explicit production bind address (#10926)
 ```text
 fix(cli): forward the bind address through root start
 ```
+
+### Authorized native fixture coverage — continuation scope
+
+Root coordination authorizes a bounded test-only native fixture to exercise the
+normal CommandBus after a real scoped database commit and its actual HTTP error
+adapter. Inspect existing OAuth/channel test-route flags first. If necessary,
+use the existing example app module's opt-in testing area, guarded by explicit
+integration/test opt-in and canonical authenticated tenant/organization context.
+Exact intended paths: `apps/mercato/src/modules/example/api/command-recovery-fixture/route.ts`,
+its local guard tests, and `apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts`;
+add a small sibling testing helper only if the existing command registry requires it.
+No default activation, schema, migration, production dependency, arbitrary
+command/SQL endpoint, or production contract change is permitted.
+
+- [ ] 5.4 Add inert/404 and no-write guard coverage; whitelist fixture scenarios and disposable fixture IDs.
+- [ ] 5.5 Prove real scoped commit plus post-commit encryption HTTP503/Retry-After; actor/mode/command/replay-source/org rejection without leakage; snapshots and undoable gating; exact fixture cleanup.
+- [ ] 5.6 Re-review the resulting fixture/test head in all three source passes, then rebuild and execute the three native rounds.
