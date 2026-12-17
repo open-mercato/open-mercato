@@ -1227,6 +1227,7 @@
   "wms.search.profile.variantScoped": "Variant-scoped",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Created from procurement goods receipt {goodsReceiptId}",
   "wms.validation.inventoryProfile.productNotFound": "Select a product available in this organization.",
+  "wms.validation.lot.deleteHasStock": "This lot still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before deleting it.",
   "wms.validation.warehouse.inactivePrimary": "Inactive warehouses cannot be marked as primary.",
   "wms.validation.warehouse.primaryConflict": "Another warehouse was just set as primary for this organization. Please retry.",
   "wms.widgets.catalog.inventoryProfile.defaultStrategy": "Rotation strategy",

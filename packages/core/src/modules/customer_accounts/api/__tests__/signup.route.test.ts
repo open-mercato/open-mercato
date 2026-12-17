@@ -188,6 +188,7 @@ describe('POST /api/customer_accounts/signup', () => {
       email: 'new@example.com',
       tenantId,
       organizationId,
+      emailVerified: false,
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
   })
@@ -247,6 +248,7 @@ describe('POST /api/customer_accounts/signup', () => {
         email: 'new@example.com',
         tenantId,
         organizationId,
+        emailVerified: false,
       })
     } finally {
       finishDelivery()

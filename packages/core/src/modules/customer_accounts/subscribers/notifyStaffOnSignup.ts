@@ -16,6 +16,7 @@ export default async function handle(
   const tenantId = data?.tenantId as string
   const organizationId = data?.organizationId as string
   if (!userId || !email || !tenantId || !organizationId) return
+  if (data?.emailVerified === false) return
 
   try {
     const eventBus = ctx.resolve<EventBus>('eventBus')

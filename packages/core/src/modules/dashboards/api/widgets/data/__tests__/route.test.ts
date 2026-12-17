@@ -8,7 +8,12 @@ const userId = '33333333-3333-4333-8333-333333333333'
 const fetchWidgetData = jest.fn()
 
 const em = { fork: jest.fn(() => em) }
-const analyticsRegistry = { getRequiredFeatures: jest.fn(() => null) }
+const analyticsRegistry = { getRequiredFeatures: jest.fn((): string[] | null => null) }
+const rbacService: {
+  getGrantedFeatures: jest.Mock
+  userHasAllFeatures: jest.Mock
+  resolveFeatureOrganizationAccess?: jest.Mock
+} = { getGrantedFeatures: jest.fn(async () => []), userHasAllFeatures: jest.fn() }
 const cache = {}
 
 const container = {
@@ -16,7 +21,7 @@ const container = {
     if (name === 'em') return em
     if (name === 'analyticsRegistry') return analyticsRegistry
     if (name === 'cache') return cache
-    if (name === 'rbacService') return { getGrantedFeatures: jest.fn(async () => []) }
+    if (name === 'rbacService') return rbacService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -31,6 +36,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: organizationId })),
+  resolveFeatureScopedOrganizationIds: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
@@ -264,6 +270,101 @@ describe('widget data organization scope', () => {
     expect(createWidgetDataService).toHaveBeenCalledWith(
       em,
       { tenantId, organizationIds: [] },
+      analyticsRegistry,
+      cache,
+      undefined,
+    )
+  })
+
+  test('narrows multi-org and all-orgs requests to entity-approved organizations via resolveFeatureScopedOrganizationIds', async () => {
+    const siblingOrgId = '44444444-4444-4444-8444-444444444444'
+    const {
+      resolveOrganizationScopeForRequest,
+      resolveFeatureScopedOrganizationIds,
+    } = jest.requireMock('@open-mercato/core/modules/directory/utils/organizationScope') as {
+      resolveOrganizationScopeForRequest: jest.Mock
+      resolveFeatureScopedOrganizationIds: jest.Mock
+    }
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    const { runApiInterceptorsBefore } = jest.requireMock(
+      '@open-mercato/shared/lib/crud/interceptor-runner',
+    ) as { runApiInterceptorsBefore: jest.Mock }
+
+    rbacService.resolveFeatureOrganizationAccess = jest.fn()
+    try {
+      analyticsRegistry.getRequiredFeatures.mockReturnValue(['sales.orders.view'])
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId, siblingOrgId],
+        allowedIds: [organizationId, siblingOrgId],
+        tenantId,
+      })
+      resolveFeatureScopedOrganizationIds.mockResolvedValueOnce([organizationId])
+
+      const response = await POST(buildRequest())
+      expect(response.status).toBe(200)
+      expect(resolveFeatureScopedOrganizationIds).toHaveBeenCalledWith(expect.objectContaining({
+        subject: userId,
+        tenantId,
+        organizationIds: [organizationId, siblingOrgId],
+        requiredFeatures: ['sales.orders.view'],
+      }))
+      expect(createWidgetDataService).toHaveBeenLastCalledWith(
+        em,
+        expect.objectContaining({ organizationIds: [organizationId] }),
+        analyticsRegistry,
+        cache,
+        undefined,
+      )
+      expect(runApiInterceptorsBefore).toHaveBeenLastCalledWith(expect.objectContaining({
+        context: expect.objectContaining({ organizationId }),
+      }))
+
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      })
+      resolveFeatureScopedOrganizationIds.mockResolvedValueOnce([])
+      fetchWidgetData.mockClear()
+
+      const denied = await POST(buildRequest())
+      expect(denied.status).toBe(403)
+      expect(fetchWidgetData).not.toHaveBeenCalled()
+    } finally {
+      delete rbacService.resolveFeatureOrganizationAccess
+    }
+  })
+
+  test('falls back to per-organization feature checks when resolveFeatureOrganizationAccess is unavailable', async () => {
+    const siblingOrgId = '44444444-4444-4444-8444-444444444444'
+    const { resolveOrganizationScopeForRequest } = jest.requireMock(
+      '@open-mercato/core/modules/directory/utils/organizationScope',
+    ) as { resolveOrganizationScopeForRequest: jest.Mock }
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+
+    analyticsRegistry.getRequiredFeatures.mockReturnValue(['sales.orders.view'])
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [organizationId, siblingOrgId],
+      allowedIds: [organizationId, siblingOrgId],
+      tenantId,
+    })
+    rbacService.userHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId: string | null }) =>
+        scope.organizationId === siblingOrgId,
+    )
+
+    const response = await POST(buildRequest())
+    expect(response.status).toBe(200)
+    expect(createWidgetDataService).toHaveBeenLastCalledWith(
+      em,
+      expect.objectContaining({ organizationIds: [siblingOrgId] }),
       analyticsRegistry,
       cache,
       undefined,
