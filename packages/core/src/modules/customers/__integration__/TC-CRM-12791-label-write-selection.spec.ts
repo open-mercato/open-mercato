@@ -31,7 +31,7 @@ test('TC-CRM-12791: rejected body and cookie selections never mutate labels in t
       token: actor.token,
       data: { labelId, entityId: companyId, organizationId: actor.homeOrgId },
     })
-    expect(assigned.status()).toBe(200)
+    expect(assigned.status()).toBe(201)
 
     for (const selection of ['body', 'cookie'] as const) {
       const options = selection === 'cookie'
