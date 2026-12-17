@@ -91,6 +91,8 @@ AND <hub predicate>
 - Eligible channel items use the operator's saved status and read time. Inbox excludes archived and deleted state. Archived requires an archive timestamp. All excludes deleted items. Status filters use the same effective status as the response. Unopened items default to unread.
 - The list and unread count bypass the response cache when the channel predicate resolves, so each request checks current sharing and assignment. Requests that only evaluate participant access keep their existing TTL and invalidation tags. The versioned keys keep entries from the previous cache behavior out of those requests, including after a caller loses `messages.view`.
 
+For Archived requests with caching enabled, an indexed lookup checks for an archive timestamp on channel state scoped by tenant, organization and caller. A match bypasses the cache even when the channel grant has been revoked or the archived state was subsequently deleted. When no such state exists, the query reads explicit recipients only and uses the separate `messages:list:archived-participants:v1` namespace. A concurrent first archive cannot write a widened result into the participant cache. The next request sees the new state and checks live eligibility.
+
 ### E. Per-operator channel state
 
 `ensureChannelInboxRecipient` checks the same predicate before returning or creating channel state. A concurrent first open uses a unique message/operator constraint and reads back the winning insert. Recipient commands and deletion use the normal guard, audit and event paths. Each command rechecks eligibility. Audit snapshots distinguish channel state so undo revalidates access and targets only the original row. A peek reads existing state without creating it. An eligible first preview reports unread with archive available. A deleted or ineligible row gets no preview default.
@@ -188,6 +190,8 @@ Not a contract-shape change: no route, field, event, DB column or DI name is rem
 - Integration test for the affected API path — ✓ (`TC-CHANNEL-INBOX-001`)
 
 ## Changelog
+
+- 2026-12-17 — Restored participant-only archive cache hits for operators with `messages.view`. Added the scoped archive index and PostgreSQL warm-cache transitions alongside the existing `TC-API-MSG-024` invalidation test.
 
 - 2026-12-17 — Separated channel-only state from recipient grants for owner review. Added scoped privacy handling, reversible commands and post-action revocation coverage.
 

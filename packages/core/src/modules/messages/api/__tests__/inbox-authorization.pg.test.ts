@@ -417,7 +417,44 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const cached: ListPayload = await (await list(request(folder))).json()
     expect(cached).toEqual(payload)
     expect(cacheGet).toHaveBeenCalledTimes(1)
-    expect(statements).toHaveLength(statementCount)
+    const hitQueries = statements.slice(statementCount)
+    expect(hitQueries).toHaveLength(folder === 'archived' ? 1 : 0)
+    if (folder === 'archived') expect(hitQueries[0]?.sql).toContain('from "message_channel_inbox_states"')
+  })
+
+  it('caches participant-only archives with messages.view and bypasses them as channel archives change', async () => {
+    const archived = async (): Promise<ListPayload> => (await list(request('archived'))).json()
+    await client.query('update message_recipients set archived_at=now()')
+    const cold = await archived()
+    expect(cold.items).toMatchObject([{ id: recipientId, status: 'unread' }])
+    expect(cacheSet).toHaveBeenCalledWith(expect.stringMatching(/^messages:list:archived-participants:v1\|/), cold, expect.anything())
+    await client.query("update message_recipients set status='read', read_at=now()")
+    expect(await archived()).toEqual(cold)
+    const insertState = async (operator: string, tenant: string, org: string | null) => {
+      await client.query(`insert into message_channel_inbox_states
+        (message_id, recipient_user_id, tenant_id, organization_id, status, archived_at, created_at, updated_at)
+        values ($1,$2,$3,$4,'archived',now(),now(),now())`, [randomUUID(), operator, tenant, org])
+    }
+    await insertState(randomUUID(), tenantId, organizationId)
+    await insertState(userId, randomUUID(), organizationId)
+    await insertState(userId, tenantId, null)
+    expect(await archived()).toEqual(cold)
+    cacheGet.mockClear()
+    cacheSet.mockClear()
+    await client.query(`insert into message_channel_inbox_states
+      (message_id, recipient_user_id, tenant_id, organization_id, status, archived_at, created_at, updated_at)
+      values ($1,$2,$3,$4,'archived',now(),now(),now())`, [widenedId, userId, tenantId, organizationId])
+    const mixed = await archived()
+    expect(mixed.items.map(item => item.id).sort()).toEqual([widenedId, recipientId].sort())
+    expect(mixed.items.find(item => item.id === recipientId)?.status).toBe('read')
+    featuresGranted = false
+    expect((await archived()).items).toMatchObject([{ id: recipientId, status: 'read' }])
+    featuresGranted = true
+    expect(await archived()).toEqual(mixed)
+    await client.query('update message_channel_inbox_states set deleted_at=now() where message_id=$1', [widenedId])
+    expect((await archived()).items).toMatchObject([{ id: recipientId, status: 'read' }])
+    expect(cacheGet).not.toHaveBeenCalled()
+    expect(cacheSet).not.toHaveBeenCalled()
   })
 
   it('runs the actual reaction enricher against the same typed participant boundary after revocation', async () => {

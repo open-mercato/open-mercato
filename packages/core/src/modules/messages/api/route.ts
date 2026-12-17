@@ -134,12 +134,26 @@ function buildMessageListFilterSignature(input: ListMessagesInput): string {
 
 function buildMessageListCacheKey(scope: MessageListScope, input: ListMessagesInput): string {
   return [
-    'messages:list:v2',
+    input.folder === 'archived' ? 'messages:list:archived-participants:v1' : 'messages:list:v2',
     `tenant:${normalizeTagSegment(scope.tenantId)}`,
     `org:${normalizeTagSegment(scope.organizationId)}`,
     `user:${normalizeTagSegment(scope.userId)}`,
     `filters:${buildMessageListFilterSignature(input)}`,
   ].join('|')
+}
+
+async function hasChannelArchive(db: Kysely<MessagesParticipantScopeDatabase>, scope: MessageListScope) {
+  const match = await db.selectFrom('message_channel_inbox_states')
+    .select('recipient_user_id')
+    .where('tenant_id', '=', scope.tenantId)
+    .where('recipient_user_id', '=', scope.userId)
+    .where((eb) => scope.organizationId
+      ? eb('organization_id', '=', scope.organizationId)
+      : eb('organization_id', 'is', null))
+    .where('archived_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst()
+  return Boolean(match)
 }
 
 function isMessageListPayload(value: unknown): value is MessageListPayload {
@@ -179,7 +193,11 @@ export async function GET(req: Request) {
   // channels the caller may work are listed without a recipient row. The predicate is
   // SQL, resolved from the channels hub; null when the caller lacks `messages.view`
   // or the hub is absent.
-  const isChannelInboxFolder = input.folder === 'inbox' || input.folder === 'all' || input.folder === 'archived'
+  const cacheEnabled = isCrudCacheEnabled()
+  const channelArchive = input.folder === 'archived' && (
+    !cacheEnabled || await hasChannelArchive(getDb(ctx.container.resolve('em') as EntityManager), scope)
+  )
+  const isChannelInboxFolder = input.folder === 'inbox' || input.folder === 'all' || channelArchive
   const channelInboxPredicate =
     isChannelInboxFolder && scope.userId && scope.tenantId
       ? await resolveChannelInboxPredicate(ctx.container, {
@@ -189,7 +207,7 @@ export async function GET(req: Request) {
         })
       : null
 
-  const cache = !channelInboxPredicate && isCrudCacheEnabled() ? resolveCrudCache(ctx.container) : null
+  const cache = cacheEnabled && !channelArchive && !channelInboxPredicate ? resolveCrudCache(ctx.container) : null
   const cacheKey = cache ? buildMessageListCacheKey(scope, input) : null
   if (cache && cacheKey) {
     try {

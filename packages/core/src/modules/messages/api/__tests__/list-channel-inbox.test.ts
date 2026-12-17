@@ -86,6 +86,9 @@ function createRecordingKysely(): Kysely<MessagesParticipantScopeDatabase> {
   })
   jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (query) => {
     recordedQueries.push(query)
+    if (query.sql.startsWith('select "recipient_user_id" from "message_channel_inbox_states"')) {
+      return { rows: [{ recipient_user_id: operatorId }] }
+    }
     if (query.sql.toLowerCase().includes('count(*)')) return { rows: [{ count: String(scopeRows.length) }] }
     if (isScopeQuery(query)) return { rows: scopeRows }
     return { rows: [] }

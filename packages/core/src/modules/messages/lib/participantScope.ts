@@ -27,6 +27,12 @@ export type MessagesParticipantScopeDatabase = {
     action_data: unknown
     deleted_at: Date | null
   }
+  message_channel_inbox_states: {
+    tenant_id: string
+    organization_id: string | null
+    recipient_user_id: string
+    archived_at: Date | null
+  }
   message_recipients: {
     message_id: string
     recipient_user_id: string

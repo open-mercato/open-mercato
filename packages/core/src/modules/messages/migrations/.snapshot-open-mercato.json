@@ -912,6 +912,19 @@
       "schema": "public",
       "indexes": [
         {
+          "keyName": "message_channel_inbox_states_archive_idx",
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "recipient_user_id",
+            "archived_at"
+          ],
+          "composite": true,
+          "constraint": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "keyName": "message_channel_inbox_states_message_user_unique",
           "columnNames": [
             "message_id",

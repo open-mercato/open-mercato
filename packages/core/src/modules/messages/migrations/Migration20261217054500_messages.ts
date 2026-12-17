@@ -19,6 +19,8 @@ export class Migration20261217054500_messages extends Migration {
       primary key ("id"),
       constraint "message_channel_inbox_states_message_user_unique" unique ("message_id", "recipient_user_id")
     );`)
+    this.addSql(`create index "message_channel_inbox_states_archive_idx"
+      on "message_channel_inbox_states" ("tenant_id", "organization_id", "recipient_user_id", "archived_at");`)
   }
 
   override down(): void {

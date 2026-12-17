@@ -202,6 +202,7 @@ export type RecipientType = 'to' | 'cc' | 'bcc'
 export type RecipientStatus = 'unread' | 'read' | 'archived' | 'deleted'
 
 @Entity({ tableName: 'message_channel_inbox_states' })
+@Index({ name: 'message_channel_inbox_states_archive_idx', properties: ['tenantId', 'organizationId', 'recipientUserId', 'archivedAt'] })
 @Unique({ name: 'message_channel_inbox_states_message_user_unique', properties: ['messageId', 'recipientUserId'] })
 export class MessageChannelInboxState {
   [OptionalProps]?: 'updatedAt' | 'status' | 'createdAt'
