@@ -7,9 +7,36 @@ import PaymentGatewaysPage from '../page'
 
 const mockApiCall = jest.fn()
 const mockFlash = jest.fn()
+<<<<<<< HEAD
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 
 const LOAD_ERROR = 'Failed to load payment transactions'
+=======
+const mockCapture = jest.fn()
+const mockTranslate = jest.fn((key: string, fallback?: string, params?: Record<string, unknown>) => {
+  const template = fallback ?? key
+  return params
+    ? template.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? ''))
+    : template
+})
+
+const LOAD_ERROR = 'Failed to load payment transactions'
+type TableProps = {
+  data?: Array<Record<string, unknown>>
+  error?: React.ReactNode
+  isLoading?: boolean
+  columns: Array<{ accessorKey?: string; enableSorting?: boolean }>
+  sortable?: boolean
+  manualSorting?: boolean
+  sorting?: SortingState
+  onSortingChange?: (sorting: SortingState) => void
+  onRowClick?: (row: Record<string, unknown>) => void
+  pagination: { onPageChange: (page: number) => void }
+  onFiltersApply: (filters: Record<string, string>) => void
+  onRowClick?: (row: Record<string, unknown>) => void
+}
+let mockTableProps: TableProps
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -34,6 +61,20 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     <div data-testid="transactions-table" data-loading={String(Boolean(props.isLoading))}>
       {props.error ? <div data-testid="table-error">{props.error}</div> : null}
       <div data-testid="row-count">{(props.data ?? []).length}</div>
+<<<<<<< HEAD
+=======
+      <button onClick={() => props.data?.[0] && props.onRowClick?.(props.data[0])}>Select transaction</button>
+      <button onClick={() => props.onSortingChange?.([{ id: 'amount', desc: false }])}>Sort amount</button>
+      <button onClick={() => props.onSortingChange?.([{ id: 'amount', desc: true }])}>Reverse amount</button>
+      <button onClick={() => props.onSortingChange?.([])}>Clear sort</button>
+      <button onClick={() => props.pagination.onPageChange(2)}>Next page</button>
+      <button onClick={() => props.onFiltersApply({ providerKey: 'mock', status: 'captured' })}>Filter</button>
+      {(props.data ?? []).map((row) => (
+        <button key={String(row.id)} onClick={() => props.onRowClick?.(row)}>
+          Select {String(row.id)}
+        </button>
+      ))}
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     </div>
   ),
 }))
@@ -55,7 +96,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
-  apiCallOrThrow: jest.fn(),
+  apiCallOrThrow: (...args: unknown[]) => mockCapture(...args),
 }))
 
 async function waitForLoaded() {
@@ -90,5 +131,29 @@ describe('payment gateways transactions page load errors', () => {
 
     expect(screen.queryByTestId('table-error')).toBeNull()
     expect(mockFlash).not.toHaveBeenCalled()
+  })
+})
+
+describe('capture reconciliation feedback', () => {
+  it('shows an action-required outcome instead of ordinary capture success', async () => {
+    jest.clearAllMocks()
+    const transaction = { id: 'fixture', providerKey: 'mock', unifiedStatus: 'authorized', amount: '100', currencyCode: 'USD' }
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: url.includes('/transactions/fixture')
+        ? { transaction, logs: [] }
+        : { items: [transaction], total: 1, totalPages: 1 },
+    }))
+    mockCapture.mockResolvedValue({
+      ok: true,
+      result: { status: 'captured', capturedAmount: 100, reconciliation: { id: 'operation-fixture', requiredAtCompletion: true } },
+    })
+    render(<PaymentGatewaysPage />)
+    await waitForLoaded()
+    fireEvent.click(screen.getByText('Select transaction'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Capture payment' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Capture payment' }))
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('payment_gateways.reconciliation.actionRequired', 'warning'))
+    expect(mockFlash).not.toHaveBeenCalledWith('Payment captured', 'success')
   })
 })

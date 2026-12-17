@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import { z } from 'zod'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -117,8 +118,16 @@ export function readString(value: unknown): string | null {
 }
 
 export async function mapMfaError(error: unknown): Promise<NextResponse> {
+<<<<<<< HEAD
   if (isCrudHttpError(error)) {
     return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
+=======
+  if (isSudoRequiredError(error)) {
+    return NextResponse.json(error.body, { status: error.statusCode })
+  }
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status, headers: error.headers })
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

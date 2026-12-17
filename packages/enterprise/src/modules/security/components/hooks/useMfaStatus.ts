@@ -1,8 +1,16 @@
 'use client'
 
 import * as React from 'react'
+<<<<<<< HEAD
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import type { MfaMethod, MfaProvider } from '../../types'
+=======
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { MfaMethod, MfaProvider } from '../../types'
+import { buildMfaApiPath, useMfaApiBase } from '../mfa-api-context'
+import { useMfaMutation } from './useMfaMutation'
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 type MfaMethodsResponse = {
   methods?: MfaMethod[]
@@ -28,7 +36,13 @@ type UseMfaStatusResult = {
   setRecoveryCodes: (codes: string[]) => void
 }
 
+<<<<<<< HEAD
 export function useMfaStatus(): UseMfaStatusResult {
+=======
+export function useMfaStatus(providerType?: string): UseMfaStatusResult {
+  const apiBase = useMfaApiBase()
+  const mutateMfa = useMfaMutation(providerType === undefined ? undefined : `security-mfa-provider:${providerType || 'unknown'}`)
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [methods, setMethods] = React.useState<MfaMethod[]>([])
@@ -57,21 +71,39 @@ export function useMfaStatus(): UseMfaStatusResult {
   const removeMethod = React.useCallback(async (methodId: string) => {
     setSaving(true)
     try {
+<<<<<<< HEAD
       await readApiResultOrThrow<{ ok: true }>(
         `/api/security/mfa/methods/${encodeURIComponent(methodId)}`,
         { method: 'DELETE' },
+=======
+      await mutateMfa<{ ok: true }>(
+        buildMfaApiPath(apiBase, 'methods', methodId),
+        body
+          ? { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+          : { method: 'DELETE' },
+        providerType === undefined ? undefined : { providerType, methodId },
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       )
       await reload()
     } finally {
       setSaving(false)
     }
+<<<<<<< HEAD
   }, [reload])
+=======
+  }, [apiBase, mutateMfa, providerType, reload])
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   const regenerateRecoveryCodes = React.useCallback(async () => {
     setSaving(true)
     try {
+<<<<<<< HEAD
       const result = await readApiResultOrThrow<RecoveryResponse>(
         '/api/security/mfa/recovery-codes/regenerate',
+=======
+      const result = await mutateMfa<RecoveryResponse>(
+        buildMfaApiPath(apiBase, 'recovery-codes/regenerate'),
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -83,7 +115,11 @@ export function useMfaStatus(): UseMfaStatusResult {
     } finally {
       setSaving(false)
     }
+<<<<<<< HEAD
   }, [])
+=======
+  }, [apiBase, mutateMfa])
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   return {
     loading,

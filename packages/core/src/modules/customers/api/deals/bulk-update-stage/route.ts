@@ -5,10 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { ProgressService } from '../../../../progress/lib/progressService'
 import {
   CUSTOMERS_DEALS_BULK_UPDATE_STAGE_QUEUE,
@@ -58,9 +55,13 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     )
   }
 
-  const ids = Array.from(new Set(parsed.data.ids))
+  let payload = {
+    ids: Array.from(new Set(parsed.data.ids)),
+    pipelineStageId: parsed.data.pipelineStageId,
+  }
   const container = await createRequestContainer()
 
+<<<<<<< HEAD
   // Mutation-guard contract for custom write routes — lets injection modules (record-lock
   // conflict handling, scoped headers, undo-history reconciliation) run `onBeforeSave` /
   // `onAfterSave` for non-`makeCrudRoute` writes. Per-record locks are enforced by the
@@ -82,14 +83,64 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       requestMethod: req.method,
       requestHeaders: req.headers,
       mutationPayload: { ids, pipelineStageId: parsed.data.pipelineStageId },
+=======
+  const tenantId = auth.tenantId
+  const sameIdSet = (left: string[], right: string[]) =>
+    left.length === right.length && left.every((id) => right.includes(id))
+  const validate = (currentPayload: typeof payload) =>
+    runRouteMutationGuards({
+      container,
+      req,
+      auth: { tenantId, organizationId, userId: auth.sub },
+      input: {
+        resourceKind: 'customers.deal',
+        resourceId: currentPayload.ids.join(','),
+        operation: 'update',
+        mutationPayload: currentPayload,
+      },
+      legacyOperation: 'custom',
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     })
-  } catch (guardError) {
-    logger.warn('mutation-guard skipped', { component: 'deals.bulk-update-stage', err: guardError })
-    guardResult = null
+
+  let guard = await validate(payload)
+  for (let pass = 1; guard.ok && guard.modifiedPayload; pass++) {
+    const rewritten = requestSchema.safeParse({ ...payload, ...guard.modifiedPayload })
+    if (!rewritten.success) {
+      return NextResponse.json(
+        responseSchema.parse({
+          ok: false,
+          progressJobId: null,
+          message: translate('customers.errors.invalid_payload', 'Invalid payload'),
+        }),
+        { status: 400 },
+      )
+    }
+    const nextPayload = {
+      ids: Array.from(new Set(rewritten.data.ids)),
+      pipelineStageId: rewritten.data.pipelineStageId,
+    }
+    const idsChanged = !sameIdSet(payload.ids, nextPayload.ids)
+    payload = nextPayload
+    if (!idsChanged) break
+    if (pass === 2) {
+      return NextResponse.json(
+        responseSchema.parse({
+          ok: false,
+          progressJobId: null,
+          message: translate(
+            'customers.errors.bulk_guard_target_changed',
+            'Bulk deal targets changed during guard validation; retry the request.',
+          ),
+        }),
+        { status: 409 },
+      )
+    }
+    guard = await validate(payload)
   }
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guard.ok) {
+    return NextResponse.json(guard.errorBody, { status: guard.errorStatus })
   }
+  const ids = payload.ids
 
   let progressService: ProgressService
   try {
@@ -119,7 +170,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         cancellable: false,
         meta: {
           source: 'customers.deals.bulk-update-stage',
-          pipelineStageId: parsed.data.pipelineStageId,
+          pipelineStageId: payload.pipelineStageId,
         },
       },
       {
@@ -140,13 +191,22 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     await queue.enqueue({
       progressJobId: progressJob.id,
       ids,
-      pipelineStageId: parsed.data.pipelineStageId,
+      pipelineStageId: payload.pipelineStageId,
       scope: {
         organizationId: auth.orgId,
         tenantId: auth.tenantId,
         userId: auth.sub,
       },
+<<<<<<< HEAD
     })
+=======
+    }, resolveRouteAccessSubject({
+      request: req,
+      auth,
+      requiredFeatures: metadata.POST.requireFeatures,
+      effectiveOrganizationId: organizationId,
+    })))
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   } catch (error) {
     // Without this guard the progress row sits in `pending` forever — the worker
     // never picks the job up, and the top-bar polls a job that will never finish.
@@ -173,6 +233,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     throw error
   }
 
+<<<<<<< HEAD
   // After-success half of the mutation-guard contract — fires `onAfterSave` injection
   // hooks. We invoke it here because enqueue succeeded; the worker takes over from here.
   // If an injection-side after-handler needs the bulk job's actual completion (rather than
@@ -191,6 +252,9 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       metadata: guardResult.metadata ?? null,
     })
   }
+=======
+  await guard.runAfterSuccess(ids.join(','))
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   return NextResponse.json(
     responseSchema.parse({

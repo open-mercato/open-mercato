@@ -4,6 +4,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+<<<<<<< HEAD
 import type { ProgressService } from '../../../../progress/lib/progressService'
 import type { SyncRunService } from '../../../lib/sync-run-service'
 import { retrySyncSchema } from '../../../data/validators'
@@ -14,6 +15,17 @@ import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { IntegrationStateService } from '../../../../integrations/lib/state-service'
+import { resolveProgressService } from '../../../lib/resolve-progress-service'
+import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../../../lib/sync-run-service'
+import { retrySyncSchema } from '../../../data/validators'
+import { startDataSyncRun } from '../../../lib/start-run'
+import { normalizeRunParameters } from '../../../lib/run-parameters'
+import { persistsSharedCursor, resolveAdapterForIntegration } from '../../../lib/start-cursor'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
@@ -71,7 +83,7 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
     scope,
   )
   if (overlap) {
-    return NextResponse.json({ error: 'A sync run is already in progress for this integration and entity direction' }, { status: 409 })
+    return NextResponse.json({ error: SYNC_RUN_OVERLAP_MESSAGE }, { status: 409 })
   }
 
   const guardResult = await validateCrudMutationGuard(container, {
@@ -118,18 +130,12 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
     ? normalizedParameters.values
     : null
 
-  const cursor = parsedBody.data.fromBeginning
-    ? null
-    : previous.cursor ?? await resolveStartCursor({
-      syncRunService,
-      adapter: retryAdapter,
-      integrationId: previous.integrationId,
-      entityType: previous.entityType,
-      direction: previous.direction,
-      scope,
-    })
+  const cursor = parsedBody.data.fromBeginning ? null : previous.cursor ?? null
+  const resolveCursorOnAdmission = !parsedBody.data.fromBeginning && cursor === null
+    ? (persistsSharedCursor(retryAdapter, previous.entityType) ? 'shared' as const : 'resume' as const)
+    : undefined
 
-  const { run, progressJob } = await startDataSyncRun({
+  const started = await startDataSyncRun({
     syncRunService,
     progressService,
     scope: {
@@ -141,6 +147,7 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
       entityType: previous.entityType,
       direction: previous.direction,
       cursor,
+      ...(resolveCursorOnAdmission ? { resolveCursorOnAdmission } : {}),
       triggeredBy: auth.sub,
       batchSize: 100,
       parameters: retryParameters,
@@ -148,7 +155,14 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
         name: `Retry data sync ${previous.integrationId} — ${previous.entityType}`,
       },
     },
+  }).catch((error: unknown) => {
+    if (isSyncRunOverlapError(error)) return null
+    throw error
   })
+  if (!started) {
+    return NextResponse.json({ error: SYNC_RUN_OVERLAP_MESSAGE }, { status: 409 })
+  }
+  const { run, progressJob } = started
 
   if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
     await runCrudMutationGuardAfterSuccess(container, {
