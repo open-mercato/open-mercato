@@ -113,7 +113,7 @@ function mockLookups(
   findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
     if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
     if (entity === WarehouseLocation) {
-      return { id: LOCATION_A, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+      return { id: LOCATION_A, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
     }
     if (entity === ProductInventoryProfile) {
       if (where.catalogVariantId === VARIANT_ID) return profiles.variant
