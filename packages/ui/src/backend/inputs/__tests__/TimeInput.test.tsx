@@ -98,7 +98,13 @@ describe('TimeInput', () => {
   it.each([
     { label: 'Hour', raw: '25', expected: '23:00', normalized: '23', minuteStep: 1 },
     { label: 'Minute', raw: '75', expected: '10:59', normalized: '59', minuteStep: 1 },
-    { label: 'Minute', raw: '75', expected: '10:00', normalized: '00', minuteStep: 30 },
+    { label: 'Minute', raw: '75', expected: '10:30', normalized: '30', minuteStep: 30 },
+    { label: 'Minute', raw: '75', expected: '10:15', normalized: '15', minuteStep: 5 },
+    { label: 'Minute', raw: '75', expected: '10:15', normalized: '15', minuteStep: 15 },
+    { label: 'Minute', raw: '99', expected: '10:45', normalized: '45', minuteStep: 15 },
+    { label: 'Minute', raw: '99', expected: '10:30', normalized: '30', minuteStep: 30 },
+    { label: 'Minute', raw: '99', expected: '10:00', normalized: '00', minuteStep: 60 },
+    { label: 'Minute', raw: '99', expected: '10:59', normalized: '59', minuteStep: 0 },
   ])('immediately normalizes $label $raw with step $minuteStep while keeping the draft until blur', ({ label, raw, expected, normalized, minuteStep }) => {
     const onChange = jest.fn()
     function ControlledTime() {

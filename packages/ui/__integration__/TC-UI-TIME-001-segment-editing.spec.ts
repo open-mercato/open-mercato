@@ -228,3 +228,16 @@ test('emits a clamped minute immediately and preserves the raw draft without ano
   await expect(minute).toHaveValue('59')
   await expect(calls).toHaveText('["00:59"]')
 })
+
+
+test('snaps raw stepped minutes before bounding without another blur callback', async ({ page }) => {
+  const minute = page.getByRole('spinbutton', { name: 'Step minute', exact: true })
+  const calls = page.getByTestId('calls')
+  await minute.fill('75')
+  await expect(minute).toHaveValue('75')
+  await expect(page.getByTestId('time')).toHaveText('00:15')
+  await expect(calls).toHaveText('["00:15"]')
+  await minute.press('Tab')
+  await expect(minute).toHaveValue('15')
+  await expect(calls).toHaveText('["00:15"]')
+})

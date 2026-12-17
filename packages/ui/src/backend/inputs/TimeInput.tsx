@@ -54,7 +54,7 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
     }
   }, [value])
 
-  const normalize = (next: number) => snapMinute(Math.max(0, Math.min(maximum, next)), step)
+  const normalize = (next: number) => step > 1 ? snapMinute(next, step) : Math.max(0, Math.min(maximum, next))
 
   const commit = (next: number) => {
     emitted.current = normalize(next)
