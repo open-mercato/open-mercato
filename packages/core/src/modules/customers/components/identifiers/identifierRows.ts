@@ -33,7 +33,11 @@ const itemSchema = z.object({
   return row
 })
 
-export const identifierPageSchema = z.object({ items: z.array(itemSchema), total: z.number().int().nonnegative() })
+export const identifierPageSchema = z.object({
+  items: z.array(itemSchema),
+  total: z.number().int().nonnegative(),
+  totalIsCapped: z.boolean().optional(),
+})
 export type Identifier = z.infer<typeof itemSchema>
 const editFields = ['category', 'type', 'country', 'value', 'rawValue'] as const
 export type EditableIdentifier = Identifier & Required<Pick<Identifier, typeof editFields[number] | 'updatedAt' | 'isPrimary'>>

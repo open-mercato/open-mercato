@@ -11,6 +11,7 @@ import CompanyIdentifiersSection from '../CompanyIdentifiersSection'
 import type { Identifier } from '../identifierRows'
 
 type TableProps = {
+  pagination: { page: number; totalIsCapped?: boolean; onPageChange: (page: number) => void }
   data: Identifier[]
   columns: Array<{ accessorKey: string; cell: (input: { row: { original: Identifier } }) => React.ReactNode }>
   rowActions?: (row: Identifier) => React.ReactNode
@@ -26,13 +27,16 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   },
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data, columns, rowActions }: TableProps) => (
-    <div>{data.map((original) => (
-      <div key={original.id}>
-        {columns.map(({ accessorKey, cell }) => <div key={accessorKey}>{cell({ row: { original } })}</div>)}
-        {rowActions?.(original)}
-      </div>
-    ))}</div>
+  DataTable: ({ data, columns, rowActions, pagination }: TableProps) => (
+    <div>
+      {pagination.totalIsCapped && <button type="button" onClick={() => pagination.onPageChange(pagination.page + 1)}>Next capped page</button>}
+      {data.map((original) => (
+        <div key={original.id}>
+          {columns.map(({ accessorKey, cell }) => <div key={accessorKey}>{cell({ row: { original } })}</div>)}
+          {rowActions?.(original)}
+        </div>
+      ))}
+    </div>
   ),
 }))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({
@@ -48,14 +52,24 @@ const identifier = {
   isPrimary: true, verifiedAt: null, verificationSource: null, updatedAt: '2026-12-01T04:05:06.000Z',
 }
 
-function renderRow(changes: Record<string, unknown> = {}) {
-  jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({ total: 1, items: [{ ...identifier, ...changes }] })
+function renderRow(changes: Record<string, unknown> = {}, totalIsCapped?: boolean) {
+  jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({ total: 1, totalIsCapped, items: [{ ...identifier, ...changes }] })
   return renderWithProviders(<CompanyIdentifiersSection
     companyId={companyId} canManage companyBusy={false} refreshKey={0} onChange={jest.fn()} runGuardedMutation={jest.fn()}
   />, { dict: en })
 }
 
 describe('Company identifier projections', () => {
+  it('keeps pages beyond a capped count accessible', async () => {
+    renderRow({}, true)
+    const nextPage = await screen.findByRole('button', { name: 'Next capped page' })
+    jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({
+      total: 1, totalIsCapped: true, items: [{ ...identifier, rawValue: 'PL 001-24' }],
+    })
+    fireEvent.click(nextPage)
+    expect(await screen.findByText('PL 001-24')).toBeVisible()
+  })
+
   it.each([
     { verifiedAt: undefined },
     { verificationSource: undefined },

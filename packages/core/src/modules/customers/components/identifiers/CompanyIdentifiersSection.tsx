@@ -58,7 +58,7 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
       const next = identifierPageSchema.parse(result)
       if (next.items.some((row) => row.companyEntityId !== companyId)) throw new Error('[internal] Identifier owner mismatch')
       const lastPage = Math.max(1, Math.ceil(next.total / pageSize))
-      if (page > lastPage) setPage(lastPage)
+      if (!next.totalIsCapped && page > lastPage) setPage(lastPage)
       else {
         setData(next)
         setLoading(false)
@@ -160,7 +160,7 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
 
   return (
     <div ref={section} tabIndex={-1} className="min-w-0 space-y-4">
-      <SectionHeader title={t('customers.companies.detail.tabs.identifiers')} count={data.total} action={canManage ? (
+      <SectionHeader title={t('customers.companies.detail.tabs.identifiers')} count={data.totalIsCapped ? undefined : data.total} action={canManage ? (
         <Button ref={addButton} type="button" size="sm" onClick={() => setEditor(null)} disabled={!editable}>
           <Plus className="size-4" aria-hidden />{t('customers.identifiers.add')}
         </Button>
@@ -181,7 +181,7 @@ export default function CompanyIdentifiersSection({ companyId, canManage, compan
               { id: 'delete', label: t('customers.identifiers.delete'), destructive: true, disabled: !editable, onSelect: () => { void remove(row) } },
             ]} />
           ) : undefined}
-          pagination={{ page, pageSize, total: data.total, totalPages: Math.ceil(data.total / pageSize), onPageChange: setPage }}
+          pagination={{ page, pageSize, total: data.total, totalIsCapped: data.totalIsCapped, totalPages: Math.ceil(data.total / pageSize), onPageChange: setPage }}
         />
       )}
       {canManage && !companyBusy && editor !== undefined && (
