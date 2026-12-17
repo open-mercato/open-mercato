@@ -626,6 +626,15 @@ The coverage test must not treat a bare reference to `buildOptimisticLockHeader(
 - **Compliant, conditional on Phase 0 + Phase 6b/7 coverage guards.** Approved for phased implementation **provided Phase 0 (guard cooperation + fail-safe tests + AppShell context transport) ships first** and the all-sites claim is not made until Phase 6b/7 covers workspace command/raw-helper sites.
 
 ## Migration & Backward Compatibility
+
+### Record-lock target authorization security exception (PR #12984)
+
+The removal of lock-only read access narrows a protected authorization contract. The previous behavior itself permits lock/conflict disclosure and denial of service to actors without target read access, so retaining it through a bridge would preserve the vulnerability. Only the Emergency Security Exception can waive steps 1–3; the dated [pending exception record](../../../upgrade-notes/security-exceptions/2026-12-17-record-lock-target-read-authorization.md) and [client/operator migration fragment](../../../upgrade-notes/unreleased/2026-12-15-record-lock-target-read-authorization.md) document the exact surface and migration. **A named human core-member acknowledgment is still pending. No agent sign-off, native approval or waiver is implied.**
+
+Actor and recipient decisions combine confirmed same-tenant principal, organization visibility, wildcard-aware target features, scoped target existence and the canonical shared record-read hook. Missing optional row providers preserve the other checks; registered provider failure denies. Each delivery uses a fresh decision cache so queued revocation takes effect. Actual published host keys include `business_rules.ruleSet` (`RuleSet`, `business_rules.view`), `data_sync.schedule` (`SyncSchedule`, `data_sync.configure`), `staff.teamMember` and `staff.teamRole` (`staff.view`), and both `staff.leaveRequest` and `staff.leave_request`. Leave managers use `staff.leave_requests.manage`; self-service readers with the existing send/view grants must own the request's member in the same tenant/organization. Genuinely unknown keys still deny.
+
+Required regression coverage includes real hook deny/terms and queued revocation, positive/negative acquire/validate/recipient checks for existing hosts, same/cross tenant and organization, staff own-versus-other requests, multi-recipient statement counts at publication and delivery, and Sales narrow-role/All-organizations filtering. The three fresh managed headless QA rounds must retain raw logs, screenshots and exact source heads; historical rounds are not counted again.
+
 Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper surface and must be additive.
 - **Do not change `enforceCommandOptimisticLock(input): void`.** It remains exported, synchronous, and behaviorally identical for existing callers. No hidden `Promise` return, no required container parameter, and no silent un-awaited enterprise work.
 - **Additive new helper/service.** Add a new async DI-aware command guard runner (final exported name during implementation) and optional DI key `commandOptimisticLockGuardService`. Migrated platform call sites opt into it explicitly with `await`; external callers can keep using the legacy OSS helper.
@@ -653,6 +662,10 @@ When scoped audit history is found through the authorized tenant-level lookup, t
 - **Scope note — command-layer enrichment is floor-parity today (intentional, per S5/H5).** The enterprise `commandOptimisticLockGuardService` is registered and the async seam (`enforceCommandOptimisticLockWithGuards`) is wired at every migrated command site, but `recordLockService.resolveExpectedVersion` currently returns the client-supplied `updated_at` token — i.e. the command layer runs the **OSS `updated_at` floor** (the authoritative write-time gate, H5) and is fully covered by it, but does **not** yet add pessimistic-lock / action-log conflict *enrichment* at the command layer the way the CRUD layer does via `validateMutation`. This is **not** a regression (every command site is at least as protected as OSS; H6 holds) and is consistent with H5 (the pessimistic lock is advisory; the optimistic write-time check is authoritative). Richer command-layer (action-log–based) detection is a deliberate **future extension** — the DI seam exists precisely so it can be added without touching call sites. Flagged by the cross-model jury (Codex) and confirmed acceptable by the Claude fresh-reviewer.
 
 ## Changelog
+
+### 2026-12-17 — PR12984 independent authorization repair
+
+- Restored canonical row-level read checks and live host aliases, including staff own-request policy. Added pending security-exception record and explicit client/operator migration; named human acknowledgment remains outstanding.
 ### 2026-12-02 (Record Locks retry, shipment, and presentation regressions)
 
 - Sales line and shipment saves keep an unsaved draft through a conflict. After checking scope, permission to view the document, and the incoming audit action, the conflict preflight can return the exact reviewed parent version in the existing optimistic-lock header. Keep my changes uses that version once. A later write still returns 409 and preserves the draft. Shipment saves share the parent order session so the shipping adjustment and parent refresh finish before the next line edit.

@@ -219,7 +219,7 @@ export async function canReadRecordLockTarget(
     const subject = buildAccessSubject({
       auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
       effectiveOrganizationId: targetScope.organizationId,
-      requiredFeatures: [policy.feature],
+      requiredFeatures: policy.ownerFeatures ? [] : [policy.feature],
     })
     const entityId = `${input.resourceKind.split('.')[0]}:${policy.entity.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`
 
