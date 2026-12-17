@@ -1,0 +1,26 @@
+{
+  "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "ownDependencyWorkspaceLinks": true,
+  "readOnlyActualSourceResolverFence": {
+    "root": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471",
+    "app": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato",
+    "output": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/.mercato/generated",
+    "modules": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/src/modules.ts",
+    "auth": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth"
+  },
+  "command": [
+    "timeout",
+    "120",
+    "/home/pkarw/.local/share/mise/installs/node/24.22.3/bin/node",
+    "node_modules/jest/bin/jest.js",
+    "--config",
+    "apps/mercato/jest.config.cjs",
+    "--runInBand",
+    "--no-cache",
+    "--runTestsByPath",
+    "apps/mercato/src/modules/example/api/command-recovery-fixture/__tests__/route.test.ts"
+  ],
+  "exitCode": 0,
+  "seconds": 5.12,
+  "validation": "independent explicitautofix-target verification, not hostedfullgate substitute"
+}
