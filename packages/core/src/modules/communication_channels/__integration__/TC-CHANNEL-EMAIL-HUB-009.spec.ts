@@ -16,28 +16,28 @@ import {
  * listed, and the set-primary route refuses it, so offering the action would only
  * lead to an error.
  */
-async function rowMenuItems(page: Page, displayName: string): Promise<string[]> {
+async function rowMenuItems(page: Page, displayName: string, action: 'Disconnect' | 'Remove channel'): Promise<string[]> {
   const row = page.getByRole('row').filter({ hasText: displayName })
   await expect(row).toBeVisible({ timeout: 15_000 })
   const actionsButton = row.getByRole('button', { name: 'Open actions' })
   await expect(actionsButton).toBeEnabled({ timeout: 10_000 })
-  const disconnectItem = page.getByRole('menuitem', { name: 'Disconnect' })
+  const actionItem = page.getByRole('menuitem', { name: action, exact: true })
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (await disconnectItem.isVisible().catch(() => false)) break
+    if (await actionItem.isVisible().catch(() => false)) break
     await actionsButton.click({ timeout: 5_000 }).catch(async () => {
       await actionsButton.focus()
       await actionsButton.press('Enter')
     })
-    const opened = await disconnectItem
+    const opened = await actionItem
       .waitFor({ state: 'visible', timeout: 5_000 })
       .then(() => true)
       .catch(() => false)
     if (opened) break
   }
-  await expect(disconnectItem).toBeVisible()
+  await expect(actionItem).toBeVisible()
   const labels = (await page.getByRole('menuitem').allInnerTexts()).map((label) => label.trim())
   await page.keyboard.press('Escape')
-  await expect(disconnectItem).toBeHidden({ timeout: 5_000 })
+  await expect(actionItem).toBeHidden({ timeout: 5_000 })
   return labels
 }
 
@@ -71,8 +71,8 @@ test.describe('TC-CHANNEL-EMAIL-HUB-009: set-primary row action follows channel 
       await login(page, 'admin')
       await page.goto('/backend/profile/communication-channels', { waitUntil: 'domcontentloaded' })
 
-      expect(await rowMenuItems(page, liveName)).toContain('Set as primary')
-      expect(await rowMenuItems(page, disconnectedName)).not.toContain('Set as primary')
+      expect(await rowMenuItems(page, liveName, 'Disconnect')).toContain('Set as primary')
+      expect(await rowMenuItems(page, disconnectedName, 'Remove channel')).not.toContain('Set as primary')
     } finally {
       await deleteChannelIfExists(request, adminToken, liveChannel)
       await deleteChannelIfExists(request, adminToken, disconnectedChannel)

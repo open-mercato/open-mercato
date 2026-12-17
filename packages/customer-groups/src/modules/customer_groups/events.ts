@@ -13,6 +13,11 @@ const events = [
   { id: 'customer_groups.credit.settled', label: 'Credit Settled', entity: 'credit_account', category: 'lifecycle' },
   { id: 'customer_groups.credit.adjusted', label: 'Credit Adjusted', entity: 'credit_account', category: 'lifecycle' },
   { id: 'customer_groups.credit.limit_exceeded', label: 'Credit Limit Exceeded', entity: 'credit_account', category: 'lifecycle' },
+  { id: 'customer_groups.approval.requested', label: 'Purchase Approval Requested', entity: 'approval', category: 'lifecycle', portalBroadcast: true },
+  { id: 'customer_groups.approval.approved', label: 'Purchase Approval Approved', entity: 'approval', category: 'lifecycle', portalBroadcast: true },
+  { id: 'customer_groups.approval.rejected', label: 'Purchase Approval Rejected', entity: 'approval', category: 'lifecycle', portalBroadcast: true },
+  { id: 'customer_groups.approval.expired', label: 'Purchase Approval Expired', entity: 'approval', category: 'lifecycle', portalBroadcast: true },
+  { id: 'customer_groups.approval.withdrawn', label: 'Purchase Approval Withdrawn', entity: 'approval', category: 'lifecycle', portalBroadcast: true },
 ] as const
 
 export const eventsConfig = createModuleEvents({

@@ -1,13 +1,21 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EnricherContext, ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { Message } from '../../messages/data/entities'
+import {
+  CHANNEL_THREAD_FALLBACK_FEATURE,
+  EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+} from '../../messages/lib/channelThreadAccess'
 import {
   applyMessageParticipantScope,
   type MessagesParticipantScopeDatabase,
 } from '../../messages/lib/participantScope'
 import { resolveChannelInboxPredicate } from '../../messages/lib/channelThreadWidening'
+import { assertCanAccessChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { sanitizeChannelHtml } from '../lib/sanitize-channel-html'
 import {
+  ChannelThreadMapping,
   CommunicationChannel,
   ExternalConversation,
   MessageChannelLink,
@@ -102,13 +110,17 @@ function sanitizeEmailPayloadHtml(
   return sanitizeChannelHtml(html)
 }
 
+function normalizeOrganizationId(organizationId: string | null | undefined): string | null {
+  return typeof organizationId === 'string' && organizationId.length > 0 ? organizationId : null
+}
+
 /**
  * Return the subset of `messageIds` the authenticated user may see channel data
  * for: messages they sent or are a non-deleted recipient of, plus the channel-inbox
  * messages the list route widens to (#6106), scoped to the caller's
- * tenant/organization. Every enricher on `messages.message` gates its output on
- * this set so privacy does not depend on how the host route scopes its rows
- * (#3872, #3834). Fails closed (empty set) without an authenticated user.
+ * tenant/organization. Channel metadata uses this set and reactions also
+ * check the direct thread rule for remaining messages. Fails closed without
+ * an authenticated user (#3872, #3834).
  */
 async function loadParticipantMessageIds(
   em: EntityManager,
@@ -117,12 +129,8 @@ async function loadParticipantMessageIds(
 ): Promise<Set<string>> {
   const userId = typeof ctx.userId === 'string' && ctx.userId.length > 0 ? ctx.userId : null
   if (!userId || messageIds.length === 0) return new Set()
-  const organizationId = ctx.organizationId ?? null
+  const organizationId = normalizeOrganizationId(ctx.organizationId)
 
-  // Same widening as the inbox list route (#6106): every enricher that gates on this
-  // set follows the list exactly, so channel metadata and reactions are never shown
-  // for a message the list would not return, and vice versa. The predicate is SQL
-  // (no lookup runs here beyond the `messages.view` RBAC gate).
   const channelInboxPredicate = isInboxContainer(ctx.container)
     ? await resolveChannelInboxPredicate(ctx.container, { userId, tenantId: ctx.tenantId, organizationId })
     : null
@@ -148,6 +156,150 @@ function isInboxContainer(container: unknown): container is Parameters<typeof re
     && container !== null
     && 'resolve' in container
     && typeof container.resolve === 'function'
+}
+
+async function canUseChannelThreadFallbackForEnricher(
+  ctx: EnricherContext,
+  userId: string,
+  tenantId: string,
+  organizationId: string | null,
+): Promise<boolean> {
+  if (Array.isArray(ctx.userFeatures)) {
+    return authorizeFeatures([CHANNEL_THREAD_FALLBACK_FEATURE], {
+      grantedFeatures: ctx.userFeatures,
+    })
+  }
+  try {
+    const rbac = (ctx.container as { resolve?: (name: string) => unknown } | undefined)?.resolve?.(
+      'rbacService',
+    ) as
+      | {
+          userHasAllFeatures?: (
+            userId: string,
+            features: string[],
+            scope: { tenantId: string | null; organizationId: string | null },
+          ) => Promise<boolean>
+        }
+      | undefined
+    if (typeof rbac?.userHasAllFeatures !== 'function') return false
+    return await rbac.userHasAllFeatures(userId, [CHANNEL_THREAD_FALLBACK_FEATURE], {
+      tenantId,
+      organizationId,
+    })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Return the subset of non-participant `candidateIds` that the authenticated
+ * user may read under the canonical Messages channel-thread rule (#10388):
+ * `messages.view` + explicitly `public` external-conversation message + every
+ * mapped channel live (`deletedAt: null`) and accessible via
+ * `assertCanAccessChannel` (mirroring `resolveChannelThreadAccess`).
+ *
+ * Batched across the page (`$in` queries only) to prevent N+1 lookups.
+ */
+async function loadChannelReadableMessageIds(
+  em: EntityManager,
+  candidateIds: string[],
+  ctx: EnricherContext,
+): Promise<Set<string>> {
+  const userId = typeof ctx.userId === 'string' && ctx.userId.length > 0 ? ctx.userId : null
+  const tenantId = typeof ctx.tenantId === 'string' && ctx.tenantId.length > 0 ? ctx.tenantId : null
+  if (!userId || !tenantId || candidateIds.length === 0) return new Set()
+  const organizationId = normalizeOrganizationId(ctx.organizationId)
+
+  if (!(await canUseChannelThreadFallbackForEnricher(ctx, userId, tenantId, organizationId))) {
+    return new Set()
+  }
+
+  const dscope = { tenantId, organizationId }
+  const publicChannelMessages = await findWithDecryption(
+    em,
+    Message,
+    {
+      id: { $in: candidateIds },
+      tenantId,
+      organizationId,
+      deletedAt: null,
+      visibility: 'public',
+      sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+    },
+    { fields: ['id', 'threadId'] },
+    dscope,
+  )
+  if (publicChannelMessages.length === 0) return new Set()
+
+  const threadIdByMessageId = new Map<string, string>()
+  const threadIds = new Set<string>()
+  for (const msg of publicChannelMessages) {
+    const threadId = msg.threadId ?? msg.id
+    threadIdByMessageId.set(msg.id, threadId)
+    threadIds.add(threadId)
+  }
+
+  const mappings = await findWithDecryption(
+    em,
+    ChannelThreadMapping,
+    {
+      messageThreadId: { $in: Array.from(threadIds) },
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    dscope,
+  )
+  if (mappings.length === 0) return new Set()
+
+  const channelIdsByThreadId = new Map<string, Set<string>>()
+  const allChannelIds = new Set<string>()
+  for (const mapping of mappings) {
+    const mappedSet = channelIdsByThreadId.get(mapping.messageThreadId) ?? new Set<string>()
+    mappedSet.add(mapping.channelId)
+    channelIdsByThreadId.set(mapping.messageThreadId, mappedSet)
+    allChannelIds.add(mapping.channelId)
+  }
+
+  const channels = await findWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: { $in: Array.from(allChannelIds) },
+      tenantId,
+      ...channelOrgScopeWhere(organizationId),
+      deletedAt: null,
+    },
+    undefined,
+    dscope,
+  )
+  const channelsById = new Map(channels.map((channel) => [channel.id, channel]))
+
+  const accessibleThreadIds = new Set<string>()
+  for (const [threadId, mappedChannelIds] of channelIdsByThreadId.entries()) {
+    if (mappedChannelIds.size === 0) continue
+    let allAccessible = true
+    for (const channelId of mappedChannelIds) {
+      const channel = channelsById.get(channelId)
+      if (!channel) {
+        allAccessible = false
+        break
+      }
+      try {
+        assertCanAccessChannel(channel, userId, [])
+      } catch {
+        allAccessible = false
+        break
+      }
+    }
+    if (allAccessible) accessibleThreadIds.add(threadId)
+  }
+
+  const readable = new Set<string>()
+  for (const [messageId, threadId] of threadIdByMessageId.entries()) {
+    if (accessibleThreadIds.has(threadId)) readable.add(messageId)
+  }
+  return readable
 }
 
 // ── _channel + _channelPayload + _channelContact ──────────────────────────────
@@ -337,18 +489,24 @@ const messageReactionsEnricher: ResponseEnricher<
     if (records.length === 0) return records
     const messageIds = records.map((r) => r.id)
     const em = ctxEm(ctx)
-    const participantMessageIdSet = await loadParticipantMessageIds(em, messageIds, ctx)
-    if (participantMessageIdSet.size === 0) {
+    const readableMessageIdSet = await loadParticipantMessageIds(em, messageIds, ctx)
+    const remainingIds = messageIds.filter((id) => !readableMessageIdSet.has(id))
+    if (remainingIds.length > 0) {
+      const channelReadableIds = await loadChannelReadableMessageIds(em, remainingIds, ctx)
+      for (const id of channelReadableIds) readableMessageIdSet.add(id)
+    }
+    if (readableMessageIdSet.size === 0) {
       return records.map((r) => ({ ...r, _reactions: [] }))
     }
-    const dscope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null }
+    const organizationId = normalizeOrganizationId(ctx.organizationId)
+    const dscope = { tenantId: ctx.tenantId, organizationId }
     const reactions = await findWithDecryption(
       em,
       MessageReaction,
       {
-        messageId: { $in: Array.from(participantMessageIdSet) },
+        messageId: { $in: Array.from(readableMessageIdSet) },
         tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId ?? null,
+        organizationId,
       },
       undefined,
       dscope,

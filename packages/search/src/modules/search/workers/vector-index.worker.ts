@@ -11,11 +11,12 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { refreshCoverageSnapshot } from '@open-mercato/core/modules/query_index/lib/coverage'
 import { logVectorOperation } from '../../../vector/lib/vector-logs'
 import { resolveAutoIndexingEnabled } from '../lib/auto-indexing'
-import { resolveEmbeddingConfig } from '../lib/embedding-config'
+import { resolveEmbeddingRuntimeConfig } from '../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../vector/lib/ollama-url-safety'
 import { searchDebugWarn, searchWarn } from '../../../lib/debug'
 import { evaluateVectorPreflight, type VectorPreflightResult } from '../../../vector/lib/preflight'
-import { clearReindexLock, updateReindexProgress } from '../lib/reindex-lock'
-import { hasActiveReindexProgress, incrementReindexProgress } from '../lib/reindex-progress'
+import { clearReindexLock, getActiveVectorReindexGeneration, updateReindexProgress } from '../lib/reindex-lock'
+import { failReindexProgress, findActiveReindexProgressJob, hasActiveReindexProgress, incrementReindexProgress } from '../lib/reindex-progress'
 
 // Worker metadata for auto-discovery
 const DEFAULT_CONCURRENCY = 2
@@ -269,12 +270,40 @@ export async function handleVectorIndexJob(
 
     // Load saved embedding config to use the correct provider/model
     try {
-      const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null })
+      const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(ctx, { defaultValue: null, scope: { tenantId } })
       if (embeddingConfig) {
         const embeddingService = ctx.resolve<EmbeddingService>('vectorEmbeddingService')
-        embeddingService.updateConfig(embeddingConfig)
+        embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
       }
     } catch (configErr) {
+      if (configErr instanceof UnsafeOllamaBaseUrlError) {
+        searchWarn('vector-index.worker', 'Rejected a disallowed tenant Ollama destination for vector reindex', {
+          jobId: jobCtx.jobId,
+          tenantId,
+          reason: configErr.reason,
+        })
+        if (!db) return
+        const generation = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+        if (!generation) return
+        if (em && progressService) {
+          const progressJob = await findActiveReindexProgressJob(em, 'vector', tenantId, organizationId)
+          if (progressJob) {
+            const activeGeneration = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+            if (activeGeneration !== generation) return
+            await failReindexProgress({
+              em,
+              progressService,
+              type: 'vector',
+              tenantId,
+              organizationId,
+              errorMessage: configErr.message,
+              progressJobId: progressJob.id,
+            })
+          }
+        }
+        await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
+        return
+      }
       searchDebugWarn('vector-index.worker', 'Failed to load embedding config for batch, using defaults', {
         error: configErr instanceof Error ? configErr.message : configErr,
       })
@@ -390,12 +419,15 @@ export async function handleVectorIndexJob(
 
   // Load saved embedding config to use the correct provider/model
   try {
-    const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null })
+    const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(ctx, { defaultValue: null, scope: { tenantId } })
     if (embeddingConfig) {
       const embeddingService = ctx.resolve<EmbeddingService>('vectorEmbeddingService')
-      embeddingService.updateConfig(embeddingConfig)
+      embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
     }
   } catch (configErr) {
+    if (jobType === 'index' && configErr instanceof UnsafeOllamaBaseUrlError) {
+      throw configErr
+    }
     // Delete operations don't require embedding, only warn for index operations
     if (jobType === 'index') {
       searchDebugWarn('vector-index.worker', 'Failed to load embedding config, using defaults', {
@@ -424,10 +456,9 @@ export async function handleVectorIndexJob(
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let em: any | null = null
+  let em: EntityManager | null = null
   try {
-    em = ctx.resolve('em')
+    em = ctx.resolve<EntityManager>('em')
   } catch {
     em = null
   }

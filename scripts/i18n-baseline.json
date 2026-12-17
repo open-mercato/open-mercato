@@ -3073,18 +3073,16 @@
         "empty": []
       },
       "data_sync": {
-        "count": 71,
+        "count": 69,
         "identical": [
           "data_sync.dashboard.schedule.cronHelp",
           "data_sync.dashboard.schedule.cronValue",
           "data_sync.dashboard.schedule.delete",
-          "data_sync.dashboard.schedule.deleteError",
           "data_sync.dashboard.schedule.deleteSuccess",
           "data_sync.dashboard.schedule.deleting",
           "data_sync.dashboard.schedule.description",
           "data_sync.dashboard.schedule.enabled",
           "data_sync.dashboard.schedule.enabledHelp",
-          "data_sync.dashboard.schedule.error",
           "data_sync.dashboard.schedule.fullSync",
           "data_sync.dashboard.schedule.fullSyncHelp",
           "data_sync.dashboard.schedule.interval",
@@ -7341,7 +7339,7 @@
         "empty": []
       },
       "data_sync": {
-        "count": 75,
+        "count": 73,
         "identical": [
           "data_sync.dashboard.columns.integration",
           "data_sync.dashboard.columns.status",
@@ -7351,13 +7349,11 @@
           "data_sync.dashboard.schedule.cronHelp",
           "data_sync.dashboard.schedule.cronValue",
           "data_sync.dashboard.schedule.delete",
-          "data_sync.dashboard.schedule.deleteError",
           "data_sync.dashboard.schedule.deleteSuccess",
           "data_sync.dashboard.schedule.deleting",
           "data_sync.dashboard.schedule.description",
           "data_sync.dashboard.schedule.enabled",
           "data_sync.dashboard.schedule.enabledHelp",
-          "data_sync.dashboard.schedule.error",
           "data_sync.dashboard.schedule.fullSync",
           "data_sync.dashboard.schedule.fullSyncHelp",
           "data_sync.dashboard.schedule.interval",

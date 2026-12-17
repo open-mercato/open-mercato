@@ -841,7 +841,7 @@ export async function POST(req: Request): Promise<Response> {
     messageId,
     externalConversationId: conversation.id,
     providerKey,
-    channelType: 'email',
+    channelType: ownedChannel.channelType,
     direction: 'inbound',
     deliveryStatus: 'delivered',
     channelPayload: {
