@@ -24,7 +24,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { WorkflowInstance } from '../../../../data/entities'
 import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
 import type * as TransitionHandler from '../../../../lib/transition-handler'
-import { localizeRuntimeErrorMessage } from '../../../../lib/runtime-error-message'
+import { localizeRuntimeErrorMessage, mergeFailureDetails } from '../../../../lib/runtime-error-message'
 import { z } from 'zod'
 import {
   workflowsTag,
@@ -313,6 +313,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
       if (!transitionResult.success && !recovered) {
         const { translate } = await resolveTranslations()
+        const failureDetails = mergeFailureDetails(transitionResult.details, transitionResult.errorCode)
         return NextResponse.json(
           {
             error: 'Transition failed',
@@ -321,7 +322,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
               transitionResult.details,
               translate,
             ),
-            ...(transitionResult.details !== undefined ? { details: transitionResult.details } : {}),
+            ...(failureDetails !== undefined ? { details: failureDetails } : {}),
           },
           { status: 400 }
         )

@@ -162,13 +162,14 @@ test.describe('TC-WF-069: absolute user-task deadline (deadlineAt) from the run 
       const definition = buildAbsoluteDeadlineDefinition(stamp, 'bad', { deadlineAt: DEADLINE_TEMPLATE })
       definitionId = await createWorkflowDefinitionFixture(request, token, definition)
 
+      const naiveDateTime = `${isoDateInDays(5)}T17:00:00`
       const cases: Array<{ label: string; initialContext: Record<string, unknown>; resolved: string }> = [
         { label: 'an unresolved template', initialContext: { stamp }, resolved: DEADLINE_TEMPLATE },
         { label: 'free text', initialContext: { stamp, dueDate: 'soon' }, resolved: 'soon' },
         {
           label: 'a naive datetime without an offset',
-          initialContext: { stamp, dueDate: `${isoDateInDays(5)}T17:00:00` },
-          resolved: `${isoDateInDays(5)}T17:00:00`,
+          initialContext: { stamp, dueDate: naiveDateTime },
+          resolved: naiveDateTime,
         },
       ]
 

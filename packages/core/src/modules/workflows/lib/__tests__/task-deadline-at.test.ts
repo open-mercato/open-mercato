@@ -74,9 +74,11 @@ describe('userTaskConfig.deadlineAt', () => {
     })
   })
 
-  test('refuses an unparseable or empty literal', () => {
+  test('refuses an unparseable, unclosed-template, or empty literal', () => {
     expect(taskDeadlineAtSchema.safeParse('next tuesday').success).toBe(false)
     expect(taskDeadlineAtSchema.safeParse('2026-10-20T15:00:00').success).toBe(false)
+    expect(taskDeadlineAtSchema.safeParse('{{context.dueDate').success).toBe(false)
+    expect(taskDeadlineAtSchema.safeParse('{{}}').success).toBe(false)
     expect(taskDeadlineAtSchema.safeParse('').success).toBe(false)
   })
 

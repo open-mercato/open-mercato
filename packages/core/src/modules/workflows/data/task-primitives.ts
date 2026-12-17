@@ -68,7 +68,7 @@ export type TaskDeadline = z.infer<typeof taskDeadlineSchema>
  * `deadline` contract never meets it; the two are mutually exclusive on a step.
  */
 export const taskDeadlineAtSchema = z.string().superRefine((value, ctx) => {
-  if (value.includes('{{') || parseAbsoluteDeadline(value)) return
+  if (/\{\{[^}]+\}\}/.test(value) || parseAbsoluteDeadline(value)) return
   ctx.addIssue({
     code: 'custom',
     message: TASK_DEADLINE_MESSAGES.invalidAt.fallback,

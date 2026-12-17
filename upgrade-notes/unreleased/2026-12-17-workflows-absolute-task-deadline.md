@@ -1,8 +1,8 @@
 ---
-pr: 7189
+pr: 12993
 ---
 
-## Workflows: a user task can carry an absolute deadline — new optional `userTaskConfig.deadlineAt` (#7181)
+## Workflows: a user task can carry an absolute deadline — new optional `userTaskConfig.deadlineAt` (#7181, #12993)
 
 A `USER_TASK` may now declare `userTaskConfig.deadlineAt`: an ISO date or an ISO datetime with `Z` or
 an offset, usually interpolated from the run context (`{{context.dueDate}}`). It is a SIBLING of the

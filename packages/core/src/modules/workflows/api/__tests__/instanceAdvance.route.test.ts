@@ -77,15 +77,24 @@ beforeEach(() => {
   validateMutation.mockResolvedValue({ ok: true })
 })
 
-test('localizes a keyed step failure and returns its details', async () => {
+test('localizes a keyed step failure and returns its details (merging errorCode when present)', async () => {
   const details = { i18n: { key: 'workflows.some.key', params: { value: 'x' } } }
-  executeTransition.mockResolvedValue({ success: false, error: 'English', details })
+  executeTransition.mockResolvedValue({
+    success: false,
+    error: 'English',
+    details,
+    errorCode: 'invoke_agent_input_unresolved',
+  })
 
   const response = await advance(request(), { params: Promise.resolve({ id: 'instance-1' }) })
   const body = await response.json()
 
   expect(response.status).toBe(400)
-  expect(body).toEqual({ error: 'Transition failed', reason: 'po polsku: x', details })
+  expect(body).toEqual({
+    error: 'Transition failed',
+    reason: 'po polsku: x',
+    details: { ...details, code: 'invoke_agent_input_unresolved' },
+  })
 })
 
 test('an unkeyed failure keeps its reason and adds no details', async () => {

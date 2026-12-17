@@ -48,3 +48,15 @@ export function localizeStepErrorData(errorData: unknown, translate: IssueMessag
   if (typeof error !== 'string') return errorData
   return { ...errorData, error: localizeRuntimeErrorMessage(error, details, translate) }
 }
+
+/**
+ * A failure can carry both a localizable diagnostic (`details`) and a typed
+ * failure code; persisted and API details keep both, with the code under `code`.
+ */
+export function mergeFailureDetails(details: unknown, errorCode?: string): unknown {
+  if (!errorCode) return details
+  if (details && typeof details === 'object' && !Array.isArray(details)) {
+    return { ...(details as Record<string, unknown>), code: errorCode }
+  }
+  return { code: errorCode }
+}

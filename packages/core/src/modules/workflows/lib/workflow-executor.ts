@@ -37,6 +37,7 @@ import {
   buildErrorContextEntry,
   resolveStepFailureHandling,
 } from './error-routing'
+import { mergeFailureDetails } from './runtime-error-message'
 import { excludeNonNormalTransitions } from './route-kinds'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
@@ -1293,21 +1294,6 @@ export interface TransitionFailureOptions {
   fromStepId?: string | null
   toStepId?: string | null
   source: string
-}
-
-/**
- * A failure can carry both a localizable diagnostic (`details`) and a typed
- * failure code; the persisted details keep both, with the code under `code`.
- */
-function mergeFailureDetails(
-  details: unknown,
-  errorCode: TransitionExecutionResult['errorCode'],
-): unknown {
-  if (!errorCode) return details
-  if (details && typeof details === 'object' && !Array.isArray(details)) {
-    return { ...(details as Record<string, unknown>), code: errorCode }
-  }
-  return { code: errorCode }
 }
 
 /**

@@ -40,6 +40,7 @@ import {
 import * as stepHandler from './step-handler'
 import { branchToken, mergeTokenContext, type ExecutionToken } from './execution-token'
 import { WORKFLOW_ERROR_CONTEXT_KEY, buildErrorContextEntry, resolveStepFailureHandling } from './error-routing'
+import { mergeFailureDetails } from './runtime-error-message'
 import { findDefinitionForInstance } from './find-definition'
 import { isSafeMappingTargetPath, safeGetNestedValue } from './safe-mapping-path'
 
@@ -325,7 +326,7 @@ export async function resumeBranchAfterActivities(
                 : undefined,
             }, evalContext)
             if (!routed) {
-              await failBranch(em, instance, branch, error)
+              await failBranch(em, instance, branch, error, mergeFailureDetails(stepResult.details, stepResult.errorCode))
             } else if (branch.currentStepId === branch.joinStepId) {
               await completeBranchAtJoin(em, instance, branch)
             }
@@ -493,7 +494,13 @@ async function advanceOneBranch(
         }
         return 'advanced'
       }
-      await failBranch(em, instance, branch, transitionResult.error || 'Branch transition failed', transitionResult.details)
+      await failBranch(
+        em,
+        instance,
+        branch,
+        transitionResult.error || 'Branch transition failed',
+        mergeFailureDetails(transitionResult.details, transitionResult.errorCode),
+      )
       return 'failed'
     }
 
@@ -598,7 +605,7 @@ async function failBranch(
   const now = new Date()
   branch.status = 'FAILED'
   branch.errorMessage = message
-  if (details !== undefined) branch.errorDetails = details
+  branch.errorDetails = details ?? null
   branch.updatedAt = now
   await em.flush()
 
