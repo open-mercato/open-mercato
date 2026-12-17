@@ -660,13 +660,31 @@ async function updateEncryptionColumns(
   }
 }
 
+const postgresUuidGroups = z.string().regex(/^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i)
+
+function parseRotationScopeId(value: unknown, flag: string, translate: Awaited<ReturnType<typeof resolveTranslations>>['translate']): string | null {
+  if (value === undefined) return null
+  const unwrapped = typeof value === 'string' && value.startsWith('{') && value.endsWith('}')
+    ? value.slice(1, -1)
+    : value
+  const parsed = postgresUuidGroups.safeParse(unwrapped)
+  if (!parsed.success) failCli(translate(
+    'entities.rotation.invalidScopeUuid',
+    '{flag} requires a UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).',
+    { flag },
+  ))
+  const digits = parsed.data.replaceAll('-', '').toLowerCase()
+  return [digits.slice(0, 8), digits.slice(8, 12), digits.slice(12, 16), digits.slice(16, 20), digits.slice(20)].join('-')
+}
+
 const rotateEncryptionKey: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rotate-encryption-key',
   async run(rest) {
     const args = parseArgs(rest)
-    const tenantIdArg = (args.tenant as string) || (args.tenantId as string) || null
-    const organizationIdArg = (args.org as string) || (args.organization as string) || (args.organizationId as string) || null
+    const { translate } = await resolveTranslations()
+    const tenantIdArg = parseRotationScopeId(args.tenant ?? args.tenantId, '--tenant', translate)
+    const organizationIdArg = parseRotationScopeId(args.org ?? args.organization ?? args.organizationId, '--org', translate)
     const oldKeyArgument = (args['old-key'] as string) || (args.oldKey as string) || null
     const oldKeyEnvironment = process.env[OLD_ENCRYPTION_KEY_ENV]
       ? normalizeKeyInput(process.env[OLD_ENCRYPTION_KEY_ENV]!)
@@ -693,7 +711,6 @@ const rotateEncryptionKey: ModuleCli = {
     if (includeSystem && (tenantIdArg || organizationIdArg)) {
       failCli('--include-system cannot be combined with --tenant or --org because system-scoped records are deployment-wide.')
     }
-    const { translate } = await resolveTranslations()
     if (oldKey && !tenantIdArg) {
       rotationNotice(
         '⚠️  ' + translate('entities.rotation.allTenantsDerivedRootWarning', 'All selected tenants must share the declared previous derived root. Use --tenant when previous roots differ.'),
