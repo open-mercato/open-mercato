@@ -242,6 +242,7 @@ export async function POST(req: Request) {
           email: user.email,
           tenantId,
           organizationId,
+          emailVerified: false,
         }).catch(() => undefined)
 
         return NextResponse.json({ ok: true }, { status: 202 })

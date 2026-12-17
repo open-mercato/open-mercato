@@ -27,6 +27,7 @@ import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/rou
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
@@ -622,16 +623,30 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
+  const creatorTenantId = deal.tenantId ?? auth.tenantId ?? null
   const resolveOwner = async () =>
     deal.ownerUserId
       ? await findOneWithDecryption(
         em,
         User,
-        { id: deal.ownerUserId, tenantId: deal.tenantId ?? auth.tenantId ?? null },
+        { id: deal.ownerUserId, tenantId: creatorTenantId },
         {},
         decryptionScope,
       )
       : null
+
+  const resolveCreator = async () => {
+    if (!deal.createdByUserId || deal.createdByUserId === deal.ownerUserId || !creatorTenantId) {
+      return null
+    }
+    return await findOneWithDecryption(
+      em,
+      User,
+      { id: deal.createdByUserId, tenantId: creatorTenantId, deletedAt: null },
+      {},
+      decryptionScope,
+    )
+  }
 
   const resolveStageTransitions = async (): Promise<CustomerDealStageTransition[]> => {
     if (!includeStages) return []
@@ -652,7 +667,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  const [associations, customFieldValues, viewer, owner, effectiveStage, stageTransitions] = await Promise.all([
+  const [associations, customFieldValues, viewer, owner, creator, effectiveStage, stageTransitions] = await Promise.all([
     resolveAssociations(),
     loadCustomFieldValues({
       em,
@@ -664,6 +679,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }),
     resolveViewer(),
     resolveOwner(),
+    resolveCreator(),
     includeStages ? resolveEffectivePipelineStage(em, deal, decryptionScope) : Promise.resolve(null),
     resolveStageTransitions(),
   ])
@@ -684,6 +700,10 @@ export async function GET(request: Request, context: { params?: Record<string, u
       email: owner.email ?? '',
     }
     : null
+  const creatorUser = deal.createdByUserId && creatorTenantId
+    ? (deal.createdByUserId === deal.ownerUserId ? owner : creator)
+    : null
+  const createdByName = normalizeCreatorDisplayName(creatorUser)
 
   const effectivePipelineId = deal.pipelineId ?? effectiveStage?.pipelineId ?? null
   const effectivePipelineStageId = deal.pipelineStageId ?? effectiveStage?.id ?? null
@@ -771,6 +791,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
+      createdByName,
       source: deal.source ?? null,
       dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
@@ -870,6 +891,11 @@ const dealDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     source: z.string().nullable().optional(),
     dealType: z.string().nullable().optional(),
     closureOutcome: z.enum(['won', 'lost']).nullable().optional(),

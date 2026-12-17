@@ -28,6 +28,7 @@ const DEFAULT_SCAN_BUDGET_MS = 30_000
 const DAY_MS = 86_400_000
 const OPEN_STATUSES = new Set(['pending', 'processing'])
 const SESSION_IN_FLIGHT_STATUSES = new Set<CheckoutSessionStatus>(['submitting', 'awaiting_payment'])
+const SESSION_SUBJECT_KINDS = new Set(['customers:person', 'customer_accounts:user'])
 
 export type PaymentGatewayPrivacyServiceLike = {
   clearPersonalData(
@@ -663,10 +664,14 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
     if (!scope.tenantId) return []
     const emails = new Set(getLookupValuesByKind(lookup, 'email'))
     const personIds = new Set(getLookupValuesByKind(lookup, 'person_id').filter((id) => UUID_RE.test(id)))
+    const portalUserIds = new Set(getLookupValuesByKind(lookup, 'portal_user_id').filter((id) => UUID_RE.test(id)))
     if (subject?.kind === 'customers:person' && UUID_RE.test(subject.id)) {
       personIds.add(subject.id)
     }
-    if (emails.size === 0 && personIds.size === 0) return []
+    if (subject?.kind === 'customer_accounts:user' && UUID_RE.test(subject.id)) {
+      portalUserIds.add(subject.id)
+    }
+    if (emails.size === 0 && personIds.size === 0 && portalUserIds.size === 0) return []
 
     const base = scopeWhere(scope)
     const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
@@ -698,6 +703,10 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
           matched.push(session)
           continue
         }
+        if (session.customerUserId && portalUserIds.has(session.customerUserId)) {
+          matched.push(session)
+          continue
+        }
         if (emails.size === 0 || session.email === null || session.email === undefined) continue
         if (looksLikeEncryptedPayload(session.email)) {
           markScanIncomplete(opts)
@@ -723,14 +732,20 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
       const found = new Map<string, PrivacySubject>()
       for (const session of sessions) {
         if (session.customerId && UUID_RE.test(session.customerId)) {
-          found.set(session.customerId, { kind: 'customers:person', id: session.customerId })
+          found.set(`customers:person:${session.customerId}`, { kind: 'customers:person', id: session.customerId })
+        }
+        if (session.customerUserId && UUID_RE.test(session.customerUserId)) {
+          found.set(`customer_accounts:user:${session.customerUserId}`, {
+            kind: 'customer_accounts:user',
+            id: session.customerUserId,
+          })
         }
       }
       return Array.from(found.values())
     },
 
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
-      if (request.subject && request.subject.kind !== 'customers:person') {
+      if (request.subject && !SESSION_SUBJECT_KINDS.has(request.subject.kind)) {
         return { sections: [], files: 0 }
       }
       const sessions = await scanMatchingSessions(em, request.scope, request.lookup, request.subject)
@@ -741,7 +756,7 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
     },
 
     async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
-      if (request.subject && request.subject.kind !== 'customers:person') {
+      if (request.subject && !SESSION_SUBJECT_KINDS.has(request.subject.kind)) {
         return { sections: [] }
       }
       const sessions = await scanMatchingSessions(em, request.scope, request.lookup, request.subject)
@@ -782,7 +797,7 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
         const ownerEm = ownerTx ?? em
-        if (request.subject && request.subject.kind !== 'customers:person') {
+        if (request.subject && !SESSION_SUBJECT_KINDS.has(request.subject.kind)) {
           return emptyEraseResult()
         }
 
@@ -847,6 +862,10 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
             session.phone = null
             session.shippingAddress = null
             session.billingAddress = null
+            session.customerId = null
+            session.customerUserId = null
+            session.consentFlags = null
+            session.termsAcceptedAt = null
           }
           await txEm.flush()
           const anonymizedRefs = managed.map(toSessionRef)

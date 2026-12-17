@@ -17,6 +17,7 @@ import { filterGrantsByEnabledModules } from '@open-mercato/shared/security/enab
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { resolveRoleOrganizationScope, roleAclAllowsOrganization, roleAclHasGlobalOrganizationScope, roleAclGrantsPrincipalOrganization, userAclHasGlobalOrganizationScope } from './roleOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import type { EffectiveOrganizationResolution, ResolveEffectiveOrganizationInput } from '@open-mercato/shared/lib/access/effectiveOrganization'
 
 const logger = createLogger('auth.rbac')
@@ -561,7 +562,9 @@ export class RbacService {
     organizations: string[] | null
   }> {
     if (!canResolveSubjectAcl(userId)) return noAccessAcl()
-    return runWithSealedReadsKept(() => this.loadAclWithSealedReads(userId, scope), { driverOutage: true })
+    return runOnPrimary(() =>
+      runWithSealedReadsKept(() => this.loadAclWithSealedReads(userId, scope), { driverOutage: true }),
+    )
   }
 
   private async loadAclWithSealedReads(userId: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<AclData> {
@@ -800,7 +803,9 @@ export class RbacService {
     scope: { tenantId: string | null; organizationId: string | null },
   ): Promise<AclData> {
     if (!canResolveSubjectAcl(userId)) return noAccessAcl()
-    return runWithSealedReadsKept(() => this.loadAclWithEntityManagerAndSealedReads(em, userId, scope), { driverOutage: true })
+    return runOnPrimary(() =>
+      runWithSealedReadsKept(() => this.loadAclWithEntityManagerAndSealedReads(em, userId, scope), { driverOutage: true }),
+    )
   }
 
   private async loadAclWithEntityManagerAndSealedReads(
@@ -993,27 +998,29 @@ export class RbacService {
   ): Promise<boolean> {
     if (!tenantId || !feature) return false
 
-    const em = this.em.fork()
-    const roleOrganizationScope = await resolveRoleOrganizationScope(
-      this.organizationHierarchyService,
-      tenantId,
-      opts?.organizationId,
-    )
-    const roleAcls = await em.find(RoleAcl, { tenantId, deletedAt: null } as FilterQuery<RoleAcl>, {})
-    const list = Array.isArray(roleAcls) ? roleAcls : []
+    return runOnPrimary(async () => {
+      const em = this.em.fork()
+      const roleOrganizationScope = await resolveRoleOrganizationScope(
+        this.organizationHierarchyService,
+        tenantId,
+        opts?.organizationId,
+      )
+      const roleAcls = await em.find(RoleAcl, { tenantId, deletedAt: null } as FilterQuery<RoleAcl>, {})
+      const list = Array.isArray(roleAcls) ? roleAcls : []
 
-    for (const acl of list) {
-      if (!roleAclAllowsOrganization(acl, roleOrganizationScope)) continue
-      const grants = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
-      if (authorizeFeatures([feature], {
-        grantedFeatures: grants,
-        unrestricted: acl.isSuperAdmin,
-      })) {
-        return true
+      for (const acl of list) {
+        if (!roleAclAllowsOrganization(acl, roleOrganizationScope)) continue
+        const grants = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
+        if (authorizeFeatures([feature], {
+          grantedFeatures: grants,
+          unrestricted: acl.isSuperAdmin,
+        })) {
+          return true
+        }
       }
-    }
 
-    return false
+      return false
+    })
   }
 
   /**
@@ -1110,7 +1117,7 @@ export class RbacService {
   ): Promise<string[]> {
     if (userIds.length === 0) return []
     const { tenantId, organizationId } = scope
-    return runWithSealedReadsKept(async () => {
+    return runOnPrimary(() => runWithSealedReadsKept(async () => {
       // Use a fresh identity map so this authorization batch reads persisted ACLs independently of the caller.
       const em = this.em.fork()
       const users = await findWithDecryption(em, User, {
@@ -1180,7 +1187,7 @@ export class RbacService {
         return eligibleUsers.has(userId)
           && authorizeFeatures(requiredFeatures, { grantedFeatures: [...(featuresByUser.get(userId) ?? [])] })
       })
-    }, { driverOutage: true })
+    }, { driverOutage: true }))
   }
 
   async loadOrganizationAcls(
@@ -1188,7 +1195,9 @@ export class RbacService {
     tenantId: string,
     organizationIds: readonly string[] | null,
   ): Promise<Map<string | null, AclData>> {
-    return runWithSealedReadsKept(() => this.loadOrganizationAclsWithSealedReads(userId, tenantId, organizationIds), { driverOutage: true })
+    return runOnPrimary(() =>
+      runWithSealedReadsKept(() => this.loadOrganizationAclsWithSealedReads(userId, tenantId, organizationIds), { driverOutage: true }),
+    )
   }
 
   private async loadOrganizationAclsWithSealedReads(
@@ -1273,7 +1282,9 @@ export class RbacService {
     required: readonly string[],
     input: { tenantId: string | null },
   ): Promise<FeatureOrganizationAccess> {
-    return runWithSealedReadsKept(() => this.resolveFeatureOrganizationAccessWithSealedReads(userId, required, input), { driverOutage: true })
+    return runOnPrimary(() =>
+      runWithSealedReadsKept(() => this.resolveFeatureOrganizationAccessWithSealedReads(userId, required, input), { driverOutage: true }),
+    )
   }
 
   private async resolveFeatureOrganizationAccessWithSealedReads(

@@ -1,18 +1,21 @@
+import { createHash } from 'node:crypto'
 import { backupTargetFingerprint } from '../lib/storageTarget'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { BackupStorageDriverError, type BackupStorageDownloadOptions } from '@open-mercato/shared/lib/backups/storage-driver'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { BackupRun } from '../data/entities'
 import { emitBackupEvent } from '../events'
+import { computeDefaultMaxDownloadBytes } from '../lib/cliRemote'
 import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
 import { bytes } from '../lib/engine/streams'
 import type { BackupSource, Snapshot } from '../lib/engine/types'
 import { executeBackupRun } from '../lib/runService'
 import { executeBackupVerify } from '../lib/verifyService'
 import { reserveBackupVerification } from '../lib/verifyAttempt'
-import { createBackupArtifactStorage } from '../lib/storage'
+import { createBackupArtifactStorage, type BackupArtifactStorage } from '../lib/storage'
 
 const mockAuth = {
   sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -421,5 +424,127 @@ describe('backups verify worker and resume/verify endpoints', () => {
     )
     expect(okVerify.status).toBe(202)
     expect(enqueueBackupVerify).toHaveBeenCalledWith(expect.objectContaining({ runId: completedRun.id }))
+  })
+
+  it('bounds remote verification downloads with maxDownloadBytes/reserveBytes and fails fast on untrusted manifest', async () => {
+    const manifestBody = JSON.stringify({
+      schemaVersion: 1,
+      state: 'complete',
+      backupId: '99999999-9999-4999-8999-999999999999',
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      kind: 'postgresql-logical-chunked',
+      scope: 'whole-database',
+      encryption: { mode: 'age-v1', recipientSetFingerprint: 'f'.repeat(64) },
+      compression: 'gzip',
+      consistency: { mode: 'single-snapshot', epochs: 1 },
+      sourceIdentityDigest: 'a'.repeat(64),
+      serverMajor: 17,
+      encoding: 'UTF8',
+      collation: 'en_US.UTF-8',
+      index: { path: 'index.age', sizeBytes: '128', sha256: 'b'.repeat(64) },
+      chunkCount: 2,
+      totalCipherBytes: '2048',
+      exclusions: [],
+    })
+    const trustedSha = createHash('sha256').update(manifestBody, 'utf8').digest('hex')
+
+    const makeContainer = (run: BackupRun) => {
+      const em = buildEm([run])
+      return {
+        resolve: (key: string) => (key === 'em' ? em : undefined),
+        hasRegistration: (key: string) => key === 'em',
+      } as unknown as AppContainer
+    }
+
+    const env = {
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_IDENTITY_FILE: identityFile,
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
+      OM_BACKUP_RESERVE_BYTES: '4096',
+    }
+
+    // 1. Tampered manifest fails fast BEFORE downloadArtifact is ever called
+    const tamperedRun = Object.assign(new BackupRun(), {
+      id: '91111111-1111-4111-8111-111111111111',
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      manifestSha256: trustedSha,
+      storagePrefix: 'backups/tampered',
+      sizeBytes: '2048',
+    })
+    const downloadArtifactMock = jest.fn()
+    const tamperedStorage: BackupArtifactStorage = {
+      kind: 's3',
+      mode: 'remote',
+      storagePrefixForBackup: (id) => `backups/${id}`,
+      uploadFile: jest.fn(),
+      listUploadedPaths: jest.fn(async () => new Set<string>()),
+      readManifest: jest.fn(async () => null),
+      downloadFile: jest.fn(async (_prefix, _rel, destPath) => {
+        await writeFile(destPath, '{"tampered":true}', { mode: 0o600 })
+        return { bytes: 17n }
+      }),
+      downloadArtifact: downloadArtifactMock,
+      deleteArtifact: jest.fn(),
+    }
+
+    const tamperedResult = await executeBackupVerify(
+      makeContainer(tamperedRun),
+      { runId: tamperedRun.id },
+      { env, storage: tamperedStorage },
+    )
+    expect(tamperedResult).toEqual({
+      status: 'failed',
+      runId: tamperedRun.id,
+      errorCode: 'backup_manifest_trust_failed',
+    })
+    expect(downloadArtifactMock).not.toHaveBeenCalled()
+
+    // 2. Trusted manifest passes bounded maxDownloadBytes & reserveBytes and maps staging_limit_exceeded cleanly
+    const boundedRun = Object.assign(new BackupRun(), {
+      id: '92222222-2222-4222-8222-222222222222',
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      manifestSha256: trustedSha,
+      storagePrefix: 'backups/bounded',
+      sizeBytes: null,
+    })
+    let seenDownloadOpts: BackupStorageDownloadOptions | undefined
+    const boundedStorage: BackupArtifactStorage = {
+      kind: 's3',
+      mode: 'remote',
+      storagePrefixForBackup: (id) => `backups/${id}`,
+      uploadFile: jest.fn(),
+      listUploadedPaths: jest.fn(async () => new Set<string>()),
+      readManifest: jest.fn(async () => null),
+      downloadFile: jest.fn(async (_prefix, _rel, destPath, opts) => {
+        expect(opts?.maxDownloadBytes).toBe(1024n * 1024n)
+        expect(opts?.reserveBytes).toBe(4096n)
+        await writeFile(destPath, manifestBody, { mode: 0o600 })
+        return { bytes: BigInt(Buffer.byteLength(manifestBody, 'utf8')) }
+      }),
+      downloadArtifact: jest.fn(async (_prefix, _stagingDir, opts) => {
+        seenDownloadOpts = opts as BackupStorageDownloadOptions
+        throw new BackupStorageDriverError('staging_limit_exceeded', 'Remote download exceeded maxDownloadBytes')
+      }),
+      deleteArtifact: jest.fn(),
+    }
+
+    const boundedResult = await executeBackupVerify(
+      makeContainer(boundedRun),
+      { runId: boundedRun.id },
+      { env, storage: boundedStorage },
+    )
+    expect(seenDownloadOpts).toMatchObject({
+      maxDownloadBytes: computeDefaultMaxDownloadBytes(2048n),
+      reserveBytes: 4096n,
+    })
+    expect(boundedResult).toEqual({
+      status: 'failed',
+      runId: boundedRun.id,
+      errorCode: 'backup_storage_download_limit',
+    })
   })
 })
