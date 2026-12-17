@@ -18,8 +18,10 @@ jest.mock('../injection/InjectionSpot', () => ({
     : null,
 }))
 
+let mockInjectedItems: Array<Record<string, unknown>> = []
+
 jest.mock('../injection/useInjectedMenuItems', () => ({
-  useInjectedMenuItems: () => ({ items: [], isLoading: false }),
+  useInjectedMenuItems: () => ({ items: mockInjectedItems, isLoading: false }),
 }))
 
 const mockSetTheme = jest.fn()
@@ -41,6 +43,35 @@ describe('ProfileDropdown', () => {
     } finally {
       mockInjectedMenuItem = false
     }
+  })
+
+  afterEach(() => {
+    mockInjectedItems = []
+  })
+
+  it('aligns an injected action row like the link rows around it', () => {
+    mockInjectedItems = [{ id: 'guided-tours-profile-link', label: 'Guided tours', icon: 'Map', onClick: jest.fn() }]
+    renderWithProviders(<ProfileDropdown email="user@example.com" />)
+
+    fireEvent.click(screen.getByTestId('profile-dropdown-trigger'))
+    const menu = within(screen.getByTestId('profile-dropdown'))
+    const actionRow = menu.getByRole('menuitem', { name: 'Guided tours' })
+    const linkRow = menu.getByRole('menuitem', { name: 'Change Password' })
+
+    expect(actionRow.tagName).toBe('BUTTON')
+    expect(actionRow.className).toMatch(/(^|\s)text-start(\s|$)/)
+    expect(actionRow.className).toBe(linkRow.className)
+  })
+
+  it('puts the logged-in caption before the email it introduces', () => {
+    renderWithProviders(<ProfileDropdown email="user@example.com" />)
+
+    fireEvent.click(screen.getByTestId('profile-dropdown-trigger'))
+    const menu = within(screen.getByTestId('profile-dropdown'))
+    const caption = menu.getByText('Logged in')
+    const email = menu.getByText('user@example.com')
+
+    expect(caption.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('does not render the menu until the trigger is clicked', () => {
