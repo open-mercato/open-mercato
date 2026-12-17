@@ -71,4 +71,18 @@ describe('inventoryIdempotency', () => {
       buildReservationIdempotencyKey(targeted),
     )
   })
+
+  it('gives each checkout hold its own key for an identical allocation of the same source', () => {
+    const checkout = { ...reservation, sourceType: 'checkout' as const }
+    const firstHold = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'
+    const secondHold = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2'
+    const firstKey = buildReservationIdempotencyKey({ ...checkout, holdId: firstHold })
+
+    expect(firstKey).toBe(`${buildReservationIdempotencyKey(checkout)}|hold:${firstHold}`)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: firstHold })).toBe(firstKey)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: secondHold })).not.toBe(firstKey)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: null })).toBe(buildReservationIdempotencyKey(checkout))
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: firstHold, lotId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }))
+      .toBe(`${firstKey}|target:${JSON.stringify(['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', ''])}`)
+  })
 })

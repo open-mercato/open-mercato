@@ -96,6 +96,7 @@ type WmsReservationServiceLike = {
       lines: GateLineInput[]
       sourceType: 'checkout'
       sourceId: string
+      holdId: string
       expiresAt: Date | null
       warehouseIds?: string[] | null
     },
@@ -467,6 +468,7 @@ export async function reserveAvailability(
         lines: gateLines.map(toGateLine),
         sourceType: 'checkout',
         sourceId: input.sourceId,
+        holdId,
         expiresAt,
         warehouseIds: input.warehouseIds ?? null,
       })

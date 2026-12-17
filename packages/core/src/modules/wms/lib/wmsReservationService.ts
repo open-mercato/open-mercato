@@ -135,6 +135,11 @@ export type ReleaseInTransactionOptions = {
   rejectSourceTypes?: InventoryReservationSourceType[]
 }
 
+export type ReserveInTransactionOptions = {
+  /** The checkout hold this row belongs to; it becomes part of the row's idempotency key (RL-36). */
+  holdId?: string
+}
+
 export type WmsSideEffects = {
   reservations?: Array<{ entity: InventoryReservation; action: 'created' | 'updated' }>
   balances?: Array<{ entity: InventoryBalance; action: 'updated' }>
@@ -169,6 +174,8 @@ export type ReserveLinesForCheckoutInput = {
   lines: ReserveLinesForCheckoutLineInput[]
   sourceType: 'checkout' | 'order'
   sourceId: string
+  /** The hold the rows belong to: each hold gets its own `wms` rows, never another hold's (RL-36). */
+  holdId: string
   expiresAt: Date | null
   warehouseIds?: string[] | null
 }
@@ -771,6 +778,7 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
+    options: ReserveInTransactionOptions = {},
   ): Promise<ReserveInTransactionResult> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
@@ -778,8 +786,10 @@ export class WmsReservationService {
       const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
       const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
       const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
-      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
-      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const reservationIdempotencyKey = buildReservationIdempotencyKey({ ...input, holdId: options.holdId })
+      const legacyKey = targetLotId || targetSerialNumber
+        ? buildReservationIdempotencyKey({ ...untargetedInput, holdId: options.holdId })
+        : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
         const metadata = extractReservationMetadata(existing)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -1037,7 +1047,7 @@ export class WmsReservationService {
   ): Promise<ReserveLinesForCheckoutResult> {
     const scope = resolveAuthorizedScope(ctx, input.scope)
     return runInTransaction(trx, async (innerTrx) => {
-      const { lines, sourceType, sourceId, expiresAt, warehouseIds } = input
+      const { lines, sourceType, sourceId, holdId, expiresAt, warehouseIds } = input
       if (lines.length === 0) {
         return { ok: true as const, lines: [], sideEffects: {} }
       }
@@ -1125,7 +1135,7 @@ export class WmsReservationService {
             sourceType,
             sourceId,
             expiresAt: expiresAt ?? undefined,
-          })
+          }, { holdId })
           heldRows.push({ warehouseId: bucket.warehouseId, reservationId: bucketResult.reservationId })
           if (!bucketResult.idempotentReplay) {
             reservations.push({ entity: bucketResult.reservationEntity, action: 'created' })

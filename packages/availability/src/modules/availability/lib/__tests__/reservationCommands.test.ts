@@ -187,6 +187,7 @@ describe('reserveAvailability', () => {
       scope: { tenantId: TENANT, organizationId: ORG },
       sourceType: 'checkout',
       sourceId: SESSION_ID,
+      holdId: result.reservationId,
       warehouseIds: null,
       lines: [{ catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 2, mode: 'exact' }],
     })

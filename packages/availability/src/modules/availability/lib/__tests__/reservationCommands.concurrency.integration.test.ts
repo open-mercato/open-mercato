@@ -596,6 +596,49 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     expect(holdAfter.statusReason).toBe('checkout_abandoned')
   }, CASE_TIMEOUT_MS)
 
+  it('gives two holds of one session with an identical allocation their own wms rows, so releasing one keeps the other (RL-36)', async () => {
+    const scope = newScope()
+    const variant = await seedStockedVariant(scope, { quantityOnHand: 5 })
+    const sourceId = randomUUID()
+    const firstInput = reserveInput(scope, [itemFor(variant, 2)], { sourceId })
+    const secondInput = reserveInput(scope, [itemFor(variant, 2)], { sourceId })
+    const thirdInput = reserveInput(scope, [itemFor(variant, 2)], { sourceId })
+
+    const first = await reserveAvailability(container, firstInput)
+    const second = await reserveAvailability(container, secondInput)
+    const secondReplay = await reserveAvailability(container, { ...secondInput })
+    const third = await reserveAvailability(container, thirdInput)
+
+    expect(first.reserved).toBe(true)
+    expect(second.reserved).toBe(true)
+    expect(secondReplay.reservationId).toBe(second.reservationId)
+    expect(third).toMatchObject({ reserved: false, reservationId: null })
+    expect(third.shortfall).toEqual([expect.objectContaining({ catalogVariantId: variant.catalogVariantId, requested: 2, available: 1 })])
+    const holds = new Map((await holdRows(scope)).map((hold) => [hold.id, hold]))
+    expect(holds.size).toBe(2)
+    const firstHold = holds.get(first.reservationId as string)
+    const secondHold = holds.get(second.reservationId as string)
+    expect(firstHold?.wmsReservationIds).toHaveLength(1)
+    expect(secondHold?.wmsReservationIds).toHaveLength(1)
+    expect(secondHold?.wmsReservationIds[0]).not.toBe(firstHold?.wmsReservationIds[0])
+    const activeRows = await wmsRows(scope, { sourceId, status: 'active' })
+    expect(activeRows.map((row) => row.id).sort()).toEqual(
+      [firstHold?.wmsReservationIds[0], secondHold?.wmsReservationIds[0]].sort(),
+    )
+    expect(new Set(activeRows.map((row) => row.idempotencyKey)).size).toBe(2)
+    expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(4)
+
+    const released = await releaseAvailability(container, releaseInput(scope, firstInput.idempotencyKey))
+
+    expect(released).toMatchObject({ reservationId: first.reservationId, status: 'released', released: true })
+    const rowsAfter = new Map((await wmsRows(scope, { sourceId })).map((row) => [row.id, row]))
+    expect(rowsAfter.get(firstHold?.wmsReservationIds[0] as string)?.status).toBe('released')
+    expect(rowsAfter.get(secondHold?.wmsReservationIds[0] as string)?.status).toBe('active')
+    expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(2)
+    const [secondHoldAfter] = await holdRows(scope, { id: second.reservationId })
+    expect(secondHoldAfter.status).toBe('active')
+  }, CASE_TIMEOUT_MS)
+
   it('releases a hold whose wms row was already released elsewhere without freeing the stock twice', async () => {
     const scope = newScope()
     const variant = await seedStockedVariant(scope, { quantityOnHand: 5 })

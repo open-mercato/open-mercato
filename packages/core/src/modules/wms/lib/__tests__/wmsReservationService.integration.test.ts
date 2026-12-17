@@ -645,6 +645,7 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
             ],
             sourceType: 'checkout',
             sourceId: randomUUID(),
+            holdId: randomUUID(),
             expiresAt: new Date(Date.now() + 15 * 60_000),
             warehouseIds: null,
           }),

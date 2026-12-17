@@ -41,6 +41,7 @@ const PRODUCT_ID = '88888888-8888-4888-8888-888888888888'
 const VARIANT_ID = '77777777-7777-4777-8777-777777777777'
 const VARIANT_TWO = '77777777-7777-4777-8777-777777777778'
 const HOLD_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const SESSION_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const BALANCE_ID_A = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
 const BALANCE_ID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
 
@@ -104,7 +105,8 @@ function makeInput(lines: ReserveLinesForCheckoutInput['lines'], overrides: Part
   return {
     scope: { tenantId: TENANT, organizationId: ORG },
     sourceType: 'checkout',
-    sourceId: HOLD_ID,
+    sourceId: SESSION_ID,
+    holdId: HOLD_ID,
     expiresAt: new Date('2030-01-01T00:00:00.000Z'),
     lines,
     ...overrides,
@@ -238,6 +240,11 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(result.sideEffects.balances).toHaveLength(2)
     const created = (em.create as jest.Mock).mock.calls.filter(([entity]) => entity === InventoryReservation)
     expect(created.map(([, payload]) => (payload as Row).sourceType)).toEqual(['checkout', 'checkout'])
+    expect(created.map(([, payload]) => (payload as Row).sourceId)).toEqual([SESSION_ID, SESSION_ID])
+    expect(created.map(([, payload]) => (payload as Row).idempotencyKey)).toEqual([
+      `reservation|checkout|${SESSION_ID}|${VARIANT_ID}|${WAREHOUSE_B}|2|hold:${HOLD_ID}`,
+      `reservation|checkout|${SESSION_ID}|${VARIANT_ID}|${WAREHOUSE_A}|3|hold:${HOLD_ID}`,
+    ])
     expect(created.map(([, payload]) => (payload as Row).expiresAt)).toEqual([
       new Date('2030-01-01T00:00:00.000Z'),
       new Date('2030-01-01T00:00:00.000Z'),
