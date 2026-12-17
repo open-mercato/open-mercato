@@ -149,7 +149,8 @@ New entries use the current DEK. Existing sealed entries remain usable with perm
 ### Phase 2 — Rollout (shipped in #12785, except the 0.13.0 default flip)
 
 1. The live Redis CRUD suite (`crud-factory.redis.live.test.ts`) runs list reads through sealed entries under both compression settings and checks invalidation. Key rotation, tenant scopes and structural purge are covered in the cache suite.
-2. The upgrade note documents the staged rollout, legacy cleanup and rollback. New installs and compose stacks start in `write`. End-to-end CRUD latency and Vault cold-start key resolution are measured (#12848, results above). Still to do: flip the code default in 0.13.0 (#10179), then archive this spec. Hardening follow-ups: key-outage backoff and a distinct read reason (#12846), a per-record HKDF salt (#12847).
+2. The upgrade note documents the staged rollout, legacy cleanup and rollback. New installs and compose stacks start in `write`. End-to-end CRUD latency and Vault cold-start key resolution are measured (#12848, results above). Still to do: flip the code default in 0.13.0 (#10179), then archive this spec.
+3. If lazy initialization of the key service fails, cache operations share the failure for one second before retrying. Reads with unavailable keys report `key_unavailable` (#12846). New ciphertext envelopes use a version marker and a random 32-byte HKDF salt for each record (#12847). The physical key format stays the same, so cache invalidation works across both ciphertext versions. Readers accept the original unsalted envelopes until they expire. During a mixed-version rollout, older readers treat newer ciphertext as a miss.
 
 ## Final Compliance Report
 
@@ -162,4 +163,5 @@ The cache, Core bootstrap, CLI and Akeneo importer suites listed under the requi
 - 2026-12-16 — Proposed and implemented opt-in persistent-boundary sealing with tenant key resolution and compatible maintenance.
 - 2026-12-16 — Review follow-up: recorded the compression-order, global-scope, default-mode and performance decisions with benchmark results; added the global allowlist, sealing-issue reporting and the `write`-without-encryption startup warning.
 - 2026-12-16 — Re-review follow-up: the `yarn generate` purge registers the generated entities before resolving keys and drops sealed records it cannot open instead of aborting; the Akeneo media-rejection marker is tenant-scoped and the last wildcard allowlist pattern is gone; new installs and compose stacks start in `write` and the code default flips in 0.13.0; budget restated as fixed overhead plus ratio; Risks table gains Redis growth; requirement evidence and implementation text describe the shipped code.
+- 2026-12-17 — Added key-service retry backoff, distinct read-outage telemetry and per-record HKDF salt with compatible reads.
 - 2026-12-17 — Measured end-to-end people list latency through the route (miss and hit, `off` vs `write`) and Vault cold-start and DEK-expiry key resolution with a new opt-in benchmark (#12848).
