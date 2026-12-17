@@ -160,6 +160,12 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
     }
   }
 
+  if (fs.existsSync(appEnv)) {
+    const ownerEmail = readEnvValue(appEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim()
+      || readEnvValue(appEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim()
+    if (ownerEmail) addEnvValue(appEnv, 'OM_INIT_SUPERADMIN_EMAIL', ownerEmail)
+  }
+
   const openCodePasswordChanged = ensureOpenCodePassword(repoRoot, env)
   return { rootEnv, appEnv, jwtSecret, openCodePasswordChanged }
 }

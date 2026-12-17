@@ -100,7 +100,7 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
       throw new Error(t('cli.init.errors.superadminPasswordPolicy'))
     }
   }
-  const isDemoOwner = !isProduction && suppliedEmail === undefined && suppliedPassword === undefined
+  const isDemoOwner = !isProduction && suppliedPassword === undefined
   const password = suppliedPassword ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
   return { email, password, skipPasswordPolicy, isDemoOwner }
 }

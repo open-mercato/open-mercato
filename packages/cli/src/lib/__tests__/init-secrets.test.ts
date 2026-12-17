@@ -192,11 +192,11 @@ describe('production bootstrap superadmin credentials', () => {
     expect(resolveInitSuperadminCredentials(['--skip-password-policy=false'], { NODE_ENV: nodeEnv }).skipPasswordPolicy).toBe(false)
   })
 
-  it('preserves explicit init owners even when the supplied credential matches a default', () => {
+  it('classifies ownership by the password source even when the email is explicit', () => {
     const defaults = resolveInitSuperadminCredentials([], {})
-    expect(resolveInitSuperadminCredentials([`--email=${defaults.email}`], {}).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials([`--email=${defaults.email}`], {}).isDemoOwner).toBe(true)
     expect(resolveInitSuperadminCredentials([`--password=${defaults.password}`], {}).isDemoOwner).toBe(false)
-    expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_EMAIL: defaults.email }).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_EMAIL: defaults.email }).isDemoOwner).toBe(true)
     expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_PASSWORD: defaults.password }).isDemoOwner).toBe(false)
   })
 })
@@ -209,6 +209,10 @@ describe('full-app Compose bootstrap defaults', () => {
     '%s distinguishes automatic demo credentials from explicitly configured owners', (composePath) => {
       const compose = readFileSync(path.resolve(__dirname, '../../../../..', composePath), 'utf8')
       expect(compose).toMatch(/OM_INIT_SUPERADMIN_PASSWORD: \$\{OM_INIT_SUPERADMIN_PASSWORD:-\}/)
+      const mcp = compose.match(/^  mcp:\n[\s\S]*?(?=^  [a-zA-Z][^\n]*:\n)/m)?.[0] ?? ''
+      expect(mcp).toContain('OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-${OM_INIT_DEV_FALLBACK_EMAIL:-}}')
+      expect(mcp).not.toContain('OM_INIT_SUPERADMIN_PASSWORD:')
+      expect(mcp).not.toContain('OM_INIT_DEV_FALLBACK_PASSWORD:')
       const fallback = compose.match(/OM_INIT_DEV_FALLBACK_PASSWORD: \$\{OM_INIT_DEV_FALLBACK_PASSWORD:-(.*?)\}/)?.[1]
       expect(fallback).toBeDefined()
       const env = { NODE_ENV: 'development', OM_INIT_SUPERADMIN_PASSWORD: '', OM_INIT_DEV_FALLBACK_PASSWORD: fallback }
@@ -220,7 +224,7 @@ describe('full-app Compose bootstrap defaults', () => {
         email: starterEnv.OM_INIT_DEV_FALLBACK_EMAIL, password: starterEnv.OM_INIT_DEV_FALLBACK_PASSWORD, isDemoOwner: true,
       })
       expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_PASSWORD: fallback }).isDemoOwner).toBe(false)
-      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_EMAIL: credentials.email }).isDemoOwner).toBe(false)
+      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_EMAIL: credentials.email }).isDemoOwner).toBe(true)
       expect(() => resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production' })).toThrow('requires a unique superadmin password')
     },
   )

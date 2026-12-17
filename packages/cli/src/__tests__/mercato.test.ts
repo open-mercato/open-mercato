@@ -1835,11 +1835,13 @@ describe('init command failure output', () => {
   })
 
   it.each([
-    { explicitOwner: false, wrapper: false },
-    { explicitOwner: true, wrapper: false },
-    { explicitOwner: false, wrapper: true },
-    { explicitOwner: true, wrapper: true },
-  ])('marks only fallback init credentials as demo (explicit owner $explicitOwner, development wrapper $wrapper)', async ({ explicitOwner, wrapper }) => {
+    { explicitOwner: false, wrapper: false, emailOnly: false },
+    { explicitOwner: true, wrapper: false, emailOnly: false },
+    { explicitOwner: false, wrapper: true, emailOnly: false },
+    { explicitOwner: true, wrapper: true, emailOnly: false },
+    { explicitOwner: false, wrapper: false, emailOnly: true },
+    { explicitOwner: false, wrapper: true, emailOnly: true },
+  ])('marks fallback init passwords as demo (explicit owner $explicitOwner, development wrapper $wrapper, email only $emailOnly)', async ({ explicitOwner, wrapper, emailOnly }) => {
     const previousEnv = process.env
     process.env = { ...previousEnv, NODE_ENV: 'test' }
     delete process.env.OM_INIT_SUPERADMIN_EMAIL
@@ -1856,7 +1858,9 @@ describe('init command failure output', () => {
       const { resolveInitSuperadminCredentials } = await import('../lib/init-secrets')
       const fallback = resolveInitSuperadminCredentials([], process.env)
       const mercato = await import('../mercato')
-      const explicitArguments = explicitOwner ? [`--email=${fallback.email}`, `--password=${fallback.password}`] : []
+      const explicitArguments = explicitOwner
+        ? [`--email=${fallback.email}`, `--password=${fallback.password}`]
+        : emailOnly ? ['--email=custom-email-only@example.test'] : []
       expect(await mercato.run(['node', 'mercato', 'init', ...explicitArguments])).toBe(0)
       expect(authSetup).toHaveBeenCalledTimes(1)
       const [args] = authSetup.mock.calls[0]

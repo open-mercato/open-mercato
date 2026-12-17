@@ -461,9 +461,12 @@ export async function setupInitialTenant(
         }
 
         for (const base of baseUsers) {
-          const resolvedPasswordHash = base.passwordHash ?? passwordHash
+          const disableDemoCredentials = base.isDemo === true
+            && parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) === true
+            && !shouldKeepDemoSuperadminDuringInit(primaryUser.email)
+          const resolvedPasswordHash = disableDemoCredentials ? null : base.passwordHash ?? passwordHash
           let user = await findOneWithDecryption(tem, User, { email: base.email, tenantId, organizationId, deletedAt: null }, {}, { tenantId, organizationId })
-          const confirm = primaryUser.confirm ?? true
+          const confirm = disableDemoCredentials ? false : primaryUser.confirm ?? true
           const encryptedPayload = encryptionService
             ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
             : { email: base.email, emailHash: computeEmailHash(base.email) }
@@ -476,7 +479,8 @@ export async function setupInitialTenant(
               user.emailHash = (encryptedPayload as any).emailHash ?? computeEmailHash(base.email)
             }
             if (base.name) user.name = base.name
-            if (confirm) user.isConfirmed = true
+            if (disableDemoCredentials) user.isConfirmed = false
+            else if (confirm) user.isConfirmed = true
             tem.persist(user)
             userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: base.generatedPassword ?? null })
           } else {
@@ -617,9 +621,13 @@ function isDemoModeEnabled(): boolean {
   return parsed === false ? false : true
 }
 
-function shouldKeepDemoSuperadminDuringInit(): boolean {
+function shouldKeepDemoSuperadminDuringInit(primaryEmail?: string): boolean {
   if (process.env.OM_INIT_FLOW !== 'true') return false
-  if (!readEnvValue('OM_INIT_SUPERADMIN_EMAIL') && !readEnvValue('OM_INIT_DEV_FALLBACK_EMAIL')) return false
+  const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+  const bootstrapEmail = readEnvValue('OM_INIT_SUPERADMIN_EMAIL')
+    ?? (isProduction ? undefined : readEnvValue('OM_INIT_DEV_FALLBACK_EMAIL'))
+  if (!bootstrapEmail) return false
+  if (primaryEmail && bootstrapEmail.toLowerCase() !== primaryEmail.trim().toLowerCase()) return false
   return isDemoModeEnabled()
 }
 

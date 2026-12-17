@@ -481,6 +481,16 @@ function makeFakeAppRepo() {
   return repo
 }
 
+test('ensureEnvFiles gives host MCP provisioning the selected development owner without a password override', () => {
+  const repo = makeFakeAppRepo()
+  fs.writeFileSync(path.join(repo, '.env'), 'OM_INIT_DEV_FALLBACK_EMAIL=custom-owner@example.test\nOM_INIT_DEV_FALLBACK_PASSWORD=fixture-only-password\n')
+  ensureEnvFiles(repo, { log: () => {}, warn: () => {} })
+  const appEnv = path.join(repo, 'apps', 'mercato', '.env')
+  assert.equal(readEnvValue(appEnv, 'OM_INIT_SUPERADMIN_EMAIL'), 'custom-owner@example.test')
+  assert.equal(readEnvValue(appEnv, 'OM_INIT_SUPERADMIN_PASSWORD'), null)
+  assert.equal(readEnvValue(appEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD'), 'fixture-only-password')
+})
+
 test('ensureEnvFiles keeps dev bootstrap defaults separate from operator credentials', () => {
   const repo = makeFakeAppRepo()
   ensureEnvFiles(repo, { log: () => {}, warn: () => {} })
@@ -488,7 +498,7 @@ test('ensureEnvFiles keeps dev bootstrap defaults separate from operator credent
   for (const envFile of [path.join(repo, '.env'), path.join(repo, 'apps', 'mercato', '.env')]) {
     assert.equal(readEnvValue(envFile, 'OM_INIT_DEV_FALLBACK_EMAIL'), 'superadmin@acme.com')
     assert.equal(readEnvValue(envFile, 'OM_INIT_DEV_FALLBACK_PASSWORD'), 'secret')
-    assert.equal(readEnvValue(envFile, 'OM_INIT_SUPERADMIN_EMAIL'), null)
+    assert.equal(readEnvValue(envFile, 'OM_INIT_SUPERADMIN_EMAIL'), envFile === path.join(repo, '.env') ? null : 'superadmin@acme.com')
     assert.equal(readEnvValue(envFile, 'OM_INIT_SUPERADMIN_PASSWORD'), null)
   }
   // The .env.example default says localhost, which breaks on Windows (::1).

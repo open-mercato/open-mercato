@@ -169,6 +169,58 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     }
   }, 60_000)
 
+  it.each([false, true])('commits disabled demo credentials before a post-commit failure (production=%s)', async (production) => {
+    const setup = { ...options(), includeDerivedUsers: true, allowDemoDerivedPasswords: true }
+    const adminEmail = `failure-admin-${run}@example.test`
+    const employeeEmail = `failure-employee-${run}@example.test`
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      NODE_ENV: production ? 'production' : 'development',
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true', OM_INIT_FLOW: production ? 'true' : 'false', DEMO_MODE: 'true',
+      OM_INIT_SUPERADMIN_EMAIL: '', OM_INIT_DEV_FALLBACK_EMAIL: 'ignored-development-owner@example.test',
+      OM_INIT_ADMIN_EMAIL: adminEmail, OM_INIT_EMPLOYEE_EMAIL: employeeEmail,
+      OM_INIT_ADMIN_PASSWORD: '', OM_INIT_EMPLOYEE_PASSWORD: '',
+    }
+    const manager = orm!.em.fork()
+    const before = await manager.getConnection().execute<Array<{ id: string }>>('select id from users')
+    const priorIds = new Set(before.map((row) => row.id))
+    const transactional = manager.transactional.bind(manager)
+    const failure = new Error('[internal] simulated post-commit setup failure')
+    const intercept = jest.spyOn(manager, 'transactional').mockImplementation(async (callback, transactionOptions) => {
+      const result = await transactional(callback, transactionOptions)
+      const rows = await manager.getConnection().execute<Array<{ id: string }>>('select id from users')
+      if (rows.some((row) => !priorIds.has(row.id))) {
+        intercept.mockRestore()
+        throw failure
+      }
+      return result
+    })
+    try {
+      await expect(setupInitialTenant(manager as EntityManager, setup)).rejects.toBe(failure)
+      const readNewAccounts = async () => {
+        const rows = await orm!.em.getConnection().execute<Array<{ id: string; email: string; tenant_id: string; password_hash: string | null; is_confirmed: boolean }>>(
+          'select id, email, tenant_id, password_hash, is_confirmed from users',
+        )
+        const created = rows.filter((row) => !priorIds.has(row.id))
+        expect(created).toHaveLength(3)
+        return new Map(created.map((row) => [decryptWithAesGcm(row.email, vault!.keyFor(row.tenant_id)!), row]))
+      }
+      const accounts = await readNewAccounts()
+      expect(accounts.get(adminEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(accounts.get(employeeEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(accounts.get(setup.primaryUser.email)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+      const retry = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+      expect(retry.reusedExistingUser).toBe(true)
+      const retried = await readNewAccounts()
+      expect(retried.get(adminEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(retried.get(employeeEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+    } finally {
+      intercept.mockRestore()
+      process.env = previousEnv
+    }
+  }, 60_000)
+
   it('keeps an encrypted owner active when the signup email matches a demo selector', async () => {
     const setup = options()
     const previousEnv = process.env
