@@ -209,18 +209,37 @@ export function CycleCountWizardDialog({
   const [linesPosted, setLinesPosted] = React.useState(0)
   const [autoAdjust, setAutoAdjust] = React.useState(true)
   const [referenceId, setReferenceId] = React.useState(() => buildInventoryMutationReferenceId())
-  const balanceScopeKey = JSON.stringify([
-    referenceId, access.tenantId, access.organizationId,
-    form.warehouseId.trim(), form.locationId.trim(), form.catalogVariantId.trim(), form.lotId.trim(),
-    form.serialNumber.trim(),
-  ])
+  const buildBalanceScopeKey = React.useCallback(
+    (input: {
+      warehouseId: string
+      locationId: string
+      catalogVariantId: string
+      lotId?: string | null
+      serialNumber?: string | null
+    }) =>
+      JSON.stringify([
+        referenceId,
+        access.tenantId,
+        access.organizationId,
+        input.warehouseId.trim(),
+        input.locationId.trim(),
+        input.catalogVariantId.trim(),
+        (input.lotId ?? '').trim(),
+        (input.serialNumber ?? '').trim(),
+      ]),
+    [access.organizationId, access.tenantId, referenceId],
+  )
   const reportedBalanceRef = React.useRef<{ scopeKey: string; quantity: string } | null>(null)
-  const loadReviewedOnHand = React.useCallback(async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
-    const reported = reportedBalanceRef.current
-    if (reported?.scopeKey === balanceScopeKey) return reported.quantity
-    reportedBalanceRef.current = null
-    return fetchCycleCountOnHand(input)
-  }, [balanceScopeKey])
+  const loadReviewedOnHand = React.useCallback(
+    async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
+      const scopeKey = buildBalanceScopeKey(input)
+      const reported = reportedBalanceRef.current
+      if (reported?.scopeKey === scopeKey) return reported.quantity
+      reportedBalanceRef.current = null
+      return fetchCycleCountOnHand(input)
+    },
+    [buildBalanceScopeKey],
+  )
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [loadingScopeEstimate, setLoadingScopeEstimate] = React.useState(false)
   const [scopeStats, setScopeStats] = React.useState<{ expectedSkus: number; binCount: number } | null>(
@@ -658,7 +677,13 @@ export function CycleCountWizardDialog({
   const trimmedCatalogVariantId = form.catalogVariantId.trim()
   const profilePending =
     open && Boolean(trimmedCatalogVariantId) && loadedProfileVariantId !== trimmedCatalogVariantId
-  const balanceLookupKey = JSON.stringify([balanceScopeKey, lookupSerialNumber])
+  const balanceLookupKey = buildBalanceScopeKey({
+    warehouseId: form.warehouseId,
+    locationId: form.locationId,
+    catalogVariantId: trimmedCatalogVariantId,
+    lotId: form.lotId,
+    serialNumber: lookupSerialNumber,
+  })
   const needsBalanceLookup =
     open &&
     step === 2 &&
@@ -1055,8 +1080,15 @@ export function CycleCountWizardDialog({
             if (call.response.status === 409 && errorBody?.error === 'stale_balance') {
               balanceIsCurrent = false
               const currentOnHand = decimalStringSchema.safeParse(errorBody.currentOnHand)
+              const postedScopeKey = buildBalanceScopeKey({
+                warehouseId: form.warehouseId,
+                locationId: form.locationId,
+                catalogVariantId: form.catalogVariantId,
+                lotId: form.lotId,
+                serialNumber: form.serialNumber,
+              })
               reportedBalanceRef.current = currentOnHand.success
-                ? { scopeKey: balanceScopeKey, quantity: currentOnHand.data }
+                ? { scopeKey: postedScopeKey, quantity: currentOnHand.data }
                 : null
             }
             if (errorBody?.error === 'insufficient_stock') {
@@ -1111,7 +1143,7 @@ export function CycleCountWizardDialog({
     access,
     applyValidationErrors,
     autoAdjust,
-    balanceScopeKey,
+    buildBalanceScopeKey,
     commitSchema,
     form,
     mutationContext,

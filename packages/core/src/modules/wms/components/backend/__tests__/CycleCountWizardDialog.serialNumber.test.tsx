@@ -251,4 +251,39 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
 
     await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)
   })
+
+  it('debounces balance lookups while typing a serial number instead of firing on every keystroke', async () => {
+    jest.useFakeTimers()
+    try {
+      await startCounting()
+      fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+      fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+      const serialInput = (await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)) as HTMLInputElement
+
+      ;(fetchCycleCountOnHand as jest.Mock).mockClear()
+      fireEvent.change(serialInput, { target: { value: 'S' } })
+      fireEvent.change(serialInput, { target: { value: 'SN' } })
+      fireEvent.change(serialInput, { target: { value: 'SN-123' } })
+
+      await act(async () => {
+        jest.advanceTimersByTime(200)
+      })
+      expect(fetchCycleCountOnHand).not.toHaveBeenCalled()
+
+      await act(async () => {
+        jest.advanceTimersByTime(150)
+      })
+      await waitFor(() =>
+        expect(balanceLookups()).toEqual([
+          expect.objectContaining({
+            locationId: UUID_LOCATION,
+            catalogVariantId: UUID_VARIANT,
+            serialNumber: 'SN-123',
+          }),
+        ]),
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

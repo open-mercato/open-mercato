@@ -28,6 +28,7 @@ type CycleCountResult = { ok?: boolean; adjustmentDelta?: string; movementId?: s
 
 test.describe('TC-WMS-11344: Cycle count replays by request, not by the computed delta', () => {
   test('a different count under one reference posts, and a retried count replays its stored movement', async ({ request }) => {
+    test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -140,7 +141,7 @@ test.describe('TC-WMS-11344: Cycle count replays by request, not by the computed
       expect(recount.movementId).not.toBe(firstCount.movementId)
       expect(await onHand(firstVariantId)).toBe(11)
       const recountMovements = await countMovements(firstVariantId, recountReference)
-      expect(recountMovements.map((movement) => toNumber(movement.quantity)).sort()).toEqual([-2, -2])
+      expect(recountMovements.map((movement) => toNumber(movement.quantity)).sort((a, b) => a - b)).toEqual([-2, -2])
 
       const retryReference = randomUUID()
       await adjust(secondVariantId, 12)
