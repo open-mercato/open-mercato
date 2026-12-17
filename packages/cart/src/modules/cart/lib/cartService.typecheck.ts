@@ -47,8 +47,15 @@ async function checkoutTokenConsumer(service: CartService): Promise<string | nul
   return ref?.cartId ?? null
 }
 
+async function salesSnapshotConsumer(service: CartService): Promise<number> {
+  if (typeof service.getSalesSnapshot !== 'function') return 0
+  const snapshot = await service.getSalesSnapshot({ cartId: 'cart', tenantId: 'tenant', organizationId: 'organization', checkoutSessionId: 'session', checkoutAttempt: 1 })
+  return snapshot.appliedCodes.length
+}
+
 void replacementLock
 void releaseFiveConsumer
 void releaseFourReplacement
 void checkoutViewConsumer
 void checkoutTokenConsumer
+void salesSnapshotConsumer

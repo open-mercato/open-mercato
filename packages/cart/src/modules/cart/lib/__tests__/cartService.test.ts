@@ -1,6 +1,7 @@
 type FakeRow = Record<string, unknown>
 
 let seededCarts: FakeRow[] = []
+let seededLines: FakeRow[] = []
 
 function matchesWhere(row: FakeRow, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, value]) => row[key] === value)
@@ -12,7 +13,9 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, _entity: unknown,
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...(args as [unknown, unknown, Record<string, unknown>])),
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
+    'lineNumber' in where || 'deletedAt' in where ? seededLines.filter((row) => row.cartId === where.cartId) : [],
+  ),
 }))
 
 import { StorefrontResolutionError } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContext'
@@ -340,5 +343,65 @@ describe('resolveCheckoutCartByToken', () => {
     seededCarts = [makeViewCart({ tokenHash: hashCartToken('token-1'), kind: 'proposal' })]
     const { service } = makeService({ em: makeReadEm() })
     expect(await service.resolveCheckoutCartByToken({ token: 'token-1' })).toBeNull()
+  })
+})
+
+describe('getSalesSnapshot (C7)', () => {
+  const liveExpiry = () => new Date(Date.now() + 60_000)
+
+  function lockedCart(overrides: FakeRow = {}): FakeRow {
+    return makeViewCart({ status: 'locked', checkoutSessionId: 'session-s', checkoutAttempt: 2, lockExpiresAt: liveExpiry(), ...overrides })
+  }
+
+  function snapshotInput(overrides: Record<string, unknown> = {}) {
+    return { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: 'session-s', checkoutAttempt: 2, ...overrides }
+  }
+
+  beforeEach(() => {
+    seededLines = []
+  })
+
+  afterEach(() => {
+    seededLines = []
+  })
+
+  it('returns the snapshot of a live lock held by the given pair and writes nothing', async () => {
+    seededCarts = [lockedCart()]
+    seededLines = [{
+      id: 'line-1', cartId: CART_ID, productId: 'product-1', variantId: null, name: 'Widget', quantity: '1', quantityUnit: null,
+      unitPriceNet: '10', unitPriceGross: '12', discountTotalNet: null, taxRate: '20', configuration: null, flagState: null,
+      origin: 'customer', deletedAt: null, unitPriceOverride: null, unitPriceOverrideBasis: null,
+    }]
+    const em = makeReadEm()
+    const { service } = makeService({ em })
+
+    const snapshot = await service.getSalesSnapshot(snapshotInput())
+
+    expect(snapshot.lines.map((line) => line.cartLineId)).toEqual(['line-1'])
+    expect(snapshot.appliedCodes).toEqual([])
+    expect(snapshot.currencyCode).toBe('EUR')
+    expectNoWrite(em)
+  })
+
+  it.each([
+    ['TC-CART-LOCK-03: a missing session id', lockedCart(), { checkoutSessionId: '' }],
+    ['TC-CART-LOCK-03: a mismatched session id', lockedCart(), { checkoutSessionId: 'session-other' }],
+    ['TC-CART-LOCK-03: an unlocked cart', makeViewCart(), {}],
+    ['TC-CART-LOCK-10: a lapsed, unswept lock', lockedCart({ lockExpiresAt: new Date(Date.now() - 1_000) }), {}],
+    ['TC-CART-LOCK-10: a swept cart', makeViewCart({ status: 'active', checkoutSessionId: null, checkoutAttempt: null }), {}],
+    ['TC-CART-LOCK-13: another attempt of the same session', lockedCart(), { checkoutAttempt: 1 }],
+    ['TC-CART-LOCK-13: an omitted attempt on an attempt-scoped lock', lockedCart(), { checkoutAttempt: undefined }],
+    ['a converted cart', lockedCart({ status: 'converted' }), {}],
+  ])('answers the uniform 404 for %s and changes nothing', async (_label, cart, overrides) => {
+    seededCarts = [cart as FakeRow]
+    const before = { ...(cart as FakeRow) }
+    const em = makeReadEm()
+    const { service } = makeService({ em })
+
+    const error = await service.getSalesSnapshot(snapshotInput(overrides)).then(() => null, (caught: unknown) => caught)
+
+    expect(isCrudHttpError(error) && error.status).toBe(404)
+    expect(seededCarts[0]).toEqual(before)
+    expectNoWrite(em)
   })
 })

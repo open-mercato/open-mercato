@@ -118,6 +118,34 @@ function discountTaxRate(amountNet: unknown, amountGross: unknown): number | nul
   return decimalToNumber(roundDecimal(rate, 4))
 }
 
+/**
+ * The order-scope draft of a `CART_DISCOUNT` effect. The totals phase and the sales snapshot
+ * (D-CA3-3) both build their drafts here, so `getSalesSnapshot` returns the very drafts behind
+ * `Cart.totals`. The sales calculator only reduces `taxTotal` for a discount adjustment when it
+ * can see a tax rate (`extractAdjustmentTaxRate` in sales/lib/calculations.ts); the effect's
+ * `amountNet`/`amountGross` already embed the cart's blended tax split, so the rate travels as
+ * `metadata.taxRate`.
+ */
+export function buildOrderDiscountDraft(
+  promotionId: string,
+  effect: CartDiscountEffect,
+  locale: string,
+): SalesAdjustmentDraft {
+  const taxRate = discountTaxRate(effect.amountNet, effect.amountGross)
+  return {
+    scope: 'order',
+    kind: 'discount',
+    promotionId,
+    amountNet: Number(effect.amountNet),
+    amountGross: Number(effect.amountGross),
+    amountNetExact: effect.amountNet,
+    amountGrossExact: effect.amountGross,
+    currencyCode: effect.currency,
+    label: pickEffectLabel(effect.label ?? {}, locale),
+    metadata: taxRate !== null ? { taxRate } : null,
+  }
+}
+
 type ApplicationEntry = {
   cartLineId: string | null
   effect: ResolvedEffect
@@ -445,25 +473,7 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       pushApplication(promotionId, { cartLineId: line.id, effect, amountNet: effect.amountNet, amountGross: effect.amountGross })
     }
     for (const { promotionId, effect } of cartDiscountEntries) {
-      const taxRate = discountTaxRate(effect.amountNet, effect.amountGross)
-      adjustments.push({
-        scope: 'order',
-        kind: 'discount',
-        promotionId,
-        amountNet: Number(effect.amountNet),
-        amountGross: Number(effect.amountGross),
-        amountNetExact: effect.amountNet,
-        amountGrossExact: effect.amountGross,
-        currencyCode: effect.currency,
-        label: pickEffectLabel(effect.label, cart.locale),
-        // The sales calculator only reduces `taxTotal` for a discount adjustment when it
-        // can see a tax rate (`extractAdjustmentTaxRate` in sales/lib/calculations.ts) — it
-        // otherwise treats a discount as tax-neutral, which is correct for a manually
-        // entered flat amount but wrong here: `amountNet`/`amountGross` above already embed
-        // the cart's blended tax split, so without this metadata the order's tax total kept
-        // reflecting the pre-discount price while subtotalNet/Gross were correctly reduced.
-        metadata: taxRate !== null ? { taxRate } : null,
-      })
+      adjustments.push(buildOrderDiscountDraft(promotionId, effect, cart.locale))
       pushApplication(promotionId, { cartLineId: null, effect, amountNet: effect.amountNet, amountGross: effect.amountGross })
     }
     for (const { promotionId, effect } of newFreeItemEffects) {

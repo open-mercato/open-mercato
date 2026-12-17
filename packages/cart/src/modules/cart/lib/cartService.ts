@@ -19,7 +19,11 @@ import { isStorefrontResolutionError } from './storefrontResolutionError'
 import { getCartCheckoutView, resolveCheckoutCartRefByToken } from './checkoutView'
 import type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput } from './checkoutView'
 
+import { getCartSalesSnapshot } from './toSalesSnapshots'
+import type { CartSalesSnapshot, GetCartSalesSnapshotInput } from './toSalesSnapshots'
+
 export type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput }
+export type { CartSalesSnapshot, GetCartSalesSnapshotInput }
 
 // Step 7.5 — §9/§3.1a's own prose repeatedly says `cartService.lock`/`.unlock`/
 // `.markConverted` ("checkout calls the DI service/command directly, in-process") — but
@@ -68,6 +72,12 @@ export type CartService = {
    * rate-limited `POST /api/checkout/sessions`; `null` without telling unknown and proposal apart.
    */
   resolveCheckoutCartByToken?(input: { token: string }): Promise<CartServiceCheckoutCartRef | null>
+  /**
+   * §3.1a / §9.1 "Snapshot read" (C7): the lines, order-scope adjustments and applied codes behind
+   * `Cart.totals`, for the live lock of `(checkoutSessionId, checkoutAttempt)` only; anything else
+   * is the uniform `404`.
+   */
+  getSalesSnapshot?(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot>
 }
 
 type CartServiceAuthContext = CommandRuntimeContext['auth']
@@ -125,6 +135,10 @@ export class CartServiceImpl implements CartService {
 
   async resolveCheckoutCartByToken(input: { token: string }): Promise<CartServiceCheckoutCartRef | null> {
     return resolveCheckoutCartRefByToken(this.container.resolve<EntityManager>('em').fork(), input.token)
+  }
+
+  async getSalesSnapshot(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot> {
+    return getCartSalesSnapshot(this.container.resolve<EntityManager>('em').fork(), input)
   }
 
   /**
