@@ -17,3 +17,7 @@
 ## 2026-12-17T12:32:52Z — final gate
 - validation.commands: build, generate, i18n x3, typecheck and build:app pass. yarn test: one failure caused by this branch, fixed (core's compat copy of the cart snapshot, Step 2.5b). The rest are unrelated: locale, module-facts CPU cap, sandbox harness, and a cli test that fails only under load. Details in final-gate-checks.md.
 - Card checks: cart unit, typecheck and real-PG suites, checkout unit, module coupling and money checks all pass.
+
+## 2026-12-17T12:46:28Z — run end
+- Review pass: no blocker or major. Fixed 4 minors and 2 nits (3d93749884); declined 1 nit. Cart unit, PostgreSQL and typecheck plus checkout unit re-run green.
+- PR #12950 flipped to ready; `in-progress` released. https://github.com/open-mercato/open-mercato/pull/12950

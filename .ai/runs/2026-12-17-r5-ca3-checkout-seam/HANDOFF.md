@@ -1,25 +1,15 @@
-# Handoff — 2026-12-17-r5-ca3-checkout-seam
+# Handoff — r5-ca3-checkout-seam
 
-**Last updated:** 2026-12-17T10:02:40Z
-**Branch:** feat/r5-ca3-checkout-seam
-**PR:** #12950 (draft) https://github.com/open-mercato/open-mercato/pull/12950
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** Step 1.7 (checkpoint 1)
+**Updated:** 2026-12-17T12:46:28Z
+**PR:** https://github.com/open-mercato/open-mercato/pull/12950 (ready for review, `review`)
+**Status:** complete. Every Tasks row in PLAN.md is `done`.
 
-## What just happened
-- Phase 1 (CH1b prerequisites) complete and green: attempt fence, lock({ request }) route context with I7, lock-time stored-buyer refresh, getCheckoutView, resolveCheckoutCartByToken. Checkpoint 1 passed (see checkpoint-1-checks.md).
+## State
+- All Steps 1.1–2.6-review-fix are committed and pushed on `feat/r5-ca3-checkout-seam`.
+- Final gate: `final-gate-checks.md`. One branch-caused failure (the core compat snapshot copy) was fixed in 2.5b. The rest are machine noise unrelated to the diff.
+- Review: an `om-auto-review-pr` comment review (6391479574). It found no blocker or major. 4 minors and 2 nits were fixed in 2.6-review-fix; 1 nit (`NOT VALID` constraint) was declined.
 
-## Next concrete action
-- Step 2.1: getSalesSnapshot on cartService over lib/toSalesSnapshots.ts (uncommitted draft in the worktree, with buildOrderDiscountDraft extracted in lib/promotionContext.ts); port the toSalesSnapshots tests from 4e97db75cd.
-
-## Blockers / open questions
-- none
-
-## Environment caveats
-- Dev runtime runnable: not needed (no UI)
-- Browser / UI checks: skipped — no UI in this card
-- Database/migration state: no local migrate; real-PG suites use testcontainers
-
-## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/r5-ca3-checkout-seam-20261217-104103
-- Created this run: yes
+## Next
+- An independent reviewer must approve; the author cannot approve their own PR.
+- CI runs for the first time now that the PR is out of draft, the ephemeral Playwright suite included.
+- Merge order on the cart track: CA3 → CA10a → CA4a.
