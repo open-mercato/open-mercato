@@ -212,7 +212,7 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(warehouseSql?.[1]).toEqual([TENANT, ORG, VARIANT_ID, WAREHOUSE_A])
   })
 
-  it('allocates primary warehouse first through reserveInTransaction and returns the side effects', async () => {
+  it('allocates primary warehouse first through reserveInTransaction and returns the reservation ids ordered by warehouse id', async () => {
     const service = new WmsReservationService()
     const em = createEm({ warehouseRows: [{ warehouse_id: WAREHOUSE_A }, { warehouse_id: WAREHOUSE_B }] })
     const balanceA = makeBalance({ id: BALANCE_ID_A, quantityOnHand: '10' })
@@ -226,10 +226,14 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.lines).toEqual([
-      { key: 'a', sellable: 12, heldQuantity: 5, reservationIds: [`generated-${WAREHOUSE_B}`, `generated-${WAREHOUSE_A}`] },
+      { key: 'a', sellable: 12, heldQuantity: 5, reservationIds: [`generated-${WAREHOUSE_A}`, `generated-${WAREHOUSE_B}`] },
     ])
     expect(balanceB.quantityReserved).toBe('2')
     expect(balanceA.quantityReserved).toBe('3')
+    const reservedWarehouses = (em.create as jest.Mock).mock.calls
+      .filter(([entity]) => entity === InventoryReservation)
+      .map(([, payload]) => ((payload as Row).warehouse as Row).id)
+    expect(reservedWarehouses).toEqual([WAREHOUSE_B, WAREHOUSE_A])
     expect(result.sideEffects.reservations?.map((entry) => entry.action)).toEqual(['created', 'created'])
     expect(result.sideEffects.balances).toHaveLength(2)
     const created = (em.create as jest.Mock).mock.calls.filter(([entity]) => entity === InventoryReservation)

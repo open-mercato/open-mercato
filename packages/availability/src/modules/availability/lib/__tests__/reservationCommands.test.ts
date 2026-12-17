@@ -223,6 +223,23 @@ describe('reserveAvailability', () => {
     expect(result.lines[0]).toMatchObject({ outcome: 'backorder', heldQuantity: 1.1111, backorderQuantity: 1.2222 })
   })
 
+  it('stores the wms rows in variant order, whatever the order of the cart lines', async () => {
+    const { em, holds } = createEm()
+    const wms = createWms()
+    useHoldStore(holds)
+    const { container } = createContainer({ em, wms })
+
+    const result = await reserveAvailability(container, reserveInput({
+      items: [
+        { catalogProductId: PRODUCT_TWO, catalogVariantId: VARIANT_TWO, quantity: 1 },
+        { catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 1 },
+      ],
+    }))
+
+    expect(wms.reserveLinesForCheckout.mock.calls[0][2].lines.map((line: Row) => line.catalogVariantId)).toEqual([VARIANT_TWO, VARIANT_ID])
+    expect(holds.get(result.reservationId as string)?.wmsReservationIds).toEqual(['wms-1', 'wms-0'])
+  })
+
   it('treats every line as not_tracked when the tenant selected catalog-only, without calling the gate', async () => {
     const { em, holds } = createEm()
     const wms = createWms()

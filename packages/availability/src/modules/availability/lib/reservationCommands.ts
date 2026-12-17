@@ -294,6 +294,24 @@ function replayOrThrowMismatch(existing: AvailabilityReservation, sourceId: stri
   }
 }
 
+/**
+ * The hold's `wms` rows in `(catalog_variant_id, warehouse_id)` order. `release` walks them in one
+ * transaction, so every release locks balances in the gate's variant order and no two releases
+ * lock the same variants in opposite orders.
+ */
+function orderedWmsReservationIds(gateLines: ClassifiedLine[], results: GateLineResult[]): string[] {
+  const variantByKey = new Map(gateLines.map((line) => [line.key, line.catalogVariantId ?? '']))
+  return [...results]
+    .sort((left, right) => {
+      const leftVariant = variantByKey.get(left.key) ?? ''
+      const rightVariant = variantByKey.get(right.key) ?? ''
+      if (leftVariant < rightVariant) return -1
+      if (leftVariant > rightVariant) return 1
+      return 0
+    })
+    .flatMap((line) => line.reservationIds)
+}
+
 function findHold(em: EntityManager, scope: ReservationScope, idempotencyKey: string): Promise<AvailabilityReservation | null> {
   return findOneWithDecryption(
     em,
@@ -478,7 +496,7 @@ export async function reserveAvailability(
       )
       if (!hold) throw new Error('[internal] availability.reserve: hold row missing after insert')
       hold.items = lines.map(toItemSnapshot)
-      hold.wmsReservationIds = gate.lines.flatMap((line) => line.reservationIds)
+      hold.wmsReservationIds = orderedWmsReservationIds(gateLines, gate.lines)
       await trx.flush()
       return { kind: 'written', lines, sideEffects: gate.sideEffects }
     })

@@ -1027,6 +1027,7 @@ export class WmsReservationService {
    * locked rows, and either refuses the call (`ok: false`, nothing written) or allocates each line
    * across warehouses, primary first, through `reserveInTransaction` on the same transaction.
    * `exact` lines take a product pool first; `up_to_sellable` lines take what they leave (§4.1).
+   * Each line's `reservationIds` are ordered by warehouse id.
    * Side effects are returned, never emitted: the caller runs `emitSideEffects` after its commit.
    */
   async reserveLinesForCheckout(
@@ -1110,7 +1111,7 @@ export class WmsReservationService {
           primaryWarehouseId,
         )
         let remaining = heldQuantity
-        const reservationIds: string[] = []
+        const heldRows: Array<{ warehouseId: string; reservationId: string }> = []
         for (const bucket of warehouseBuckets) {
           if (remaining <= QUANTITY_EPSILON) break
           const take = roundQuantity(Math.min(bucket.available, remaining))
@@ -1125,7 +1126,7 @@ export class WmsReservationService {
             sourceId,
             expiresAt: expiresAt ?? undefined,
           })
-          reservationIds.push(bucketResult.reservationId)
+          heldRows.push({ warehouseId: bucket.warehouseId, reservationId: bucketResult.reservationId })
           if (!bucketResult.idempotentReplay) {
             reservations.push({ entity: bucketResult.reservationEntity, action: 'created' })
             for (const balance of bucketResult.touchedBalances) balances.push({ entity: balance, action: 'updated' })
@@ -1135,6 +1136,9 @@ export class WmsReservationService {
         if (remaining > QUANTITY_EPSILON) {
           throw new CrudHttpError(409, { error: 'insufficient_stock' })
         }
+        const reservationIds = heldRows
+          .sort((left, right) => compareIds(left.warehouseId, right.warehouseId))
+          .map((row) => row.reservationId)
         resultLines.push({ key: line.key, sellable: sellableForLine, heldQuantity, reservationIds })
       }
 
