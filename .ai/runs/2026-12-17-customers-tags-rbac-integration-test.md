@@ -35,13 +35,15 @@ Add a browser-level Playwright integration test in `packages/core/src/modules/cu
 
 ## Progress
 
+PR: #12954
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Browser integration test implementation
 
-- [ ] 1.1 Write `TC-CRM-12871-tags-section-rbac-gating.spec.ts` covering restricted and permitted RBAC roles on person and company detail pages
-- [ ] 1.2 Run the Playwright spec against a live app instance and verify zero leaked fixtures
+- [x] 1.1 Write `TC-CRM-12871-tags-section-rbac-gating.spec.ts` covering restricted and permitted RBAC roles on person and company detail pages — `75dbfdaa144`
+- [x] 1.2 Run the Playwright spec against a live app instance and verify zero leaked fixtures — `75dbfdaa144`
 
 ### Phase 2: Validation and PR finalization
 
-- [ ] 2.1 Run validation gate and code review pass (`om-auto-review-pr`)
+- [x] 2.1 Run validation gate and code review pass (`om-auto-review-pr`) — `75dbfdaa144`
