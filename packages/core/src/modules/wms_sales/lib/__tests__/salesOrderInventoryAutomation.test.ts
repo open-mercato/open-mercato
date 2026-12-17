@@ -1226,6 +1226,17 @@ describe('reholdInventoryForRevivedOrder', () => {
     expect(world.activeQuantity()).toBe(3)
   })
 
+  it('holds the stock again for a revived order whose hold a warehouse reassignment released', async () => {
+    const world = buildWorld({
+      orderStatus: 'on_hold',
+      reservations: [releasedRow('reservation-old', 3, 'wms.sales_order.warehouse_reassigned')],
+    })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.activeQuantity()).toBe(3)
+  })
+
   it('holds again for a payload with previousStatus null', async () => {
     const world = buildWorld({
       orderStatus: 'draft',

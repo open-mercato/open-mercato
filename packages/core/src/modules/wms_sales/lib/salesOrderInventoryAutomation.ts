@@ -390,10 +390,6 @@ async function reserveMissingOrderHolds(
     }
   }
 
-  await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
-    reason: 'wms.sales_order.warehouse_reassigned',
-  })
-
   if (shortfalls.length > 0) {
     await emitWmsEvent('wms.inventory.reservation_shortfall', {
       id: orderId,
@@ -404,6 +400,10 @@ async function reserveMissingOrderHolds(
       organizationId: scope.organizationId,
     }, organizationEventScope(scope))
   }
+
+  await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
+    reason: 'wms.sales_order.warehouse_reassigned',
+  })
 }
 
 async function releaseActiveOrderHolds(
@@ -686,6 +686,7 @@ export async function releaseInventoryForDeletedOrder(
 const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseReason>([
   'sales.order.cancelled',
   'sales.order.deleted',
+  'wms.sales_order.warehouse_reassigned',
 ])
 
 function isOrderClosedForHolds(order: SalesOrderRow): boolean {
