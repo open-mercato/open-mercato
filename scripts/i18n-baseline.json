@@ -1244,13 +1244,11 @@
         "empty": []
       },
       "wms": {
-        "count": 55,
+        "count": 48,
         "identical": [
           "wms.backend.asns.columns.status",
           "wms.backend.asns.detail.untitled",
           "wms.backend.config.locations.columns.status",
-          "wms.backend.config.locations.type.aisle",
-          "wms.backend.config.locations.type.staging",
           "wms.backend.config.warehouses.columns.status",
           "wms.backend.dashboard.activity.titles.generic",
           "wms.backend.inventory.balances.empty.importCsv",
@@ -1282,11 +1280,6 @@
           "wms.backend.sku.distribution.columns.status"
         ],
         "short": [
-          "wms.backend.config.locations.type.bin",
-          "wms.backend.config.locations.type.dock",
-          "wms.backend.config.locations.type.rack",
-          "wms.backend.config.locations.type.slot",
-          "wms.backend.config.locations.type.zone",
           "wms.backend.inventory.common.notAvailable",
           "wms.backend.inventory.import.columns.sku",
           "wms.backend.inventory.import.mapping.fields.sku",
