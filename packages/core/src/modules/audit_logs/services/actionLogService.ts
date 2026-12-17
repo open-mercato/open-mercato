@@ -270,7 +270,7 @@ export class ActionLogService {
         resourceKind,
         deletedAt: null,
         $or: [
-          { executionState: { $in: ['undoing', 'undone'] } },
+          { executionState: { $in: ['undoing', 'undone', 'redoing'] } },
           { executionState: 'done', undoToken: { $ne: null } },
         ],
         ...(afterId ? { id: { $gt: afterId } } : {}),
@@ -933,7 +933,7 @@ export class ActionLogService {
   async latestUndoableForActor(actorUserId: string, scope: { tenantId?: string | null; organizationId?: string | null }) {
     const where: Record<string, unknown> = {
       undoToken: { $ne: null },
-      executionState: 'done',
+      executionState: { $in: ['done', 'undoing'] },
       strippedAt: null,
       deletedAt: null,
     }
@@ -1084,7 +1084,7 @@ export class ActionLogService {
   }) {
     const where: Record<string, unknown> = {
       undoToken: { $ne: null },
-      executionState: 'done',
+      executionState: { $in: ['done', 'undoing'] },
       strippedAt: null,
       deletedAt: null,
     }
@@ -1098,14 +1098,24 @@ export class ActionLogService {
 
   async latestUndoneForActor(actorUserId: string, scope: { tenantId?: string | null; organizationId?: string | null }) {
     const where: Record<string, unknown> = {
-      executionState: 'undone',
+      executionState: { $in: ['undone', 'redoing'] },
       strippedAt: null,
       deletedAt: null,
     }
     if (scope.tenantId) where.tenantId = scope.tenantId
     if (scope.organizationId) where.organizationId = scope.organizationId
 
-    return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+    const latest = await this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+    if (latest?.executionState === 'redoing' && typeof this.em.nativeUpdate === 'function') {
+      const recovery = await this.recoverStrandedRedoClaim(latest.id, {
+        tenantId: scope.tenantId ?? latest.tenantId ?? null,
+        organizationId: scope.organizationId ?? latest.organizationId ?? null,
+      })
+      if (recovery === 'completed') {
+        return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+      }
+    }
+    return latest
   }
 
   async markRedone(id: string) {
@@ -1133,6 +1143,113 @@ export class ActionLogService {
       { executionState: 'redone', undoToken: null },
     )
     return affected === 1
+  }
+
+  /**
+   * Begins a non-atomic redo by moving the source log into the transient `redoing`
+   * state so older undone history stays blocked until the replayed command settles.
+   * Settlement forks the request EntityManager outside a transaction so dirty or
+   * failed command state on the request EntityManager cannot block claim finalization.
+   */
+  async beginRedoReplay(id: string, transactionalEm?: EntityManager) {
+    const operationEm = transactionalEm ?? this.em
+    const claimedAt = new Date()
+    const affected = await operationEm.nativeUpdate(
+      ActionLog,
+      { id, executionState: 'undone', strippedAt: null, deletedAt: null },
+      { executionState: 'redoing', undoToken: null, updatedAt: claimedAt },
+    )
+    if (affected !== 1) return null
+
+    const settle = async (executionState: 'redone' | 'undone') => {
+      // Fork outside an active transaction so failed or dirty request EntityManager
+      // state cannot prevent the claim from settling cleanly.
+      const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
+      const updated = await settlementEm.nativeUpdate(
+        ActionLog,
+        { id, executionState: 'redoing', updatedAt: claimedAt, deletedAt: null },
+        { executionState, updatedAt: new Date() },
+      )
+      if (updated === 1) return true
+      return executionState === 'redone' && (await settlementEm.count(ActionLog, {
+        id, executionState: 'redone', deletedAt: null,
+      })) === 1
+    }
+    return {
+      complete: () => settle('redone'),
+      release: () => settle('undone'),
+    }
+  }
+
+  /**
+   * Finalizes a stranded `redoing` claim to `redone` after a committed redo
+   * (used by operation recovery when the original settlement write failed).
+   */
+  async completeRedoReplay(id: string, transactionalEm?: EntityManager): Promise<boolean> {
+    // Fork outside an active transaction to keep settlement isolated from request EM state.
+    const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
+    const updated = await settlementEm.nativeUpdate(
+      ActionLog,
+      { id, executionState: 'redoing', deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
+    )
+    return updated === 1
+  }
+
+  /**
+   * Finalizes an in-flight claim only when a committed redo successor proves the outcome.
+   * A missing successor can also mean a slow command or an interrupted log write.
+   */
+  async recoverStrandedRedoClaim(
+    id: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ): Promise<'completed' | 'active' | 'not_stranded'> {
+    // Use a clean EntityManager so recovery sees the stored claim and any committed successor.
+    const lookupEm = this.em.isInTransaction() ? this.em : this.em.fork()
+    const entry = await lookupEm.findOne(ActionLog, { id, ...scope, executionState: 'redoing', deletedAt: null })
+    if (!entry) return 'not_stranded'
+    if (!(await this.hasCommittedRedoSuccessor(lookupEm, entry))) return 'active'
+
+    const settled = await lookupEm.nativeUpdate(
+      ActionLog,
+      { id, ...scope, executionState: 'redoing', updatedAt: entry.updatedAt, deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
+    )
+    return settled === 1 ? 'completed' : 'not_stranded'
+  }
+
+  private async hasCommittedRedoSuccessor(lookupEm: EntityManager, source: ActionLog): Promise<boolean> {
+    const where = {
+      id: { $ne: source.id },
+      tenantId: source.tenantId,
+      organizationId: source.organizationId,
+      commandId: source.commandId,
+      createdAt: { $gte: source.updatedAt },
+      deletedAt: null,
+    }
+    const plaintextSuccessor = await lookupEm.findOne(ActionLog, {
+      ...where,
+      [raw(`"context_json" ->> 'historyAction'`)]: 'redo',
+      [raw(`"context_json" ->> 'sourceLogId'`)]: source.id,
+    }, { fields: ['id'] })
+    if (plaintextSuccessor) return true
+    if (!isEncryptedReadEnabled(this.tenantEncryptionService)) return false
+
+    const batchSize = 100
+    const maxScan = 500
+    for (let offset = 0; offset < maxScan; offset += batchSize) {
+      const candidates = await lookupEm.find(ActionLog, where, {
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
+        limit: batchSize,
+        offset,
+      })
+      for (const candidate of candidates) {
+        const { contextJson } = await this.decryptDetachedEntry(candidate)
+        if (contextJson?.historyAction === 'redo' && contextJson.sourceLogId === source.id) return true
+      }
+      if (candidates.length < batchSize) break
+    }
+    return false
   }
 
   /**
@@ -1482,7 +1599,7 @@ export class ActionLogService {
 
           const readyIds: string[] = []
           for (const row of rows) {
-            if (row.execution_state === 'undoing') {
+            if (row.execution_state === 'undoing' || row.execution_state === 'redoing') {
               pendingRowIds.add(row.id)
               pending += 1
               for (const candidateId of [row.resource_id, row.parent_resource_id, row.related_resource_id]) {
@@ -1514,7 +1631,7 @@ export class ActionLogService {
             })
             .where('id', 'in', readyIds)
             .where('tenant_id', '=', scope.tenantId)
-            .where('execution_state', '!=', 'undoing')
+            .where('execution_state', 'not in', ['undoing', 'redoing'])
             .returning('id')
             .execute()
 
@@ -1557,8 +1674,232 @@ export class ActionLogService {
       .limit(batchLimit + 1)
       .execute()
 
+<<<<<<< HEAD
     const done = rows.length <= batchLimit
     const targetIds = rows.slice(0, batchLimit).map((r) => r.id)
+=======
+      const deks = await loadReadDeks()
+      for (const dek of deks) {
+        const decrypted = decryptWithAesGcm(rawValue, dek.key, { requireValidUtf8: true })
+        if (decrypted !== null) return decrypted
+      }
+
+      if (deks.length === 0 && typeof this.tenantEncryptionService.decryptEntityPayload === 'function') {
+        const camelField = field === 'command_id' ? 'commandId' : 'resourceKind'
+        const decryptedPayload = await this.tenantEncryptionService.decryptEntityPayload(
+          'audit_logs:action_log',
+          {
+            tenantId: row.tenant_id ?? scope.tenantId,
+            organizationId: row.organization_id ?? null,
+            [field]: rawValue,
+            [camelField]: rawValue,
+          },
+          row.tenant_id ?? scope.tenantId,
+          row.organization_id ?? null,
+          { em: this.em },
+        )
+        const candidate = readString(decryptedPayload, camelField, field)
+        if (candidate && candidate !== rawValue && !isEncryptedActionLogEnvelope(candidate)) {
+          return candidate
+        }
+        return null
+      }
+
+      if (typeof this.tenantEncryptionService.assertSealedReadAllowed === 'function') {
+        this.tenantEncryptionService.assertSealedReadAllowed(scope.tenantId)
+      }
+      return null
+    }
+
+    const classifyRow = async (row: PruneCandidateRow): Promise<ActionLogPruneClassification> => {
+      if (row.tenant_id !== undefined && row.tenant_id !== scope.tenantId) {
+        return 'protected'
+      }
+
+      const rawResourceKind = typeof row.resource_kind === 'string' ? row.resource_kind.trim() : null
+      if (rawResourceKind) {
+        if (isProtectedActionLogResourceKind(rawResourceKind)) {
+          return 'protected'
+        }
+        if (isEncryptedActionLogEnvelope(rawResourceKind)) {
+          try {
+            const decryptedKind = await decryptClassificationField(row, 'resource_kind', rawResourceKind)
+            if (!decryptedKind || decryptedKind.trim().length === 0 || isEncryptedActionLogEnvelope(decryptedKind)) {
+              return 'unreadable'
+            }
+            if (isProtectedActionLogResourceKind(decryptedKind)) {
+              return 'protected'
+            }
+          } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
+            if (!classificationErrorLogged) {
+              classificationErrorLogged = true
+              logger.warn('Failed to classify encrypted action log resource kind during retention pruning; retaining row', {
+                tenantId: scope.tenantId,
+                err,
+              })
+              reportTelemetryError(err, {
+                module: 'audit_logs',
+                code: 'audit_logs.prune_classification_failed',
+              })
+            }
+            return 'unreadable'
+          }
+        }
+      }
+
+      if (typeof row.command_id !== 'string' || row.command_id.trim().length === 0) {
+        return 'unreadable'
+      }
+
+      const rawCommandId = row.command_id.trim()
+      if (!isEncryptedActionLogEnvelope(rawCommandId)) {
+        return isProtectedActionLogCommandId(rawCommandId) ? 'protected' : 'prunable'
+      }
+
+      try {
+        const decryptedCommandId = await decryptClassificationField(row, 'command_id', rawCommandId)
+        if (
+          !decryptedCommandId
+          || decryptedCommandId.trim().length === 0
+          || isEncryptedActionLogEnvelope(decryptedCommandId)
+        ) {
+          return 'unreadable'
+        }
+        return isProtectedActionLogCommandId(decryptedCommandId) ? 'protected' : 'prunable'
+      } catch (err) {
+        if (isEncryptionUnavailableError(err)) throw err
+        if (!classificationErrorLogged) {
+          classificationErrorLogged = true
+          logger.warn('Failed to classify encrypted action log command during retention pruning; retaining row', {
+            tenantId: scope.tenantId,
+            err,
+          })
+          reportTelemetryError(err, {
+            module: 'audit_logs',
+            code: 'audit_logs.prune_classification_failed',
+          })
+        }
+        return 'unreadable'
+      }
+    }
+
+    const prunableIds: string[] = []
+    const seenRowIds = new Set<string>()
+    let cursor: PruneCursor | null = null
+    let hasMore = false
+
+    for (;;) {
+      let query = db
+        .selectFrom('action_logs')
+        .select([
+          'action_logs.id',
+          'action_logs.tenant_id',
+          'action_logs.organization_id',
+          'action_logs.command_id',
+          'action_logs.resource_kind',
+          'action_logs.created_at',
+          sql<string>`action_logs.created_at::text`.as('created_at_text'),
+        ])
+        .where('action_logs.tenant_id', '=', scope.tenantId)
+        .where('action_logs.created_at', '<', olderThan)
+        .where('action_logs.execution_state', 'not in', ['undoing', 'redoing'])
+        .where(sql<boolean>`action_logs.command_id not like 'privacy.%' escape '\\'`)
+        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject.%' escape '\\'`)
+        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject\\_erasure.%' escape '\\'`)
+        .where(sql<boolean>`(
+          action_logs.resource_kind is null
+          or (
+            action_logs.resource_kind not like 'privacy.%' escape '\\'
+            and action_logs.resource_kind != 'data_exit.subject_export'
+            and action_logs.resource_kind != 'data_exit.subject_erasure'
+            and action_logs.resource_kind not like 'data\\_exit.subject.%' escape '\\'
+            and action_logs.resource_kind not like 'data\\_exit.subject\\_export.%' escape '\\'
+            and action_logs.resource_kind not like 'data\\_exit.subject\\_erasure.%' escape '\\'
+          )
+        )`)
+
+      if (scope.organizationId) {
+        query = query.where('action_logs.organization_id', '=', scope.organizationId)
+      }
+
+      if (cursor) {
+        const activeCursor = cursor
+        if (activeCursor.createdAtText) {
+          const cursorTs = sql<Date>`${activeCursor.createdAtText}::timestamptz`
+          query = query.where((eb) =>
+            eb.or([
+              eb('action_logs.created_at', '>', cursorTs),
+              eb.and([
+                eb('action_logs.created_at', '=', cursorTs),
+                eb('action_logs.id', '>', activeCursor.id),
+              ]),
+            ]),
+          )
+        } else if (activeCursor.createdAt) {
+          const cursorDate = activeCursor.createdAt
+          query = query.where((eb) =>
+            eb.or([
+              eb('action_logs.created_at', '>', cursorDate),
+              eb.and([
+                eb('action_logs.created_at', '=', cursorDate),
+                eb('action_logs.id', '>', activeCursor.id),
+              ]),
+            ]),
+          )
+        } else {
+          query = query.where('action_logs.id', '>', activeCursor.id)
+        }
+      }
+
+      const rows: PruneCandidateRow[] = await query
+        .orderBy('action_logs.created_at', 'asc')
+        .orderBy('action_logs.id', 'asc')
+        .limit(scanPageSize)
+        .execute()
+
+      if (rows.length === 0) break
+
+      for (const row of rows) {
+        if (seenRowIds.has(row.id)) continue
+        seenRowIds.add(row.id)
+        const classification = await classifyRow(row)
+        if (classification !== 'prunable') continue
+        prunableIds.push(row.id)
+        if (prunableIds.length > batchLimit) {
+          hasMore = true
+          break
+        }
+      }
+
+      if (hasMore || rows.length < scanPageSize) break
+
+      const lastRow = rows[rows.length - 1]
+      const nextCursor: PruneCursor = {
+        createdAtText: typeof lastRow.created_at_text === 'string' && lastRow.created_at_text.length > 0
+          ? lastRow.created_at_text
+          : null,
+        createdAt: lastRow.created_at instanceof Date
+          ? lastRow.created_at
+          : typeof lastRow.created_at === 'string' && lastRow.created_at.length > 0
+            ? new Date(lastRow.created_at)
+            : null,
+        id: lastRow.id,
+      }
+      if (
+        cursor
+        && nextCursor.id === cursor.id
+        && nextCursor.createdAtText === cursor.createdAtText
+        && nextCursor.createdAt?.getTime() === cursor.createdAt?.getTime()
+      ) {
+        break
+      }
+      cursor = nextCursor
+    }
+
+    const done = !hasMore
+    const targetIds = prunableIds.slice(0, batchLimit)
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
     if (opts.dryRun || targetIds.length === 0) {
       return { deleted: targetIds.length, anonymized: 0, done }
@@ -1568,7 +1909,11 @@ export class ActionLogService {
       .deleteFrom('action_logs')
       .where('id', 'in', targetIds)
       .where('tenant_id', '=', scope.tenantId)
+<<<<<<< HEAD
       .executeTakeFirst()
+=======
+      .where('execution_state', 'not in', ['undoing', 'redoing'])
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
     const numDeleted = Number(deleteResult?.numDeletedRows ?? targetIds.length)
     return {

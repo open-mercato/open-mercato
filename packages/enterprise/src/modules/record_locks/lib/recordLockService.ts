@@ -634,6 +634,20 @@ export class RecordLockService {
       ownedActiveLock.lockedByIp = input.lockedByIp ?? ownedActiveLock.lockedByIp ?? null
       ownedActiveLock.lastHeartbeatAt = now
       ownedActiveLock.expiresAt = new Date(now.getTime() + settings.timeoutSeconds * 1000)
+      if (latest?.id && ownedActiveLock.baseActionLogId !== latest.id && latest.actorUserId === input.userId) {
+        const recentlySavedByOwner = await this.hasRecentSavedRelease({
+          tenantId: input.tenantId,
+          organizationId: ownedActiveLock.organizationId ?? null,
+          userId: input.userId,
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          now,
+          exactOrganization: true,
+        })
+        if (recentlySavedByOwner) {
+          ownedActiveLock.baseActionLogId = latest.id
+        }
+      }
       await this.em.flush()
 
       activeLocks = await this.findActiveLocks(input, now)
@@ -1285,7 +1299,13 @@ export class RecordLockService {
       ...input,
       reason: input.reason ?? 'saved',
     })
-    if (!releaseResult.released) return
+    if (!releaseResult.released && input.token) {
+      await this.release({
+        ...input,
+        token: undefined,
+        reason: input.reason ?? 'saved',
+      })
+    }
   }
 
   async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {
@@ -1730,6 +1750,7 @@ export class RecordLockService {
     resourceKind: string
     resourceId: string
     now: Date
+    exactOrganization?: boolean
   }): Promise<boolean> {
     const cutoff = new Date(input.now.getTime() - PARTICIPANT_REJOIN_AFTER_SAVE_SUPPRESS_MS)
     const where: FilterQuery<RecordLock> = {
@@ -1748,7 +1769,7 @@ export class RecordLockService {
 
     const scoped = await this.em.findOne(RecordLock, where, { orderBy: { releasedAt: 'desc' } })
     if (scoped) return true
-    if (input.organizationId === undefined) return false
+    if (input.exactOrganization || input.organizationId === undefined) return false
 
     return Boolean(await this.em.findOne(RecordLock, {
       tenantId: input.tenantId,

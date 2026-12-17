@@ -238,7 +238,11 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
+<<<<<<< HEAD
     { id: locationId, deletedAt: null },
+=======
+    { id: locationId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     undefined,
     resolvedScope,
   )
@@ -248,13 +252,14 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
     {
       id: lotId,
+      catalogVariantId,
       tenantId: resolvedScope.tenantId,
       organizationId: resolvedScope.organizationId,
       deletedAt: null,
@@ -319,7 +324,7 @@ async function resolveReceiveLotId(
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
   if (input.lotId?.trim()) {
-    const lot = await requireLot(em, ctx, input.lotId.trim(), scope)
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope, input.catalogVariantId)
     return lot.id
   }
   const lotNumber = input.lotNumber?.trim()
@@ -463,6 +468,11 @@ const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextext
 function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
   return [
     'wms:inventory-balance-bucket',
+<<<<<<< HEAD
+=======
+    scope.tenantId.toLowerCase(),
+    scope.organizationId.toLowerCase(),
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -478,9 +488,27 @@ async function upsertBalanceBucket(
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
+<<<<<<< HEAD
   await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
+=======
+  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
+}
+
+async function createBalanceBucket(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucketInput,
+  moveSource?: InventoryBalance,
+  beforeCreate?: () => Promise<void>,
+): Promise<InventoryBalance> {
+  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
+  }
+  if (beforeCreate) await beforeCreate()
+>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -515,6 +543,7 @@ async function resolveReceivedAtForBalance(
     InventoryMovement,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -868,7 +897,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
       if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
@@ -1243,7 +1272,7 @@ export async function applyInventoryMoveInTransaction(
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
   if (input.lotId) {
-    await requireLot(trx, ctx, input.lotId, scope)
+    await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
   }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
@@ -1461,7 +1490,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
       if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
