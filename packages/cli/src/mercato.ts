@@ -335,20 +335,6 @@ function detectDatabaseConnectionIssue(
   }
 }
 
-const TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS = new Set([
-  'queue:worker',
-  'scheduler:start',
-  'search:worker',
-  'workflows:start-worker',
-  'ai_assistant:mcp:serve',
-  'ai_assistant:mcp:serve-http',
-  'channel_discord:start-gateway',
-])
-
-function requiresTenantEncryptionKeyAtStart(modName: string, cmdName: string): boolean {
-  return TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS.has(`${modName}:${cmdName}`)
-}
-
 function formatCliFailureMessage(modName: string, cmdName: string, error: unknown): string {
   const fallbackMessage = getFallbackErrorMessage(error)
   if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS !== 'json') {
@@ -1267,7 +1253,6 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
 }
 
 const encryptionPolicyServiceCommands = new Set([
-  'server:start',
   'queue:worker',
   'scheduler:start',
   'search:worker',
@@ -1285,9 +1270,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
-  if (!helpRequested && encryptionPolicyServiceCommands.has(`${first}:${second}`)) {
+  const serverStart = first === 'server' && second === 'start'
+  if (!helpRequested && (serverStart || encryptionPolicyServiceCommands.has(`${first}:${second}`))) {
     const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
-    const serverStart = first === 'server' && second === 'start'
     if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
     try {
       assertEncryptionKeyPolicy(serverStart ? { ...process.env, NODE_ENV: 'production' } : process.env)
@@ -3547,7 +3532,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
   }
   try {
-    if (requiresTenantEncryptionKeyAtStart(modName, cmdName)) assertTenantEncryptionKeyConfigured()
+    if (encryptionPolicyServiceCommands.has(`${modName}:${cmdName}`)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })

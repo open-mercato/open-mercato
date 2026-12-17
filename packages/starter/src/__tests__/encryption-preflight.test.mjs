@@ -281,6 +281,7 @@ test('the isolated probe connects with the DB_SSL settings', async () => {
   }
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', 'exports.assertEncryptionKeyPolicy = () => {}')
     writeModule('pg/index.js', `
       exports.Client = class {
         constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }
@@ -289,10 +290,7 @@ test('the isolated probe connects with the DB_SSL settings', async () => {
         async end() {}
       }
     `)
-    const env = { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', FIXTURE_OPTIONS_MARKER: marker }
-    delete env.OM_KMS_DRIVER
-    delete env.DB_SSL
-    delete env.DB_SSL_REJECT_UNAUTHORIZED
+    const env = { DATABASE_URL: 'postgres://localhost/fixture', FIXTURE_OPTIONS_MARKER: marker }
     const ssl = () => JSON.parse(fs.readFileSync(marker, 'utf8')).ssl
     assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
     assert.equal(ssl(), undefined)

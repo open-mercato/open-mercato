@@ -8,7 +8,7 @@
 ## TLDR
 
 **Key points**
-- With `NODE_ENV=production` and tenant data encryption on, a process with no key source exits 1 before it serves or consumes work. Before this change it used a no-op KMS and stored encrypted columns as plaintext.
+- With `NODE_ENV=production` and tenant data encryption on, a process with no key source exits 1 before it serves or consumes work. Previously the process started with a no-op KMS. The default write policy then rejected encrypted writes, while the `plaintext` policy allowed them.
 - `TENANT_DATA_ENCRYPTION=no` remains the explicit way to run without encryption; it now logs once that encryption is off.
 - Development, tests, `next build` and the production-mode children of `mercato server dev` keep today's warning.
 
@@ -24,12 +24,12 @@
 
 ## Overview
 
-Encryption is on by default (`toggles.ts`). The implicit KMS selection falls back to `NoopKmsService` when no Vault token, tenant key or fallback key is set. In production this is a silent downgrade: the boot banner says the mode is `none`, but every write proceeds as plaintext. The key-guard spec kept this case as a warning; this spec turns it into a refusal for production only.
+Encryption is on by default (`toggles.ts`). The implicit KMS selection falls back to `NoopKmsService` when no Vault token, tenant key or fallback key is set. Production previously started in mode `none`. With the current default `reject` policy, attempts to write encrypted fields fail when the application reaches them. A deployment using `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` can still write plaintext. The startup requirement stops both misconfigurations before traffic or jobs reach the process.
 
 ## Problem Statement
 
 - `buildImplicitKmsService` (`packages/shared/src/lib/encryption/kms.ts`) has two no-key branches: `VAULT_ADDR` set without a token and no fallback secret; no Vault and no fallback secret. Both warn and return `NoopKmsService`.
-- No service entry point checks the configuration. `instrumentation.ts` checks only the JWT secret, and the CLI dispatcher checks nothing.
+- The web and CLI entry points check the existing secret policies. A separate startup check is needed to require a key source.
 - `createRequestContainer` swallows bootstrap errors other than provider-selection errors, so a throw from `createKmsService` alone would leave a process running without encryption services.
 
 ## Proposed Solution
@@ -62,7 +62,7 @@ None.
 
 ## Migration & Backward Compatibility
 
-The behaviour change ships under the Emergency Security Exception of `BACKWARD_COMPATIBILITY.md`: [record](../../upgrade-notes/security-exceptions/2026-12-17-production-refuses-missing-tenant-encryption-key.md). A warning-only bridge would keep plaintext writes reachable for every deployment that upgrades without reading the notes.
+The behaviour change requests the Emergency Security Exception of `BACKWARD_COMPATIBILITY.md`. A warning-only bridge would leave plaintext writes possible on deployments that still use the `plaintext` policy. [Exception record](../../upgrade-notes/security-exceptions/2026-12-17-production-refuses-missing-tenant-encryption-key.md)
 
 - Standalone apps that start Next without `mercato server start` add the assertion to their own `src/instrumentation.ts`, as the template does.
 - Operators configure `TENANT_DATA_ENCRYPTION_KEY`, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, Vault (`VAULT_ADDR` with `VAULT_TOKEN` or `VAULT_TOKEN_FILE`) or a KMS driver, or set `TENANT_DATA_ENCRYPTION=no`. Plaintext rows written before can be encrypted with `auth rotate-encryption-key` and `entities rotate-encryption-key`.
@@ -76,7 +76,7 @@ The behaviour change ships under the Emergency Security Exception of `BACKWARD_C
 - **Severity**: High (availability).
 - **Affected area**: All production processes.
 - **Mitigation**: The message names the variables and the explicit opt-out; the upgrade note explains recovery and how to encrypt existing plaintext.
-- **Residual risk**: Downtime until the operator configures a key. This is intended: running on is the vulnerability.
+- **Residual risk**: Downtime until the operator configures a key source.
 
 #### The development marker is copied into production
 - **Scenario**: An operator copies `OM_DEV_SERVER_CHILD` into a production environment.
@@ -113,4 +113,5 @@ The behaviour change ships under the Emergency Security Exception of `BACKWARD_C
 ## Changelog
 
 - 2026-12-17: Spec written and implemented with the fix for #10176.
-- 2026-12-17: Review follow-up: the dev marker is bound to the parent pid (never pid 1), `server dev` spawns its children with `process.execPath`, every long-running CLI service asserts at start, and standalone instrumentation is documented.
+- 2026-12-17: Review follow-up binds the dev marker to the parent PID, rejects PID 1, starts dev workers and the scheduler with `process.execPath`, and documents the standalone instrumentation step.
+- 2026-12-17: Reconciled the startup check with the existing key policy and documented which write policies previously allowed plaintext. Invalid driver selectors fail early, and the implicit KMS reapplies the startup rule on cache hits.

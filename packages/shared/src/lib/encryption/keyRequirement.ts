@@ -1,6 +1,6 @@
 import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
-import { KMS_DRIVER_ENV } from './kms-driver'
+import { readSelectedKmsDriverId } from './kms-driver'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -19,7 +19,7 @@ const TENANT_ENCRYPTION_KEY_MISSING_BRAND = Symbol.for('@open-mercato/shared/ten
 
 export const TENANT_ENCRYPTION_KEY_MISSING_MESSAGE =
   'Refusing to start in production: tenant data encryption is on, but no key source is configured, '
-  + 'so encrypted fields would be stored as plaintext. Set TENANT_DATA_ENCRYPTION_KEY '
+  + 'so the process cannot encrypt tenant data. Set TENANT_DATA_ENCRYPTION_KEY '
   + '(or TENANT_DATA_ENCRYPTION_FALLBACK_KEY), configure VAULT_ADDR with VAULT_TOKEN or VAULT_TOKEN_FILE, '
   + 'or select a KMS driver with OM_KMS_DRIVER, then restart. To run without encryption on purpose, set TENANT_DATA_ENCRYPTION=no.'
 
@@ -67,9 +67,8 @@ function logOnce(key: symbol, write: () => void): void {
 
 /**
  * Throws {@link TenantEncryptionKeyMissingError} when this process runs in production, where the
- * implicit KMS would otherwise fall back to the no-op service and store encrypted fields as
- * plaintext. Development, tests, `next build` and children of `mercato server dev` keep the
- * existing warning-only behaviour.
+ * implicit KMS would otherwise fall back to the no-op service. Development, tests,
+ * `next build` and children of `mercato server dev` keep the existing warning-only behaviour.
  */
 export function refuseNoopKmsInProduction(
   env: KeyRequirementEnv = process.env,
@@ -95,15 +94,14 @@ export function assertTenantEncryptionKeyConfigured(
   env: KeyRequirementEnv = process.env,
   parentPid: number = process.ppid,
 ): void {
+  if (env.NODE_ENV !== 'production' || env.NEXT_PHASE === 'phase-production-build') return
   if (!isEncryptionEnabledInEnv(env)) {
-    if (env.NODE_ENV === 'production' && env.NEXT_PHASE !== 'phase-production-build') {
-      logOnce(ENCRYPTION_OFF_NOTICE_KEY, () => logger.warn(
-        'Tenant data encryption is off (TENANT_DATA_ENCRYPTION=no): encrypted fields are stored as plaintext',
-      ))
-    }
+    logOnce(ENCRYPTION_OFF_NOTICE_KEY, () => logger.warn(
+      'Tenant data encryption is off (TENANT_DATA_ENCRYPTION=no): encrypted fields are stored as plaintext',
+    ))
     return
   }
-  if (env[KMS_DRIVER_ENV] !== undefined) return
+  if (readSelectedKmsDriverId(env)) return
   if (hasTenantKeySource(env)) return
   refuseNoopKmsInProduction(env, parentPid)
 }

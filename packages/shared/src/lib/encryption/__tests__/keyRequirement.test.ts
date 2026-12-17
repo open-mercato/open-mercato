@@ -1,4 +1,4 @@
-import { resetKmsDriverStateForTests } from '../kms-driver'
+import { KmsDriverError, resetKmsDriverStateForTests } from '../kms-driver'
 import { createKmsService, NoopKmsService, resetKmsServiceForTests } from '../kms'
 import {
   DEV_SERVER_CHILD_ENV,
@@ -90,6 +90,11 @@ describe('assertTenantEncryptionKeyConfigured', () => {
       .toThrow(TenantEncryptionKeyMissingError)
   })
 
+  it('rejects a blank driver selector before starting in production', () => {
+    expect(() => assertTenantEncryptionKeyConfigured({ NODE_ENV: 'production', OM_KMS_DRIVER: '' }))
+      .toThrow(KmsDriverError)
+  })
+
   it('starts with TENANT_DATA_ENCRYPTION=no and logs once that encryption is off', () => {
     const env = { NODE_ENV: 'production', TENANT_DATA_ENCRYPTION: 'no' }
     expect(() => assertTenantEncryptionKeyConfigured(env)).not.toThrow()
@@ -167,6 +172,15 @@ describe('createKmsService without a key source', () => {
     setEnv({ TENANT_DATA_ENCRYPTION: 'yes' })
     ;(process.env as Record<string, string | undefined>).NODE_ENV = 'development'
     expect(createKmsService()).toBeInstanceOf(NoopKmsService)
+  })
+
+  it('rechecks the runtime when the implicit KMS was initialized before production startup', () => {
+    setEnv({ TENANT_DATA_ENCRYPTION: 'yes' })
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'development'
+    expect(createKmsService()).toBeInstanceOf(NoopKmsService)
+
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    expect(() => createKmsService()).toThrow(TenantEncryptionKeyMissingError)
   })
 
   it('returns the no-op KMS in production when encryption is explicitly off', () => {

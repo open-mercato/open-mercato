@@ -879,13 +879,17 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
  * unchanged settings call {@link resetKmsServiceForTests}.
  */
 export function createKmsService(): KmsService {
-  if (isTenantDataEncryptionEnabled()) assertEncryptionKeyPolicy()
+  const encryptionEnabled = isTenantDataEncryptionEnabled()
+  if (encryptionEnabled) assertEncryptionKeyPolicy()
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
   const memo = readKmsServiceMemo()
   const fingerprint = fingerprintImplicitKmsConfiguration(memo)
   const entry = memo.entry
-  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) {
+    if (encryptionEnabled && entry.service instanceof NoopKmsService) refuseNoopKmsInProduction()
+    return entry.service
+  }
   const built = buildImplicitKmsService()
   memo.entry = { fingerprint, ...built }
   return built.service

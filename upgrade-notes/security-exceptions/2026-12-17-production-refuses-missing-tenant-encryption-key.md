@@ -1,16 +1,17 @@
 ---
 surface: "Production startup with tenant data encryption on and no key source (createKmsService no-op fallback; shared encryption runtime behaviour)"
 classification: STABLE
+waiver_by: pending
 spec: .ai/specs/2026-12-17-production-refuses-missing-tenant-encryption-key.md
 ---
 
 ## Production refuses to start without a tenant encryption key (2026-12-17)
 
-**Surface.** In production, with `TENANT_DATA_ENCRYPTION` on (the default) and no tenant key, Vault credentials or KMS driver, `createKmsService()` returned a `NoopKmsService` after one warning (`packages/shared/src/lib/encryption/kms.ts`, `buildImplicitKmsService`). Startup succeeded and every column covered by an encryption map was written as plaintext, while the runtime still reported encryption as on.
+**Surface.** Production could start with `TENANT_DATA_ENCRYPTION` on and no tenant key, Vault credentials or KMS driver. In this configuration `createKmsService()` returned a `NoopKmsService`. The default `reject` policy refused writes of encrypted fields at request time. Installations using the `plaintext` policy could still write those fields unencrypted while tenant encryption was configured as on.
 
-**Qualifying argument.** The tolerated startup is the vulnerability: a deployment that forgot its key silently stores personal data unencrypted (GDPR Art. 32(1)(a)). A one-minor warning bridge would keep that state reachable for every installation that upgrades without reading the notes, and each day under it adds plaintext rows that later need re-encryption. Continuing to start is the exploit; no partial bridge closes it.
+**Qualifying argument.** A warning-only bridge for missing key configuration would continue to admit workloads that expect tenant encryption. Under the `plaintext` policy those workloads can still store personal data unencrypted. Refusing startup closes this missing-configuration path while preserving the separately documented policy for a configured key provider that becomes unavailable.
 
-**What changed.** Production processes now exit 1 before serving or consuming work, with a message naming `TENANT_DATA_ENCRYPTION_KEY`, `VAULT_ADDR` and the explicit opt-out `TENANT_DATA_ENCRYPTION=no`. Development, tests, `next build` and the production-mode children of `mercato server dev` keep the warning. The dev marker is honoured only when its value is the parent process id and that parent is not pid 1, so it cannot be carried into a production environment. No vulnerable branch remains: the only ways to run without encryption are the explicit, logged `TENANT_DATA_ENCRYPTION=no` and a development runtime.
+**What changed.** Production processes now exit 1 before serving or consuming work, with a message naming `TENANT_DATA_ENCRYPTION_KEY`, `VAULT_ADDR`, `OM_KMS_DRIVER` and the explicit opt-out `TENANT_DATA_ENCRYPTION=no`. Development, tests, `next build` and the production-mode children of `mercato server dev` keep the existing warning. `mercato server start` strips the internal development marker before dispatching its children.
 
 **Migration.** Configure a key source or set `TENANT_DATA_ENCRYPTION=no`, then restart. See the [upgrade note](../unreleased/2026-12-17-production-refuses-missing-tenant-encryption-key.md).
 
