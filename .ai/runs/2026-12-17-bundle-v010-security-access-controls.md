@@ -88,3 +88,8 @@ The earlier checked 3.3 records two historical rounds, not the three fresh round
 #### F5 bounded canonical RBAC scope (parent authorization, 2026-12-17)
 
 Root explicitly authorized `auth/services/rbacService.ts`'s existing canonical recipient batch helper plus focused tests to add nullable organization support. Preserve concrete-org behavior and canonical single-user parity for null/concrete scopes, restricted grants, direct ACL overrides, superadmins, disabled features and tenant isolation. No new RBAC policy or broad refactor. The authorization is recorded in tree inbox `root-null-org-batch-scope.md`; privacy request/access scope remains excluded.
+
+
+#### Scoped fixture ownership correction (parent authorization, 2026-12-17)
+
+Root authorized only `workflows/__integration__/TC-LOCK-OSS-044.spec.ts` ENT-01 teardown to physically remove its exact created custom record/field values/definition after the API soft deletes. The raw shard10 predecessor leaves an unclassified document before privacy017; shard11 similarly runs Record Locks ENT-record before AUTH12644. Keep runtime coverage fail-closed and all stale-write 409 assertions. Cleanup keys include exact entity/record identifiers and captured tenant/organization; no prefix-wide or consumer-driven deletion. Validate owning fixtures before the affected privacy cases on the same owned native DB and assert zero fixture residue.

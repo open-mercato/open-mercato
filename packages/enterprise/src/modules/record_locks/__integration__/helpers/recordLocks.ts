@@ -1958,10 +1958,13 @@ export async function cleanupCustomEntityRecord(
     if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
       if (!process.env.DATABASE_URL) throw new Error('[internal] Managed integration cleanup requires DATABASE_URL');
       const { tenantId, organizationId } = getTokenContext(token);
-      await withClient((client) => client.query(
-        'delete from custom_entities_storage where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id = $4',
-        [entityId, recordId, tenantId, organizationId],
-      ));
+      await withClient(async (client) => {
+        const scope = [entityId, recordId, tenantId, organizationId];
+        await client.query('delete from custom_field_values where entity_id = $1 and record_id = $2 and tenant_id = $3 and organization_id is not distinct from $4', scope);
+        await client.query('delete from custom_entities_storage where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id is not distinct from $4', scope);
+        const remaining = await client.query<{ count: string }>('select count(*)::text as count from custom_entities_storage where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id is not distinct from $4', scope);
+        expect(remaining.rows[0]?.count, 'Exact lock fixture storage must not contaminate later privacy cases').toBe('0');
+      });
     }
   }
 }
