@@ -138,6 +138,16 @@ Record the owner and evidence for each item. Do not paste secret values into tic
     - [ ] Define how workers, scheduled jobs, and inbound traffic are paused when rolling back incompatible data or job formats.
     - [ ] Test rollback or restore in a non-production environment, then document the decision, timing, validation, and follow-up after any real rollback.
 
+## Bind the production server to loopback
+
+When a reverse proxy runs on the same host and reaches Open Mercato over loopback, set the bind address on the normal production start command:
+
+```bash
+OM_SERVER_HOSTNAME=127.0.0.1 yarn start
+```
+
+`mercato server start` passes the address to Next.js. The `PORT` setting still selects the port. Leave `OM_SERVER_HOSTNAME` unset to use Next.js's default bind address, including in container deployments where the proxy connects over the container network.
+
 ## Production startup on a read-only root filesystem
 
 By default, `mercato server start` stores its startup lock at `<appDir>/.mercato/server-start.lock`. An unset or empty `OM_SERVER_START_LOCK_PATH` uses that default.
