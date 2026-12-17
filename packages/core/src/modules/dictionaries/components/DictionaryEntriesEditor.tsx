@@ -14,7 +14,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -32,6 +32,7 @@ import type { DictionaryEntryRecord } from './hooks/useDictionaryEntries'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { extensionPoints } from '@open-mercato/core/modules/dictionaries/extension-points'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('dictionaries').child({ component: 'DictionaryEntriesEditor' })
 
@@ -178,23 +179,11 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           operation: () =>
             withScopedApiRequestHeaders(
               buildOptimisticLockHeader(expectedUpdatedAt),
-              async () => {
-                const call = await apiCall<Record<string, unknown>>(
-                  `/api/dictionaries/${dictionaryId}/entries/${entryId}`,
-                  {
-                    method: 'PATCH',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify(payload),
-                  },
-                )
-                if (!call.ok) {
-                  throw Object.assign(
-                    new Error(typeof call.result?.error === 'string' ? call.result.error : 'Failed to save dictionary entry'),
-                    { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-                  )
-                }
-                return call
-              },
+              () => apiCallOrThrow(`/api/dictionaries/${dictionaryId}/entries/${entryId}`, {
+                method: 'PATCH',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(payload),
+              }),
             ),
           context: {
             formId: mutationContextId,
@@ -207,25 +196,11 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         flash(t('dictionaries.config.entries.success.update', 'Dictionary entry updated.'), 'success')
       } else {
         await runMutation({
-          operation: async () => {
-            const call = await apiCall<Record<string, unknown>>(
-              `/api/dictionaries/${dictionaryId}/entries`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(payload),
-              },
-            )
-            if (!call.ok) {
-              throw Object.assign(
-                new Error(
-                  typeof call.result?.error === 'string' ? call.result.error : 'Failed to create dictionary entry',
-                ),
-                { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-              )
-            }
-            return call
-          },
+          operation: () => apiCallOrThrow(`/api/dictionaries/${dictionaryId}/entries`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }),
           context: {
             formId: mutationContextId,
             resourceKind: 'dictionaries.dictionary_entry',
@@ -246,6 +221,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         return
       }
       logger.error('Failed to save dictionary entry', { err })
+      reportTelemetryError(err, { module: 'dictionaries', code: 'dictionaries.entry_save_failed' })
       flash(
         readServerRejectionMessage(err) ?? t('dictionaries.config.entries.error.save', 'Failed to save dictionary entry.'),
         'error',
@@ -273,21 +249,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           operation: () =>
             withScopedApiRequestHeaders(
               buildOptimisticLockHeader(entry.updatedAt),
-              async () => {
-                const call = await apiCall<Record<string, unknown>>(
-                  `/api/dictionaries/${dictionaryId}/entries/${entry.id}`,
-                  { method: 'DELETE' },
-                )
-                if (!call.ok) {
-                  throw Object.assign(
-                    new Error(
-                      typeof call.result?.error === 'string' ? call.result.error : 'Failed to delete dictionary entry',
-                    ),
-                    { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-                  )
-                }
-                return call
-              },
+              () => apiCallOrThrow(`/api/dictionaries/${dictionaryId}/entries/${entry.id}`, { method: 'DELETE' }),
             ),
           context: {
             formId: mutationContextId,
@@ -306,6 +268,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           return
         }
         logger.error('Failed to delete dictionary entry', { err })
+        reportTelemetryError(err, { module: 'dictionaries', code: 'dictionaries.entry_delete_failed' })
         flash(
           readServerRejectionMessage(err) ?? t('dictionaries.config.entries.error.delete', 'Failed to delete dictionary entry.'),
           'error',

@@ -3,11 +3,14 @@
  */
 import * as React from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
 import type { DictionaryEntryRecord } from '../hooks/useDictionaryEntries'
 
+const entryVersion = '2026-11-16T18:00:00.000Z'
 const mockFullEntries: DictionaryEntryRecord[] = [
-  { id: 'entry-1', value: 'both', label: 'Both', color: '#16a34a', icon: 'lucide:check', createdAt: null, updatedAt: null },
+  { id: 'entry-1', value: 'both', label: 'Both', color: '#16a34a', icon: 'lucide:check', createdAt: null, updatedAt: entryVersion },
   { id: 'entry-2', value: 'color', label: 'Colour only', color: '#2563eb', icon: null, createdAt: null, updatedAt: null },
   { id: 'entry-3', value: 'none', label: 'Neither', color: null, icon: null, createdAt: null, updatedAt: null },
 ]
@@ -32,10 +35,10 @@ jest.mock('@open-mercato/core/modules/translations/components/TranslationManager
   TranslationManager: () => null,
 }))
 
-const mockApiCall = jest.fn()
-jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: (...args: unknown[]) => mockApiCall(...args),
-  withScopedApiRequestHeaders: async <T,>(_headers: unknown, run: () => Promise<T>) => run(),
+const mockApiFetch = jest.fn()
+jest.mock('@open-mercato/ui/backend/utils/api', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/api'),
+  apiFetch: (...args: unknown[]) => mockApiFetch(...args),
 }))
 
 const mockFlash = jest.fn()
@@ -52,6 +55,10 @@ import { DictionaryEntriesEditor } from '../DictionaryEntriesEditor'
 function appearanceCell(rowLabel: string): HTMLElement {
   const row = screen.getByRole('cell', { name: rowLabel }).closest('tr') as HTMLElement
   return within(row).getAllByRole('cell')[2]
+}
+
+function rejectWrite(status: number, body: Record<string, unknown>) {
+  mockApiFetch.mockResolvedValue(new Response(JSON.stringify(body), { status }))
 }
 
 describe('DictionaryEntriesEditor appearance column', () => {
@@ -77,22 +84,16 @@ describe('DictionaryEntriesEditor appearance column', () => {
 
 describe('DictionaryEntriesEditor delete feedback', () => {
   beforeEach(() => {
-    mockApiCall.mockReset()
+    mockApiFetch.mockReset()
     mockFlash.mockReset()
   })
 
   function clickDelete(rowLabel: string) {
-    const row = screen.getByRole('cell', { name: rowLabel }).closest('tr') as HTMLElement
-    const buttons = within(row).getAllByRole('button')
-    fireEvent.click(buttons[buttons.length - 1])
+    fireEvent.click(screen.getByRole('button', { name: `Delete ${rowLabel}` }))
   }
 
   it('shows the message a rejected delete returns', async () => {
-    mockApiCall.mockResolvedValue({
-      ok: false,
-      status: 422,
-      result: { error: 'This entry is still used by 3 records.' },
-    })
+    rejectWrite(422, { error: 'This entry is still used by 3 records.' })
     renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
 
     clickDelete('Both')
@@ -100,15 +101,14 @@ describe('DictionaryEntriesEditor delete feedback', () => {
     await waitFor(() => {
       expect(mockFlash).toHaveBeenCalledWith('This entry is still used by 3 records.', 'error')
     })
-    expect(mockApiCall).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', { method: 'DELETE' })
+    expect(mockApiFetch).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', {
+      method: 'DELETE',
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: entryVersion },
+    })
   })
 
-  it('falls back to the generic message when a server error carries no usable message', async () => {
-    mockApiCall.mockResolvedValue({
-      ok: false,
-      status: 500,
-      result: { error: 'Failed to delete dictionary entry' },
-    })
+  it('keeps the generic fallback for an HTTP 500 even when the response body has a different status', async () => {
+    rejectWrite(500, { status: 422, error: 'Failed to delete dictionary entry' })
     renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
 
     clickDelete('Both')
@@ -119,11 +119,7 @@ describe('DictionaryEntriesEditor delete feedback', () => {
   })
 
   it('keeps the generic message for an input error with zod details', async () => {
-    mockApiCall.mockResolvedValue({
-      ok: false,
-      status: 400,
-      result: { error: 'Invalid input', details: [{ path: ['id'], message: 'Required' }] },
-    })
+    rejectWrite(400, { error: 'Invalid input', details: [{ path: ['id'], message: 'Required' }] })
     renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
 
     clickDelete('Both')
@@ -136,16 +132,12 @@ describe('DictionaryEntriesEditor delete feedback', () => {
 
 describe('DictionaryEntriesEditor create feedback', () => {
   beforeEach(() => {
-    mockApiCall.mockReset()
+    mockApiFetch.mockReset()
     mockFlash.mockReset()
   })
 
   it('shows the message a rejected create returns', async () => {
-    mockApiCall.mockResolvedValue({
-      ok: false,
-      status: 422,
-      result: { error: 'Entries of this dictionary are managed by an integration.' },
-    })
+    rejectWrite(422, { error: 'Entries of this dictionary are managed by an integration.' })
     renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Add entry' }))
@@ -158,5 +150,53 @@ describe('DictionaryEntriesEditor create feedback', () => {
         'error',
       )
     })
+  })
+})
+
+describe('DictionaryEntriesEditor update feedback', () => {
+  beforeEach(() => {
+    mockApiFetch.mockReset()
+    mockFlash.mockReset()
+  })
+
+  afterEach(dismissRecordConflict)
+
+  it('shows a duplicate-value rejection and retains the edited value', async () => {
+    rejectWrite(409, { error: 'An entry with this value already exists.' })
+    renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Both' }))
+    fireEvent.change(screen.getByLabelText(/^Value/), { target: { value: 'color' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(mockFlash).toHaveBeenCalledWith('An entry with this value already exists.', 'error')
+    })
+    expect(screen.getByLabelText(/^Value/)).toHaveValue('color')
+    expect(mockApiFetch).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', expect.objectContaining({
+      method: 'PATCH',
+      headers: expect.objectContaining({ [OPTIMISTIC_LOCK_HEADER_NAME]: entryVersion }),
+    }))
+  })
+
+  it('keeps stale updates on the shared record-conflict surface', async () => {
+    const currentUpdatedAt = '2026-11-16T18:01:00.000Z'
+    rejectWrite(409, {
+      code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+      error: 'record_modified',
+      currentUpdatedAt,
+      expectedUpdatedAt: entryVersion,
+    })
+    renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Both' }))
+    fireEvent.change(screen.getByLabelText(/^Label/), { target: { value: 'Edited label' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(getRecordConflictForTest()).toMatchObject({ currentUpdatedAt })
+    })
+    expect(mockFlash).not.toHaveBeenCalled()
+    expect(screen.getByLabelText(/^Label/)).toHaveValue('Edited label')
   })
 })
