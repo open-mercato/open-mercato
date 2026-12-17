@@ -55,20 +55,22 @@ Consolidate the 6 still-open `backport release/v0.11.x` CRM & Customers bug/secu
 
 ## Progress
 
+PR: #12982
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Plan & Draft PR
 
-- [ ] 1.1 Commit execution plan and open draft PR
+- [x] 1.1 Commit execution plan and open draft PR — 4db74a4af6
 
 ### Phase 2: Port PRs & Resolve Review Findings
 
-- [ ] 2.1 Port #12878 (deal reopen authorization + security exception waiver)
-- [ ] 2.2 Port #12894 (preserve task titles from activity composer)
-- [ ] 2.3 Port #12899 (save person and deal edits in All organizations)
-- [ ] 2.4 Port #12910 (translate CRM conflict field labels)
-- [ ] 2.5 Port #12911 (Polish close-date filter actions + browser layout regression)
-- [ ] 2.6 Port #12926 (latched calendar scope regression preserving main persistence check)
+- [x] 2.1 Port #12878 (deal reopen authorization + security exception waiver) — a88213cb4a
+- [x] 2.2 Port #12894 (preserve task titles from activity composer) — d3c8c1f173
+- [x] 2.3 Port #12899 (save person and deal edits in All organizations) — ba9b0775ba
+- [x] 2.4 Port #12910 (translate CRM conflict field labels) — df068eafa7
+- [x] 2.5 Port #12911 (Polish close-date filter actions + browser layout regression) — 01d77eeea7
+- [x] 2.6 Port #12926 (latched calendar scope regression preserving main persistence check) — d7aa428be0
 
 ### Phase 3: Validation & PR Finalization
 
