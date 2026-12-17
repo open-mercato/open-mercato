@@ -19,12 +19,6 @@ const customer = {
   orgId: '33333333-3333-4333-8333-333333333333',
 }
 
-const routes = [
-  { method: 'GET', suffix: '', handler: GET },
-  { method: 'PATCH', suffix: '', handler: PATCH },
-  { method: 'POST', suffix: '/submit', handler: submit },
-  { method: 'POST', suffix: '/attachments', handler: uploadAttachment },
-]
 
 beforeEach(() => {
   jest.clearAllMocks()
