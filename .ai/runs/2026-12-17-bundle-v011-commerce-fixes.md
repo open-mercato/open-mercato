@@ -51,10 +51,10 @@ Non-goals:
 
 ### Phase 1: Catalog & Promotions Fixes
 
-- [ ] 1.1 Port #12892 (Omnibus preview scoped per price kind) and align spec changelog
-- [ ] 1.2 Port #12897 (variant price input column containment)
-- [ ] 1.3 Port #12895 (distinct dynamic voucher replay identity)
-- [ ] 1.4 Port #12903 (typed tag filter in promotions + FilterOverlay opt-in)
+- [x] 1.1 Port #12892 (Omnibus preview scoped per price kind) and align spec changelog — a5dfc7ec93
+- [x] 1.2 Port #12897 (variant price input column containment) — 870b52bfed
+- [x] 1.3 Port #12895 (distinct dynamic voucher replay identity) — e196e8b65e
+- [x] 1.4 Port #12903 (typed tag filter in promotions + FilterOverlay opt-in) — 10adec7984
 
 ### Phase 2: Sales & Payment Gateways Fixes
 
