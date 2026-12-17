@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 import { createFixedTemplateInput, createLinkFixture, readPublicPayLink } from './helpers/fixtures'
 
 test('public pay link localizes saved default labels and validation when the buyer switches language', async ({
@@ -7,15 +8,15 @@ test('public pay link localizes saved default labels and validation when the buy
 }) => {
   const token = await getAuthToken(request, 'admin')
   const customPhoneLabel = 'Mobile number for the courier'
-  const customerFieldsSchema = [
-    { key: 'firstName', label: 'Imię', kind: 'text', required: true, sortOrder: 0 },
-    { key: 'lastName', label: 'Apellido', kind: 'text', required: true, sortOrder: 1 },
-    { key: 'email', label: 'Email', kind: 'text', required: true, sortOrder: 2 },
-    { key: 'phone', label: customPhoneLabel, kind: 'text', required: false, sortOrder: 3 },
-    { key: 'companyName', label: 'Company name', kind: 'text', required: false, sortOrder: 4 },
-    { key: 'companyId', label: 'Company ID', kind: 'text', required: false, sortOrder: 5 },
-    { key: 'address', label: 'Address', kind: 'multiline', required: false, sortOrder: 6 },
-  ]
+  const savedLabels: Record<string, string> = {
+    firstName: 'Imię',
+    lastName: 'Apellido',
+    phone: customPhoneLabel,
+  }
+  const customerFieldsSchema = DEFAULT_CHECKOUT_CUSTOMER_FIELDS.map((field) => ({
+    ...field,
+    label: savedLabels[field.key] ?? field.label,
+  }))
   const input = { ...createFixedTemplateInput({ status: 'active' }), customerFieldsSchema }
   const link = await createLinkFixture(request, token, input)
 
