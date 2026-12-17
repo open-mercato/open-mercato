@@ -165,6 +165,24 @@ test.describe('TC-WMS-AVAIL-003: wms availability provider — held and expired 
       expect(overReservable?.state, 'a request above the eligible lot stock cannot be met from held or expired lots').toBe('out_of_stock')
       expect(overReservable?.canFulfil).toBe(false)
 
+      const holdLotResponse = await apiRequest(request, 'PUT', '/api/wms/lots', {
+        token: adminToken,
+        data: { id: availableLotId, status: 'hold' },
+      })
+      expect(holdLotResponse.ok(), `putting lot on hold failed: ${holdLotResponse.status()}`).toBeTruthy()
+      await expect
+        .poll(async () => (await check(1))?.availableQuantity ?? -1, { timeout: 10_000 })
+        .toBe(0)
+
+      const restoreLotResponse = await apiRequest(request, 'PUT', '/api/wms/lots', {
+        token: adminToken,
+        data: { id: availableLotId, status: 'available' },
+      })
+      expect(restoreLotResponse.ok(), `restoring lot to available failed: ${restoreLotResponse.status()}`).toBeTruthy()
+      await expect
+        .poll(async () => (await check(5))?.availableQuantity ?? -1, { timeout: 10_000 })
+        .toBe(5)
+
       const reservePayload = (quantity: number) => ({
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,

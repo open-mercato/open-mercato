@@ -161,15 +161,18 @@ const profileListItemSchema = z.object({
   updated_at: z.string().nullable().optional(),
 })
 
-const variantProductMismatchErrorSchema = z.object({
+const inventoryProfileValidationErrorSchema = z.object({
   error: z.string(),
-  fieldErrors: z.object({ catalogVariantId: z.string() }),
+  fieldErrors: z.object({
+    catalogProductId: z.string().optional(),
+    catalogVariantId: z.string().optional(),
+  }),
 })
 
-const variantProductMismatchError = {
+const inventoryProfileValidationError = {
   status: 422,
-  description: 'catalogVariantId is not a live variant of catalogProductId in the same tenant and organization.',
-  schema: variantProductMismatchErrorSchema,
+  description: 'catalogProductId is missing/unavailable for a product-level profile, or catalogVariantId is not a live variant of catalogProductId in the same tenant and organization.',
+  schema: inventoryProfileValidationErrorSchema,
 }
 
 export const openApi = createWmsCrudOpenApi({
@@ -180,13 +183,13 @@ export const openApi = createWmsCrudOpenApi({
   create: {
     schema: productInventoryProfileCreateSchema,
     description: 'Creates a product inventory profile.',
-    errors: [variantProductMismatchError],
+    errors: [inventoryProfileValidationError],
   },
   update: {
     schema: productInventoryProfileUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description: 'Updates an inventory profile by id. Reuses the catalogProductId/catalogVariantId pairing check whenever either id changes.',
-    errors: [variantProductMismatchError],
+    errors: [inventoryProfileValidationError],
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),

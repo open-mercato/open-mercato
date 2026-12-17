@@ -26,15 +26,17 @@ jest.mock('../../events', () => {
   }
 })
 
-const TENANT = 'tenant-1'
-const ORG = 'org-1'
+const TENANT = '11111111-1111-4111-8111-111111111111'
+const ORG = '22222222-2222-4222-8222-222222222222'
+const LOT_ID = '33333333-3333-4333-8333-333333333333'
+const VARIANT_ID = '44444444-4444-4444-8444-444444444444'
 
 function lotSnapshot() {
   return {
-    id: 'lot-1',
+    id: LOT_ID,
     organizationId: ORG,
     tenantId: TENANT,
-    catalogVariantId: 'variant-1',
+    catalogVariantId: VARIANT_ID,
     sku: 'SKU-1',
     lotNumber: 'LOT-1',
     batchNumber: null,
@@ -48,7 +50,8 @@ function lotSnapshot() {
   }
 }
 
-function buildCtx(record: Record<string, unknown>) {
+function buildCtx(record: Record<string, unknown> | null) {
+  const flush = jest.fn(async () => undefined)
   return {
     auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
@@ -57,8 +60,12 @@ function buildCtx(record: Record<string, unknown>) {
         if (name === 'em') {
           return {
             fork: () => ({
-              findOne: jest.fn(async (_entity: unknown, filters: any) => (filters?.id === record.id ? record : null)),
-              flush: jest.fn(async () => undefined),
+              create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: LOT_ID, ...data })),
+              persist: jest.fn(() => ({ flush })),
+              findOne: jest.fn(async (_entity: unknown, filters: any) =>
+                record && filters?.id === record.id ? record : null,
+              ),
+              flush,
               isInTransaction: () => false,
               begin: jest.fn(async () => undefined),
               commit: jest.fn(async () => undefined),
@@ -74,8 +81,8 @@ function buildCtx(record: Record<string, unknown>) {
 }
 
 const expectedPayload = {
-  id: 'lot-1',
-  lotId: 'lot-1',
+  id: LOT_ID,
+  lotId: LOT_ID,
   tenantId: TENANT,
   organizationId: ORG,
 }
@@ -98,11 +105,41 @@ describe('WMS inventory lot events', () => {
     emitWmsEvent.mockClear()
   })
 
+  it('emits wms.inventory_lot.created when a lot is created', async () => {
+    const handler = commandRegistry.get('wms.lots.create')!
+
+    const result = await handler.execute(
+      {
+        tenantId: TENANT,
+        organizationId: ORG,
+        catalogVariantId: VARIANT_ID,
+        sku: 'SKU-1',
+        lotNumber: 'LOT-1',
+        status: 'available',
+      },
+      buildCtx(null),
+    )
+
+    expect(result).toEqual({ lotId: LOT_ID })
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.created', expectedPayload, expectedScope)
+  })
+
+  it('emits wms.inventory_lot.updated when a lot status changes', async () => {
+    const record: Record<string, unknown> = { ...lotSnapshot(), deletedAt: null }
+    const handler = commandRegistry.get('wms.lots.update')!
+
+    const result = await handler.execute({ id: LOT_ID, status: 'hold' }, buildCtx(record))
+
+    expect(result).toEqual({ lotId: LOT_ID })
+    expect(record.status).toBe('hold')
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.updated', expectedPayload, expectedScope)
+  })
+
   it('emits wms.inventory_lot.deleted when a lot is deleted, so cached availability stops counting it', async () => {
     const record: Record<string, unknown> = { ...lotSnapshot(), deletedAt: null }
     const handler = commandRegistry.get('wms.lots.delete')!
 
-    await handler.execute({ id: 'lot-1' }, buildCtx(record))
+    await handler.execute({ id: LOT_ID }, buildCtx(record))
 
     expect(record.deletedAt).toBeInstanceOf(Date)
     expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.deleted', expectedPayload, expectedScope)

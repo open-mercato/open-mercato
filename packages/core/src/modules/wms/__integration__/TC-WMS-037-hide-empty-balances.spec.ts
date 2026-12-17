@@ -39,10 +39,12 @@ type EmptiedBucketFixture = {
 
 type FixtureIds = {
   productId: string | null
+  variantId: string | null
   warehouseId: string | null
   emptiedLocationId: string | null
   stockedLocationId: string | null
   profileId: string | null
+  stockedQuantity: number
 }
 
 async function listVariantBalanceLocations(
@@ -79,6 +81,7 @@ async function createEmptiedBucket(
     name: `TC-WMS-037 ${label} Variant ${suffix}`,
     sku: variantSku,
   })
+  ids.variantId = variantId
   ids.warehouseId = await createCrudFixture(request, token, '/api/wms/warehouses', {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -137,6 +140,7 @@ async function createEmptiedBucket(
     referenceId: randomUUID(),
     performedBy: scope.userId,
   })
+  ids.stockedQuantity = 4
 
   return {
     variantId,
@@ -149,6 +153,24 @@ async function createEmptiedBucket(
 }
 
 async function cleanupFixtures(request: APIRequestContext, token: string, ids: FixtureIds) {
+  if (ids.stockedQuantity > 0 && ids.warehouseId && ids.stockedLocationId && ids.variantId) {
+    const scope = getTokenScope(token)
+    await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+      token,
+      data: {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId: ids.warehouseId,
+        locationId: ids.stockedLocationId,
+        catalogVariantId: ids.variantId,
+        delta: -ids.stockedQuantity,
+        reason: 'TC-WMS-037 cleanup reversal',
+        referenceType: 'manual',
+        referenceId: randomUUID(),
+        performedBy: scope.userId,
+      },
+    }).catch(() => undefined)
+  }
   await deleteGeneralEntityIfExists(request, token, '/api/wms/inventory-profiles', ids.profileId)
   await deleteGeneralEntityIfExists(request, token, '/api/wms/locations', ids.stockedLocationId)
   await deleteGeneralEntityIfExists(request, token, '/api/wms/locations', ids.emptiedLocationId)
@@ -157,7 +179,15 @@ async function cleanupFixtures(request: APIRequestContext, token: string, ids: F
 }
 
 function emptyFixtureIds(): FixtureIds {
-  return { productId: null, warehouseId: null, emptiedLocationId: null, stockedLocationId: null, profileId: null }
+  return {
+    productId: null,
+    variantId: null,
+    warehouseId: null,
+    emptiedLocationId: null,
+    stockedLocationId: null,
+    profileId: null,
+    stockedQuantity: 0,
+  }
 }
 
 test.describe('TC-WMS-037: Empty inventory balances are hidden from stock lists', () => {
