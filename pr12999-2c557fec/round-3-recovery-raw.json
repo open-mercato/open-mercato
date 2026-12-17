@@ -1,0 +1,218 @@
+{
+  "config": {
+    "argv": [
+      "/home/pkarw/.local/share/mise/installs/node/24.22.3/bin/node",
+      "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/node_modules/.bin/playwright",
+      "test",
+      "--config",
+      ".ai/qa/tests/playwright.config.ts"
+    ],
+    "configFile": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/tests/playwright.config.ts",
+    "rootDir": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/artifacts",
+        "repeatEach": 1,
+        "retries": 1,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "integration",
+        "name": "integration",
+        "testDir": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471",
+        "testIgnore": [
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/.mercato/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.claude/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.codex/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/tmp/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/cezar/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/create-app/template/**"
+        ],
+        "testMatch": [
+          "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts"
+        ],
+        "timeout": 20000
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/results.json"
+        }
+      ],
+      [
+        "html",
+        {
+          "outputFolder": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/html",
+          "open": "never"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "missing",
+    "updateSourceMethod": "patch",
+    "version": "1.61.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+      "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "TC-EXAMPLE-12999: real committed command recovery HTTP boundaries",
+          "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+          "line": 35,
+          "column": 6,
+          "specs": [
+            {
+              "title": "post-commit encryption returns HTTP503/Retry-After, preserves snapshots, and gates undoable payloads",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 9120,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T18:46:00.685Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/artifacts/apps-mercato-src-modules-e-7c416-and-gates-undoable-payloads-integration/test-finished-1.png"
+                        }
+                      ]
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2f4679b86efeb9981281-76250f72721fce343947",
+              "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+              "line": 38,
+              "column": 3
+            },
+            {
+              "title": "real same-org other actor and wrong organization cannot read or reconcile; command and mode mismatches conflict",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 8875,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T18:46:09.858Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2f4679b86efeb9981281-e189f4eb1b0f08f89545",
+              "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+              "line": 81,
+              "column": 3
+            },
+            {
+              "title": "redo recovery rejects a different replay source and preserves the original committed row",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 515,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T18:46:18.739Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "2f4679b86efeb9981281-c273a8fe3b15b0f94d3e",
+              "file": "apps/mercato/src/modules/example/__integration__/TC-EXAMPLE-12999-command-recovery.spec.ts",
+              "line": 108,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-17T18:45:51.767Z",
+    "duration": 27525.622,
+    "expected": 3,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}
