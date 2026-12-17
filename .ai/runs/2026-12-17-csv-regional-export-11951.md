@@ -40,12 +40,14 @@ Quoted semicolons alone cannot preserve a comma table when opened using a semico
 
 ## Progress
 
+PR: #12976
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Grounding and compatible implementation
 
-- [ ] 1.1 Record spec and credit corrected source quoting
-- [ ] 1.2 Implement opt-in regional export and regression coverage
+- [x] 1.1 Record spec and credit corrected source quoting — 2101a7c3fa, 1e4e775c34, 2aa9287ca4
+- [x] 1.2 Implement opt-in regional export and regression coverage — 2aa9287ca4
 
 ### Phase 2: Verification and publication
 
