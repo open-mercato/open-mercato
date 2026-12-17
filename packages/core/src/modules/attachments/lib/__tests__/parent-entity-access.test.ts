@@ -181,13 +181,31 @@ describe('evaluateAttachmentParentEntityAccess', () => {
     })).toEqual({ ok: true, via: 'superadmin' })
   })
 
-  it('defers resolver-owned entities like messages:message when their dedicated resolver is registered, and fails closed when absent', async () => {
+  it('defers resolver-owned entities like messages:message when their dedicated resolver is registered, and falls back to message features when absent', async () => {
     expect(await evaluateAttachmentParentEntityAccess({
       entityId: 'messages:message',
       action: 'view',
       subject: subject(['attachments.view']),
       em: mockEm,
-    })).toEqual({ ok: false, status: 403, reason: 'unregistered_parent_entity' })
+    })).toEqual({ ok: false, status: 403, reason: 'parent_entity_access_denied' })
+    expect(await evaluateAttachmentParentEntityAccess({
+      entityId: 'messages:message',
+      action: 'view',
+      subject: subject(['attachments.view', 'messages.view']),
+      em: mockEm,
+    })).toEqual({ ok: true, via: 'entity_acl' })
+    expect(await evaluateAttachmentParentEntityAccess({
+      entityId: 'messages:message',
+      action: 'manage',
+      subject: subject(['attachments.manage', 'messages.view']),
+      em: mockEm,
+    })).toEqual({ ok: false, status: 403, reason: 'parent_entity_access_denied' })
+    expect(await evaluateAttachmentParentEntityAccess({
+      entityId: 'messages:message',
+      action: 'manage',
+      subject: subject(['attachments.manage', 'messages.compose']),
+      em: mockEm,
+    })).toEqual({ ok: true, via: 'entity_acl' })
 
     registerAttachmentAccessResolvers([{
       moduleId: 'messages',
