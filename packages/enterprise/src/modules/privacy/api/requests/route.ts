@@ -92,7 +92,11 @@ export async function POST(req: Request) {
         ? parsed.data.organizationId
         : (ctx.actor.organizationId ?? null)
 
-  if (organizationId === null && parsed.data.tenantScopeWide !== true) {
+  if (
+    organizationId === null &&
+    parsed.data.organizationId !== null &&
+    parsed.data.tenantScopeWide !== true
+  ) {
     return privacyApiError('scope_forbidden', 403)
   }
 
