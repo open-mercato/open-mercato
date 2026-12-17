@@ -163,7 +163,18 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
           : request.post('/api/customer_accounts/login', { data: { ...data, tenantId }, headers });
       };
 
-      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
+      const firstIdentifier = `rate-limit-${randomUUID()}@test.invalid`;
+      expect((await login(firstIdentifier)).status()).toBe(401);
+
+      const identifierPoints = audience === 'staff'
+        ? process.env.RATE_LIMIT_LOGIN_POINTS
+        : process.env.RATE_LIMIT_CUSTOMER_LOGIN_POINTS;
+      if (identifierPoints === '1') {
+        const identifierLimited = await login(firstIdentifier);
+        expect(identifierLimited.status()).toBe(429);
+        expect(identifierLimited.headers()['x-ratelimit-limit']).toBe('1');
+      }
+
       expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
 
       const limited = await login(`rate-limit-${randomUUID()}@test.invalid`);
