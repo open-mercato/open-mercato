@@ -103,6 +103,8 @@ describe('messages send-email worker outbound suppression enforcement', () => {
         resolve: <T = unknown>(name: string): T => {
           if (name === 'em') return em as T
           if (name === 'eventBus') return eventBus as T
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true } as T
+          if (name === 'attachmentService') return undefined as T
           throw new Error(`Unexpected resolve: ${name}`)
         },
       },
@@ -176,6 +178,8 @@ describe('messages send-email worker outbound suppression enforcement', () => {
         resolve: <T = unknown>(name: string): T => {
           if (name === 'em') return em as T
           if (name === 'eventBus') return eventBus as T
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true } as T
+          if (name === 'attachmentService') return undefined as T
           throw new Error(`Unexpected resolve: ${name}`)
         },
       },

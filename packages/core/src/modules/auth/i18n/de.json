@@ -339,6 +339,8 @@
   "auth.acl.features.planner.manage_availability": "Manage availability",
   "auth.acl.features.planner.view": "View schedules",
   "auth.acl.features.portal.privacy_requests.submit": "Anfragen zur Löschung personenbezogener Daten im Kundenportal einreichen",
+  "auth.acl.features.portal.warranty_claims.manage": "Garantieansprüche im Portal verwalten",
+  "auth.acl.features.portal.warranty_claims.view": "Garantieansprüche im Portal anzeigen",
   "auth.acl.features.privacy.requests.evidence.view": "Zugriffsbeschränkte Nachweise zur Erfassung von Datenschutzanfragen anzeigen",
   "auth.acl.features.privacy.requests.execute": "Data-Exit-Aktionen aus Datenschutzanfragen bestätigen und einreihen",
   "auth.acl.features.privacy.requests.intake": "Datenschutzanfragen erfassen",

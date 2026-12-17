@@ -1824,7 +1824,11 @@ describe('DefaultAttachmentService privacy deletion retries', () => {
         propagateSearchDeleteFailure: true,
         coverageBaseDelta: 0,
       },
-      { rethrowHandlerErrors: true },
+      {
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        rethrowHandlerErrors: true,
+      },
     )
   })
 

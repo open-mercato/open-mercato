@@ -339,6 +339,8 @@
   "auth.acl.features.planner.manage_availability": "Manage availability",
   "auth.acl.features.planner.view": "View schedules",
   "auth.acl.features.portal.privacy_requests.submit": "Submit personal-data removal requests in customer portal",
+  "auth.acl.features.portal.warranty_claims.manage": "Manage warranty claims in the portal",
+  "auth.acl.features.portal.warranty_claims.view": "View warranty claims in the portal",
   "auth.acl.features.privacy.requests.evidence.view": "View restricted privacy request intake evidence",
   "auth.acl.features.privacy.requests.execute": "Confirm and queue Data Exit actions from privacy requests",
   "auth.acl.features.privacy.requests.intake": "Record privacy requests",
