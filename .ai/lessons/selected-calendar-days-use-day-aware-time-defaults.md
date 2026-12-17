@@ -2,7 +2,7 @@
 title: "Selected calendar days need day-aware time defaults"
 modules: ["customers"]
 areas: ["backend-ui","testing"]
-topics: ["calendar","date-time","testing"]
+topics: ["calendar","date-time","testing","fixture-clock"]
 ---
 
 # Selected calendar days need day-aware time defaults
