@@ -256,3 +256,10 @@ cases both passed (four unrelated default-profile cases intentionally skipped).
 This exploratory run is not three full QA passes. Before editing the test, the
 owned environment was stopped; SQL counts verified zero fixture Todos/action
 logs/active fixture roles, and the exact owned DB container and PIDs were gone.
+
+The dedicated quota cases now invoke the real native CLI warm-readiness probe
+immediately before their HTTP sequence and attach its `reused: true` owner proof.
+They verify the existing environment URL/owner first, and assert the entire
+probe plus quota sequence finishes inside the configured quota window. This
+prevents a short fixture window from hiding readiness consumption by expiring
+before the assertions. No second app or database is provisioned.
