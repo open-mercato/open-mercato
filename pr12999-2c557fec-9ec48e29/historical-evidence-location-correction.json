@@ -1,0 +1,117 @@
+{
+  "historicalActualHead": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+  "currentActualQaHead": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "historicalLocalFolders": [
+    "native-qa/historical-9698-round-1",
+    "native-qa/historical-9698-round-2",
+    "native-qa/historical-9698-round-3"
+  ],
+  "historicalPublicFiles": [
+    {
+      "file": "credits-verified.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/credits-verified.json",
+      "sha": "e946716992a2054d818f533b3c32e8975e8e57fc"
+    },
+    {
+      "file": "generator-1gb-target.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/generator-1gb-target.json",
+      "sha": "728e394052a41fdafc50ec1f5d28e8b91d9dcc18"
+    },
+    {
+      "file": "generator-1gb-target.log",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/generator-1gb-target.log",
+      "sha": "a2a996cf2a64916268a0d44a8b4a65da1debd0ae"
+    },
+    {
+      "file": "login-desktop.png",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/login-desktop.png",
+      "sha": "6bb3a585c2bf49f938b4814c9c56bfe60b554d5e"
+    },
+    {
+      "file": "native-cleanup.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/native-cleanup.json",
+      "sha": "ea083aa49d7f7e15c2d0498c3f42d0da829edb6e"
+    },
+    {
+      "file": "native-environment-proof.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/native-environment-proof.json",
+      "sha": "738bc855eb7402ff90994c0a5f4dfb4016cc7b6a"
+    },
+    {
+      "file": "native-manifest.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/native-manifest.json",
+      "sha": "5347313e360834ee85b6547f6a262f6f4160f51b"
+    },
+    {
+      "file": "native-three-round-summary.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/native-three-round-summary.json",
+      "sha": "c9fc2505893cc5c211cac485f48bd4ebe1a8329c"
+    },
+    {
+      "file": "round-1-login-mobile.png",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-1-login-mobile.png",
+      "sha": "c9d856d0b77d1159fb86bf88b10639c70edd548b"
+    },
+    {
+      "file": "round-1-quota-raw.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-1-quota-raw.json",
+      "sha": "ace4679d1bbff63a6f4eaedbf248eb4d1282568b"
+    },
+    {
+      "file": "round-1-recovery-raw.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-1-recovery-raw.json",
+      "sha": "09c77f1576022f9ffbb3ca5a887ada6c9e515353"
+    },
+    {
+      "file": "round-1-runtime.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-1-runtime.json",
+      "sha": "9a162933c6c236b4c08b7244eb0c6464e84d333b"
+    },
+    {
+      "file": "round-2-login-mobile.png",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-2-login-mobile.png",
+      "sha": "c9d856d0b77d1159fb86bf88b10639c70edd548b"
+    },
+    {
+      "file": "round-2-quota-raw.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-2-quota-raw.json",
+      "sha": "1663582f070f6bb096273e2b21019de5b11b83e2"
+    },
+    {
+      "file": "round-2-recovery-raw.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-2-recovery-raw.json",
+      "sha": "81322285d691cbd56452d0fe89bcec9fdffa6a48"
+    },
+    {
+      "file": "round-2-runtime.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-2-runtime.json",
+      "sha": "0485237478d0248514c5f6c1fe9e1a639c85ac74"
+    },
+    {
+      "file": "round-3-login-mobile.png",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-3-login-mobile.png",
+      "sha": "c9d856d0b77d1159fb86bf88b10639c70edd548b"
+    },
+    {
+      "file": "round-3-quota-raw.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-3-quota-raw.json",
+      "sha": "fff2925889582d952a1d3878d61263aa34277aea"
+    },
+    {
+      "file": "round-3-recovery-raw.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-3-recovery-raw.json",
+      "sha": "255a242a8991b16525d09883d153e68639c639fa"
+    },
+    {
+      "file": "round-3-runtime.json",
+      "url": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr12999-2c557fec/pr12999-2c557fec/round-3-runtime.json",
+      "sha": "180bf468ff9c3bfb63334c9b947ae6a41d8728cb"
+    }
+  ],
+  "notes": [
+    "Historical raw JSON and original heads were not rewritten; derived local locations moved to historical folders.",
+    "Earlier historical plaintext command-id count cannot establish absence because that field is encrypted. It is not used as current evidence.",
+    "Current9ec proof uses plaintext resource identity:18 retained audits before complete owned database disposal; zero Todos/active roles.",
+    "Both historic environment and current environment were disposed; no false retained-audit zero claim."
+  ]
+}
