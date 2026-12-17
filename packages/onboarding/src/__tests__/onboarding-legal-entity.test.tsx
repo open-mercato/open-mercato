@@ -1,3 +1,5 @@
+/** @jest-environment jsdom */
+
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import OnboardingPageClient from '../modules/onboarding/frontend/onboarding/OnboardingPageClient'
@@ -20,11 +22,14 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 describe('onboarding legal entity resolution and rendering', () => {
   it('interpolates configured controller name and renders disclosure; hides disclosure when unconfigured', () => {
+    const parser = new DOMParser()
     const unconfiguredHtml = renderToStaticMarkup(
       <OnboardingPageClient onboardingEnabled={true} legalEntity={null} />,
     )
-    expect(unconfiguredHtml).toContain('the operator of this service')
-    expect(unconfiguredHtml).not.toContain('Data controller:')
+    const unconfigured = parser.parseFromString(unconfiguredHtml, 'text/html')
+    expect(unconfigured.getElementById('marketingConsent')?.closest('label')?.textContent)
+      .toContain('direct marketing from the operator of this service')
+    expect(unconfigured.body.textContent).not.toContain('Data controller:')
 
     const configuredHtml = renderToStaticMarkup(
       <OnboardingPageClient
@@ -36,7 +41,9 @@ describe('onboarding legal entity resolution and rendering', () => {
         }}
       />,
     )
-    expect(configuredHtml).toContain('direct marketing from Contoso Corp')
-    expect(configuredHtml).toContain('Data controller: Contoso Corp, 42 Harbor Way, Reg 99999')
+    const configured = parser.parseFromString(configuredHtml, 'text/html')
+    expect(configured.getElementById('marketingConsent')?.closest('label')?.textContent)
+      .toContain('direct marketing from Contoso Corp')
+    expect(configured.body.textContent).toContain('Data controller: Contoso Corp, 42 Harbor Way, Reg 99999')
   })
 })
