@@ -66,7 +66,7 @@ Remediate all five follow-up security findings reported against PR #12644 (`BUG-
 
 ### Phase 1: Prevent premature device adoption before MFA completion
 
-- [ ] 1.1 Gate login device cookie and KnownDevice adoption behind completed MFA
+- [x] 1.1 Gate login device cookie and KnownDevice adoption behind completed MFA — b477075d1e
 
 ### Phase 2: Gate user display names behind RBAC in agent_orchestrator
 
