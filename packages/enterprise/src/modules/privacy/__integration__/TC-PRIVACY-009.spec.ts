@@ -52,6 +52,7 @@ type RetentionClassItem = {
   moduleId: string
   minDays: number
   recommendedDays: number | null
+  labelKey: string | null
 }
 
 type RetentionSettingsBody = {
@@ -164,6 +165,8 @@ test('TC-PRIVACY-009: retention settings round-trip, unset, and action-log 90-da
       settingKey: ACTION_LOG_SETTING_KEY,
       days: null,
       minDays: 90,
+      recommendedDays: 365,
+      labelKey: 'audit_logs.privacy.classes.action_logs',
     })
 
     // Action-log 90-day floor rejects 89 and 0 without mutating stored settings

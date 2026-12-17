@@ -389,6 +389,6 @@
   "configs.upgrades.promotionsCodeReservationSweepSchedule.success": "Code-reservation sweep schedule is registered.",
   "configs.upgrades.retentionSchedules.cta": "Register retention schedules",
   "configs.upgrades.retentionSchedules.loading": "Registering retention schedules…",
-  "configs.upgrades.retentionSchedules.message": "Version {{version}} adds daily operational data retention schedules for enabled core modules. Existing installations do not have these schedules registered yet. Run this to register schedules for enabled modules without re-enabling any schedule an administrator has disabled.",
-  "configs.upgrades.retentionSchedules.success": "Operational retention schedules are registered for enabled core modules."
+  "configs.upgrades.retentionSchedules.message": "Version {{version}} adds daily operational data retention schedules for enabled modules. Existing installations do not have these schedules registered yet. Run this to register schedules for enabled modules without re-enabling any schedule an administrator has disabled.",
+  "configs.upgrades.retentionSchedules.success": "Operational retention schedules are registered for enabled modules."
 }

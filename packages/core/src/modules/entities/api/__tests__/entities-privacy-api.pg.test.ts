@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomEntity, CustomEntityStorage, CustomFieldDef } from '../../data/entities'
 import { createEntitiesCustomRecordsPrivacyHandler } from '../../lib/custom-entity-privacy-handler'
 
@@ -71,7 +72,7 @@ describeWithPostgres('GET/POST /api/entities/entities privacyPolicy API persiste
       dbName: 'entities_privacy_api_test',
       user: 'entities_privacy_api_test',
       password: 'entities_privacy_api_test',
-      entities: [CustomEntity, CustomEntityStorage, CustomFieldDef],
+      entities: [Tenant, Organization, CustomEntity, CustomEntityStorage, CustomFieldDef],
     })
     await orm.schema.create()
   }, 120_000)
@@ -89,7 +90,10 @@ describeWithPostgres('GET/POST /api/entities/entities privacyPolicy API persiste
     activeAuth = { sub: randomUUID(), tenantId, orgId, isSuperAdmin: false }
 
     const setupEm = orm.em.fork()
+    const tenant = setupEm.create(Tenant, { id: tenantId, name: 'Privacy test tenant' })
     setupEm.persist([
+      tenant,
+      setupEm.create(Organization, { id: orgId, tenant, name: 'Privacy test organization' }),
       setupEm.create(CustomFieldDef, {
         entityId,
         key: 'person_id',
@@ -243,7 +247,11 @@ describeWithPostgres('GET/POST /api/entities/entities privacyPolicy API persiste
     const now = new Date()
 
     const setupEm = orm.em.fork()
+    const tenant = setupEm.create(Tenant, { id: tenantId, name: 'Tombstone test tenant' })
     setupEm.persist([
+      tenant,
+      setupEm.create(Organization, { id: orgA, tenant, name: 'Organization with tombstone' }),
+      setupEm.create(Organization, { id: orgB, tenant, name: 'Organization inheriting the tenant field' }),
       // Active tenant-level field definition
       setupEm.create(CustomFieldDef, {
         entityId,

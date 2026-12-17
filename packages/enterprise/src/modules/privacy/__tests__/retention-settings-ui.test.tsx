@@ -12,7 +12,7 @@ import {
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (_key: string, fallback?: string, params?: Record<string, string | number>) => {
-    let text = fallback ?? _key
+    let text = _key === 'archive.privacy.classes.case_files' ? 'Archived case files' : fallback ?? _key
     if (params) {
       for (const [k, v] of Object.entries(params)) {
         text = text.replaceAll(`{${k}}`, String(v))
@@ -49,11 +49,12 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 const sampleSnapshot = {
   classes: [
     {
-      classId: 'audit_logs.action_logs',
-      settingKey: 'audit_logs.retention.actionLogDays',
+      classId: 'archive.case_files',
+      settingKey: 'archive.retention.caseFileDays',
       days: null,
-      moduleId: 'audit_logs',
-      minDays: 90,
+      moduleId: 'archive',
+      labelKey: 'archive.privacy.classes.case_files',
+      minDays: 183,
       recommendedDays: 365,
     },
     {
@@ -61,6 +62,7 @@ const sampleSnapshot = {
       settingKey: 'sales.retention.commercialRecordsDays',
       days: 180,
       moduleId: 'sales',
+      labelKey: null,
       minDays: 1,
       recommendedDays: null,
     },
@@ -74,7 +76,7 @@ describe('PrivacyRetentionSettingsClient', () => {
     capturedCrudFormProps = null
   })
 
-  it('passes version zero to CrudForm before first save, validates 90-day floor, and updates lock token after save', async () => {
+  it('passes version zero to CrudForm before first save, validates 183-day floor, and updates lock token after save', async () => {
     render(
       <PrivacyRetentionSettingsClient
         initialSettings={sampleSnapshot}
@@ -88,21 +90,26 @@ describe('PrivacyRetentionSettingsClient', () => {
     )
     expect(capturedCrudFormProps?.requestLocalMutations).toBe(true)
 
-    const actionLogFieldId = toRetentionFieldId('audit_logs.retention.actionLogDays')
+    const archiveFieldId = toRetentionFieldId('archive.retention.caseFileDays')
     const salesFieldId = toRetentionFieldId('sales.retention.commercialRecordsDays')
 
-    // Client-side 90-day floor validation
+    expect(screen.getByText('Archived case files (days)')).toBeTruthy()
+    expect(screen.getByText('Documents (days)')).toBeTruthy()
+    expect(capturedCrudFormProps?.fields.find((field) => field.id === archiveFieldId)?.description)
+      .toContain('Minimum 183 days when enabled. Leave empty to keep records. Recommended: 365 days.')
+
+    // Client-side 183-day floor validation
     const writeMock = jest.fn()
     await expect(
       capturedCrudFormProps!.onSubmit!(
-        { [actionLogFieldId]: 89, [salesFieldId]: 180 },
+        { [archiveFieldId]: 182, [salesFieldId]: 180 },
         {
           mutation: { write: writeMock, request: jest.fn() },
         },
       ),
     ).rejects.toMatchObject({
       fieldErrors: {
-        [actionLogFieldId]: expect.stringContaining('90'),
+        [archiveFieldId]: expect.stringContaining('183'),
       },
     })
     expect(writeMock).not.toHaveBeenCalled()
@@ -122,7 +129,7 @@ describe('PrivacyRetentionSettingsClient', () => {
 
     await act(async () => {
       await capturedCrudFormProps!.onSubmit!(
-        { [actionLogFieldId]: '365', [salesFieldId]: '' },
+        { [archiveFieldId]: '365', [salesFieldId]: '' },
         {
           mutation: { write: writeMock, request: jest.fn() },
         },
@@ -133,7 +140,7 @@ describe('PrivacyRetentionSettingsClient', () => {
       '/api/privacy/settings',
       {
         days: {
-          'audit_logs.retention.actionLogDays': 365,
+          'archive.retention.caseFileDays': 365,
           'sales.retention.commercialRecordsDays': null,
         },
       },

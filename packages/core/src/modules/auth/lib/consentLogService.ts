@@ -23,7 +23,10 @@ export type ConsentDocumentSnapshot = {
   contentHash?: string | null
 }
 
+export class ConsentWithdrawalConflict extends Error {}
+
 export type RecordConsentInput = {
+  expectedGrantUpdatedAt?: Date
   userId: string
   tenantId?: string | null
   organizationId?: string | null
@@ -33,6 +36,7 @@ export type RecordConsentInput = {
   source?: string | null
   ipAddress?: string | null
   document?: ConsentDocumentSnapshot | null
+  label?: { key: string; hash: string } | null
   idempotencyKey: string
 }
 
@@ -185,6 +189,28 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         }
       }
 
+      const decryptScope = { tenantId, organizationId }
+      let projection = await findOneWithDecryption(
+        txEm,
+        UserConsent,
+        {
+          userId,
+          tenantId,
+          consentType: input.consentType,
+        } as FilterQuery<UserConsent>,
+        undefined,
+        decryptScope,
+      )
+
+      if (input.expectedGrantUpdatedAt && (
+        !projection?.isGranted
+        || (projection.organizationId ?? null) !== organizationId
+        || (projection.updatedAt ?? projection.createdAt).getTime() !== input.expectedGrantUpdatedAt.getTime()
+        || projection.deletedAt
+      )) {
+        throw new ConsentWithdrawalConflict()
+      }
+
       const eventIntegrityHash = computeConsentEventIntegrityHash({
         subjectRef,
         tenantId,
@@ -196,6 +222,8 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         documentKind: docKind,
         documentVersion: docVersion,
         documentContentHash: docHash,
+        labelKey: input.label?.key,
+        labelHash: input.label?.hash,
       })
 
       let insertedEventId: string
@@ -214,6 +242,8 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
             documentKind: docKind,
             documentVersion: docVersion,
             documentContentHash: docHash,
+            labelKey: input.label?.key ?? null,
+            labelHash: input.label?.hash ?? null,
             idempotencyKey,
             integrityHash: eventIntegrityHash,
             anonymizedAt: null,
@@ -237,19 +267,6 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
           deduplicated: true,
         }
       }
-
-      const decryptScope = { tenantId, organizationId }
-      let projection = await findOneWithDecryption(
-        txEm,
-        UserConsent,
-        {
-          userId,
-          tenantId,
-          consentType: input.consentType,
-        } as FilterQuery<UserConsent>,
-        undefined,
-        decryptScope,
-      )
 
       const isGranted = input.action === 'granted'
       const grantedAt = isGranted ? occurredAt : (projection?.grantedAt ?? null)

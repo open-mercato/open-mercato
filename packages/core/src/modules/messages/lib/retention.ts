@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -159,15 +160,11 @@ export async function registerMessagesRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: MESSAGES_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: MESSAGES_RETENTION_SCHEDULE_KEY,
-      name: 'Messages access token retention prune',
-      description: 'Prunes expired message access tokens on an installation-wide daily schedule.',
-    },
+    MESSAGES_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

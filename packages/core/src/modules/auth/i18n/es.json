@@ -630,6 +630,8 @@
   "auth.consents.types.marketing_email": "Correo de marketing",
   "auth.consents.types.privacy": "Política de privacidad",
   "auth.consents.types.terms": "Términos de servicio",
+  "auth.consents.withdrawal.error": "No se pudo cargar ni actualizar el consentimiento para correos comerciales.",
+  "auth.consents.withdrawal.record": "Registrar retirada",
   "auth.email": "Correo electrónico",
   "auth.email.invite.body": "Un administrador ha creado una cuenta para ti. Haz clic en el siguiente enlace para establecer tu contraseña. Este enlace caducará en 48 horas.",
   "auth.email.invite.cta": "Configurar contraseña",

@@ -27,6 +27,7 @@ import {
   uniqueClientIp,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createExportOrganization } from './helpers/dataExit'
 
 export type SeededModuleRecord = {
@@ -68,10 +69,8 @@ export type TandemControlBundle = {
 }
 
 export type OfficialModulesRegistryStatus = {
-  manifestPath: string | null
-  submodulePath: string | null
   submoduleInstalled: boolean
-  available: string[]
+  installed: string[]
   activated: string[]
 }
 
@@ -89,7 +88,6 @@ export type DisposableS3Emulator = {
 export type TandemFixtureBundle = {
   org: { id: string; name: string; tenantId: string; remove: () => Promise<unknown> }
   enabledModules: string[]
-  unavailableOptionalModules: string[]
   officialModulesRegistry: OfficialModulesRegistryStatus
   s3Emulator: DisposableS3Emulator | null
   target: TandemSubjectIdentity
@@ -231,7 +229,7 @@ export const OPTIONAL_CLOSURE_MODULES = [
 
 /**
  * Modules whose privacy classes are either post-erase infrastructure,
- * indirect owner-delegated stubs, or staff-attribution-only (non-exportable).
+ * indirect owner-delegated stubs, or retained records without subject export.
  */
 export const NON_SEEDED_PRIVACY_CLASS_IDS = new Set([
   'attachments.files',
@@ -248,6 +246,7 @@ export const NON_SEEDED_PRIVACY_CLASS_IDS = new Set([
   'sso.staff_attribution',
   'documents.staff_attribution',
   'customer_groups.credit_retention',
+  'customer_groups.purchase_approvals',
   'data_exit.requests',
 ])
 
@@ -309,40 +308,25 @@ function findRepoRoot(): string | null {
 
 export function inspectOfficialModulesRegistry(): OfficialModulesRegistryStatus {
   const repoRoot = findRepoRoot()
-  if (!repoRoot) {
-    return {
-      manifestPath: null,
-      submodulePath: null,
-      submoduleInstalled: false,
-      available: [],
-      activated: [],
-    }
-  }
+  if (!repoRoot) return { submoduleInstalled: false, installed: [], activated: [] }
   const manifestPath = resolve(repoRoot, 'official-modules.json')
-  if (!existsSync(manifestPath)) {
-    return {
-      manifestPath: null,
-      submodulePath: null,
-      submoduleInstalled: false,
-      available: [],
-      activated: [],
-    }
-  }
   const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
     path?: string
-    available?: unknown
-    activated?: unknown
+    activated?: string[]
   }
+  const localPath = resolve(repoRoot, 'official-modules.local.json')
+  const local = existsSync(localPath)
+    ? JSON.parse(readFileSync(localPath, 'utf8')) as { activated?: string[] }
+    : {}
+  const suffixes = [...new Set([...(raw.activated ?? []), ...(local.activated ?? [])].map((suffix) => suffix.trim()).filter(Boolean))]
   const submodulePath = resolve(repoRoot, raw.path ?? 'external/official-modules')
-  const available = Array.isArray(raw.available) ? raw.available.map(String) : []
-  const activated = Array.isArray(raw.activated) ? raw.activated.map(String) : []
-  const submoduleInstalled = existsSync(submodulePath) && existsSync(resolve(submodulePath, 'package.json'))
+  const submoduleInstalled = existsSync(resolve(submodulePath, 'package.json'))
   return {
-    manifestPath,
-    submodulePath,
     submoduleInstalled,
-    available,
-    activated,
+    installed: suffixes
+      .filter((suffix) => existsSync(resolve(submodulePath, 'packages', suffix, 'package.json')))
+      .map((suffix) => suffix.replaceAll('-', '_')),
+    activated: suffixes.map((suffix) => suffix.replaceAll('-', '_')),
   }
 }
 
@@ -574,6 +558,48 @@ export async function startDisposableS3Emulator(bucket: string): Promise<Disposa
   }
 }
 
+function registerAttachmentCleanup(
+  request: APIRequestContext,
+  token: string,
+  org: { id: string; tenantId: string },
+  partitionCode: string,
+  cleanup: Array<() => Promise<unknown>>,
+  emulator?: DisposableS3Emulator,
+): void {
+  const readRows = () =>
+    withClient((client) => client.query<{ id: string; storage_path: string }>(
+      'select id, storage_path from attachments where tenant_id = $1 and organization_id = $2 and partition_code = $3',
+      [org.tenantId, org.id, partitionCode],
+    ))
+
+  cleanup.push(async () => {
+    const { rows } = await readRows()
+    const failures: unknown[] = []
+    for (const row of rows) {
+      try {
+        const response = await apiRequestWithSelectedOrg(request, 'DELETE', `/api/attachments?id=${row.id}`, {
+          token,
+          selectedOrgId: org.id,
+        })
+        expect(response.ok(), `Attachment ${row.id} teardown returned ${response.status()}: ${await response.text()}`).toBe(true)
+        if (emulator) {
+          expect(emulator.hasObject(row.storage_path), `S3 fixture object ${row.storage_path} must be removed`).toBe(false)
+        }
+        const readback = await apiRequestWithSelectedOrg(request, 'GET', `/api/attachments/file/${row.id}`, {
+          token,
+          selectedOrgId: org.id,
+        })
+        expect(readback.status(), `Deleted attachment ${row.id} must be unavailable`).toBe(404)
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    const remaining = (await readRows()).rows.map(({ id }) => id)
+    if (remaining.length) failures.push(new Error(`Fixture partition ${partitionCode} retains attachment rows: ${remaining.join(', ')}`))
+    if (failures.length) throw new AggregateError(failures, `Attachment teardown failed for ${partitionCode}`)
+  })
+}
+
 async function createAttachmentPartition(
   org: { id: string; tenantId: string },
   partitionCode: string,
@@ -730,12 +756,6 @@ async function createIdentityBundle(input: {
   })
 
   cleanup.unshift(() => deleteUserIfExists(request, superToken, staffUserId))
-  cleanup.unshift(async () => {
-    await apiRequestWithSelectedOrg(request, 'DELETE', `/api/attachments?id=${personAttachment.id}`, {
-      token: superToken,
-      selectedOrgId: org.id,
-    }).catch(() => undefined)
-  })
 
   // 3. Log in as staff user (creates real session + token) and create linked staff team member
   const [staffToken, teamMemberRes] = await Promise.all([
@@ -800,9 +820,9 @@ async function createIdentityBundle(input: {
 export async function seedTandemPrivacyFixtures(
   request: APIRequestContext,
   superToken: string,
-  sharedCleanup?: Array<() => Promise<unknown>>,
+  cleanup: Array<() => Promise<unknown>>,
+  attachmentCleanup: Array<() => Promise<unknown>>,
 ): Promise<TandemFixtureBundle> {
-  const cleanup = sharedCleanup ?? []
   const org = await createExportOrganization(request, superToken)
   cleanup.unshift(org.remove)
 
@@ -818,11 +838,27 @@ export async function seedTandemPrivacyFixtures(
 
   const unavailableOptionalModules = OPTIONAL_CLOSURE_MODULES.filter((mod) => !enabledSet.has(mod))
   const officialModulesRegistry = inspectOfficialModulesRegistry()
+  const strictClosure = parseBooleanToken(process.env.OM_PRIVACY_CLOSURE_REQUIRE_ALL_MODULES) === true
+  if (strictClosure) {
+    expect(unavailableOptionalModules, 'Enable all optional tandem owners for strict closure').toEqual([])
+    expect(officialModulesRegistry.submoduleInstalled, 'Strict closure requires the official-modules checkout').toBe(true)
+    expect(officialModulesRegistry.activated.length, 'Strict closure requires at least one active official module').toBeGreaterThan(0)
+    expect(
+      officialModulesRegistry.activated.filter((moduleId) => !officialModulesRegistry.installed.includes(moduleId)),
+      'Activated official packages are missing from the checkout',
+    ).toEqual([])
+    expect(enabledSet.has('example'), 'Enable the downstream reference module example').toBe(true)
+  }
+  expect(
+    officialModulesRegistry.activated.filter((moduleId) => !enabledSet.has(moduleId)),
+    'Activated official modules are missing from the live data_exit options',
+  ).toEqual([])
 
   const suffix = randomUUID().replaceAll('-', '').slice(0, 10)
   const controlSuffix = randomUUID().replaceAll('-', '').slice(0, 10)
   const customFieldKey = `qa_tandem_nid_${suffix}`
   const partitionCode = `qa_tandem_${suffix}`
+  registerAttachmentCleanup(request, superToken, org, partitionCode, attachmentCleanup)
 
   const ids: TandemFixtureBundle['ids'] = {
     commercialOrderId: '',
@@ -923,7 +959,21 @@ export async function seedTandemPrivacyFixtures(
     const s3Bucket = `qa-tandem-privacy-${suffix}`
     const emulator = await startDisposableS3Emulator(s3Bucket)
     // Push emulator close to the END of cleanup so it remains reachable while all fixture/run cleanups execute
-    cleanup.push(() => emulator.close())
+    cleanup.push(async () => {
+      try {
+        for (const key of emulator.listKeys()) {
+          const objectPath = key.split('/').map(encodeURIComponent).join('/')
+          const response = await fetch(`${emulator.endpoint}/${emulator.bucket}/${objectPath}`, {
+            method: 'DELETE',
+            signal: AbortSignal.timeout(5_000),
+          })
+          expect(response.status, `Disposable S3 teardown of ${key}`).toBe(204)
+        }
+        expect(emulator.listKeys(), 'Disposable S3 bucket must be empty before shutdown').toEqual([])
+      } finally {
+        await emulator.close()
+      }
+    })
 
     // Save S3 credentials via real Integration Marketplace HTTP API using fixture-only keys
     const saveS3CredsRes = await apiRequestWithSelectedOrg(request, 'PUT', '/api/integrations/storage_s3/credentials', {
@@ -960,6 +1010,7 @@ export async function seedTandemPrivacyFixtures(
     )
 
     const partCode = `qa_tandem_s3_${suffix}`
+    registerAttachmentCleanup(request, superToken, org, partCode, attachmentCleanup, emulator)
     const [healthRes] = await Promise.all([
       // Verify live S3 health check against the disposable emulator (requires OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true)
       apiRequestWithSelectedOrg(request, 'POST', '/api/integrations/storage_s3/health', {
@@ -1406,12 +1457,6 @@ export async function seedTandemPrivacyFixtures(
         await c.query('delete from sales_quotes where id = $1', [ids.quoteId])
       }),
     )
-    cleanup.unshift(async () => {
-      await apiRequestWithSelectedOrg(request, 'DELETE', `/api/attachments?id=${quoteAttachment.id}`, {
-        token: superToken,
-        selectedOrgId: org.id,
-      }).catch(() => undefined)
-    })
 
     seededModules.push({
       moduleId: 'sales',
@@ -2459,17 +2504,6 @@ export async function seedTandemPrivacyFixtures(
         ids.controlS3AttachmentKey = s3Rows.rows.find((row) => row.id === controlS3Attachment.id)?.storage_path
         expect(ids.targetS3AttachmentKey, 'Target S3 attachment must have a storage_path').toBeTruthy()
         expect(ids.controlS3AttachmentKey, 'Control S3 attachment must have a storage_path').toBeTruthy()
-
-        cleanup.unshift(async () => {
-          await apiRequestWithSelectedOrg(request, 'DELETE', `/api/attachments?id=${targetS3Attachment.id}`, {
-            token: superToken,
-            selectedOrgId: org.id,
-          }).catch(() => undefined)
-          await apiRequestWithSelectedOrg(request, 'DELETE', `/api/attachments?id=${controlS3Attachment.id}`, {
-            token: superToken,
-            selectedOrgId: org.id,
-          }).catch(() => undefined)
-        })
       })(),
     )
   }
@@ -3152,10 +3186,20 @@ export async function seedTandemPrivacyFixtures(
     writePath: 'api',
   })
 
+  if (strictClosure) {
+    for (const moduleId of [...officialModulesRegistry.activated, 'example']) {
+      expect(
+        seededModules.some((fixture) =>
+          fixture.moduleId === moduleId && fixture.classIds.length > 0 && fixture.expectedExportSections.length > 0,
+        ),
+        `Strict closure requires an export and erasure fixture for "${moduleId}"`,
+      ).toBe(true)
+    }
+  }
+
   return {
     org,
     enabledModules,
-    unavailableOptionalModules,
     officialModulesRegistry,
     s3Emulator,
     target,

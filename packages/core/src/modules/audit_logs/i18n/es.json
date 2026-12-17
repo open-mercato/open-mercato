@@ -92,6 +92,7 @@
   "audit_logs.filters.undoable_only": "Solo deshacibles",
   "audit_logs.hint.view_self_only": "Solo se muestran sus propios cambios. Contacte a un administrador para un acceso más amplio.",
   "audit_logs.nav.title": "Registros de auditoría",
+  "audit_logs.privacy.classes.action_logs": "Registros de acciones",
   "audit_logs.summary.active": "Activo",
   "audit_logs.summary.change": "{field}: {from} → {to}",
   "audit_logs.summary.count": "Campos modificados: {count}",

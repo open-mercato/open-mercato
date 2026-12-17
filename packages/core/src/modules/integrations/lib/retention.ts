@@ -13,11 +13,12 @@ import {
   type RetentionPruneLogger,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   computeRetentionCutoff,
   DAY_MS,
@@ -298,16 +299,11 @@ export async function registerIntegrationsRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: INTEGRATIONS_MODULE_ID,
-      queue: INTEGRATION_LOG_PRUNER_QUEUE,
-      key: INTEGRATION_LOG_PRUNER_SCHEDULE_KEY,
-      name: 'Integration logs retention prune',
-      description: 'Prunes expired integration logs on an installation-wide daily schedule.',
-      targetPayload: {},
-    },
+    INTEGRATIONS_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

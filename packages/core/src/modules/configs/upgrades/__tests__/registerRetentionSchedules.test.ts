@@ -14,34 +14,55 @@ import en from '../../i18n/en.json'
 import es from '../../i18n/es.json'
 import ko from '../../i18n/ko.json'
 import pl from '../../i18n/pl.json'
-import {
-  CORE_RETENTION_SCHEDULE_REGISTRARS,
-  registerCoreRetentionSchedules,
-  type CoreRetentionScheduleRegistrar,
-} from '../../lib/retention-schedules'
+import { registerCoreRetentionSchedules } from '../../lib/retention-schedules'
 import configsUpgrades, { upgradeActions } from '../../upgrades'
 import action from '../0.11.0-register-retention-schedules'
 
+import auth from '@open-mercato/core/modules/auth/privacy'
+import messages from '@open-mercato/core/modules/messages/privacy'
+import customerAccounts from '@open-mercato/core/modules/customer_accounts/privacy'
+import integrations from '@open-mercato/core/modules/integrations/privacy'
+import queryIndex from '@open-mercato/core/modules/query_index/privacy'
+import pushNotifications from '@open-mercato/core/modules/push_notifications/privacy'
+import progress from '@open-mercato/core/modules/progress/privacy'
+import dataSync from '@open-mercato/core/modules/data_sync/privacy'
+import syncExcel from '@open-mercato/core/modules/sync_excel/privacy'
+import businessRules from '@open-mercato/core/modules/business_rules/privacy'
+import communicationChannels from '@open-mercato/core/modules/communication_channels/privacy'
+import paymentGateways from '@open-mercato/core/modules/payment_gateways/privacy'
+import inboxOps from '@open-mercato/core/modules/inbox_ops/privacy'
+import notifications from '@open-mercato/core/modules/notifications/privacy'
+import attachments from '@open-mercato/core/modules/attachments/privacy'
+import forms from '@open-mercato/core/modules/forms/privacy'
+import webhooks from '../../../../../../webhooks/src/modules/webhooks/privacy'
+import onboarding from '../../../../../../onboarding/src/modules/onboarding/privacy'
+import aiAssistant from '@open-mercato/ai-assistant/modules/ai_assistant/privacy'
+
 const LOCALES: Record<string, Record<string, string>> = { de, en, es, ko, pl }
 
-const ALL_CORE_RETENTION_MODULES = [
-  'auth',
-  'messages',
-  'customer_accounts',
-  'integrations',
-  'query_index',
-  'push_notifications',
-  'progress',
-  'data_sync',
-  'sync_excel',
-  'business_rules',
-  'communication_channels',
-  'payment_gateways',
-  'inbox_ops',
-  'notifications',
-  'attachments',
-  'forms',
-] as const
+const MODULE_PRIVACY = {
+  auth,
+  messages,
+  customer_accounts: customerAccounts,
+  integrations,
+  query_index: queryIndex,
+  push_notifications: pushNotifications,
+  progress,
+  data_sync: dataSync,
+  sync_excel: syncExcel,
+  business_rules: businessRules,
+  communication_channels: communicationChannels,
+  payment_gateways: paymentGateways,
+  inbox_ops: inboxOps,
+  notifications,
+  attachments,
+  forms,
+  webhooks,
+  onboarding,
+  ai_assistant: aiAssistant,
+} satisfies Record<string, NonNullable<Module['privacy']>>
+
+const RETENTION_MODULE_IDS = Object.keys(MODULE_PRIVACY)
 
 const EXPECTED_SCHEDULES = [
   {
@@ -146,6 +167,24 @@ const EXPECTED_SCHEDULES = [
     targetQueue: 'forms-retention-purge',
     targetPayload: {},
   },
+  {
+    key: 'webhooks:retention-prune',
+    sourceModule: 'webhooks',
+    targetQueue: 'retention-prune',
+    targetPayload: { module: 'webhooks' },
+  },
+  {
+    key: 'onboarding:retention-prune',
+    sourceModule: 'onboarding',
+    targetQueue: 'retention-prune',
+    targetPayload: { module: 'onboarding' },
+  },
+  {
+    key: 'ai_assistant:retention-prune',
+    sourceModule: 'ai_assistant',
+    targetQueue: 'retention-prune',
+    targetPayload: { module: 'ai_assistant' },
+  },
 ] as const
 
 type StoredScheduleRow = RetentionScheduleRegistration & { isEnabled: boolean }
@@ -175,7 +214,7 @@ function createSchedulerHarness() {
 }
 
 function buildModules(ids: string[]): Module[] {
-  return ids.map((id) => ({ id }))
+  return ids.map((id) => ({ id, privacy: (MODULE_PRIVACY as Record<string, Module['privacy']>)[id] }))
 }
 
 describe('configs.register-retention-schedules upgrade action', () => {
@@ -207,7 +246,7 @@ describe('configs.register-retention-schedules upgrade action', () => {
   })
 
   it.each(Object.keys(LOCALES))(
-    'provides non-empty translations in %s for all upgrade action and optionalRequires keys',
+    'provides non-empty translations in %s for all upgrade action keys',
     (locale) => {
       const dict = LOCALES[locale]
       const requiredKeys = [
@@ -215,21 +254,6 @@ describe('configs.register-retention-schedules upgrade action', () => {
         action.ctaKey,
         action.successKey,
         action.loadingKey!,
-        'configs.optionalRequires.attachments',
-        'configs.optionalRequires.business_rules',
-        'configs.optionalRequires.communication_channels',
-        'configs.optionalRequires.customer_accounts',
-        'configs.optionalRequires.data_sync',
-        'configs.optionalRequires.forms',
-        'configs.optionalRequires.inbox_ops',
-        'configs.optionalRequires.integrations',
-        'configs.optionalRequires.messages',
-        'configs.optionalRequires.notifications',
-        'configs.optionalRequires.payment_gateways',
-        'configs.optionalRequires.progress',
-        'configs.optionalRequires.push_notifications',
-        'configs.optionalRequires.query_index',
-        'configs.optionalRequires.sync_excel',
       ]
       for (const key of requiredKeys) {
         expect(typeof dict[key]).toBe('string')
@@ -238,8 +262,8 @@ describe('configs.register-retention-schedules upgrade action', () => {
     },
   )
 
-  it('registers schedules for all enabled core modules and forwards upgrade transaction options', async () => {
-    registerModules(buildModules(['configs', ...ALL_CORE_RETENTION_MODULES]))
+  it('registers schedules for all enabled core and external modules and forwards upgrade transaction options', async () => {
+    registerModules(buildModules(['configs', ...RETENTION_MODULE_IDS]))
     const { rows, register, container } = createSchedulerHarness()
     const em = { marker: 'upgrade-tx' } as unknown as EntityManager
     const deferAfterCommit = jest.fn()
@@ -280,14 +304,16 @@ describe('configs.register-retention-schedules upgrade action', () => {
   })
 
   it('selectively registers only enabled modules and skips disabled ones', async () => {
-    const enabledSubset = ['auth', 'integrations', 'query_index', 'notifications', 'forms'] as const
+    const enabledSubset = ['auth', 'integrations', 'query_index', 'notifications', 'forms', 'ai_assistant'] as const
     registerModules(buildModules(['configs', ...enabledSubset]))
     const { rows, register, container } = createSchedulerHarness()
 
-    const summary = await registerCoreRetentionSchedules(container)
+    const summary = await registerCoreRetentionSchedules(container, {
+      modules: buildModules(RETENTION_MODULE_IDS),
+    })
 
     expect(summary.skippedModules).toEqual(
-      ALL_CORE_RETENTION_MODULES.filter((id) => !(enabledSubset as readonly string[]).includes(id)),
+      RETENTION_MODULE_IDS.filter((id) => !(enabledSubset as readonly string[]).includes(id)),
     )
     expect(summary.unavailable).toEqual([])
     expect(summary.registered.map((item) => item.key)).toEqual([
@@ -296,8 +322,9 @@ describe('configs.register-retention-schedules upgrade action', () => {
       'query_index:retention-prune',
       'notifications:retention-prune',
       'forms:retention-purge',
+      'ai_assistant:retention-prune',
     ])
-    expect(register).toHaveBeenCalledTimes(5)
+    expect(register).toHaveBeenCalledTimes(enabledSubset.length)
     for (const expected of EXPECTED_SCHEDULES) {
       const shouldExist = (enabledSubset as readonly string[]).includes(expected.sourceModule)
       expect(rows.has(stableScheduleUuid(expected.key))).toBe(shouldExist)
@@ -312,13 +339,13 @@ describe('configs.register-retention-schedules upgrade action', () => {
 
     expect(summary.registered).toEqual([])
     expect(summary.unavailable).toEqual([])
-    expect(summary.skippedModules).toEqual([...ALL_CORE_RETENTION_MODULES])
+    expect(summary.skippedModules).toEqual([])
     expect(register).not.toHaveBeenCalled()
     expect(rows.size).toBe(0)
   })
 
   it('no-ops cleanly without resolving schedulerService when scheduler is unavailable', async () => {
-    registerModules(buildModules(['configs', ...ALL_CORE_RETENTION_MODULES]))
+    registerModules(buildModules(['configs', ...RETENTION_MODULE_IDS]))
     const resolve = jest.fn()
     const container: RetentionScheduleContainer = {
       hasRegistration: () => false,
@@ -349,7 +376,7 @@ describe('configs.register-retention-schedules upgrade action', () => {
   })
 
   it('is idempotent on re-run and keeps administratively disabled schedules disabled', async () => {
-    registerModules(buildModules(['configs', ...ALL_CORE_RETENTION_MODULES]))
+    registerModules(buildModules(['configs', ...RETENTION_MODULE_IDS]))
     const { rows, register, container } = createSchedulerHarness()
     const em = { marker: 'upgrade-tx' } as unknown as EntityManager
     const deferAfterCommit = jest.fn()
@@ -373,6 +400,7 @@ describe('configs.register-retention-schedules upgrade action', () => {
       'notifications:retention-prune',
       'attachments:retention-prune',
       'forms:retention-purge',
+      'ai_assistant:retention-prune',
     ])
     for (const key of disabledKeys) {
       rows.get(stableScheduleUuid(key))!.isEnabled = false
@@ -408,54 +436,17 @@ describe('configs.register-retention-schedules upgrade action', () => {
     expect(register.mock.calls[0][1]).toBeUndefined()
   })
 
-  it('supports extending CORE_RETENTION_SCHEDULE_REGISTRARS with additional core modules', async () => {
-    registerModules(buildModules(['configs', 'auth', 'custom_audit']))
-    const { container } = createSchedulerHarness()
-    const customRegister = jest.fn(async () => ({
-      registered: true,
-      scheduleId: stableScheduleUuid('custom_audit:retention-prune'),
-      key: 'custom_audit:retention-prune',
-      queue: 'retention-prune',
-    }))
-    const extendedRegistrars: CoreRetentionScheduleRegistrar[] = [
-      ...CORE_RETENTION_SCHEDULE_REGISTRARS,
-      {
-        moduleId: 'custom_audit',
-        isEnabled: (enabledModules) => enabledModules.some((entry) => entry.id === 'custom_audit'),
-        register: customRegister,
-      },
-    ]
-
-    const summary = await registerCoreRetentionSchedules(container, {
-      registrars: extendedRegistrars,
-    })
-
-    expect(customRegister).toHaveBeenCalledTimes(1)
-    expect(summary.registered.map((item) => item.key)).toEqual([
-      'auth:retention-prune',
-      'custom_audit:retention-prune',
-    ])
-    expect(summary.skippedModules).toEqual(
-      ALL_CORE_RETENTION_MODULES.filter((id) => id !== 'auth'),
-    )
-  })
-
-  it('uses literal isModuleEnabled gates and never imports owner entities', () => {
+  it('does not import owner retention implementations or entities', () => {
     const registrarPath = path.resolve(__dirname, '../../lib/retention-schedules.ts')
-    const registrarSource = fs.readFileSync(registrarPath, 'utf8')
-    for (const registrar of CORE_RETENTION_SCHEDULE_REGISTRARS) {
-      expect(registrarSource).toContain(`isModuleEnabled('${registrar.moduleId}', enabledModules)`)
-    }
-
     const filesToCheck = [
       registrarPath,
       path.resolve(__dirname, '../0.11.0-register-retention-schedules.ts'),
       path.resolve(__dirname, '../../upgrades.ts'),
     ]
-    const entityImportPattern = /modules\/[a-z0-9_]+\/data\/entities/
+    const ownerImportPattern = /modules\/[a-z0-9_]+\/(?:data\/entities|lib\/retention)/
     for (const file of filesToCheck) {
       const source = fs.readFileSync(file, 'utf8')
-      expect(entityImportPattern.test(source)).toBe(false)
+      expect(ownerImportPattern.test(source)).toBe(false)
     }
   })
 })

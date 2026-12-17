@@ -287,6 +287,21 @@ describe('resolveKmsAdapter', () => {
     else process.env.FORMS_ENCRYPTION_MASTER_KEY = originalMasterKey
   })
 
+  it('rejects a published master key in production and allows it in development', () => {
+    const masterKey = Buffer.from('ci-ephemeral-test-forms-master-1').toString('base64')
+    expect(() => resolveKmsAdapter({
+      NODE_ENV: 'production',
+      FORMS_ENCRYPTION_MASTER_KEY: masterKey,
+    })).toThrow(expect.objectContaining({
+      name: 'PublishedEncryptionKeyError',
+      code: 'published_forms_master_key',
+    }))
+    expect(resolveKmsAdapter({
+      NODE_ENV: 'development',
+      FORMS_ENCRYPTION_MASTER_KEY: masterKey,
+    })).toBeInstanceOf(EnvMasterKeyKmsAdapter)
+  })
+
   it('selects the Env adapter when a valid master key is present', () => {
     const env = { FORMS_ENCRYPTION_MASTER_KEY: randomBytes(32).toString('base64') } as NodeJS.ProcessEnv
     expect(resolveKmsAdapter(env)).toBeInstanceOf(EnvMasterKeyKmsAdapter)

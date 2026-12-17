@@ -199,6 +199,7 @@ function createFakeSettingsService(
       tables: ['action_logs'],
       minDays: 90,
       recommendedDays: 365,
+      labelKey: null,
     },
     {
       classId: 'sales.documents',
@@ -209,6 +210,7 @@ function createFakeSettingsService(
       tables: ['sales_orders'],
       minDays: 1,
       recommendedDays: null,
+      labelKey: null,
     },
   ]
 
@@ -230,6 +232,7 @@ function createFakeSettingsService(
         moduleId: c.moduleId,
         minDays: c.minDays,
         recommendedDays: c.recommendedDays,
+        labelKey: c.labelKey,
       })),
       updatedAt: updatedAtByTenant[tenantId] ?? null,
     }),
@@ -241,6 +244,7 @@ function createFakeSettingsService(
         moduleId: c.moduleId,
         minDays: c.minDays,
         recommendedDays: c.recommendedDays,
+        labelKey: c.labelKey,
       })),
       updatedAt: updatedAtByTenant[tenantId] ?? null,
     }),

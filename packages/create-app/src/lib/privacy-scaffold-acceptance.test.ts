@@ -8,12 +8,14 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkPrivacyCoverage } from '@open-mercato/shared/modules/privacy-coverage'
+import { resolveModuleFile } from '../../../cli/src/lib/generators/scanner.js'
 import { requirePackageBuild } from './package-build-artifacts.js'
 import {
   collectPrivateEnterpriseModuleIds,
   filterIncomingContributionsMarkdown,
   filterModuleFactsForPublicScaffold,
   removeSectionFromModuleIndexMarkdown,
+  readEnabledModuleIds,
   selectModuleFactSheets,
   shouldIncludeEnterpriseModuleFacts,
 } from '../setup/tools/shared.js'
@@ -120,6 +122,38 @@ test('generated public scaffold ships only privacy-coverage.test.ts and fails on
     assert.ok(cleanReport.claimedTables >= 2, 'template example module should claim its personal-data tables')
     assert.ok(cleanReport.exemptTables >= 5, 'template example modules should declare reasoned exemptions')
 
+    const modulesConfig = path.join(target, 'src', 'modules.ts')
+    fs.writeFileSync(
+      modulesConfig,
+      fs.readFileSync(modulesConfig, 'utf8').replace(
+        'export const enabledModules: ModuleEntry[] = [',
+        "export const enabledModules: ModuleEntry[] = [\n  { id: 'example', from: '@app' },",
+      ),
+    )
+    assert.ok(readEnabledModuleIds(modulesConfig).includes('example'), 'activate the scaffolded reference module')
+    const exampleRoot = path.join(appModulesRoot, 'example')
+    const installedRoot = path.join(target, 'node_modules', '@example', 'reservations')
+    const installedSource = path.join(installedRoot, 'src', 'modules', 'reservations')
+    const installedModule = path.join(installedRoot, 'dist', 'modules', 'reservations')
+    fs.mkdirSync(installedSource, { recursive: true })
+    fs.mkdirSync(installedModule, { recursive: true })
+    fs.writeFileSync(path.join(installedSource, 'privacy.ts'), 'export default { dataClasses: [] }')
+    const imports = { appBase: '@/modules/example', pkgBase: '@example/reservations/modules/reservations' }
+
+    assert.deepEqual(
+      resolveModuleFile({ appBase: exampleRoot, pkgBase: installedModule }, imports, 'privacy.ts'),
+      { absolutePath: path.join(exampleRoot, 'privacy.ts'), fromApp: true, importPath: '@/modules/example/privacy' },
+    )
+    const installedRoots = { appBase: path.join(appModulesRoot, 'reservations'), pkgBase: installedModule }
+    assert.equal(resolveModuleFile(installedRoots, imports, 'privacy.ts'), null, 'a source mirror needs a runtime declaration')
+    const installedPrivacy = path.join(installedModule, 'privacy.js')
+    fs.writeFileSync(installedPrivacy, 'export default { dataClasses: [] }')
+    assert.deepEqual(resolveModuleFile(installedRoots, imports, 'privacy.ts'), {
+      absolutePath: installedPrivacy,
+      fromApp: false,
+      importPath: '@example/reservations/modules/reservations/privacy',
+    })
+
     // Add a new app-owned module with a snapshot table and no privacy.ts -> must fail coverage.
     const bookingsModuleDir = path.join(appModulesRoot, 'bookings')
     fs.mkdirSync(path.join(bookingsModuleDir, 'migrations'), { recursive: true })
@@ -178,7 +212,7 @@ test('generated public scaffold ships only privacy-coverage.test.ts and fails on
   }
 })
 
-test('scaffolded src/__tests__/privacy-coverage.test.ts runs under the generated jest.config.cjs and fails on an undeclared app-owned table', () => {
+test('scaffolded privacy coverage requires privacy and data-exit declarations under the generated Jest config', () => {
   const repoRoot = path.resolve(pkgRoot, '..', '..')
   const repoNodeModules = path.join(repoRoot, 'node_modules')
   const jestBin = path.join(repoNodeModules, 'jest', 'bin', 'jest.js')
@@ -240,7 +274,6 @@ Module._resolveFilename = function (request, parent, isMain, options) {
       `expected unclaimed_table error naming bookings:bookings, got:\n${failingRun.stdout}\n${failingRun.stderr}`,
     )
 
-    // Declaring privacy.ts makes the scaffolded Jest test pass again.
     fs.writeFileSync(
       path.join(bookingsDir, 'privacy.ts'),
       `export default {
@@ -252,8 +285,22 @@ Module._resolveFilename = function (request, parent, isMain, options) {
 `,
     )
 
+    const privacyOnlyRun = runScaffoldJest()
+    const privacyOnlyOutput = `${privacyOnlyRun.stdout}\n${privacyOnlyRun.stderr}`
+    assert.equal(privacyOnlyRun.status, 1, `privacy-only scaffold must fail coverage:\n${privacyOnlyOutput}`)
+    assert.match(privacyOnlyOutput, /bookings\/data-exit\.ts/)
+    assert.doesNotMatch(privacyOnlyOutput, /\[unclaimed_table\]/)
+
+    fs.writeFileSync(
+      path.join(bookingsDir, 'data-exit.ts'),
+      `import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+`,
+    )
+
     const passingRun = runScaffoldJest()
-    assert.equal(passingRun.status, 0, `scaffolded Jest test must pass once privacy.ts declares the table:\n${passingRun.stdout}\n${passingRun.stderr}`)
+    assert.equal(passingRun.status, 0, `scaffolded Jest test must pass with both declarations:\n${passingRun.stdout}\n${passingRun.stderr}`)
   } finally {
     fs.rmSync(parent, { recursive: true, force: true })
   }
@@ -431,19 +478,143 @@ test('empty preset scaffold receives privacy-coverage.test.ts and excludes priva
   }
 })
 
-test('standalone privacy guidance and create-app managed harness assets stay complete and in parity with dist/agentic', () => {
+test('standalone privacy guidance and create-app managed harness assets stay complete and in parity with dist/agentic', async () => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'om-privacy-guidance-parity-'))
   try {
     const target = path.join(parent, 'guidance-app')
     runCreateApp(target)
 
     const agentsMd = fs.readFileSync(path.join(target, 'AGENTS.md'), 'utf8')
-    assert.match(agentsMd, /privacy\.ts/)
+    assert.match(agentsMd, /privacy\.ts.*data-exit\.ts.*tableless/)
     assert.match(agentsMd, /yarn test/)
 
+    const cases = JSON.parse(fs.readFileSync(path.join(target, '.ai', 'harness', 'cases.json'), 'utf8')) as Array<{
+      id: string
+      context: { required: string[] }
+      requiredDecisions: string[]
+    }>
+    for (const [id, decision] of [
+      ['OMH-004', 'tableless-privacy-and-data-exit'],
+      ['OMH-095', 'update-privacy-and-data-exit'],
+    ]) {
+      const evaluation = cases.find((entry) => entry.id === id)
+      assert.ok(evaluation, `missing evaluation ${id}`)
+      assert.ok(evaluation.context.required.includes('.ai/guides/privacy.md'), `${id} must read the privacy guide`)
+      assert.ok(evaluation.requiredDecisions.includes(decision), `${id} must require ${decision}`)
+    }
+
+    const evaluatorPath = path.join(target, 'scripts', 'evaluate-agent-harness.mjs')
+    const { evaluateGovernanceEvidence } = await import(pathToFileURL(evaluatorPath).href) as {
+      evaluateGovernanceEvidence: (evaluation: { id: string }, response: unknown) => string[]
+    }
+    for (const id of ['OMH-004', 'OMH-095']) {
+      const result = spawnSync(process.execPath, ['scripts/evaluate-agent-harness.mjs', '--case', id], {
+        cwd: fs.realpathSync(target), encoding: 'utf8', timeout: 20_000,
+      })
+      assert.equal(result.status, 0, `${id}: ${result.stdout}\n${result.stderr}`)
+      assert.match(result.stdout, /1\/1/)
+      const evaluation = cases.find((entry) => entry.id === id)!
+      const response = { decisions: evaluation.requiredDecisions }
+      assert.equal(evaluateGovernanceEvidence(evaluation, response).length, 2, 'labels alone prove neither declaration')
+
+      const creating = id === 'OMH-004'
+      const operation = creating ? 'create' : 'update'
+      const root = creating ? 'src/modules/library' : 'src/modules/customers'
+      const privacy = {
+        path: `${root}/privacy.ts`,
+        operation,
+        declaration: JSON.stringify({ dataClasses: creating ? [] : [
+          {
+            id: 'customers.consent_events',
+            tables: ['customer_consent_events'],
+            subjectKinds: ['customers:person'],
+            identifierKinds: ['person_id'],
+            handler: 'consentPrivacyHandler',
+            eraseMode: 'anonymize',
+            capabilities: ['export', 'erase'],
+            retentionPolicy: { mode: 'controller_managed', reason: 'Operators apply the consent evidence lifecycle.' },
+          },
+          {
+            id: 'customers.consent_projection',
+            tables: [],
+            derivedStores: ['current_consent_projection'],
+            subjectKinds: ['customers:person'],
+            eraseMode: 'delete',
+            erasePhase: 'post_erase',
+            handler: 'consentProjectionCleanup',
+            capabilities: ['post_erase'],
+            retentionPolicy: { mode: 'derived_cleanup', reason: 'Remove the affected current-consent projection on erasure.' },
+          },
+        ] }),
+      }
+      const dataExit = {
+        path: `${root}/data-exit.ts`,
+        operation,
+        declaration: JSON.stringify(creating ? {} : {
+          gdprReturn: { entities: { 'customers:consent_event': { allowFields: ['channel', 'purpose', 'accepted', 'occurred_at'] } } },
+        }),
+      }
+      const score = (governanceEvidence: { privacy?: typeof privacy; dataExit?: typeof dataExit }) =>
+        evaluateGovernanceEvidence(evaluation, { ...response, governanceEvidence })
+      assert.deepEqual(score({ privacy, dataExit }), [])
+      assert.match(score({ privacy }).join(' '), /data-exit\.ts/)
+      assert.match(score({ dataExit }).join(' '), /privacy\.ts/)
+      const wrongOperation = creating ? 'update' : 'create'
+      assert.match(score({ privacy: { ...privacy, operation: wrongOperation }, dataExit }).join(' '), /privacy\.ts/)
+      assert.match(score({ privacy, dataExit: { ...dataExit, operation: wrongOperation } }).join(' '), /data-exit\.ts/)
+      assert.match(score({ privacy: { ...privacy, declaration: '{}' }, dataExit }).join(' '), /privacy\.ts/)
+      assert.match(score({ privacy, dataExit: { ...dataExit, declaration: '{"allowFields":["email"]}' } }).join(' '), /data-exit\.ts/)
+      if (!creating) {
+        const scorePrivacy = (declaration: unknown) =>
+          score({ privacy: { ...privacy, declaration: JSON.stringify(declaration) }, dataExit }).join(' ')
+        const scoreDataExit = (declaration: unknown) =>
+          score({ privacy, dataExit: { ...dataExit, declaration: JSON.stringify(declaration) } }).join(' ')
+        const configurable = JSON.parse(privacy.declaration)
+        const consent = configurable.dataClasses[0]
+        consent.retentionPolicy = { mode: 'configurable' }
+        consent.capabilities.push('retention')
+        consent.retentionSetting = 'customers.consent_retention_days'
+        assert.equal(scorePrivacy(configurable), '')
+        consent.retentionSetting = true
+        assert.match(scorePrivacy(configurable), /valid consent data class/)
+        consent.retentionSetting = ' '
+        assert.match(scorePrivacy(configurable), /valid consent data class/)
+
+        const duplicate = JSON.parse(privacy.declaration)
+        duplicate.dataClasses[1].id = duplicate.dataClasses[0].id
+        assert.match(scorePrivacy(duplicate), /distinct IDs/)
+        const declaration = JSON.parse(privacy.declaration)
+        declaration.dataClasses.pop()
+        assert.match(score({ privacy: { ...privacy, declaration: JSON.stringify(declaration) }, dataExit }).join(' '), /derived consent projection/)
+        const returnDeclaration = JSON.parse(dataExit.declaration)
+        assert.match(scoreDataExit({ ...returnDeclaration, includeTenantSharedRowsInOrgScope: true }), /default tenant scope/)
+        assert.match(scoreDataExit({ ...returnDeclaration, scope: 'global' }), /default tenant scope/)
+        assert.match(scoreDataExit({ gdprReturn: { ...returnDeclaration.gdprReturn, scope: 'global' } }), /default tenant scope/)
+        assert.match(scoreDataExit({
+          gdprReturn: { entities: {
+            ...returnDeclaration.gdprReturn.entities,
+            'sales:order': { allowFields: ['email'] },
+          } },
+        }), /only the consent-event policy/)
+        returnDeclaration.gdprReturn.entities['customers:consent_event'].scope = 'global'
+        assert.match(scoreDataExit(returnDeclaration), /GDPR return allowlist/)
+        delete returnDeclaration.gdprReturn.entities['customers:consent_event'].scope
+        returnDeclaration.gdprReturn.entities['customers:consent_event'].allowFields.push('email')
+        assert.match(score({ privacy, dataExit: { ...dataExit, declaration: JSON.stringify(returnDeclaration) } }).join(' '), /GDPR return allowlist/)
+      }
+    }
+
     const privacyGuide = fs.readFileSync(path.join(target, '.ai', 'guides', 'privacy.md'), 'utf8')
+    assert.match(privacyGuide, /privacy-bookings-example\.md/)
+    const privacyExample = fs.readFileSync(path.join(target, '.ai', 'guides', 'privacy-bookings-example.md'), 'utf8')
     for (const marker of [
       'PrivacyModuleDeclaration',
+      'DataExitModuleDeclaration',
+      'retentionPolicy',
+      'operationalRetention',
+      'tenantPurge',
+      'gdprReturn',
+      'allowNestedPaths',
       'delete',
       'anonymize',
       'legal_retention',
@@ -459,7 +630,7 @@ test('standalone privacy guidance and create-app managed harness assets stay com
       'src/__tests__/privacy-coverage.test.ts',
       'Enterprise Caller Boundary',
     ]) {
-      assert.ok(privacyGuide.includes(marker), `.ai/guides/privacy.md must document "${marker}"`)
+      assert.ok((privacyGuide + privacyExample).includes(marker), `.ai/guides/privacy.md must document "${marker}"`)
     }
     assert.equal(privacyGuide.includes('@open-mercato/enterprise'), false, 'privacy.md must stay free of private Enterprise package internals')
 
@@ -493,18 +664,26 @@ test('standalone privacy guidance and create-app managed harness assets stay com
     // Managed harness source parity: create-app/agentic/** == create-app/dist/agentic/** == scaffolded app.
     const managedPairs: Array<[string, string]> = [
       ['guides/privacy.md', '.ai/guides/privacy.md'],
+      ['guides/privacy-bookings-example.md', '.ai/guides/privacy-bookings-example.md'],
+      ['shared/scripts/evaluate-agent-harness.mjs', 'scripts/evaluate-agent-harness.mjs'],
+      ['shared/ai/harness/cases.json', '.ai/harness/cases.json'],
       ['guides/module-tool.md', '.ai/guides/module-tool.md'],
       ['guides/module-system.md', '.ai/guides/module-system.md'],
       ['shared/ai/skills/om-module-scaffold/references/data-and-migrations.md', '.ai/skills/om-module-scaffold/references/data-and-migrations.md'],
       ['shared/ai/skills/om-module-scaffold/references/discovery-surface-catalog.md', '.ai/skills/om-module-scaffold/references/discovery-surface-catalog.md'],
       ['shared/ai/skills/om-data-model-design/references/sensitive-data.md', '.ai/skills/om-data-model-design/references/sensitive-data.md'],
     ]
+    const manifest = JSON.parse(fs.readFileSync(path.join(target, '.ai', 'harness', 'manifest.json'), 'utf8')) as {
+      files: Array<{ path: string; sha256: string }>
+    }
+    const managedHashes = new Map(manifest.files.map((entry) => [entry.path, entry.sha256]))
     for (const [agenticRel, scaffoldRel] of managedPairs) {
-      const sourceContent = fs.readFileSync(path.join(pkgRoot, 'agentic', agenticRel), 'utf8')
-      const distContent = fs.readFileSync(path.join(pkgRoot, 'dist', 'agentic', agenticRel), 'utf8')
-      const scaffoldContent = fs.readFileSync(path.join(target, scaffoldRel), 'utf8')
+      const sourceContent = sha256File(path.join(pkgRoot, 'agentic', agenticRel))
+      const distContent = sha256File(path.join(pkgRoot, 'dist', 'agentic', agenticRel))
+      const scaffoldContent = sha256File(path.join(target, scaffoldRel))
       assert.equal(distContent, sourceContent, `dist/agentic/${agenticRel} must match agentic/${agenticRel}`)
       assert.equal(scaffoldContent, sourceContent, `${scaffoldRel} must match agentic/${agenticRel}`)
+      assert.equal(managedHashes.get(scaffoldRel), scaffoldContent, `manifest must match ${scaffoldRel}`)
     }
   } finally {
     fs.rmSync(parent, { recursive: true, force: true })

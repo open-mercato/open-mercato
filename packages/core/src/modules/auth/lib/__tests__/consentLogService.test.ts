@@ -1,6 +1,6 @@
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ConsentEvent, ConsentSubject, UserConsent } from '../../data/entities'
-import { createConsentLogService } from '../consentLogService'
+import { ConsentWithdrawalConflict, createConsentLogService } from '../consentLogService'
 import { verifyConsentEventIntegrityHash, verifyConsentIntegrityHash } from '../consentIntegrity'
 
 const mockEmitAuthEvent = jest.fn(async () => undefined)
@@ -122,6 +122,27 @@ describe('ConsentLogService', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.CONSENT_INTEGRITY_SECRET = 'service-test-secret'
+  })
+
+  it('records one withdrawal for the current scoped grant', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+    const scope = { userId, tenantId, organizationId: orgId, consentType: 'marketing_email' }
+    await service.record({ ...scope, action: 'granted', idempotencyKey: 'grant' })
+    const grant = store.projections[0]
+    const withdrawal = {
+      ...scope,
+      action: 'withdrawn' as const,
+      expectedGrantUpdatedAt: grant.updatedAt ?? grant.createdAt,
+      idempotencyKey: 'withdrawal',
+    }
+
+    await expect(service.record({ ...withdrawal, organizationId: docId })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
+    await expect(service.record(withdrawal)).resolves.toMatchObject({ deduplicated: false })
+    await expect(service.record(withdrawal)).resolves.toMatchObject({ deduplicated: true })
+    await expect(service.record({ ...withdrawal, idempotencyKey: 'another-withdrawal' })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
+    expect(store.events.map(({ action }) => action)).toEqual(['granted', 'withdrawn'])
+    expect(grant.isGranted).toBe(false)
   })
 
   it('dual-writes ConsentSubject, ConsentEvent (cev1), and UserConsent (v2) with document snapshot', async () => {

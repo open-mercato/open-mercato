@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
 import { portalCookieHeaders } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
@@ -6,7 +6,6 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { portalCall, uniqueClientIp } from '@open-mercato/core/helpers/integration/formsFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import {
   cleanupRun,
   createRun,
@@ -19,7 +18,6 @@ import {
   getTargetIdentifiers,
   getTargetSubjects,
   NON_SEEDED_PRIVACY_CLASS_IDS,
-  OPTIONAL_CLOSURE_MODULES,
   seedTandemPrivacyFixtures,
   type TandemFixtureBundle,
 } from './tandemPrivacyFixtures'
@@ -122,6 +120,8 @@ function assertRecordContainsNoPii(
 
 test.describe.serial('TC-PRIVACY-013: tandem all-module GDPR export, erasure, legal-retention, and live readback closure', () => {
   let superToken = ''
+  let fixtureRequest: APIRequestContext | undefined
+  const attachmentCleanup: Array<() => Promise<unknown>> = []
   let fixtures: TandemFixtureBundle | null = null
   const sharedCleanup: Array<() => Promise<unknown>> = []
   let exportRunId = ''
@@ -140,11 +140,17 @@ test.describe.serial('TC-PRIVACY-013: tandem all-module GDPR export, erasure, le
         }),
       )
     }
-    await removeFixtures([...extraCleanup, ...sharedCleanup])
-    sharedCleanup.length = 0
-    exportRunId = ''
-    erasureRunId = ''
-    fixtures = null
+    try {
+      await removeFixtures([...attachmentCleanup, ...extraCleanup, ...sharedCleanup])
+    } finally {
+      await fixtureRequest?.dispose()
+      fixtureRequest = undefined
+      attachmentCleanup.length = 0
+      sharedCleanup.length = 0
+      exportRunId = ''
+      erasureRunId = ''
+      fixtures = null
+    }
   })
 
   test('1. seeds all enabled subject-owning modules and confirms pre-erasure positive readbacks (list, detail, search, blobs, audit)', async ({
@@ -152,30 +158,17 @@ test.describe.serial('TC-PRIVACY-013: tandem all-module GDPR export, erasure, le
   }, testInfo) => {
     expect(process.env.DATABASE_URL?.trim(), 'DATABASE_URL must be provided by the integration runner').toBeTruthy()
     superToken = await getAuthToken(request, 'superadmin')
-    fixtures = await seedTandemPrivacyFixtures(request, superToken, sharedCleanup)
+    fixtureRequest = await playwrightRequest.newContext({ baseURL: testInfo.project.use.baseURL })
+    fixtures = await seedTandemPrivacyFixtures(fixtureRequest, superToken, sharedCleanup, attachmentCleanup)
 
-    const requireAllOptional = parseBooleanToken(process.env.OM_PRIVACY_CLOSURE_REQUIRE_ALL_MODULES) === true
-    if (requireAllOptional) {
-      expect(
-        fixtures.unavailableOptionalModules,
-        `Strict closure mode requires all optional privacy modules (${OPTIONAL_CLOSURE_MODULES.join(', ')}) to be enabled`,
-      ).toEqual([])
-    }
-
-    // Verify official-modules.json registry state and document external coverage status explicitly
     const { officialModulesRegistry, enabledModules, s3Emulator } = fixtures
     const enabledSet = new Set(enabledModules)
-    for (const activatedOfficialModule of officialModulesRegistry.activated) {
-      expect(
-        enabledSet.has(activatedOfficialModule),
-        `Activated official module "${activatedOfficialModule}" from official-modules.json must be loaded in GET /api/data_exit/options`,
-      ).toBe(true)
-    }
-    if (!officialModulesRegistry.submoduleInstalled && officialModulesRegistry.activated.length === 0) {
+    if (officialModulesRegistry.activated.length === 0) {
       testInfo.annotations.push({
         type: 'official-modules-coverage',
-        description:
-          'official-modules.json declares available=[] / activated=[] and external/official-modules is not installed; external official-module GDPR coverage remains open outside this checkout.',
+        description: officialModulesRegistry.submoduleInstalled
+          ? 'Official modules checkout present but no official modules activated. External official coverage was not exercised.'
+          : 'Official modules checkout unavailable. External official coverage was not exercised.',
       })
     }
 

@@ -15,11 +15,12 @@ import {
   type RetentionPrunePayload,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -158,15 +159,11 @@ export async function registerOnboardingRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: ONBOARDING_MODULE_ID,
-      queue: ONBOARDING_RETENTION_QUEUE,
-      key: ONBOARDING_RETENTION_SCHEDULE_KEY,
-      name: 'Onboarding requests retention prune',
-      description: 'Prunes expired pending and expired onboarding requests on an installation-wide daily schedule.',
-    },
+    ONBOARDING_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

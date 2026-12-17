@@ -233,7 +233,7 @@ describe('app module missing privacy.ts warning', () => {
     expect(warnings()).toContain('privacy.ts')
   })
 
-  it('does not warn when privacy.ts exists, when the module has no tables, or when quiet is set', () => {
+  it('warns for tableless app modules and respects existing declarations and quiet mode', () => {
     const declaredDir = path.join(tmpDir, 'declared')
     writeModuleFile('declared/migrations/.snapshot-open-mercato.json', JSON.stringify({ tables: [{ name: 'items' }] }))
     writeModuleFile('declared/privacy.ts', 'export default { dataClasses: [], exemptTables: { items: { reason: "x" } } }\n')
@@ -251,7 +251,9 @@ describe('app module missing privacy.ts warning', () => {
     writeModuleFile('quiet_mod/migrations/.snapshot-open-mercato.json', JSON.stringify({ tables: [{ name: 'q' }] }))
     warnIfAppModuleMissingPrivacyDeclaration('quiet_mod', quietDir, true)
 
-    expect(warnSpy).not.toHaveBeenCalled()
+    expect(warnSpy).toHaveBeenCalledTimes(2)
+    expect(warnings()).toContain('App module "empty_mod"')
+    expect(warnings()).toContain('App module "broken_mod"')
   })
 
   it('emits one non-fatal warning per offending app module during generateModuleRegistries and ignores package modules', async () => {
@@ -267,6 +269,7 @@ describe('app module missing privacy.ts warning', () => {
       JSON.stringify({ tables: [{ name: 'bookings' }] }),
     )
 
+    writeModuleFile('app/src/modules/declared_app/data-exit.ts', 'export default {}\n')
     writeModuleFile('app/src/modules/declared_app/index.ts', "export const metadata = { name: 'declared_app' }\n")
     writeModuleFile(
       'app/src/modules/declared_app/migrations/.snapshot-open-mercato.json',
@@ -312,6 +315,12 @@ describe('app module missing privacy.ts warning', () => {
     const results = await generateModuleRegistries({ resolver, quiet: false })
 
     expect(results.every((result) => result.errors.length === 0)).toBe(true)
+    const dataExitWarnings = warnSpy.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => message.includes('data-exit.ts'))
+    expect(dataExitWarnings).toHaveLength(1)
+    expect(dataExitWarnings[0]).toContain('App module "bookings"')
+
     const privacyWarnings = warnSpy.mock.calls
       .map((call) => String(call[0]))
       .filter((message) => message.includes('privacy.ts'))

@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/core'
+import { getPrivacyDeclarations, type PrivacyModuleDeclaration } from '../../modules/privacy'
+import { getEnabledModuleIds, hasEnabledModulesRegistry } from '../../security/enabledModulesRegistry'
+import { getModules } from '../modules/registry'
 import { RETENTION_PRUNE_QUEUE } from './prune'
 
 export const DEFAULT_RETENTION_SCHEDULE_CRON = '0 3 * * *'
@@ -217,4 +220,69 @@ export async function registerRetentionSchedule(
     key,
     queue: registration.targetQueue,
   }
+}
+
+export type RetentionScheduleModuleSource = {
+  id: string
+  privacy?: PrivacyModuleDeclaration
+}
+
+export interface RegisterDeclaredRetentionSchedulesOptions extends RetentionScheduleTransactionOptions {
+  modules?: ReadonlyArray<RetentionScheduleModuleSource>
+  enabledModuleIds?: Iterable<string>
+}
+
+export interface RegisterDeclaredRetentionSchedulesResult {
+  registered: RegisterRetentionScheduleResult[]
+  skippedModules: string[]
+  unavailable: RegisterRetentionScheduleResult[]
+}
+
+export async function registerModuleRetentionSchedules(
+  container: RetentionScheduleContainer | null | undefined,
+  moduleId: string,
+  declaration: Pick<PrivacyModuleDeclaration, 'operationalRetention'>,
+  options?: RetentionScheduleTransactionOptions,
+): Promise<RegisterRetentionScheduleResult[]> {
+  const results: RegisterRetentionScheduleResult[] = []
+  for (const schedule of declaration.operationalRetention ?? []) {
+    results.push(await registerRetentionSchedule(container, { ...schedule, moduleId }, options))
+  }
+  return results
+}
+
+export async function registerDeclaredRetentionSchedules(
+  container: RetentionScheduleContainer | null | undefined,
+  options?: RegisterDeclaredRetentionSchedulesOptions,
+): Promise<RegisterDeclaredRetentionSchedulesResult> {
+  const modules = options?.modules ?? getModules()
+  const enabledIds = options?.enabledModuleIds
+    ?? (hasEnabledModulesRegistry() ? getEnabledModuleIds() : undefined)
+  const enabledSet = enabledIds === undefined ? undefined : new Set(enabledIds)
+  const skippedModules: string[] = []
+  const enabledModules = modules.filter(({ id }) => {
+    if (!enabledSet || enabledSet.has(id)) return true
+    skippedModules.push(id)
+    return false
+  })
+  const { em, afterCommit } = options ?? {}
+  const txOptions = em || afterCommit
+    ? { ...(em ? { em } : {}), ...(afterCommit ? { afterCommit } : {}) }
+    : undefined
+  const registered: RegisterRetentionScheduleResult[] = []
+  const unavailable: RegisterRetentionScheduleResult[] = []
+
+  for (const declaration of getPrivacyDeclarations(enabledModules)) {
+    const results = await registerModuleRetentionSchedules(
+      container,
+      declaration.moduleId,
+      declaration,
+      txOptions,
+    )
+    for (const result of results) {
+      (result.registered ? registered : unavailable).push(result)
+    }
+  }
+
+  return { registered, skippedModules, unavailable }
 }

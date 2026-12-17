@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   computeRetentionCutoff,
   readRetentionDays,
@@ -519,18 +520,13 @@ export async function registerAttachmentsRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: ATTACHMENTS_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: ATTACHMENTS_RETENTION_SCHEDULE_KEY,
-      name: 'Attachments unused AI chat draft retention prune',
-      description:
-        'Releases unreferenced AI chat draft uploads past their retention window on an installation-wide daily schedule.',
-    },
+    ATTACHMENTS_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }
 
 export const registerRetentionSchedules = registerAttachmentsRetentionSchedule

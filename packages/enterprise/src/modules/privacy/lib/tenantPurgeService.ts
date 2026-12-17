@@ -289,8 +289,8 @@ async function loadTenantMarker(
   options: { forUpdate?: boolean } = {},
 ): Promise<TenantMarker | null> {
   const sql = options.forUpdate
-    ? 'select id, deleted_at as "deletedAt" from tenants where id = ? for update'
-    : 'select id, deleted_at as "deletedAt" from tenants where id = ?'
+    ? 'select id, deleted_at as "deletedAt" from only public.tenants where id = ? for update'
+    : 'select id, deleted_at as "deletedAt" from only public.tenants where id = ?'
   const rows = await executeRawSql<{
     id?: string
     deletedAt?: Date | string | null
@@ -306,7 +306,7 @@ async function loadAllTenantOrganizationIds(em: EntityManager, tenantId: string)
   try {
     const rows = await executeRawSql<{ id?: string }>(
       em,
-      'select id from organizations where tenant_id = ? order by id asc',
+      'select id from only public.organizations where tenant_id = ? order by id asc',
       [tenantId],
     )
     return rows
@@ -395,7 +395,7 @@ async function countTableRows(
     .fork()
     .getConnection()
     .execute(
-      `select count(*)::int as cnt from ${quoteSqlIdent(rule.table)} where ${predicate.sql}`,
+      `select count(*)::int as cnt from only public.${quoteSqlIdent(rule.table)} where ${predicate.sql}`,
       predicate.params,
     )) as Array<{ cnt?: number | string }>
   const parsed = Number(rows[0]?.cnt ?? 0)
@@ -672,7 +672,7 @@ export function createPrivacyTenantPurgeService(
         .execute(
           `select partition_code as "partitionCode", organization_id as "organizationId",
                   storage_driver as "storageDriver", count(*)::int as cnt
-           from attachments
+           from only public.attachments
            where tenant_id = ?
            group by partition_code, organization_id, storage_driver`,
           [tenantId],
@@ -739,8 +739,8 @@ export function createPrivacyTenantPurgeService(
         .getConnection()
         .execute(
           `select r.organization_id as "organizationId", count(*)::int as cnt
-           from data_exit_parts p
-           join data_exit_runs r on r.id = p.run_id
+           from only public.data_exit_parts p
+           join only public.data_exit_runs r on r.id = p.run_id
            where r.tenant_id = ? and p.storage_key is not null and length(trim(p.storage_key)) > 0
            group by r.organization_id`,
           [tenantId],
@@ -842,9 +842,9 @@ export function createPrivacyTenantPurgeService(
               .getConnection()
               .execute(
                 `select count(*)::int as cnt
-                 from agent_run_artifacts a
-                 join agent_runs r on r.id = a.run_id
-                 left join process_instances p on p.id = r.process_instance_id
+                 from only public.agent_run_artifacts a
+                 join only public.agent_runs r on r.id = a.run_id
+                 left join only public.process_instances p on p.id = r.process_instance_id
                  where a.tenant_id = ?
                    and (a.storage_key is not null or a.payload_storage_key is not null)
                    and (p.id is null or p.status not in ('completed', 'failed', 'cancelled', 'aborted', 'timed_out'))`,
@@ -1084,7 +1084,7 @@ export function createPrivacyTenantPurgeService(
       const quotedCol = quoteSqlIdent(col)
       await executeRawSql(
         em,
-        `update ${quotedTable} set ${quotedCol} = null where (${predicateSql}) and ${quotedCol} is not null`,
+        `update only public.${quotedTable} set ${quotedCol} = null where (${predicateSql}) and ${quotedCol} is not null`,
         predicateParams,
       )
     }
@@ -1092,9 +1092,9 @@ export function createPrivacyTenantPurgeService(
     let totalDeleted = 0
     while (true) {
       const sql = `with batch as (
-        select ctid from ${quotedTable} where ${predicateSql} limit ${safeBatchLimit}
+        select ctid from only public.${quotedTable} where ${predicateSql} limit ${safeBatchLimit}
       ), deleted as (
-        delete from ${quotedTable} using batch where ${quotedTable}.ctid = batch.ctid returning 1
+        delete from only public.${quotedTable} using batch where ${quotedTable}.ctid = batch.ctid returning 1
       ) select count(*)::int as cnt from deleted`
       const rows = await executeRawSql<{ cnt?: number | string }>(em, sql, predicateParams)
       const batchDeleted = Math.max(0, Math.trunc(Number(rows[0]?.cnt ?? 0)))
@@ -1326,13 +1326,13 @@ export function createPrivacyTenantPurgeService(
           currentCursor
             ? `select id, partition_code as "partitionCode", storage_path as "storagePath",
                       storage_driver as "storageDriver", organization_id as "organizationId"
-               from attachments
+               from only public.attachments
                where tenant_id = ? and id > ?
                order by id asc
                limit ${ATTACHMENT_SCAN_BATCH_SIZE}`
             : `select id, partition_code as "partitionCode", storage_path as "storagePath",
                       storage_driver as "storageDriver", organization_id as "organizationId"
-               from attachments
+               from only public.attachments
                where tenant_id = ?
                order by id asc
                limit ${ATTACHMENT_SCAN_BATCH_SIZE}`,
@@ -1351,7 +1351,7 @@ export function createPrivacyTenantPurgeService(
                 .fork()
                 .getConnection()
                 .execute(
-                  `select 1 as hit from attachments where partition_code = ? and storage_path = ? and tenant_id <> ? limit 1`,
+                  `select 1 as hit from only public.attachments where partition_code = ? and storage_path = ? and tenant_id <> ? limit 1`,
                   [row.partitionCode, storagePath, tenantId],
                 )) as Array<{ hit?: number }>
 
@@ -1380,7 +1380,7 @@ export function createPrivacyTenantPurgeService(
             await em
               .fork()
               .getConnection()
-              .execute('delete from attachments where id = ? and tenant_id = ?', [row.id, tenantId])
+              .execute('delete from only public.attachments where id = ? and tenant_id = ?', [row.id, tenantId])
             counts.files.attachmentsDeleted += 1
             counts.tables.attachments = (counts.tables.attachments ?? 0) + 1
           } catch (error) {
@@ -1419,8 +1419,8 @@ export function createPrivacyTenantPurgeService(
         .getConnection()
         .execute(
           `select p.id, p.storage_key as "storageKey", r.organization_id as "organizationId"
-           from data_exit_parts p
-           join data_exit_runs r on r.id = p.run_id
+           from only public.data_exit_parts p
+           join only public.data_exit_runs r on r.id = p.run_id
            where r.tenant_id = ? and p.storage_key is not null and length(trim(p.storage_key)) > 0
            order by p.id asc`,
           [tenantId],
@@ -1440,7 +1440,7 @@ export function createPrivacyTenantPurgeService(
           } else {
             await driver.delete(DATA_EXIT_STORAGE_PARTITION, part.storageKey)
           }
-          await em.fork().getConnection().execute('delete from data_exit_parts where id = ?', [part.id])
+          await em.fork().getConnection().execute('delete from only public.data_exit_parts where id = ?', [part.id])
           counts.files.dataExitPartsDeleted += 1
           counts.tables.data_exit_parts = (counts.tables.data_exit_parts ?? 0) + 1
         } catch (error) {
@@ -1529,7 +1529,7 @@ export function createPrivacyTenantPurgeService(
             .fork()
             .getConnection()
             .execute(
-              `select count(*)::int as cnt from agent_run_artifacts
+              `select count(*)::int as cnt from only public.agent_run_artifacts
                where tenant_id = ? and (storage_key is not null or payload_storage_key is not null)`,
               [tenantId],
             )) as Array<{ cnt?: number | string }>
@@ -1756,7 +1756,7 @@ export function createPrivacyTenantPurgeService(
           await acquireTenantLifecycleLock(tx, tenantId)
           const rows = await executeRawSql<{ cnt?: number | string }>(
             tx,
-            'with d as (delete from tenants where id = ? and deleted_at is not null returning 1) select count(*)::int as cnt from d',
+            'with d as (delete from only public.tenants where id = ? and deleted_at is not null returning 1) select count(*)::int as cnt from d',
             [tenantId],
             { inTransaction: true },
           )

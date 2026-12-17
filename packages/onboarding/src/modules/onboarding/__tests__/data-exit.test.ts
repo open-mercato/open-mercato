@@ -97,7 +97,7 @@ describe('onboarding data-exit GDPR return declaration', () => {
     expect(validated.includeTenantSharedRowsInOrgScope).toBeUndefined()
     expect(validated.gdprReturn?.externalObjects).toBeUndefined()
     expect(validated.denyFields).toEqual({
-      'onboarding:onboarding_request': ['email_hash', 'token_hash', 'password_hash'],
+      'onboarding:onboarding_request': ['email_hash', 'token_hash', 'password_hash', 'marketing_label_hash'],
     })
 
     const declarationSrc = fs.readFileSync(path.resolve(__dirname, '../data-exit.ts'), 'utf8')
@@ -210,9 +210,9 @@ describe('onboarding data-exit GDPR return declaration', () => {
       expect(/^jsonb?$/.test(entry.table.columns[field].type)).toBe(false)
     }
 
-    // Every physical column is accounted for: 24 allowlisted + 4 explicitly omitted.
+    // Every physical column is accounted for: 24 allowlisted + 5 explicitly omitted.
     expect(policy.allowFields.length).toBe(24)
-    expect(physicalColumns.size).toBe(28)
+    expect(physicalColumns.size).toBe(29)
   })
 
   it('projects safe onboarding_request fields and legal terms snapshot while omitting password_hash, token_hash, email_hash, and tenant_id', () => {

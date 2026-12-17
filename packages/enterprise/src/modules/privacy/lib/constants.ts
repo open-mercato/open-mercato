@@ -10,9 +10,6 @@ export const PRIVACY_TENANT_PURGE_FEATURE = 'privacy.tenant_purge'
 export const PRIVACY_RETENTION_SETTINGS_SERVICE_DI_KEY = 'privacyRetentionSettingsService'
 export const PRIVACY_RETENTION_RUNNER_SERVICE_DI_KEY = 'privacyRetentionRunnerService'
 export const PRIVACY_TENANT_PURGE_SERVICE_DI_KEY = 'privacyTenantPurgeService'
-export const PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS = 90
-export const PRIVACY_ACTION_LOG_RECOMMENDED_RETENTION_DAYS = 365
-export const PRIVACY_AI_CONVERSATIONS_RECOMMENDED_RETENTION_DAYS = 90
 export const PRIVACY_MAX_RETENTION_DAYS = 36_500
 
 export const PRIVACY_DISPATCH_QUEUE = 'privacy:dispatch-request-actions'

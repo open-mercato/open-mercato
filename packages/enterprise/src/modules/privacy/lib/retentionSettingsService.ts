@@ -13,7 +13,9 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import type { Module } from '@open-mercato/shared/modules/registry'
@@ -23,9 +25,6 @@ import type { DataExitSubjectActor } from '../../../lib/data-exit-subject-contra
 import { emitPrivacyEvent } from '../events'
 import { actorHasFeature, isValidUuid } from './access'
 import {
-  PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS,
-  PRIVACY_ACTION_LOG_RECOMMENDED_RETENTION_DAYS,
-  PRIVACY_AI_CONVERSATIONS_RECOMMENDED_RETENTION_DAYS,
   PRIVACY_MAX_RETENTION_DAYS,
   PRIVACY_RETENTION_MANAGE_FEATURE,
   PRIVACY_RETENTION_SETTINGS_RESOURCE_KIND,
@@ -33,12 +32,6 @@ import {
 import { PrivacyRequestError } from './errors'
 
 const logger = createLogger('enterprise:privacy').child({ component: 'retention-settings-service' })
-
-const ACTION_LOG_CLASS_IDS = new Set(['audit_logs.action_logs', 'audit_logs.action_log'])
-const ACTION_LOG_SETTING_KEYS = new Set([
-  'audit_logs.retention.actionLogDays',
-  'audit_logs.action_log_retention_days',
-])
 
 /**
  * Metadata for one privacy data class that declares a `retentionSetting` key
@@ -64,10 +57,11 @@ export type RegisteredRetentionClass = {
   configName: string
   /** Tables covered by this privacy data class. */
   tables: string[]
-  /** Minimum allowed retention period in days when configured (90 for action logs, 1 otherwise). */
+  /** Minimum allowed retention period in days when configured. */
   minDays: number
   /** Documentation-recommended starting period in days, or `null` when controller-defined. */
   recommendedDays: number | null
+  labelKey: string | null
 }
 
 /**
@@ -80,6 +74,7 @@ export type PrivacyRetentionSettingItem = {
   moduleId: string
   minDays: number
   recommendedDays: number | null
+  labelKey: string | null
 }
 
 /**
@@ -136,24 +131,6 @@ export type CreatePrivacyRetentionSettingsServiceDeps = {
   getModules?: () => ReadonlyArray<RetentionModuleSource>
 }
 
-export function isActionLogRetentionClass(classId: string, settingKey: string): boolean {
-  return ACTION_LOG_CLASS_IDS.has(classId) || ACTION_LOG_SETTING_KEYS.has(settingKey)
-}
-
-export function resolveMinRetentionDays(classId: string, settingKey: string): number {
-  return isActionLogRetentionClass(classId, settingKey) ? PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS : 1
-}
-
-export function resolveRecommendedRetentionDays(classId: string, settingKey: string): number | null {
-  if (isActionLogRetentionClass(classId, settingKey)) {
-    return PRIVACY_ACTION_LOG_RECOMMENDED_RETENTION_DAYS
-  }
-  if (classId === 'ai_assistant.conversations' || settingKey === 'ai_assistant.retention.conversationDays') {
-    return PRIVACY_AI_CONVERSATIONS_RECOMMENDED_RETENTION_DAYS
-  }
-  return null
-}
-
 /**
  * Map `(moduleId, settingKey)` to the `module_configs.name` convention used by
  * module privacy handlers (e.g. `sales` + `sales.retention.commercialRecordsDays`
@@ -189,8 +166,9 @@ export function listRegisteredRetentionClasses(
         settingKey,
         configName: resolveRetentionConfigName(decl.moduleId, settingKey),
         tables: [...dataClass.tables],
-        minDays: resolveMinRetentionDays(dataClass.id, settingKey),
-        recommendedDays: resolveRecommendedRetentionDays(dataClass.id, settingKey),
+        minDays: dataClass.retentionMinDays ?? 1,
+        recommendedDays: dataClass.retentionRecommendedDays ?? null,
+        labelKey: dataClass.labelKey ?? null,
       })
     }
   }
@@ -324,6 +302,7 @@ function buildSnapshotFromRecords(
       moduleId: cls.moduleId,
       minDays: cls.minDays,
       recommendedDays: cls.recommendedDays,
+      labelKey: cls.labelKey,
     }
   })
 
@@ -333,12 +312,18 @@ function buildSnapshotFromRecords(
   }
 }
 
-async function translateValidationFallback(key: string, fallback: string): Promise<string> {
+const translateFallback = createFallbackTranslator({})
+
+async function translateValidationFallback(
+  key: string,
+  fallback: string,
+  params?: TranslateParams,
+): Promise<string> {
   try {
     const { translate } = await resolveTranslations()
-    return translate(key, fallback)
+    return translate(key, fallback, params)
   } catch {
-    return fallback
+    return translateFallback(key, fallback, params)
   }
 }
 
@@ -404,15 +389,11 @@ export function createPrivacyRetentionSettingsService(
       }
       if (rawValue < cls.minDays) {
         fieldErrors[settingKey] = [
-          cls.minDays === PRIVACY_ACTION_LOG_MIN_RETENTION_DAYS
-            ? await translateValidationFallback(
-                'privacy.retention.errors.actionLogMinDays',
-                'Action log retention must be at least 90 days or left unset.',
-              )
-            : await translateValidationFallback(
-                'privacy.retention.errors.minDays',
-                'Retention period must be at least 1 day or left unset.',
-              ),
+          await translateValidationFallback(
+            'privacy.retention.errors.minDaysWithFloor',
+            'Retention period must be at least {minDays} days or left unset.',
+            { minDays: cls.minDays },
+          ),
         ]
         continue
       }

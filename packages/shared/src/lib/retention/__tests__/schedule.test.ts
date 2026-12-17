@@ -4,6 +4,8 @@ import {
   buildRetentionScheduleRegistration,
   DEFAULT_RETENTION_SCHEDULE_CRON,
   DEFAULT_RETENTION_SCHEDULE_TIMEZONE,
+  registerDeclaredRetentionSchedules,
+  registerModuleRetentionSchedules,
   registerRetentionSchedule,
   stableScheduleUuid,
   type RetentionScheduleContainer,
@@ -203,6 +205,75 @@ describe('retention schedule helpers', () => {
       expect(rows.get(first.scheduleId)?.isEnabled).toBe(false)
       expect(rows.get(first.scheduleId)?.scheduleType).toBe('cron')
       expect(rows.get(first.scheduleId)?.scheduleValue).toBe('0 3 * * *')
+    })
+  })
+})
+
+describe('declared retention schedules', () => {
+  const declaration = {
+    dataClasses: [],
+    operationalRetention: [{
+      key: 'example:cleanup',
+      name: 'Example cleanup',
+      queue: 'example-cleanup',
+      cron: '0 4 * * *',
+      timezone: 'Europe/Warsaw',
+      targetPayload: { batchSize: 20 },
+      tables: ['example_items'],
+    }],
+  }
+
+  it('passes overrides and the transaction options to the scheduler', async () => {
+    const register = jest.fn()
+    const container = {
+      hasRegistration: () => true,
+      resolve: jest.fn(() => ({ register })) as RetentionScheduleContainer['resolve'],
+    }
+    const tx = { afterCommit: jest.fn() }
+
+    const [result] = await registerModuleRetentionSchedules(container, 'example', declaration, tx)
+
+    expect(result.registered).toBe(true)
+    expect(register).toHaveBeenCalledWith({
+      id: stableScheduleUuid('example:cleanup'),
+      name: 'Example cleanup',
+      scopeType: 'system',
+      scheduleType: 'cron',
+      scheduleValue: '0 4 * * *',
+      timezone: 'Europe/Warsaw',
+      targetType: 'queue',
+      targetQueue: 'example-cleanup',
+      targetPayload: { batchSize: 20 },
+      sourceType: 'module',
+      sourceModule: 'example',
+    }, tx)
+    expect(register.mock.calls[0][1]).toBe(tx)
+  })
+
+  it('skips disabled modules before inspecting declarations and reports an unavailable scheduler', async () => {
+    const summary = await registerDeclaredRetentionSchedules(null, {
+      modules: [
+        { id: 'example', privacy: declaration },
+        {
+          id: 'disabled',
+          get privacy(): never {
+            throw new Error('[internal] Disabled declaration should not be read')
+          },
+        },
+      ],
+      enabledModuleIds: new Set(['example']),
+    })
+
+    expect(summary).toEqual({
+      registered: [],
+      skippedModules: ['disabled'],
+      unavailable: [{
+        registered: false,
+        reason: 'scheduler_unavailable',
+        key: 'example:cleanup',
+        queue: 'example-cleanup',
+        scheduleId: stableScheduleUuid('example:cleanup'),
+      }],
     })
   })
 })

@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'workflows.instances',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Workflow records follow the business process and its investigation and recordkeeping needs.',
+      },
       subjectKinds: ['customers:person', 'customer_accounts:user', 'auth:user'],
       identifierKinds: ['person_id', 'portal_user_id', 'user_id'],
       tables: [
@@ -22,6 +26,10 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     {
       id: 'workflows.staff_attribution',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Workflow definitions and triggers retain attribution for as long as needed for configuration accountability.',
+      },
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],
       tables: ['workflow_definitions', 'workflow_definition_drafts', 'workflow_event_triggers'],

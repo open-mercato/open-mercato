@@ -181,6 +181,7 @@ export const privacyRetentionClassSettingSchema = z.object({
   moduleId: z.string(),
   minDays: z.number().int().min(1),
   recommendedDays: z.number().int().min(1).nullable(),
+  labelKey: z.string().nullable(),
 })
 
 export const privacyRetentionSettingsResponseSchema = z.object({

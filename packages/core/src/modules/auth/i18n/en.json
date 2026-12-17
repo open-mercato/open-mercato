@@ -630,6 +630,8 @@
   "auth.consents.types.marketing_email": "Marketing Email",
   "auth.consents.types.privacy": "Privacy Policy",
   "auth.consents.types.terms": "Terms of Service",
+  "auth.consents.withdrawal.error": "Could not load or update marketing email consent.",
+  "auth.consents.withdrawal.record": "Record withdrawal",
   "auth.email": "Email",
   "auth.email.invite.body": "An administrator has created an account for you. Click the link below to set your password. This link will expire in 48 hours.",
   "auth.email.invite.cta": "Set up your password",

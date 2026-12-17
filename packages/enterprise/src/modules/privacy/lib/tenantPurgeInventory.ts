@@ -1,8 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
-import { getPrivacyDeclarations, type ModulePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
+import {
+  getPrivacyDeclarations,
+  validatePrivacyDeclaration,
+  type ModulePrivacyDeclaration,
+  type PrivacyModuleDeclaration,
+  type PrivacyTableTenantPurgeDeclaration,
+  type PrivacyTenantPurgeParentLink,
+} from '@open-mercato/shared/modules/privacy'
 import type { Module } from '@open-mercato/shared/modules/registry'
 
 const SQL_IDENT_RE = /^[a-z][a-z0-9_]*$/
@@ -19,11 +27,7 @@ export type TenantPurgeRuleKind =
   | 'outside_inventory'
   | 'unmapped'
 
-export type TenantPurgeParentLink = {
-  column: string
-  parentTable: string
-  parentColumn: string
-}
+export type TenantPurgeParentLink = PrivacyTenantPurgeParentLink
 
 export type SnapshotForeignKeyDef = {
   columnNames: string[]
@@ -37,7 +41,9 @@ export type SnapshotTableDef = {
   moduleId: string
   columns: string[]
   nullableColumns: Set<string>
+  candidateKeyColumns?: ReadonlySet<string>
   foreignKeys: SnapshotForeignKeyDef[]
+  conflictingModuleId?: string
 }
 
 export type TenantPurgeTableRule = {
@@ -49,7 +55,10 @@ export type TenantPurgeTableRule = {
   nullTenantParentLinks?: TenantPurgeParentLink[]
   selfRefNullColumns?: string[]
   cycleBreakNullColumns?: string[]
-  customScopeKind?: 'enterprise_kms_scopes' | 'enterprise_kms_dek_envelopes'
+  discriminatorScope?: Pick<
+    Extract<PrivacyTableTenantPurgeDeclaration, { kind: 'discriminator_scope' }>,
+    'discriminatorColumn' | 'discriminatorValue' | 'tenantColumn'
+  >
   outsideScopeColumn?: 'tenant_id' | 'organization_id'
 }
 
@@ -80,34 +89,6 @@ export type LiveDatabaseInventoryInspection = {
 }
 
 /**
- * Tables retained as instance-level governance audit evidence across tenant purge.
- * They have no destructive foreign key to `tenants` and never store subject lookup inputs.
- */
-export const RETAINED_EVIDENCE_TABLES: Readonly<Record<string, string>> = {
-  privacy_governance_operations:
-    'Instance governance operation ledger retaining purge status, worker leases, redacted counters, and unresolved-store codes.',
-  privacy_governance_plans:
-    'Short-lived governance preview token and policy/inventory digest ledger linked from privacy_governance_operations.',
-}
-
-/**
- * Snapshot tables explicitly classified as global (containing zero tenant-scoped data).
- */
-export const GLOBAL_PURGE_TABLES: Readonly<Record<string, string>> = {
-  app_initializations: 'Instance bootstrap initialization marker.',
-  feature_toggles: 'Global feature toggle definitions (per-tenant overrides live in feature_toggles_overrides).',
-  example_items: 'Global example catalog fixture table with no tenant data.',
-  search_token_entity_types: 'Global search token entity-type lookup dictionary.',
-  search_token_fields: 'Global search token field-name lookup dictionary.',
-  backup_runs: 'Instance-scoped whole-database backup execution ledger.',
-  enterprise_kms_bindings: 'Singleton instance KMS driver binding metadata.',
-  enterprise_kms_maintenance_checkpoints: 'Instance-level KMS key maintenance checkpoints.',
-  agent_pricing_discrepancies: 'Instance-wide model price discrepancy ledger with no tenant ownership.',
-  onboarding_existing_account_notices: 'Instance-wide onboarding notice throttle keyed by email hash.',
-  scheduler_trigger_heartbeats: 'Instance scheduler worker heartbeat table.',
-}
-
-/**
  * PostgreSQL/framework infrastructure tables that may exist in `public` outside module snapshots.
  */
 export const INFRASTRUCTURE_NON_TENANT_TABLES: ReadonlySet<string> = new Set([
@@ -125,41 +106,6 @@ export function isInfrastructureNonTenantTable(tableName: string): boolean {
     || tableName.startsWith('mikro_orm_migrations_')
     || (Boolean(configuredVectorMigrations) && tableName === configuredVectorMigrations)
   )
-}
-
-/**
- * Explicit parent-column mapping for snapshot tables that carry neither `tenant_id`,
- * `organization_id`, nor a snapshot foreign key to a tenant-scoped parent.
- */
-export const EXPLICIT_PARENT_TABLE_MAP: Readonly<Record<string, TenantPurgeParentLink[]>> = {
-  message_access_tokens: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }],
-  message_objects: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }],
-  message_recipients: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }],
-  data_exit_part_files: [{ column: 'run_id', parentTable: 'data_exit_runs', parentColumn: 'id' }],
-  data_exit_parts: [{ column: 'run_id', parentTable: 'data_exit_runs', parentColumn: 'id' }],
-  data_exit_run_items: [{ column: 'run_id', parentTable: 'data_exit_runs', parentColumn: 'id' }],
-}
-
-/**
- * Tables with nullable `tenant_id` where rows belonging to a tenant's users or SSO configs
- * may store `tenant_id IS NULL` (see enterprise privacy coverage spec).
- */
-const NULLABLE_TENANT_PARENT_FALLBACKS: Readonly<Record<string, TenantPurgeParentLink[]>> = {
-  sso_identities: [
-    { column: 'user_id', parentTable: 'users', parentColumn: 'id' },
-    { column: 'sso_config_id', parentTable: 'sso_configs', parentColumn: 'id' },
-  ],
-  sso_role_grants: [
-    { column: 'user_id', parentTable: 'users', parentColumn: 'id' },
-    { column: 'sso_config_id', parentTable: 'sso_configs', parentColumn: 'id' },
-  ],
-  sso_user_deactivations: [
-    { column: 'user_id', parentTable: 'users', parentColumn: 'id' },
-    { column: 'sso_config_id', parentTable: 'sso_configs', parentColumn: 'id' },
-  ],
-  scim_provisioning_log: [
-    { column: 'sso_config_id', parentTable: 'sso_configs', parentColumn: 'id' },
-  ],
 }
 
 /**
@@ -186,6 +132,7 @@ function normalizeReferencedTable(raw: string | undefined): string {
 type RawSnapshotTable = {
   name?: string
   columns?: Record<string, { name?: string; nullable?: boolean }>
+  indexes?: { columnNames?: string[]; primary?: boolean; unique?: boolean; expression?: string; predicate?: string }[]
   foreignKeys?: Record<
     string,
     {
@@ -302,6 +249,13 @@ export function loadSnapshotTables(moduleRoots: readonly string[]): Map<string, 
         for (const col of columns) {
           if (rawCols[col]?.nullable === true) nullableColumns.add(col)
         }
+        const candidateKeyColumns = new Set(
+          (rawTable.indexes ?? [])
+            .filter((index) => (index.primary === true || index.unique === true)
+              && index.expression == null && index.predicate == null
+              && index.columnNames?.length === 1 && columns.includes(index.columnNames[0]))
+            .map((index) => index.columnNames![0]),
+        )
         const foreignKeys: SnapshotForeignKeyDef[] = []
         for (const fk of Object.values(rawTable.foreignKeys ?? {})) {
           const refTable = normalizeReferencedTable(fk?.referencedTableName)
@@ -320,15 +274,20 @@ export function loadSnapshotTables(moduleRoots: readonly string[]): Map<string, 
         }
         const existing = byName.get(name)
         if (!existing) {
-          byName.set(name, { name, moduleId, columns, nullableColumns, foreignKeys })
-        } else {
+          byName.set(name, { name, moduleId, columns, nullableColumns, candidateKeyColumns, foreignKeys })
+        } else if (existing.moduleId === moduleId) {
           // Merge columns/FKs if the same table appears in both monorepo packages and app/template snapshots.
           const mergedCols = new Set([...existing.columns, ...columns])
           for (const col of nullableColumns) existing.nullableColumns.add(col)
           existing.columns = Array.from(mergedCols).sort((a, b) => a.localeCompare(b, 'en'))
+          existing.candidateKeyColumns = new Set(
+            [...(existing.candidateKeyColumns ?? [])].filter((column) => candidateKeyColumns.has(column)),
+          )
           if (existing.foreignKeys.length === 0 && foreignKeys.length > 0) {
             existing.foreignKeys = foreignKeys
           }
+        } else {
+          existing.conflictingModuleId = moduleId
         }
       }
     }
@@ -347,9 +306,107 @@ function isTenantScopedRuleKind(kind: TenantPurgeRuleKind): boolean {
   )
 }
 
+function resolvePurgeDeclarations(
+  snapshotRoots: readonly string[],
+  moduleIds: ReadonlySet<string>,
+  provided?: readonly ModulePrivacyDeclaration[],
+): Map<string, { declaration?: PrivacyModuleDeclaration; error?: string }> {
+  const sources = new Map(provided?.map((entry) => [entry.moduleId, entry]))
+  const registered = new Map<string, Module>()
+  if (!provided) {
+    let modules: readonly Module[] = []
+    try {
+      modules = getModules()
+    } catch {
+      // The registry is optional for static inventory construction.
+    }
+    for (const mod of modules) {
+      if (mod.privacy != null) registered.set(mod.id, mod)
+    }
+  }
+
+  const result = new Map<string, { declaration?: PrivacyModuleDeclaration; error?: string }>()
+  const requirePrivacy = createRequire(path.resolve('package.json'))
+  for (const moduleId of moduleIds) {
+    try {
+      const providedDeclaration = sources.get(moduleId)
+      if (providedDeclaration) {
+        result.set(moduleId, { declaration: validatePrivacyDeclaration(moduleId, providedDeclaration) })
+        continue
+      }
+      const registeredModule = registered.get(moduleId)
+      if (registeredModule) {
+        const [declaration] = getPrivacyDeclarations([registeredModule])
+        result.set(moduleId, { declaration })
+        continue
+      }
+      const privacyFile = snapshotRoots
+        .map((root) => path.resolve(root, moduleId))
+        .filter((dir) => fs.existsSync(path.join(dir, 'migrations', '.snapshot-open-mercato.json')))
+        .flatMap((dir) => ['privacy.js', 'privacy.mjs', 'privacy.ts', 'privacy.mts']
+          .map((filename) => path.join(dir, filename)))
+        .find((file) => fs.existsSync(file))
+      if (!privacyFile) continue
+      const loaded = requirePrivacy(privacyFile) as { default?: unknown; privacy?: unknown } | undefined
+      result.set(moduleId, {
+        declaration: validatePrivacyDeclaration(moduleId, loaded?.default ?? loaded?.privacy ?? loaded),
+      })
+    } catch (error) {
+      result.set(moduleId, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return result
+}
+
+function declaredPurgeRule(
+  def: SnapshotTableDef,
+  declaration: PrivacyTableTenantPurgeDeclaration,
+  snapshotMap: ReadonlyMap<string, SnapshotTableDef>,
+): Omit<TenantPurgeTableRule, 'table' | 'moduleId'> {
+  if (declaration.kind === 'global' || declaration.kind === 'retained_evidence') return declaration
+
+  const links = declaration.kind === 'discriminator_scope'
+    ? declaration.extraParentLinks ?? []
+    : declaration.links
+  for (const link of links) {
+    const parent = snapshotMap.get(link.parentTable)
+    if (
+      !def.columns.includes(link.column)
+      || !parent?.columns.includes(link.parentColumn)
+    ) {
+      throw new Error(`Invalid purge parent link ${link.column} → ${link.parentTable}.${link.parentColumn}.`)
+    }
+    if (!parent.candidateKeyColumns?.has(link.parentColumn)) {
+      throw new Error(`Purge parent link requires a single-column candidate key on ${link.parentTable}.${link.parentColumn}.`)
+    }
+  }
+
+  switch (declaration.kind) {
+    case 'parent_links':
+      return { kind: 'explicit_parent', parentLinks: declaration.links }
+    case 'nullable_tenant_fallback':
+      if (!def.columns.includes('tenant_id') || !def.nullableColumns.has('tenant_id')) {
+        throw new Error('Nullable tenant fallback requires a nullable tenant_id column.')
+      }
+      return { kind: 'tenant_column', nullTenantParentLinks: declaration.links }
+    case 'discriminator_scope': {
+      const { discriminatorColumn, discriminatorValue, tenantColumn } = declaration
+      if (!def.columns.includes(discriminatorColumn) || !def.columns.includes(tenantColumn)) {
+        throw new Error('Purge discriminator and tenant columns must exist on the snapshot table.')
+      }
+      return {
+        kind: 'explicit_scope_column',
+        discriminatorScope: { discriminatorColumn, discriminatorValue, tenantColumn },
+        parentLinks: links,
+      }
+    }
+  }
+}
+
 export function buildTenantPurgeStaticInventory(options: {
   snapshotRoots?: readonly string[]
   extraSnapshotTables?: ReadonlyArray<SnapshotTableDef>
+  privacyDeclarations?: readonly ModulePrivacyDeclaration[]
 } = {}): TenantPurgeStaticInventory {
   const snapshotRoots = options.snapshotRoots
     ? [...options.snapshotRoots]
@@ -360,177 +417,108 @@ export function buildTenantPurgeStaticInventory(options: {
   }
 
   const rules = new Map<string, TenantPurgeTableRule>()
+  const declarations = resolvePurgeDeclarations(
+    snapshotRoots,
+    new Set(Array.from(snapshotMap.values(), (def) => def.moduleId)),
+    options.privacyDeclarations,
+  )
   const retainedEvidenceTables: string[] = []
   const globalTables: string[] = []
-  const unresolvedNames: string[] = []
+  const unmappedTables: TenantPurgeStaticInventory['unmappedTables'] = []
+  const pending = new Map<string, TenantPurgeTableRule>()
 
-  // Pass 1: Direct rules (retained_evidence, tenant_root, global, explicit_scope_column, tenant_column, organization_column)
-  for (const def of Array.from(snapshotMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
-    const colSet = new Set(def.columns)
+  function markUnmapped(table: string, moduleId: string, reason: string): void {
+    rules.set(table, { table, moduleId, kind: 'unmapped', reason })
+    unmappedTables.push({ table, moduleId, reason })
+  }
+
+  for (const def of Array.from(snapshotMap.values()).sort((left, right) => left.name.localeCompare(right.name, 'en'))) {
+    if (def.conflictingModuleId) {
+      markUnmapped(def.name, def.moduleId, `Snapshot ownership conflicts with module "${def.conflictingModuleId}".`)
+      continue
+    }
+    const source = declarations.get(def.moduleId)
+    if (source?.error !== undefined) {
+      markUnmapped(def.name, def.moduleId, source.error)
+      continue
+    }
+    const purge = source?.declaration?.tenantPurge
+    const declaration = purge && Object.hasOwn(purge, def.name) ? purge[def.name] : undefined
     const selfRefNullColumns = def.foreignKeys
       .filter((fk) => fk.referencedTableName === def.name && fk.columnNames.length === 1)
       .map((fk) => fk.columnNames[0])
       .filter((col) => def.nullableColumns.has(col))
-
-    if (def.name in RETAINED_EVIDENCE_TABLES) {
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'retained_evidence',
-        reason: RETAINED_EVIDENCE_TABLES[def.name],
-      })
-      retainedEvidenceTables.push(def.name)
-      continue
+    const base = {
+      table: def.name,
+      moduleId: def.moduleId,
+      ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
     }
 
-    if (def.name === 'tenants') {
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'tenant_root',
-      })
-      continue
-    }
+    try {
+      let rule: TenantPurgeTableRule
+      if (def.name === 'tenants') {
+        rule = { ...base, kind: 'tenant_root' }
+      } else if (declaration) {
+        rule = { ...base, ...declaredPurgeRule(def, declaration, snapshotMap) }
+      } else if (def.columns.includes('tenant_id')) {
+        rule = { ...base, kind: 'tenant_column' }
+      } else if (def.columns.includes('organization_id')) {
+        rule = { ...base, kind: 'organization_column' }
+      } else {
+        rule = { ...base, kind: 'fk_parent' }
+      }
 
-    if (def.name in GLOBAL_PURGE_TABLES) {
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'global',
-        reason: GLOBAL_PURGE_TABLES[def.name],
-      })
-      globalTables.push(def.name)
-      continue
+      if (rule.kind === 'retained_evidence') retainedEvidenceTables.push(def.name)
+      if (rule.kind === 'global') globalTables.push(def.name)
+      if (rule.kind === 'fk_parent' || rule.parentLinks?.length || rule.nullTenantParentLinks?.length) {
+        pending.set(def.name, rule)
+      } else {
+        rules.set(def.name, rule)
+      }
+    } catch (error) {
+      markUnmapped(def.name, def.moduleId, error instanceof Error ? error.message : String(error))
     }
-
-    if (def.name === 'enterprise_kms_scopes' && colSet.has('scope_kind') && colSet.has('logical_key_id')) {
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'explicit_scope_column',
-        customScopeKind: 'enterprise_kms_scopes',
-        ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
-      })
-      continue
-    }
-
-    if (
-      def.name === 'enterprise_kms_dek_envelopes'
-      && colSet.has('scope_kind')
-      && colSet.has('logical_key_id')
-      && colSet.has('scope_id')
-    ) {
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'explicit_scope_column',
-        customScopeKind: 'enterprise_kms_dek_envelopes',
-        parentLinks: [{ column: 'scope_id', parentTable: 'enterprise_kms_scopes', parentColumn: 'id' }],
-        ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
-      })
-      continue
-    }
-
-    if (colSet.has('tenant_id')) {
-      const nullFallbacks = (NULLABLE_TENANT_PARENT_FALLBACKS[def.name] ?? []).filter((link) =>
-        colSet.has(link.column),
-      )
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'tenant_column',
-        ...(nullFallbacks.length > 0 ? { nullTenantParentLinks: nullFallbacks } : {}),
-        ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
-      })
-      continue
-    }
-
-    if (colSet.has('organization_id')) {
-      rules.set(def.name, {
-        table: def.name,
-        moduleId: def.moduleId,
-        kind: 'organization_column',
-        ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
-      })
-      continue
-    }
-
-    unresolvedNames.push(def.name)
   }
 
-  // Pass 2: Iterative resolution via snapshot foreign keys and explicit parent map (handles multi-hop chains)
-  const pending = new Set(unresolvedNames)
+  function hasScopedParent(link: TenantPurgeParentLink): boolean {
+    const parent = rules.get(link.parentTable)
+    return Boolean(parent && (parent.kind === 'tenant_root' || isTenantScopedRuleKind(parent.kind)))
+  }
+
   let progressed = true
   while (progressed && pending.size > 0) {
     progressed = false
-    for (const name of Array.from(pending).sort((a, b) => a.localeCompare(b, 'en'))) {
-      const def = snapshotMap.get(name)!
-      const colSet = new Set(def.columns)
-      const selfRefNullColumns = def.foreignKeys
-        .filter((fk) => fk.referencedTableName === def.name && fk.columnNames.length === 1)
-        .map((fk) => fk.columnNames[0])
-        .filter((col) => def.nullableColumns.has(col))
-
-      const fkLinks: TenantPurgeParentLink[] = []
-      for (const fk of def.foreignKeys) {
-        if (fk.referencedTableName === def.name) continue
-        if (fk.columnNames.length !== 1 || fk.referencedColumnNames.length !== 1) continue
-        const parentRule = rules.get(fk.referencedTableName)
-        if (parentRule && isTenantScopedRuleKind(parentRule.kind)) {
-          fkLinks.push({
+    for (const [name, rule] of pending) {
+      if (rule.kind === 'fk_parent') {
+        const def = snapshotMap.get(name)!
+        const links = def.foreignKeys
+          .filter((fk) => fk.referencedTableName !== name
+            && fk.columnNames.length === 1 && fk.referencedColumnNames.length === 1)
+          .map((fk) => ({
             column: fk.columnNames[0],
             parentTable: fk.referencedTableName,
             parentColumn: fk.referencedColumnNames[0],
+          }))
+          .filter((link) => {
+            const parent = rules.get(link.parentTable)
+            return parent && isTenantScopedRuleKind(parent.kind)
           })
-        }
-      }
-      if (fkLinks.length > 0) {
-        rules.set(name, {
-          table: name,
-          moduleId: def.moduleId,
-          kind: 'fk_parent',
-          parentLinks: fkLinks,
-          ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
-        })
-        pending.delete(name)
-        progressed = true
+        if (links.length === 0) continue
+        rule.parentLinks = links
+      } else if (![...(rule.parentLinks ?? []), ...(rule.nullTenantParentLinks ?? [])].every(hasScopedParent)) {
         continue
       }
 
-      const explicitLinks = EXPLICIT_PARENT_TABLE_MAP[name]
-      if (explicitLinks && explicitLinks.length > 0) {
-        const validLinks = explicitLinks.filter((link) => {
-          if (!colSet.has(link.column)) return false
-          const parentRule = rules.get(link.parentTable)
-          return Boolean(parentRule && isTenantScopedRuleKind(parentRule.kind))
-        })
-        if (validLinks.length > 0) {
-          rules.set(name, {
-            table: name,
-            moduleId: def.moduleId,
-            kind: 'explicit_parent',
-            parentLinks: validLinks,
-            ...(selfRefNullColumns.length > 0 ? { selfRefNullColumns } : {}),
-          })
-          pending.delete(name)
-          progressed = true
-        }
-      }
+      rules.set(name, rule)
+      pending.delete(name)
+      progressed = true
     }
   }
 
-  const unmappedTables: Array<{ table: string; moduleId: string; reason: string }> = []
-  for (const name of Array.from(pending).sort((a, b) => a.localeCompare(b, 'en'))) {
-    const def = snapshotMap.get(name)!
-    const reason =
-      'Snapshot table has no tenant_id, no organization_id, no tenant-scoped snapshot foreign key, no explicit parent map, and is not classified as global or retained evidence.'
-    rules.set(name, {
-      table: name,
-      moduleId: def.moduleId,
-      kind: 'unmapped',
-      reason,
-    })
-    unmappedTables.push({ table: name, moduleId: def.moduleId, reason })
+  for (const rule of pending.values()) {
+    markUnmapped(rule.table, rule.moduleId, rule.kind === 'fk_parent'
+      ? 'Snapshot table has no tenant scope or tenant-scoped snapshot foreign key.'
+      : 'Declared purge links have an unscoped, unresolved, or cyclic parent.')
   }
 
   // Pass 3: Deterministic topological deletion order (children before parents, organizations before tenants, tenants last)
@@ -540,7 +528,7 @@ export function buildTenantPurgeStaticInventory(options: {
   const purgeableNames = new Set(purgeableRules.map((r) => r.table))
   // Directed edge child -> parent means child must be deleted BEFORE parent.
   const childToParents = new Map<string, Set<string>>()
-  const cycleBreakNullColumns = new Map<string, Set<string>>()
+  const nullableEdges: { child: string; parent: string; column: string }[] = []
 
   for (const rule of purgeableRules) {
     childToParents.set(rule.table, new Set())
@@ -570,28 +558,39 @@ export function buildTenantPurgeStaticInventory(options: {
     for (const fk of def?.foreignKeys ?? []) {
       const ref = fk.referencedTableName
       if (!ref || ref === rule.table || !purgeableNames.has(ref)) continue
-      // Check if ref -> rule.table already forms a 2-cycle (e.g. promotions.rule_group_id [SET NULL] <-> promotion_rule_groups.promotion_id [CASCADE])
-      if (fk.deleteRule === 'set null' && fk.columnNames.length === 1 && def?.nullableColumns.has(fk.columnNames[0])) {
-        const refDef = snapshotMap.get(ref)
-        const hasReverseEdge = (refDef?.foreignKeys ?? []).some((rev) => rev.referencedTableName === rule.table)
-        if (hasReverseEdge) {
-          let cols = cycleBreakNullColumns.get(rule.table)
-          if (!cols) {
-            cols = new Set()
-            cycleBreakNullColumns.set(rule.table, cols)
-          }
-          cols.add(fk.columnNames[0])
-          continue
-        }
+      const column = fk.columnNames[0]
+      if (fk.deleteRule === 'set null' && fk.columnNames.length === 1 && def?.nullableColumns.has(column)
+        && column !== 'tenant_id' && column !== 'organization_id'
+        && column !== rule.discriminatorScope?.discriminatorColumn && column !== rule.discriminatorScope?.tenantColumn
+        && ![...(rule.parentLinks ?? []), ...(rule.nullTenantParentLinks ?? [])].some((link) => link.column === column)) {
+        nullableEdges.push({ child: rule.table, parent: ref, column })
+      } else {
+        parents.add(ref)
       }
-      parents.add(ref)
     }
   }
 
-  for (const [table, cols] of cycleBreakNullColumns.entries()) {
-    const rule = rules.get(table)
-    if (rule) {
-      rule.cycleBreakNullColumns = Array.from(cols).sort((a, b) => a.localeCompare(b, 'en'))
+  function reachesRule(start: string, target: string): boolean {
+    const visited = new Set<string>()
+    const candidates = [start]
+    while (candidates.length > 0) {
+      const current = candidates.pop()!
+      if (current === target) return true
+      if (visited.has(current)) continue
+      visited.add(current)
+      candidates.push(...(childToParents.get(current) ?? []))
+    }
+    return false
+  }
+
+  for (const { child, parent, column } of nullableEdges) {
+    const parents = childToParents.get(child)!
+    if (parents.has(parent)) continue
+    if (reachesRule(parent, child)) {
+      const rule = rules.get(child)!
+      rule.cycleBreakNullColumns = [...new Set([...(rule.cycleBreakNullColumns ?? []), column])].sort()
+    } else {
+      parents.add(parent)
     }
   }
 
@@ -620,6 +619,18 @@ export function buildTenantPurgeStaticInventory(options: {
         ready.push(parent)
         ready.sort((a, b) => a.localeCompare(b, 'en'))
       }
+    }
+  }
+
+  for (const [name, remainingParents] of indegree) {
+    if (remainingParents === 0) continue
+    const rule = rules.get(name)!
+    const declaredLinks = rule.kind === 'fk_parent'
+      ? []
+      : [...(rule.parentLinks ?? []), ...(rule.nullTenantParentLinks ?? [])]
+    if (declaredLinks.some((link) => reachesRule(link.parentTable, name))) {
+      markUnmapped(name, rule.moduleId, 'Declared purge link creates a deletion cycle without a nullable FK breaker.')
+      purgeableNames.delete(name)
     }
   }
 
@@ -658,27 +669,37 @@ export async function inspectLiveDatabaseInventory(
   em: EntityManager,
   staticInventory: TenantPurgeStaticInventory,
 ): Promise<LiveDatabaseInventoryInspection> {
-  const rows = (await em
-    .fork()
-    .getConnection()
-    .execute(
-      `select c.table_name as "tableName", c.column_name as "columnName"
+  const connection = em.fork().getConnection()
+  const rows = (await connection.execute(
+      `select c.table_name as "tableName", c.column_name as "columnName",
+              attribute.atttypid::text as "typeOid", attribute.attcollation::text as "collationOid",
+              (relation.relkind = 'p' or exists (
+                select 1 from pg_catalog.pg_inherits inheritance
+                where relation.oid in (inheritance.inhparent, inheritance.inhrelid)
+              )) as "multiRelation"
        from information_schema.columns c
        join information_schema.tables t
          on t.table_schema = c.table_schema and t.table_name = c.table_name
+       join pg_catalog.pg_class relation
+         on relation.oid = pg_catalog.to_regclass(pg_catalog.format('%I.%I', c.table_schema, c.table_name))
+       join pg_catalog.pg_attribute attribute
+         on attribute.attrelid = relation.oid and attribute.attname = c.column_name
        where c.table_schema = 'public'
          and t.table_type = 'BASE TABLE'
        order by c.table_name asc, c.ordinal_position asc`,
-    )) as Array<{ tableName?: string; columnName?: string }>
+    )) as Array<{ tableName: string; columnName: string; typeOid: string; collationOid: string; multiRelation: boolean }>
 
+  const multiRelationTables = new Set<string>()
+  const columnComparisons = new Map<string, { typeOid: string; collationOid: string }>()
   const liveTableSet = new Set<string>()
   const liveTableColumns = new Map<string, Set<string>>()
 
   for (const row of rows) {
-    const tableName = typeof row.tableName === 'string' ? row.tableName.trim() : ''
-    const columnName = typeof row.columnName === 'string' ? row.columnName.trim() : ''
+    const tableName = typeof row.tableName === 'string' ? row.tableName : ''
+    const columnName = typeof row.columnName === 'string' ? row.columnName : ''
     if (!tableName || !SQL_IDENT_RE.test(tableName)) continue
     liveTableSet.add(tableName)
+    if (row.multiRelation) multiRelationTables.add(tableName)
     let cols = liveTableColumns.get(tableName)
     if (!cols) {
       cols = new Set<string>()
@@ -686,14 +707,20 @@ export async function inspectLiveDatabaseInventory(
     }
     if (columnName && SQL_IDENT_RE.test(columnName)) {
       cols.add(columnName)
+      columnComparisons.set(`${tableName}.${columnName}`, row)
     }
   }
 
   const outsideInventoryTables: TenantPurgeTableRule[] = []
   const unmappedLiveTables: Array<{ table: string; reason: string }> = []
 
+  const invalidRules = new Map<string, string>()
+  for (const table of multiRelationTables) {
+    invalidRules.set(table, 'Tenant purge does not support partitioned or inherited relations.')
+  }
+
   for (const tableName of Array.from(liveTableSet).sort((a, b) => a.localeCompare(b, 'en'))) {
-    if (staticInventory.tables.has(tableName)) continue
+    if (invalidRules.has(tableName) || staticInventory.tables.has(tableName)) continue
     if (isInfrastructureNonTenantTable(tableName)) continue
     const cols = liveTableColumns.get(tableName) ?? new Set<string>()
     if (cols.has('tenant_id')) {
@@ -716,6 +743,99 @@ export async function inspectLiveDatabaseInventory(
         reason: 'Live database table is outside module snapshots and has neither tenant_id nor organization_id.',
       })
     }
+  }
+
+  const liveRules = staticInventory.deletionOrder.filter((rule) => liveTableSet.has(rule.table))
+  const linksFor = (rule: TenantPurgeTableRule) => [
+    ...(rule.parentLinks ?? []), ...(rule.nullTenantParentLinks ?? []),
+  ]
+  for (const rule of liveRules) {
+    if (invalidRules.has(rule.table)) continue
+    const requiredColumns = [
+      ...(rule.selfRefNullColumns ?? []),
+      ...(rule.cycleBreakNullColumns ?? []),
+      ...linksFor(rule).map((link) => link.column),
+    ]
+    switch (rule.kind) {
+      case 'tenant_root':
+        requiredColumns.push('id')
+        break
+      case 'tenant_column':
+        requiredColumns.push('tenant_id')
+        break
+      case 'organization_column':
+        requiredColumns.push('organization_id')
+        break
+      case 'explicit_scope_column': {
+        const scope = rule.discriminatorScope!
+        requiredColumns.push(scope.discriminatorColumn, scope.tenantColumn)
+        break
+      }
+    }
+    const missingColumn = requiredColumns.find((column) => !liveTableColumns.get(rule.table)?.has(column))
+    if (missingColumn) {
+      invalidRules.set(rule.table, `Purge rule requires live column ${rule.table}.${missingColumn}.`)
+      continue
+    }
+    for (const link of linksFor(rule)) {
+      if (!liveTableColumns.get(link.parentTable)?.has(link.parentColumn)) {
+        invalidRules.set(rule.table, `Purge parent link requires live column ${link.parentTable}.${link.parentColumn}.`)
+        break
+      }
+    }
+  }
+
+  const liveLinks = liveRules
+    .filter((rule) => !invalidRules.has(rule.table))
+    .flatMap((rule) => linksFor(rule).map((link) => ({ rule, link })))
+
+  if (liveLinks.length > 0) {
+    const candidateKeys = (await connection.execute(
+      `select relation.relname as "tableName", attribute.attname as "columnName"
+       from pg_catalog.pg_index idx
+       join pg_catalog.pg_class relation on relation.oid = idx.indrelid
+       join pg_catalog.pg_namespace ns on ns.oid = relation.relnamespace
+       join pg_catalog.pg_attribute attribute
+         on attribute.attrelid = relation.oid and attribute.attnum = idx.indkey[0]
+       join pg_catalog.pg_opclass opclass on opclass.oid = idx.indclass[0]
+       join pg_catalog.pg_namespace opclass_ns on opclass_ns.oid = opclass.opcnamespace
+       join pg_catalog.pg_am access_method on access_method.oid = opclass.opcmethod
+       where ns.nspname = 'public'
+         and access_method.amname = 'btree'
+         and opclass.opcdefault and opclass_ns.nspname = 'pg_catalog'
+         and idx.indcollation[0] = attribute.attcollation
+         and idx.indisunique and idx.indisvalid and idx.indisready and idx.indislive
+         and idx.indnkeyatts = 1 and idx.indpred is null and idx.indexprs is null`,
+    )) as Array<{ tableName: string; columnName: string }>
+    const keyNames = new Set(candidateKeys.map(({ tableName, columnName }) => `${tableName}.${columnName}`))
+    for (const { rule, link } of liveLinks) {
+      const keyName = `${link.parentTable}.${link.parentColumn}`
+      const childName = `${rule.table}.${link.column}`
+      const child = columnComparisons.get(childName)
+      const parent = columnComparisons.get(keyName)
+      if (!child?.typeOid || !child.collationOid || child.typeOid !== parent?.typeOid || child.collationOid !== parent?.collationOid) {
+        invalidRules.set(rule.table, `Purge parent link requires matching live types and collations on ${childName} and ${keyName}.`)
+      } else if (!keyNames.has(keyName)) {
+        invalidRules.set(rule.table, `Purge parent link requires a compatible live single-column candidate key on ${keyName}.`)
+      }
+    }
+  }
+
+  let propagated = true
+  while (propagated) {
+    propagated = false
+    for (const rule of liveRules) {
+      if (invalidRules.has(rule.table)) continue
+      const invalidParent = linksFor(rule).find((link) => invalidRules.has(link.parentTable))
+      if (invalidParent) {
+        invalidRules.set(rule.table, `Purge parent ${invalidParent.parentTable} has an invalid live rule: ${invalidRules.get(invalidParent.parentTable)}`)
+        propagated = true
+      }
+    }
+  }
+  for (const [table, reason] of invalidRules) {
+    unmappedLiveTables.push({ table, reason })
+    liveTableSet.delete(table)
   }
 
   return {
@@ -742,14 +862,21 @@ export function buildTenantScopedPredicate(
   },
   depth: number = 0,
 ): ScopedSqlPredicate {
+  if (context.liveTableSet && !context.liveTableSet.has(rule.table)) {
+    return { sql: '1 = 0', params: [], empty: true }
+  }
   if (depth > 8) {
     throw new Error(`[privacy:tenant_purge] Parent rule recursion limit exceeded for table "${rule.table}"`)
   }
 
+  const qualifier = depth === 0 ? quoteSqlIdent(rule.table) : `"purge-parent-${depth}"`
+  const parentAlias = `"purge-parent-${depth + 1}"`
+  const column = (name: string) => `${qualifier}.${quoteSqlIdent(name)}`
+
   switch (rule.kind) {
     case 'tenant_root':
       return {
-        sql: `${quoteSqlIdent('id')} = ?`,
+        sql: `${column('id')} = ?`,
         params: [context.tenantId],
       }
 
@@ -760,17 +887,17 @@ export function buildTenantScopedPredicate(
         }
         const placeholders = context.organizationIds.map(() => '?').join(', ')
         return {
-          sql: `${quoteSqlIdent('organization_id')} in (${placeholders})`,
+          sql: `${column('organization_id')} in (${placeholders})`,
           params: [...context.organizationIds],
         }
       }
       return {
-        sql: `${quoteSqlIdent('tenant_id')} = ?`,
+        sql: `${column('tenant_id')} = ?`,
         params: [context.tenantId],
       }
 
     case 'tenant_column': {
-      const clauses: string[] = [`${quoteSqlIdent('tenant_id')} = ?`]
+      const clauses: string[] = [`${column('tenant_id')} = ?`]
       const params: unknown[] = [context.tenantId]
       for (const link of rule.nullTenantParentLinks ?? []) {
         if (context.liveTableSet && !context.liveTableSet.has(link.parentTable)) continue
@@ -779,7 +906,7 @@ export function buildTenantScopedPredicate(
         const parentPred = buildTenantScopedPredicate(parentRule, allRules, context, depth + 1)
         if (parentPred.empty) continue
         clauses.push(
-          `(${quoteSqlIdent('tenant_id')} is null and ${quoteSqlIdent(link.column)} in (select ${quoteSqlIdent(link.parentColumn)} from ${quoteSqlIdent(link.parentTable)} where ${parentPred.sql}))`,
+          `(${column('tenant_id')} is null and ${column(link.column)} in (select ${parentAlias}.${quoteSqlIdent(link.parentColumn)} from only public.${quoteSqlIdent(link.parentTable)} as ${parentAlias} where ${parentPred.sql}))`,
         )
         params.push(...parentPred.params)
       }
@@ -795,38 +922,22 @@ export function buildTenantScopedPredicate(
       }
       const placeholders = context.organizationIds.map(() => '?').join(', ')
       return {
-        sql: `${quoteSqlIdent('organization_id')} in (${placeholders})`,
+        sql: `${column('organization_id')} in (${placeholders})`,
         params: [...context.organizationIds],
       }
     }
 
-    case 'explicit_scope_column': {
-      if (rule.customScopeKind === 'enterprise_kms_scopes') {
-        return {
-          sql: `(${quoteSqlIdent('scope_kind')} = ? and ${quoteSqlIdent('logical_key_id')} = ?)`,
-          params: ['tenant', context.tenantId],
-        }
-      }
-      if (rule.customScopeKind === 'enterprise_kms_dek_envelopes') {
-        const hasScopes = !context.liveTableSet || context.liveTableSet.has('enterprise_kms_scopes')
-        if (!hasScopes) {
-          return {
-            sql: `(${quoteSqlIdent('scope_kind')} = ? and ${quoteSqlIdent('logical_key_id')} = ?)`,
-            params: ['tenant', context.tenantId],
-          }
-        }
-        return {
-          sql: `((${quoteSqlIdent('scope_kind')} = ? and ${quoteSqlIdent('logical_key_id')} = ?) or ${quoteSqlIdent('scope_id')} in (select ${quoteSqlIdent('id')} from ${quoteSqlIdent('enterprise_kms_scopes')} where ${quoteSqlIdent('scope_kind')} = ? and ${quoteSqlIdent('logical_key_id')} = ?))`,
-          params: ['tenant', context.tenantId, 'tenant', context.tenantId],
-        }
-      }
-      throw new Error(`[privacy:tenant_purge] Unsupported customScopeKind for "${rule.table}"`)
-    }
-
+    case 'explicit_scope_column':
     case 'fk_parent':
     case 'explicit_parent': {
       const clauses: string[] = []
       const params: unknown[] = []
+      if (rule.kind === 'explicit_scope_column') {
+        const scope = rule.discriminatorScope
+        if (!scope) throw new Error(`[privacy:tenant_purge] Missing discriminator scope for "${rule.table}"`)
+        clauses.push(`(${column(scope.discriminatorColumn)} = ? and ${column(scope.tenantColumn)} = ?)`)
+        params.push(scope.discriminatorValue, context.tenantId)
+      }
       for (const link of rule.parentLinks ?? []) {
         if (context.liveTableSet && !context.liveTableSet.has(link.parentTable)) continue
         const parentRule = allRules.get(link.parentTable)
@@ -834,7 +945,7 @@ export function buildTenantScopedPredicate(
         const parentPred = buildTenantScopedPredicate(parentRule, allRules, context, depth + 1)
         if (parentPred.empty) continue
         clauses.push(
-          `${quoteSqlIdent(link.column)} in (select ${quoteSqlIdent(link.parentColumn)} from ${quoteSqlIdent(link.parentTable)} where ${parentPred.sql})`,
+          `${column(link.column)} in (select ${parentAlias}.${quoteSqlIdent(link.parentColumn)} from only public.${quoteSqlIdent(link.parentTable)} as ${parentAlias} where ${parentPred.sql})`,
         )
         params.push(...parentPred.params)
       }

@@ -33,19 +33,13 @@ No database migration required by `configs.register-retention-schedules` itself 
   - Failed outbound `message_channel_links` older than 90 days cannot be resent after `channel_payload` is cleared.
   - Forms that already have `retention_days` configured have all older submissions (including soft-deleted forms/submissions and previously sensitive-only anonymized rows) fully erased on the first run; set `OM_FORMS_SUBMISSION_RETENTION_ENABLED=false` beforehand if you need to pause scheduled submission erasure.
   - Once Phase 6 failed-job retention lands, failed queue jobs and local quarantine files older than 168 hours are removed (unacknowledged abandoned jobs are preserved by the sweep and CLI).
-- **Action for existing installations (core modules):** New installations register daily `0 3 * * *` UTC system-scoped schedules during `seedDefaults`. Existing installations must run the `configs.register-retention-schedules` upgrade action (version `0.11.0`) — covering all 16 core modules (`auth`, `messages`, `customer_accounts`, `integrations`, `query_index`, `push_notifications`, `progress`, `data_sync`, `sync_excel`, `business_rules`, `communication_channels`, `payment_gateways`, `inbox_ops`, `notifications`, `attachments`, `forms`) — either from the backoffice upgrade banner when `@open-mercato/upgrade-actions` is enabled, or via CLI:
+- **Action for existing installations:** New installations register operational schedules during `seedDefaults`. Existing installations can run the `configs.register-retention-schedules` upgrade action (version `0.11.0`) from the backoffice upgrade banner or CLI with `@open-mercato/upgrade-actions` enabled:
   ```bash
   yarn mercato upgrade_actions actions up \
     --action configs.register-retention-schedules \
     --version 0.11.0 \
     --tenant <tenantId> \
-    --org <organizationId> \
+    --organization <organizationId> \
     --allow-tenant-wide
   ```
-  The action skips disabled core modules, no-ops cleanly if the `scheduler` module is not installed, is idempotent on re-run, and omits `isEnabled` so any schedule an administrator previously disabled remains disabled.
-- **Action for existing installations (non-core packages):** When non-core package pruners are enabled on an existing installation, register each package's schedule via:
-  ```bash
-  yarn mercato seed:defaults --module webhooks
-  yarn mercato seed:defaults --module onboarding
-  yarn mercato seed:defaults --module ai_assistant
-  ```
+  The action discovers `operationalRetention` declarations in all enabled modules' `privacy.ts` files, including external packages, Enterprise modules and app modules. Schedules are system-scoped and default to daily at 03:00 UTC. Registration skips disabled modules, is idempotent, and preserves administrator-disabled schedules. If the scheduler service is unavailable, it registers no schedules.

@@ -18,12 +18,13 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleOptions,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -66,23 +67,12 @@ export function isValidCustomerAccountsCleanupPayload(payload: unknown): boolean
   return customerAccountsCleanupPayloadSchema.safeParse(payload).success
 }
 
-export const CUSTOMER_ACCOUNTS_RETENTION_SCHEDULES: readonly RegisterRetentionScheduleOptions[] = [
-  {
+export const CUSTOMER_ACCOUNTS_RETENTION_SCHEDULES: readonly RegisterRetentionScheduleOptions[] = (privacy.operationalRetention ?? []).map(
+  ({ tables: _tables, envVars: _envVars, ...schedule }) => ({
+    ...schedule,
     moduleId: CUSTOMER_ACCOUNTS_MODULE_ID,
-    queue: CUSTOMER_ACCOUNTS_CLEANUP_SESSIONS_QUEUE,
-    key: CUSTOMER_ACCOUNTS_CLEANUP_SESSIONS_SCHEDULE_KEY,
-    name: 'Customer portal expired sessions cleanup',
-    description: 'Prunes expired and revoked customer_user_sessions rows past the retention window.',
-  },
-  {
-    moduleId: CUSTOMER_ACCOUNTS_MODULE_ID,
-    queue: CUSTOMER_ACCOUNTS_CLEANUP_TOKENS_QUEUE,
-    key: CUSTOMER_ACCOUNTS_CLEANUP_TOKENS_SCHEDULE_KEY,
-    name: 'Customer portal expired tokens cleanup',
-    description:
-      'Retires expired pending signups and prunes settled or expired customer_user_email_verifications, customer_user_password_resets, and customer_user_invitations rows past the retention window.',
-  },
-] as const
+  }),
+)
 
 const defaultLogger: Logger = createLogger(CUSTOMER_ACCOUNTS_MODULE_ID).child({
   component: 'retention',
@@ -181,11 +171,7 @@ export async function registerCustomerAccountsRetentionSchedules(
   container: RetentionScheduleContainer | null | undefined,
   registrationOptions?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult[]> {
-  const results: RegisterRetentionScheduleResult[] = []
-  for (const definition of CUSTOMER_ACCOUNTS_RETENTION_SCHEDULES) {
-    results.push(await registerRetentionSchedule(container, definition, registrationOptions))
-  }
-  return results
+  return registerModuleRetentionSchedules(container, CUSTOMER_ACCOUNTS_MODULE_ID, privacy, registrationOptions)
 }
 
 /**

@@ -15,11 +15,12 @@ import {
   type RunRetentionModulePruneResult,
 } from '@open-mercato/shared/lib/retention/prune'
 import {
-  registerRetentionSchedule,
+  registerModuleRetentionSchedules,
   type RegisterRetentionScheduleResult,
   type RetentionScheduleContainer,
   type RetentionScheduleTransactionOptions,
 } from '@open-mercato/shared/lib/retention/schedule'
+import privacy from '../privacy'
 import {
   readRetentionDays,
   type ReadRetentionWindowOptions,
@@ -229,15 +230,11 @@ export async function registerAuthRetentionSchedule(
   container: RetentionScheduleContainer | null | undefined,
   options?: RetentionScheduleTransactionOptions,
 ): Promise<RegisterRetentionScheduleResult> {
-  return registerRetentionSchedule(
+  const [result] = await registerModuleRetentionSchedules(
     container,
-    {
-      moduleId: AUTH_MODULE_ID,
-      queue: RETENTION_PRUNE_QUEUE,
-      key: AUTH_RETENTION_SCHEDULE_KEY,
-      name: 'Auth credential retention prune',
-      description: 'Prunes expired or revoked sessions and used, expired, or deleted password resets on an installation-wide daily schedule.',
-    },
+    AUTH_MODULE_ID,
+    privacy,
     options,
   )
+  return result
 }

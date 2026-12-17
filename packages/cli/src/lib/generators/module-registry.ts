@@ -1973,31 +1973,28 @@ function hasDeclaredOrmEntities(appBase: string): boolean {
   return false
 }
 
-/**
- * Emits a non-fatal warning when an app-owned module (`from: '@app'`) defines ORM tables
- * in its migration snapshot (or declares ORM entities) without a `privacy.ts` declaration.
- *
- * The standalone `src/__tests__/privacy-coverage.test.ts` gate enforces table registration
- * during `yarn test`; surfacing the omission during `yarn generate` gives immediate feedback
- * before tests run without breaking generation.
- */
 export function warnIfAppModuleMissingPrivacyDeclaration(
   moduleId: string,
   appBase: string,
   quiet = false,
 ): void {
-  if (quiet) return
-  if (PRIVACY_DECLARATION_FILENAMES.some((fileName) => fs.existsSync(path.join(appBase, fileName)))) return
-  const snapshotTables = readSnapshotTableNames(appBase)
-  const hasOrmEntities = snapshotTables.length === 0 && hasDeclaredOrmEntities(appBase)
-  if (snapshotTables.length === 0 && !hasOrmEntities) return
+  if (quiet || PRIVACY_DECLARATION_FILENAMES.some((fileName) => fs.existsSync(path.join(appBase, fileName)))) return
   if (alreadyWarned(`privacy:${appBase}`)) return
+  const snapshotTables = readSnapshotTableNames(appBase)
   const tableDetail = snapshotTables.length > 0
-    ? `defines ${snapshotTables.length} table${snapshotTables.length === 1 ? '' : 's'} (${snapshotTables.join(', ')})`
-    : 'declares ORM entities'
+    ? ` defines ${snapshotTables.length} table${snapshotTables.length === 1 ? '' : 's'} (${snapshotTables.join(', ')})`
+    : hasDeclaredOrmEntities(appBase) ? ' declares ORM entities' : ''
   console.warn(
-    `[generate] ⚠ App module "${moduleId}" ${tableDetail} without a privacy.ts declaration — `
-    + `register each table in dataClasses or exemptTables with a reason (checked by yarn test): ${appBase}`,
+    `[generate] ⚠ App module "${moduleId}"${tableDetail} is missing a privacy.ts declaration — `
+    + `register each table in dataClasses or exemptTables with a reason, or declare an empty inventory: ${appBase}`,
+  )
+}
+
+export function warnIfAppModuleMissingDataExitDeclaration(moduleId: string, appBase: string, quiet = false): void {
+  if (quiet || alreadyWarned(`data-exit:${appBase}`)) return
+  console.warn(
+    `[generate] ⚠ App module "${moduleId}" is missing a data-exit.ts declaration — `
+    + `declare its data-exit adapters or explicitly document its export posture: ${appBase}`,
   )
 }
 
@@ -4397,6 +4394,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
       if (dataExit) dataExitImportName = dataExit.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
     }
 
     {
@@ -5043,6 +5041,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
       if (dataExit) dataExitImportName = dataExit.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
     }
 
     {
@@ -5472,6 +5471,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) dataExitImportName = dataExit.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, discovered.roots.appBase, quiet)
     }
 
     {

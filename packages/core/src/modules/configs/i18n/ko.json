@@ -389,6 +389,6 @@
   "configs.upgrades.promotionsCodeReservationSweepSchedule.success": "Code-reservation sweep schedule is registered.",
   "configs.upgrades.retentionSchedules.cta": "보존 일정 등록",
   "configs.upgrades.retentionSchedules.loading": "보존 일정을 등록하는 중…",
-  "configs.upgrades.retentionSchedules.message": "버전 {{version}}은 활성화된 핵심 모듈의 일일 운영 데이터 보존 일정을 추가합니다. 기존 설치 환경에는 이러한 일정이 아직 등록되어 있지 않습니다. 관리자가 비활성화한 일정을 다시 활성화하지 않고 활성화된 모듈의 일정을 등록하려면 이 작업을 실행하세요.",
-  "configs.upgrades.retentionSchedules.success": "활성화된 핵심 모듈의 운영 보존 일정이 등록되었습니다."
+  "configs.upgrades.retentionSchedules.message": "버전 {{version}}은 활성화된 모듈의 일일 운영 데이터 보존 일정을 추가합니다. 기존 설치 환경에는 이러한 일정이 아직 등록되어 있지 않습니다. 관리자가 비활성화한 일정을 다시 활성화하지 않고 활성화된 모듈의 일정을 등록하려면 이 작업을 실행하세요.",
+  "configs.upgrades.retentionSchedules.success": "활성화된 모듈의 운영 보존 일정이 등록되었습니다."
 }

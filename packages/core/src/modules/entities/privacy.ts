@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'entities.custom_field_values',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Values follow the owning record and the retention period for its business purpose.',
+      },
       subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user', 'staff:team_member'],
       tables: ['custom_field_values'],
       handler: 'entitiesPrivacyHandler',
@@ -16,6 +20,10 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     {
       id: 'entities.custom_entity_records',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller sets retention according to the purpose of each custom entity definition.',
+      },
       subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user', 'staff:team_member'],
       tables: ['custom_entities_storage'],
       handler: 'entitiesCustomRecordsPrivacyHandler',

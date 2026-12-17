@@ -83,7 +83,7 @@ PR #12643 decentralized most GDPR data-exit, erasure, and operational retention 
 
 ## 📝 Delta
 
-> Note: `.ai/specs/capabilities/privacy-retention-contract.md` does not exist yet. Per the Delta protocol, changes to behavior already shipping on `feat/gdpr-11961-implementation` are recorded as `MODIFIED` with `Frozen by:` characterization tests; Phase 5 archives all requirements below into the new living capability file.
+> Phase 5 archived these requirements in the [living capability](../capabilities/privacy-retention-contract.md). The Delta retains its original requirement classifications and characterization test traces.
 
 ### Capability: privacy-retention-contract
 
@@ -462,7 +462,7 @@ No layout or workflow changes on `/backend/privacy` (`PrivacyRetentionSettingsCl
 
 12. **Move `tenantPurge` table rules into owning modules' `privacy.ts` and refactor `tenantPurgeInventory.ts`:**
     - Add `tenantPurge` entries to the owning modules' `privacy.ts` files:
-      - `global`: `auth` (`app_initializations`), `feature_toggles` (`feature_toggles`), `example` (`example_items`), `search` (`search_token_entity_types`, `search_token_fields`), `backups` (`backup_runs`), `encryption_keys` (`enterprise_kms_bindings`, `enterprise_kms_maintenance_checkpoints`), `agent_orchestrator` (`agent_pricing_discrepancies`), `onboarding` (`onboarding_existing_account_notices`), `scheduler` (`scheduler_trigger_heartbeats`).
+      - `global`: `auth` (`app_initializations`), `feature_toggles` (`feature_toggles`), `example` (`example_items`), `query_index` (`search_token_entity_types`, `search_token_fields`), `backups` (`backup_runs`), `encryption_keys` (`enterprise_kms_bindings`, `enterprise_kms_maintenance_checkpoints`), `agent_orchestrator` (`agent_pricing_discrepancies`), `onboarding` (`onboarding_existing_account_notices`), `scheduler` (`scheduler_trigger_heartbeats`).
       - `retained_evidence`: `privacy` (`privacy_governance_operations`, `privacy_governance_plans`).
       - `parent_links`: `messages` (`message_access_tokens`, `message_objects`, `message_recipients`), `data_exit` (`data_exit_part_files`, `data_exit_parts`, `data_exit_run_items`).
       - `nullable_tenant_fallback`: `sso` (`sso_identities`, `sso_role_grants`, `sso_user_deactivations`, `scim_provisioning_log`).
@@ -473,8 +473,8 @@ No layout or workflow changes on `/backend/privacy` (`PrivacyRetentionSettingsCl
 
 ### Phase 5 — Archive Delta
 
-13. **Archive the Delta into `.ai/specs/capabilities/privacy-retention-contract.md`:**
-    - Create `.ai/specs/capabilities/privacy-retention-contract.md` with all requirements from the Delta section (`Source: .ai/specs/GDPR/2026-12-17-privacy-retention-decentralization.md`) once implementation phases pass validation.
+13. **Archived the Delta into the [living capability](../capabilities/privacy-retention-contract.md).**
+    - Phases 1–4 were merged with focused unit validation and Enterprise typecheck passing. The archive preserves all Delta requirements, scenarios, source references, and characterization test traces. Deployment QA remains unverified.
 
 ## Final Compliance Report — 2026-12-17
 
@@ -491,3 +491,4 @@ No layout or workflow changes on `/backend/privacy` (`PrivacyRetentionSettingsCl
 ### 2026-12-17
 
 - Initial specification authored for PR #12643 follow-up (Option B decentralization of operational retention schedules, Enterprise retention metadata, tenant-purge table rules, and strict CI privacy/retention coverage), refined after independent scope-cohesion and contract review.
+- Completed Phase 5 by archiving the Delta in the living capability and recording implemented search dictionary ownership and fail-closed partition and inheritance handling.

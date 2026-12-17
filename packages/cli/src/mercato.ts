@@ -1244,6 +1244,17 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
+const encryptionPolicyServiceCommands = new Set([
+  'server:start',
+  'queue:worker',
+  'scheduler:start',
+  'search:worker',
+  'ai_assistant:mcp:serve',
+  'ai_assistant:mcp:serve-http',
+  'workflows:start-worker',
+  'channel_discord:start-gateway',
+])
+
 export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
@@ -1252,6 +1263,19 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
+  if (!helpRequested && encryptionPolicyServiceCommands.has(`${first}:${second}`)) {
+    const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+    const serverStart = first === 'server' && second === 'start'
+    if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
+    try {
+      assertEncryptionKeyPolicy(serverStart ? { ...process.env, NODE_ENV: 'production' } : process.env)
+    } catch (error) {
+      if (!isPublishedEncryptionKeyError(error)) throw error
+      process.stderr.write(`${error.message}\n`)
+      return 1
+    }
+  }
+
 
   // Object.hasOwn, not a truthiness check: the map is indexed with raw user input, and an
   // inherited Object.prototype member (`constructor`, `toString`, …) would otherwise pass the
@@ -2971,6 +2995,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
               applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
