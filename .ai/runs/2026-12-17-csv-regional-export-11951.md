@@ -112,3 +112,15 @@ Conditional harness repair requires demonstrated same failures, root coordinatio
 - No harness port: no same eight failures demonstrated on CSV current head so far; accepted source commits retained as conditional reference only. No full-suite/build/install/generate/devserver/DB/browser. New-head hosted CI, root independent acceptance and human spreadsheet QA remain unwaived.
 
 - Current-head source review finds no actionable source defect within the authorized repair or unchanged CSV feature. All original parser/authorization assertions remain. Public repair headc497 follows6f2 by ordinary fast-forward. This plan-only checkpoint records local delivery; actual exact-head checks, review/outcome links, root acceptance and final owner-aware cleanup are recorded in parent Assets `csv-generator-ci-followup-final.md/json` after publication. Pending hosted gates, independent review and human QA remain outstanding; ready for review does not mean merge-ready. Root owns further CI follow-up; this task runs no optional watcher.
+
+
+## Phase 5: Demonstrated inherited standalone harness failure (d80f1e05)
+
+Actual CSV CI run50130367746/test job154584520717 demonstrates the same eight inherited harness failures: generated root12337>12288, deterministic catalog budgets, root parity/routing and privacy-example inventory pins. Root accepted the exact four final harness blobs from23b9eff1 after independent245/245 proof; the conditional port guard is now satisfied.
+
+- [ ] 5.1 Carry only accepted plan5d7322c3 and harness repairs934fb797/23b9eff1 with original author/date and full source trailers.
+- [ ] 5.2 Normally merge fresh actual main (initial observation ea0b471364feea056cfdf0c3c7bf9c313a65e3c6); resolve only overlapping harness conflicts with accepted complete privacy/ordered-validation rules and exact inventory assertions. Preserve every nonconflicting upstream change, including module-scaffold compaction.
+- [ ] 5.3 Run exactly the eight related harness files (245 tests) using existing dependencies and own-source fences; run Sales10 only if merge affects its source/test. Prove all14 CSV functional blobs, protected caps/catalog/registries/inventories/pins and original credits retained.
+- [ ] 5.4 Diagnose supplied integration shards1/14 read-only against current main; publish one honest outcome/body/current-head triage and root artifacts; release only own exact claim LAST after cleanup.
+
+No CSV/parser/exporter/API/permission/test-oracle runtime change, duplicate CLI patch, dependency/config/workflow/governance edits, broader local CI substitute, service/build/install, native approval, human waiver, new QA attribution, PR/base merge or automatic cezar-fork merge. Historical native3x4/4 remains943a only. Current hosted CI remains an external gate.
