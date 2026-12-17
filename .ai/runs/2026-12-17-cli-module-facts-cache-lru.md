@@ -38,6 +38,8 @@ This competing same-repository PR carries forward the 256-entry LRU cache idea f
 
 ## Progress
 
+PR: #13033
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Cache bound and regression test
@@ -48,4 +50,4 @@ This competing same-repository PR carries forward the 256-entry LRU cache idea f
 ### Phase 2: Validation and PR finalization
 
 - [x] 2.1 Run scoped CLI validation — local (43/43 unit, 37/37 example-fact-coverage @ 512 MB, typecheck, eslint)
-- [ ] 2.2 Refresh PR body, apply labels, review, and mark ready
+- [x] 2.2 Refresh PR body, apply labels, review, and mark ready
