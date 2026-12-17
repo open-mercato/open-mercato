@@ -4,7 +4,7 @@ import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/facto
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
-  CustomerCompanyProfile,
+  type CustomerCompanyProfile,
   CustomerDealCompanyLink,
   CustomerEntity,
   CustomerPersonCompanyLink,
@@ -48,10 +48,10 @@ import type { QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
 import { COMPANY_HIERARCHY_CONFLICT_CODE } from '../../lib/companyHierarchy'
 import {
   hasCompanyRelationshipTypeFilterRule,
-  loadRelationshipTypesByCompanyIds,
+  loadCompanyListBatch,
   rewriteCompanyRelationshipTypeFilterRules,
 } from '../../lib/companyRelationshipTypes'
-import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD } from '../../lib/companyRelationshipTypeConstants'
+import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD, compareCompanyRelationshipTokens } from '../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -497,16 +497,12 @@ const crud = makeCrudRoute({
       const typesByEntityId = new Map<string, string[]>()
       for (let start = 0; tenantId && start < ids.length; start += COMPANY_HYDRATION_BATCH_SIZE) {
         const companyIds = ids.slice(start, start + COMPANY_HYDRATION_BATCH_SIZE)
-        const [profiles, types] = await Promise.all([
-          findWithDecryption(em, CustomerCompanyProfile, {
-            entity: { $in: companyIds },
-            tenantId,
-            ...(organizationIds === null ? {} : { organizationId: { $in: organizationIds } }),
-          }, { populate: ['entity'] }, { tenantId }),
-          loadRelationshipTypesByCompanyIds(em, { companyIds, tenantId, organizationIds }),
-        ])
-        for (const profile of profiles) profilesByEntityId.set(profile.entity.id, profile)
-        for (const [id, tokens] of types) typesByEntityId.set(id, tokens)
+        const companies = await loadCompanyListBatch(em, { companyIds, tenantId, organizationIds })
+        for (const company of companies) {
+          if (company.companyProfile) profilesByEntityId.set(company.id, company.companyProfile)
+          const tokens = company.companyRelationshipTypes.getItems().map((row) => row.relationshipType)
+          typesByEntityId.set(company.id, tokens.sort(compareCompanyRelationshipTokens))
+        }
       }
 
       payload.items = items.map((item) => {
