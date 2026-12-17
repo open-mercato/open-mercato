@@ -38,6 +38,13 @@ const EVENTS_WITHOUT_ENRICHED_DATA = new Set([
   'wms.putaway.started',
   'wms.putaway.completed',
   'wms.putaway.cancelled',
+  // The balances/Stock-column enrichers aggregate InventoryBalance quantities
+  // directly and do not join lot status or expiry (that join lives only in the
+  // availability provider, see `invalidate-availability-cache-lot.ts`). Making
+  // the enrichers lot-aware is a separate follow-up (#10084).
+  'wms.inventory_lot.created',
+  'wms.inventory_lot.updated',
+  'wms.inventory_lot.deleted',
 ])
 
 describe('WMS inventory enricher cache invalidation coverage', () => {

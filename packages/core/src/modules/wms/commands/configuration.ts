@@ -2348,6 +2348,24 @@ function restoreInventoryLotFromSnapshot(_em: EntityManager, before: InventoryLo
   record.deletedAt = null
 }
 
+type InventoryLotEventSource = {
+  id: string
+  tenantId: string
+  organizationId: string
+}
+
+function emitInventoryLotEvent(
+  eventId: 'wms.inventory_lot.created' | 'wms.inventory_lot.updated' | 'wms.inventory_lot.deleted',
+  lot: InventoryLotEventSource,
+): void {
+  void emitWmsEvent(eventId, {
+    id: lot.id,
+    lotId: lot.id,
+    tenantId: lot.tenantId,
+    organizationId: lot.organizationId,
+  }).catch(() => undefined)
+}
+
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {
   id: 'wms.lots.create',
   async execute(rawInput, ctx) {
@@ -2370,6 +2388,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
       metadata: toJsonValue(parsed.metadata),
     })
     await em.persist(lot).flush()
+    emitInventoryLotEvent('wms.inventory_lot.created', lot)
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -2398,6 +2417,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.deleted', record)
   },
 }
 
@@ -2461,6 +2481,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       lot.metadata = toJsonValue(existing)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.updated', lot)
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -2509,6 +2530,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.updated', before)
   },
 }
 
@@ -2523,6 +2545,7 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   async execute(input, ctx) {
     const lotId = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)
+    let lot!: InventoryLot
     await withAtomicFlush(
       em,
       [
@@ -2538,10 +2561,12 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
           if (!locked) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
           await assertLotHasNoStock(em, locked)
           locked.deletedAt = new Date()
+          lot = locked
         },
       ],
       { transaction: true, label: 'wms.lots.delete' },
     )
+    emitInventoryLotEvent('wms.inventory_lot.deleted', lot)
     return { lotId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
@@ -2585,6 +2610,7 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.created', before)
   },
 }
 
