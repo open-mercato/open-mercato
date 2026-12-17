@@ -336,7 +336,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
         const body = await readJsonSafe<{ activeDeals: { value: number }; wonThisQuarter: { dealsClosed: number; series: Array<{ valueExact: string }> }; winRate: { value: number; series: Array<{ rate: number }> } }>(response)
         expect(body).toMatchObject({ activeDeals: { value: 1 }, wonThisQuarter: { dealsClosed }, winRate: { value: winRate } })
         expect(body?.wonThisQuarter.series.at(-1)?.valueExact).toBe(String(dealsClosed * 100))
-        expect(body?.winRate.series.at(-1)?.rate).toBe(winRate)
+        expect(body?.winRate.series.at(-1)?.rate).toBe(winRate / 100)
       }
       const expectEnrichedCompanyMetrics = async (clvAmount: number, activeStatus: string) => {
         const response = await apiRequest(request, 'GET', `/api/customers/people/${personId}/companies/enriched`, { token: managerToken })
