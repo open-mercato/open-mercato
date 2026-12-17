@@ -225,6 +225,16 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const call = (handler: typeof openMessage, method: string) =>
       handler(new Request(`http://localhost/api/messages/${widenedId}`, { method }), { params })
 
+    const preview = () => openMessage(new Request(`http://localhost/api/messages/${widenedId}?skipMarkRead=1`), { params })
+    setOperatorContext(userId, false)
+    expect((await preview()).status).toBe(403)
+    setOperatorContext(userId)
+    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 2 })
+    expect(await (await preview()).json()).toMatchObject({ isRead: false, canArchive: true, isArchived: false, recipients: [] })
+    expect((await client.query('select * from message_channel_inbox_states')).rowCount).toBe(0)
+    expect((await client.query('select * from message_recipients where message_id=$1', [widenedId])).rowCount).toBe(0)
+    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 2 })
+
     setOperatorContext(second)
     expect((await call(archive, 'PUT')).status).toBe(200)
     expect(await saved()).toBe('archived')
@@ -265,6 +275,8 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
         expect((await items('inbox')).some(item => item.id === widenedId)).toBe(!['archived', 'deleted'].includes(status))
       }
     }
+    expect(await (await preview()).json()).toMatchObject({ canArchive: false, isArchived: false })
+    expect(await saved()).toBeUndefined()
     await undoLast()
     expect(await saved()).toBe('read')
     setOperatorContext(second)

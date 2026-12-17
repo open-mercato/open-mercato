@@ -77,7 +77,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const { hasChannelThreadAccess } = readAccess
   const recipient = readAccess.recipient ?? (hasChannelThreadAccess && !readAccess.isSender
-    ? await ensureChannelInboxRecipient(ctx.container, em, scope, params.id, skipMarkRead ? 'read' : 'create')
+    ? await ensureChannelInboxRecipient(ctx.container, em, scope, params.id, skipMarkRead ? 'preview' : 'create')
     : null)
   const autoMarkRead = !skipMarkRead && recipient?.status === 'unread'
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null

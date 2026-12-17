@@ -93,7 +93,7 @@ AND <hub predicate>
 
 ### E. Per-operator channel state
 
-`ensureChannelInboxRecipient` checks the same predicate before returning or creating channel state. A concurrent first open uses a unique message/operator constraint and reads back the winning insert. Recipient commands and deletion use the normal guard, audit and event paths. Each command rechecks eligibility. Audit snapshots distinguish channel state so undo revalidates access and targets only the original row. A peek reads existing state without creating it.
+`ensureChannelInboxRecipient` checks the same predicate before returning or creating channel state. A concurrent first open uses a unique message/operator constraint and reads back the winning insert. Recipient commands and deletion use the normal guard, audit and event paths. Each command rechecks eligibility. Audit snapshots distinguish channel state so undo revalidates access and targets only the original row. A peek reads existing state without creating it. An eligible first preview reports unread with archive available. A deleted or ineligible row gets no preview default.
 
 It is called:
 

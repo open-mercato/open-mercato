@@ -9,13 +9,22 @@ import type { MessageScope } from './routeHelpers'
 
 type ContainerLike = { resolve: <T = unknown>(name: string) => T }
 
+type InboxLookup = [container: ContainerLike, em: EntityManager, scope: MessageScope, messageId: string]
+type InboxPreview = Readonly<Pick<MessageChannelInboxState, 'status' | 'readAt'>>
+
+export function ensureChannelInboxRecipient(
+  ...args: [...InboxLookup, mode?: 'create' | 'read' | 'undoDelete']
+): Promise<MessageChannelInboxState | null>
+export function ensureChannelInboxRecipient(
+  ...args: [...InboxLookup, mode: 'create' | 'preview']
+): Promise<InboxPreview | null>
 export async function ensureChannelInboxRecipient(
   container: ContainerLike,
   em: EntityManager,
   scope: MessageScope,
   messageId: string,
-  mode: 'create' | 'read' | 'undoDelete' = 'create',
-): Promise<MessageChannelInboxState | null> {
+  mode: 'create' | 'read' | 'undoDelete' | 'preview' = 'create',
+): Promise<MessageChannelInboxState | InboxPreview | null> {
   if (!scope.userId || !scope.tenantId) return null
 
   const predicate = await resolveChannelInboxPredicate(container, scope)
@@ -45,7 +54,9 @@ export async function ensureChannelInboxRecipient(
     recipientUserId: scope.userId,
   }
   const existing = await findOneWithDecryption(postgresEm, MessageChannelInboxState, where, undefined, scope)
-  if (existing || mode !== 'create') return existing?.deletedAt && mode !== 'undoDelete' ? null : existing
+  if (existing) return existing.deletedAt && mode !== 'undoDelete' ? null : existing
+  if (mode === 'preview') return { status: 'unread', readAt: null }
+  if (mode !== 'create') return null
 
   try {
     const writeEm = em.fork()

@@ -170,6 +170,17 @@ describe('ensureChannelInboxRecipient (#6106)', () => {
     await expect(run(harness)).resolves.toEqual({ id: 'recipient-from-other-request' })
   })
 
+  it('defaults only an eligible untouched preview to unread without creating state', async () => {
+    const harness = makeHarness({ eligible: true })
+    const preview = () => ensureChannelInboxRecipient(makeContainer() as never, harness.em as never, SCOPE, MESSAGE_ID, 'preview')
+    await expect(preview()).resolves.toEqual({ status: 'unread', readAt: null })
+    findOneWithDecryptionMock.mockResolvedValueOnce({ status: 'deleted', deletedAt: new Date() })
+    await expect(preview()).resolves.toBeNull()
+    await expect(ensureChannelInboxRecipient(makeContainer() as never, harness.em as never, SCOPE, MESSAGE_ID, 'read')).resolves.toBeNull()
+    expect(harness.em.fork).not.toHaveBeenCalled()
+    expect(harness.writeEm.flush).not.toHaveBeenCalled()
+  })
+
   it('does nothing without a user or tenant', async () => {
     const harness = makeHarness({ eligible: true })
 

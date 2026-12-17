@@ -1438,11 +1438,16 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
     })
 
     it('does not create a row on a skipMarkRead peek', async () => {
-      setupHarness(grantedThread)
+      const commandBus = { execute: jest.fn() }
+      setupHarness(grantedThread, { commandBus })
+      ensureChannelInboxRecipientMock.mockResolvedValueOnce({ status: 'unread', readAt: null })
 
-      expect((await getDetail()).status).toBe(200)
+      const response = await getDetail()
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ isRead: false, canArchive: true, isArchived: false, recipients: [] })
+      expect(commandBus.execute).not.toHaveBeenCalled()
       expect(ensureChannelInboxRecipientMock).toHaveBeenCalledWith(
-        expect.anything(), expect.anything(), expect.anything(), anchorId, 'read',
+        expect.anything(), expect.anything(), expect.anything(), anchorId, 'preview',
       )
     })
   })
