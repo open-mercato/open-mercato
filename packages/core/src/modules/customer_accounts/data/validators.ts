@@ -124,8 +124,13 @@ export const adminResetPasswordSchema = z.object({
   newPassword: passwordField,
 })
 
+export const adminChangeEmailSchema = z.object({
+  email: z.string().trim().email().max(255),
+})
+
 export type AdminCreateUserInput = z.infer<typeof adminCreateUserSchema>
 export type AdminResetPasswordInput = z.infer<typeof adminResetPasswordSchema>
+export type AdminChangeEmailInput = z.infer<typeof adminChangeEmailSchema>
 export type SignupInput = z.infer<typeof signupSchema>
 export type LoginInput = z.infer<typeof loginSchema>
 export type EmailVerifyInput = z.infer<typeof emailVerifySchema>
