@@ -19,7 +19,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { RESERVED_SYSTEM_PARTITION_CODES, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -470,7 +470,10 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
+  if (
+    (partitionOverride && RESERVED_SYSTEM_PARTITION_CODES.has(partitionOverride))
+    || (partitionFromField && RESERVED_SYSTEM_PARTITION_CODES.has(partitionFromField))
+  ) {
     return NextResponse.json({
       error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
     }, { status: 400 })
@@ -532,6 +535,11 @@ async function uploadAttachment(req: Request) {
   if (!partition || !canUseAttachmentPartition(partition, { tenantId, organizationId: orgId })) {
     assertAttachmentStoragePartitionExists(false)
     return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
+  }
+  if (RESERVED_SYSTEM_PARTITION_CODES.has(partition.code)) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
   }
   const requestedPublicOverride =
     typeof partitionOverride === 'string' &&
