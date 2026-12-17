@@ -1,0 +1,8 @@
+{
+  "channel_mailkube.credentials.apiKey.helpText": "Mailkube API key. Each key belongs to one verified sending domain.",
+  "channel_mailkube.credentials.apiKey.label": "API key",
+  "channel_mailkube.credentials.fromAddress.helpText": "Sender address on the domain the API key belongs to.",
+  "channel_mailkube.credentials.fromAddress.label": "From address",
+  "channel_mailkube.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_mailkube.optionalRequires.integrations": "Tenant-managed Mailkube credentials"
+}

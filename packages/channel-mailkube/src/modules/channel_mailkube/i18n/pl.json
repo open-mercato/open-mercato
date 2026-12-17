@@ -1,0 +1,8 @@
+{
+  "channel_mailkube.credentials.apiKey.helpText": "Klucz API Mailkube. Każdy klucz należy do jednej zweryfikowanej domeny nadawczej.",
+  "channel_mailkube.credentials.apiKey.label": "Klucz API",
+  "channel_mailkube.credentials.fromAddress.helpText": "Adres nadawcy w domenie, do której należy klucz API.",
+  "channel_mailkube.credentials.fromAddress.label": "Adres nadawcy",
+  "channel_mailkube.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_mailkube.optionalRequires.integrations": "Dane dostępowe Mailkube zarządzane przez najemcę"
+}

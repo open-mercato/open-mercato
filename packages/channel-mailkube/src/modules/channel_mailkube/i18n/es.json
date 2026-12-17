@@ -1,0 +1,8 @@
+{
+  "channel_mailkube.credentials.apiKey.helpText": "Clave de API de Mailkube. Cada clave pertenece a un único dominio de envío verificado.",
+  "channel_mailkube.credentials.apiKey.label": "Clave de API",
+  "channel_mailkube.credentials.fromAddress.helpText": "Dirección del remitente en el dominio al que pertenece la clave de API.",
+  "channel_mailkube.credentials.fromAddress.label": "Dirección del remitente",
+  "channel_mailkube.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_mailkube.optionalRequires.integrations": "Credenciales de Mailkube administradas por el inquilino"
+}

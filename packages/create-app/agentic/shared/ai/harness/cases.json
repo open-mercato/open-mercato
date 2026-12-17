@@ -3093,7 +3093,8 @@
         ".ai/guides/modules/channel_ms365/index.md",
         ".ai/guides/modules/channel_resend/index.md",
         ".ai/guides/modules/channel_ses/index.md",
-        ".ai/guides/modules/channel_smtp/index.md"
+        ".ai/guides/modules/channel_smtp/index.md",
+        ".ai/guides/modules/channel_mailkube/index.md"
       ],
       "allowedExtra": [
         ".ai/guides/modules/integrations/index.md",

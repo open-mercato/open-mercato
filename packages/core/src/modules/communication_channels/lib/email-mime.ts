@@ -155,6 +155,48 @@ export function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n\t]+/g, ' ').trim()
 }
 
+export function headerOrUndefined(value: unknown): string | undefined {
+  const text = stringOrUndefined(value)
+  return text === undefined ? undefined : sanitizeHeaderValue(text)
+}
+
+/** An attachment as `sendEmail` hands it to an adapter, `content` already base64. */
+export interface EmailMetaAttachment {
+  filename: string
+  content: string
+  contentType?: string
+}
+
+export function emailAttachmentsFromMeta(value: unknown): EmailMetaAttachment[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const attachments = value.flatMap((item): EmailMetaAttachment[] => {
+    if (!item || typeof item !== 'object') return []
+    const record = item as Record<string, unknown>
+    const filename = headerOrUndefined(record.filename)
+    const content = stringOrUndefined(record.content)
+    if (!filename || !content) return []
+    const contentType = headerOrUndefined(record.contentType)
+    return [{ filename, content, ...(contentType ? { contentType } : {}) }]
+  })
+  return attachments.length ? attachments : undefined
+}
+
+/**
+ * MIME headers the caller asked for, sanitised. A newline in a value is header injection; a name
+ * outside `[A-Za-z0-9-]` is dropped.
+ */
+export function emailHeadersFromMeta(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const headers: Record<string, string> = {}
+  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw !== 'string') continue
+    if (!/^[A-Za-z0-9-]+$/.test(name)) continue
+    const sanitized = sanitizeHeaderValue(raw).trim()
+    if (sanitized) headers[name] = sanitized
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined
+}
+
 export function ensureBrackets(value: string): string {
   const trimmed = sanitizeHeaderValue(value)
   if (trimmed.startsWith('<') && trimmed.endsWith('>')) return trimmed
