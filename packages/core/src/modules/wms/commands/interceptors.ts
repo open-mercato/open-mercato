@@ -162,6 +162,7 @@ function buildStockGuard(target: 'variant' | 'product'): CommandInterceptor {
       const resolved = await resolveVariantIds(context, target, recordId)
       if (!resolved) return
       const { tenantId, organizationId, variantIds } = resolved
+      // Fork for isolated read-only stock guard queries outside the catalog delete transaction.
       const em = (context.container.resolve('em') as EntityManager).fork()
       const body = await catalogStockRefusal(em, target, { tenantId, organizationId }, variantIds)
       if (body) return { ok: false, status: 409, message: body.error, body }

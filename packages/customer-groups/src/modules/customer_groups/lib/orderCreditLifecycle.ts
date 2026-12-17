@@ -100,6 +100,7 @@ export async function handleOrderCreditLifecycle(
   const scope = scopeResult.data
   const { orderId } = payloadResult.data
   try {
+    // Isolate persistent subscriber transaction from the shared container EntityManager.
     const em = ctx.resolve<EntityManager>('em').fork()
     const { events, refusals } = await em.transactional(async (tx) => {
       await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`customer_groups_credit_lifecycle:${orderId}`])

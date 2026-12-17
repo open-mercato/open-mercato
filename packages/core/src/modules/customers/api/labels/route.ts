@@ -320,7 +320,7 @@ const labelsListSchema = z.object({
   totalPages: z.number().int().min(1),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Customers',
@@ -345,6 +345,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 409, description: 'Duplicate slug', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },

@@ -182,7 +182,7 @@ export async function POST(req: Request) {
 }
 
 const responseSchema = z.object({ id: z.string().uuid() })
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Customers',
@@ -197,6 +197,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 404, description: 'Label or entity not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },
