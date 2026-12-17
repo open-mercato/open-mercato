@@ -767,6 +767,7 @@ export async function reconcileInventoryForUpdatedOrder(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
+  // Isolated EntityManager per persistent subscriber delivery so read state does not leak across events.
   const em = ctx.resolve<EntityManager>('em').fork()
   const activeReservations = await loadInventoryReservations(em, 'order', payload.documentId, scope, 'active')
   if (activeReservations.length === 0) return

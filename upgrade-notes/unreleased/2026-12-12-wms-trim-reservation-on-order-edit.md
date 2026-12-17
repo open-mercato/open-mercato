@@ -1,8 +1,8 @@
 ---
-pr: 10896
+pr: 13011
 ---
 
-## WMS trims reservations when a confirmed order line is lowered or deleted (#10896)
+## WMS trims reservations when a confirmed order line is lowered or deleted (#13011, supersedes #10896)
 
 No database migration.
 

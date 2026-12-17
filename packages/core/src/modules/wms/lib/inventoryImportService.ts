@@ -338,9 +338,10 @@ async function loadTrackingProfile(
   em: EntityManager,
   scope: ImportScope,
   variant: ResolvedCatalogVariant,
-  cache: Map<string, ProductInventoryProfile | null>,
+  variantCache: Map<string, ProductInventoryProfile | null>,
+  productCache: Map<string, ProductInventoryProfile | null>,
 ) {
-  if (cache.has(variant.id)) return cache.get(variant.id) ?? null
+  if (variantCache.has(variant.id)) return variantCache.get(variant.id) ?? null
   let profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
@@ -349,21 +350,26 @@ async function loadTrackingProfile(
     scope,
   )
   if (!profile && variant.productId) {
-    profile = await findOneWithDecryption(
-      em,
-      ProductInventoryProfile,
-      {
-        catalogProductId: variant.productId,
-        catalogVariantId: null,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      scope,
-    )
+    if (productCache.has(variant.productId)) {
+      profile = productCache.get(variant.productId) ?? null
+    } else {
+      profile = await findOneWithDecryption(
+        em,
+        ProductInventoryProfile,
+        {
+          catalogProductId: variant.productId,
+          catalogVariantId: null,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          deletedAt: null,
+        },
+        undefined,
+        scope,
+      )
+      productCache.set(variant.productId, profile)
+    }
   }
-  cache.set(variant.id, profile)
+  variantCache.set(variant.id, profile)
   return profile
 }
 
@@ -430,6 +436,7 @@ export async function validateInventoryImport(
   const importBatchId = input.importBatchId ?? randomUUID()
   const seenBuckets = new Map<string, number>()
   const trackingProfileCache = new Map<string, ProductInventoryProfile | null>()
+  const productTrackingProfileCache = new Map<string, ProductInventoryProfile | null>()
   const rows: InventoryImportRowResult[] = []
 
   for (let index = 0; index < input.rows.length; index += 1) {
@@ -565,7 +572,7 @@ export async function validateInventoryImport(
     const wouldIncreaseUntrackedBucket = existingOnHand === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
     if (wouldIncreaseUntrackedBucket) {
       const trackingError = resolveInventoryTrackingError(
-        await loadTrackingProfile(em, scope, variant, trackingProfileCache),
+        await loadTrackingProfile(em, scope, variant, trackingProfileCache, productTrackingProfileCache),
         {
           lotId: lot?.id,
           serialNumber,

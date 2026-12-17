@@ -1,8 +1,8 @@
 ---
-pr: 11084
+pr: 13011
 ---
 
-## WMS reserve: same-size top-ups and a demand cap (#11084)
+## WMS reserve: same-size top-ups and a demand cap (#13011, supersedes #11084)
 
 No database migration.
 
