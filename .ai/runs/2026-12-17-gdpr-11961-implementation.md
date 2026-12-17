@@ -30,3 +30,8 @@ Keep this QA follow-up scoped to the user's request. The PR description separate
 
 - [x] 2.1 Add self-contained Playwright coverage for email-change confirmation with the original password and focus restoration after Escape, Cancel, and close. — dbbe6125df
 - [ ] 2.2 Verify the scoped GDPR notice test and the new Playwright coverage, run the validation gate, and record exact-head review and QA evidence.
+
+## Verification
+
+- [Scoped QA evidence](https://github.com/open-mercato/open-mercato/pull/12643#issuecomment-7799839116) records both Playwright scenarios passing in Chromium against the isolated Enterprise production build. All five GDPR notice tests and 37 related portal unit tests passed. Package builds, generation, translation checks, and workspace typecheck passed using the local runner.
+- The full local test gate stopped on two existing documentation assertions: `TC-DOCS-GDPR-001` reports missing and stale workspace classifications, and `push-env-table.test.mjs` reports an undocumented notification delivery retention variable. The QA follow-up did not change those sources. Clear these failures before the final review and completion status update.
