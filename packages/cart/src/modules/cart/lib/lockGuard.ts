@@ -23,10 +23,15 @@ import type { Cart } from '../data/entities'
  * §8.1 (rev 10.9, slice CA0b; re-landing decision RL-14): the re-check a promotion write or
  * `cart.reprice` runs once it holds the cart lock. Any status other than `active` —
  * `locked` included — answers `409 cart_not_active` with the cart's `status`; the `423`
- * above stays the pre-check's answer, before the lock.
+ * above stays the pre-check's answer, before the lock. `allowAbandoned` is the admin forced
+ * re-price's exception (§10.2): it re-prices an `abandoned` basket without reactivating it.
  */
-export function assertCartActiveUnderLock(cart: Pick<Cart, 'status'>): void {
+export function assertCartActiveUnderLock(
+  cart: Pick<Cart, 'status'>,
+  options: { allowAbandoned?: boolean } = {},
+): void {
   if (cart.status === 'active') return
+  if (options.allowAbandoned && cart.status === 'abandoned') return
   throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
 }
 

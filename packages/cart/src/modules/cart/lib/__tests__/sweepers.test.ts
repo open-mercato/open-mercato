@@ -60,6 +60,7 @@ function makeCart(overrides: Partial<Cart> = {}): Cart {
     lockedAt: null,
     lockExpiresAt: null,
     checkoutSessionId: null,
+    checkoutAttempt: null,
     proposedToCartId: null,
     updatedAt: NOW,
     ...overrides,
@@ -355,6 +356,29 @@ describe('releaseStaleCartLocks (TC-CART-LOCK-09, TC-CART-LOCK-12, D-R5-CA11)', 
       'cart.lock.timed_out',
       { cartId: 'locked-1', tenantId: TENANT, organizationId: ORG, checkoutSessionId: 'session-abc' },
       { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('matches the stored attempt and clears checkout_attempt with the other lock columns (D-R5-CA14)', async () => {
+    const locked = makeCart({
+      id: 'locked-attempt',
+      status: 'locked',
+      lockedAt: new Date(NOW.getTime() - 40 * 60 * 1000),
+      lockExpiresAt: new Date(NOW.getTime() - 10 * 60 * 1000),
+      checkoutSessionId: 'session-abc',
+      checkoutAttempt: 3,
+      lockPurpose: 'order',
+    })
+    const em = makeEm([locked])
+
+    const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(locked).toMatchObject({ status: 'active', checkoutSessionId: null, checkoutAttempt: null })
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ checkoutSessionId: 'session-abc', checkoutAttempt: 3 }),
+      expect.objectContaining({ checkoutSessionId: null, checkoutAttempt: null }),
     )
   })
 

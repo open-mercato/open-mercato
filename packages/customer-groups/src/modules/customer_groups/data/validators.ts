@@ -442,3 +442,42 @@ export const customerPurchaseApprovalWithdrawnReasonValues = [
 ] as const
 export const customerPurchaseApprovalWithdrawnReasonSchema = z.enum(customerPurchaseApprovalWithdrawnReasonValues)
 
+
+// Purchase-approval routes (spec §9, §9.2). The decide body is shared by the staff and portal
+// routes and is `.strict()`: the deciding actor, tenant, organization and company always come
+// from the authenticated session, never from the body.
+export const customerPurchaseApprovalDecideRequestSchema = z
+  .object({
+    decision: z.enum(['approved', 'rejected']),
+    note: z.string().trim().min(1).max(2000).optional(),
+  })
+  .strict()
+
+export type CustomerPurchaseApprovalDecideRequest = z.infer<typeof customerPurchaseApprovalDecideRequestSchema>
+
+const PURCHASE_APPROVAL_IDS_FILTER_MAX = 100
+
+const purchaseApprovalIdsFilterSchema = z
+  .string()
+  .refine(isUuidListParam, { message: 'ids must be a comma-separated list of UUIDs' })
+  .refine((value) => splitIdListParam(value).length <= PURCHASE_APPROVAL_IDS_FILTER_MAX, {
+    message: `ids accepts at most ${PURCHASE_APPROVAL_IDS_FILTER_MAX} values`,
+  })
+
+export const customerPurchaseApprovalListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  status: customerPurchaseApprovalStatusSchema.optional(),
+  customerId: uuid().optional(),
+  subjectType: customerPurchaseApprovalSubjectTypeSchema.optional(),
+  ids: purchaseApprovalIdsFilterSchema.optional(),
+})
+
+export type CustomerPurchaseApprovalListQuery = z.infer<typeof customerPurchaseApprovalListQuerySchema>
+
+export const customerPurchaseApprovalPortalListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+})
+
+export type CustomerPurchaseApprovalPortalListQuery = z.infer<typeof customerPurchaseApprovalPortalListQuerySchema>

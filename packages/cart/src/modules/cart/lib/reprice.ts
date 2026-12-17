@@ -68,6 +68,9 @@ export type CartPriceChangeReason =
   // (`lib/promotionContext.ts`'s `buildPromotionsEffectsPhase` + this file's
   // `buildRecomputeCartTotalsPhase`) rather than dispatching a full `cart.reprice`.
   | 'undo'
+  // §5.2 trigger 7: the staff-forced whole-cart re-price (`POST /api/cart/carts/:id/reprice`,
+  // §10.2). Supplied by that route only; it refreshes identity from the cart's own stored buyer.
+  | 'admin_reprice'
 
 export type CartPriceChange = {
   lineId: string
