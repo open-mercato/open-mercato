@@ -10,7 +10,7 @@ Module IDs are FROZEN contract prefixes (`BACKWARD_COMPATIBILITY.md` §1, §5, �
 
 ## Problem Statement
 
-`packages/cli/src/lib/db/commands.ts` derives the migration bookkeeping table from the module ID (`mikro_orm_migrations_<id>`). After a rename the new table does not exist, MikroORM creates it empty and re-runs the module's first migration, which fails on `CREATE TABLE`. The same ID is the key of `module_configs.module_id`, of the `auth/default_role_features_applied` ledger (renamed modules would look new and get their default role features granted again) and the prefix of every feature ID stored in `role_acls`, `user_acls`, `customer_role_acls`, `customer_user_acls`, `workflow_definitions.granted_features`, `agent_delegation_grants.scopes` (enterprise), `inbox_proposal_actions.required_feature` and `scheduled_jobs.require_feature`. Apps also activate modules by ID in `src/modules.ts`.
+`packages/cli/src/lib/db/commands.ts` derives the migration bookkeeping table from the module ID (`mikro_orm_migrations_<id>`). After a rename the new table does not exist, MikroORM creates it empty and re-runs the module's first migration, which fails on `CREATE TABLE`. The same ID is the key of `module_configs.module_id`, of the `auth/default_role_features_applied` ledger (renamed modules would look new and get their default role features granted again) and the prefix of every feature ID stored in `role_acls`, `user_acls`, `customer_role_acls`, `customer_user_acls`, `workflow_definitions.granted_features`, `agent_delegation_grants.scopes` (enterprise), `inbox_proposal_actions.required_feature` and `scheduled_jobs.require_feature`. Enterprise Data Exit runs store plain module IDs in `data_exit_runs.module_ids`. Apps also activate modules by ID in `src/modules.ts`.
 
 ## Proposed Solution
 
@@ -26,7 +26,7 @@ Module IDs are FROZEN contract prefixes (`BACKWARD_COMPATIBILITY.md` §1, §5, �
    - `commandRegistry.get`, `has` and `load` (`@open-mercato/shared/lib/commands/registry`) resolve a command id with a legacy module prefix to the renamed handler, so callers and undo/redo of `action_logs` rows stored as `journal_entry_line_dimensions.dimensions.set` keep working; stored audit rows are not rewritten;
    - `@open-mercato/core/modules/sales_invoices_gl_posting/*` shims retarget the new folder (`targetModuleId` in `moved-modules.manifest.json`); `salesInvoicesGlPostingMetadata` stays as a deprecated alias.
 
-For `ledger_dimensions` the data table keeps its name `journal_entry_line_dimensions`, which equals the legacy module ID; table, index, constraint and advisory lock names are not module IDs and stay unchanged. Entity IDs (`sales_invoices_gl_posting:*`, `journal_entry_line_dimensions:*`) are not bridged: neither module declares custom fields, search, encryption map or query index entries, so no stored row carries them. Their `data-exit.ts` declarations use the new IDs, so GDPR return archives list both modules under the new IDs; a stored Data Exit run whose `module_ids` filter names a legacy ID is not rewritten.
+For `ledger_dimensions` the data table keeps its name `journal_entry_line_dimensions`, which equals the legacy module ID; table, index, constraint and advisory lock names are not module IDs and stay unchanged. Entity IDs (`sales_invoices_gl_posting:*`, `journal_entry_line_dimensions:*`) are not bridged: neither module declares custom fields, search, encryption map or query index entries, so no stored row carries them. Their `data-exit.ts` declarations use the new IDs, so GDPR return archives list both modules under the new IDs. The reconcile rewrites legacy IDs in the `module_ids` filter of stored Data Exit runs, so a run queued or paused before the upgrade still exports both modules; `data_exit_run_items.module_id` of past runs keeps the ID the run used. An archive produced before the upgrade keeps the legacy IDs in its manifest and `modules/<id>/` folders. Data Exit is export-only (GDPR Art. 20 portability and return of data): the platform has no import or restore path for these archives, so nothing reads them back and they stay valid as delivered; a consumer that maps archive folders to module IDs must accept both IDs for archives from either side of the upgrade.
 
 ## Architecture
 
@@ -39,7 +39,7 @@ Reconcile order, inside `begin … commit` and `pg_advisory_xact_lock(hashtext('
 | Migration table | legacy absent | nothing |
 | `module_configs` | row with legacy `module_id` and no row for the new ID with the same `name` and `tenant_id` | `UPDATE … SET module_id = to`; conflicting rows stay and are reported |
 | Role feature ledger | `module_configs` row `auth/default_role_features_applied` | move the legacy key under the new ID, map and merge feature lists |
-| Stored feature IDs | tables listed in `FEATURE_STORES` that exist | map matching array elements or scalar values; LIKE wildcards in the legacy ID are escaped |
+| Stored feature IDs and module ID lists | tables listed in `FEATURE_STORES` that exist (`data_exit_runs.module_ids` holds plain module IDs, which the same prefix mapping covers) | map matching array elements or scalar values; LIKE wildcards in the legacy ID are escaped |
 
 Any error rolls the whole transaction back and `db migrate` fails before migrating a module, so a rerun starts from the original state.
 
@@ -86,4 +86,5 @@ Renamed paths are covered by the existing integration tests moved to the new IDs
 - 2026-12-16: Removed the unused `dryRun` option; `db migrate` is the only caller.
 - 2026-12-16: First rename `sales_invoices_gl_posting → ledger_invoices` with runtime bridges (feature ID mapping, legacy API routes, backend redirect, core import shims) in the same change.
 - 2026-12-16: Second rename `journal_entry_line_dimensions → ledger_dimensions` with a command-ID bridge in the command registry.
+- 2026-12-17: Added `data_exit_runs.module_ids` to the reconciled stores.
 - 2026-12-17: Merged `main`: dropped the greenfield legacy-table step (greenfield now drops the whole schema); the renamed modules' `data-exit.ts` declarations use the new module and entity ids.

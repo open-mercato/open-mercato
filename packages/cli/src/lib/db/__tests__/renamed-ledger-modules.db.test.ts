@@ -66,6 +66,12 @@ describeWithDatabase('ledger module renames against PostgreSQL', () => {
         ($1, '["sales_invoices_gl_posting.*"]')`,
       [TENANT_ID],
     )
+    await client.query('create table "data_exit_runs" (id uuid primary key default gen_random_uuid(), module_ids jsonb)')
+    await client.query(
+      `insert into "data_exit_runs" (module_ids) values
+        ('["sales_invoices_gl_posting","ledger","journal_entry_line_dimensions"]'),
+        (null)`,
+    )
     await client.query(
       `insert into "journal_entry_line_dimensions" (journal_entry_line_id, dimension_type, dimension_id, writer, organization_id, tenant_id, created_at)
        values (gen_random_uuid(), 'CostCenter', 'cc-100', 'posting_rules', $2, $1, now())`,
@@ -90,6 +96,7 @@ describeWithDatabase('ledger module renames against PostgreSQL', () => {
     }
     const configs = await client.query('select module_id, name, value_json::text as value from "module_configs" order by module_id, name')
     const acls = await client.query('select features_json::text as features from "role_acls" order by features_json::text')
+    const exitRuns = await client.query('select module_ids::text as modules from "data_exit_runs" order by module_ids::text nulls last')
     const dimensions = await client.query('select dimension_type, dimension_id, writer from "journal_entry_line_dimensions"')
     const postings = await client.query('select sales_invoice_id, journal_entry_id from "sales_invoice_gl_postings"')
     return {
@@ -97,6 +104,7 @@ describeWithDatabase('ledger module renames against PostgreSQL', () => {
       bookkeeping,
       configs: configs.rows,
       acls: acls.rows,
+      exitRuns: exitRuns.rows,
       dimensions: dimensions.rows,
       postings: postings.rows,
     }
@@ -145,6 +153,10 @@ describeWithDatabase('ledger module renames against PostgreSQL', () => {
     expect(after.acls).toEqual([
       { features: '["ledger.accounts.view", "ledger_invoices.settings.manage"]' },
       { features: '["ledger_invoices.*"]' },
+    ])
+    expect(after.exitRuns).toEqual([
+      { modules: '["ledger_invoices", "ledger", "ledger_dimensions"]' },
+      { modules: null },
     ])
     expect(after.dimensions).toEqual(before.dimensions)
     expect(after.postings).toEqual(before.postings)

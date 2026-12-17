@@ -28,6 +28,7 @@ export const FEATURE_STORES: readonly FeatureStore[] = Object.freeze([
   { table: 'agent_delegation_grants', column: 'scopes', shape: 'array', cast: 'jsonb' },
   { table: 'inbox_proposal_actions', column: 'required_feature', shape: 'scalar', cast: 'text' },
   { table: 'scheduled_jobs', column: 'require_feature', shape: 'scalar', cast: 'text' },
+  { table: 'data_exit_runs', column: 'module_ids', shape: 'array', cast: 'jsonb' },
 ])
 
 export const ROLE_FEATURES_LEDGER = Object.freeze({ moduleId: 'auth', name: 'default_role_features_applied' })

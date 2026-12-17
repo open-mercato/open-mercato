@@ -138,6 +138,16 @@ describe('module rename reconcile', () => {
     expect(statements).toContain('update "agent_delegation_grants" set "scopes" = $2::jsonb where id = $1')
   })
 
+  it('rewrites legacy module ids in Data Exit run module filters', async () => {
+    const { client, statements } = createClient({
+      relations: ['data_exit_runs'],
+      featureRows: { data_exit_runs: [{ id: 'run-1', features: ['rename_fixture_legacy', 'customers'] }] },
+    })
+    const [report] = await reconcileRenamedModules(client, { enabledModuleIds: ['rename_fixture_items'], manifest: fixture })
+    expect(report.featureRows).toEqual({ 'data_exit_runs.module_ids': 1 })
+    expect(statements).toContain('update "data_exit_runs" set "module_ids" = $2::jsonb where id = $1')
+  })
+
   it('covers every known feature-ID column', () => {
     expect(FEATURE_STORES.map((store) => `${store.table}.${store.column}`)).toEqual([
       'role_acls.features_json',
@@ -148,6 +158,7 @@ describe('module rename reconcile', () => {
       'agent_delegation_grants.scopes',
       'inbox_proposal_actions.required_feature',
       'scheduled_jobs.require_feature',
+      'data_exit_runs.module_ids',
     ])
   })
 
