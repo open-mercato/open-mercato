@@ -59,18 +59,11 @@ describe('SsoConfigService.delete', () => {
     expect(transaction.flush).toHaveBeenCalled()
     expect(config.deletedAt).toBeInstanceOf(Date)
     expect(releaseDomainProofs).toHaveBeenCalledWith(transaction, expect.objectContaining({ ssoConfigId: 'config-1', reason: 'config_deleted' }))
-<<<<<<< HEAD
-    const lockedKeys = transaction.getConnection().execute.mock.calls.map((call: unknown[]) => (call[1] as string[])[0])
-    expect(lockedKeys).toEqual(['sso:sso_config:config-1', 'sso:allowed_domain:example.com'])
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.deleted', expect.objectContaining({ id: 'config-1' }))
-=======
     const lockQuery = 'select pg_advisory_xact_lock(hashtext(?::text))'
     expect(transaction.execute).toHaveBeenNthCalledWith(1, lockQuery, ['sso:sso_config:config-1'])
     expect(transaction.execute).toHaveBeenNthCalledWith(2, lockQuery, ['sso:allowed_domain:example.com'])
     expect(transaction.execute.mock.invocationCallOrder[1]).toBeLessThan(transaction.flush.mock.invocationCallOrder[0])
-    const eventScope = { tenantId: config.tenantId, organizationId: config.organizationId }
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.deleted', { id: 'config-1', ...eventScope }, eventScope)
->>>>>>> 1cbb1c03ed (fix(security): consolidate proxy framing and SSO transaction locks (#12854))
+    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.deleted', expect.objectContaining({ id: 'config-1' }))
   })
 
   it('fails the whole delete when the claim release fails, so no deleted config keeps a claim', async () => {
