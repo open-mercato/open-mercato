@@ -1,0 +1,57 @@
+{
+  "number": 12901,
+  "state": "closed",
+  "merged": false,
+  "closedAt": "2026-12-17T14:43:58Z",
+  "author": "open-mercato-maintenance[bot]",
+  "head": "f9104335928d020850db50719fdbec8262cb5a5d",
+  "headRef": "fix/issue-12070-lock-catalog-stock-check",
+  "base": "main",
+  "commits": [
+    {
+      "sha": "9fc824953fe2a4153a242e39cec78a851f3532a1",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-16T20:40:38Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-16T20:40:38Z"
+      },
+      "message": "fix(wms): synchronize catalog deletes with stock writes (#12070)",
+      "reachable": false
+    },
+    {
+      "sha": "a8ecfa0f57c13910b856252412509a7d39b8d6ff",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T11:35:13Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T11:35:13Z"
+      },
+      "message": "Merge main and preserve catalog stock locks in cycle counts",
+      "reachable": false
+    },
+    {
+      "sha": "f9104335928d020850db50719fdbec8262cb5a5d",
+      "author": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T12:01:22Z"
+      },
+      "committer": {
+        "name": "open-mercato-maintenance[bot]",
+        "email": "352800588+open-mercato-maintenance[bot]@users.noreply.github.com",
+        "date": "2026-12-17T12:01:22Z"
+      },
+      "message": "test(wms_sales): seed scoped catalog variants for order hold lifecycle",
+      "reachable": false
+    }
+  ]
+}
