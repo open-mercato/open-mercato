@@ -92,3 +92,24 @@ it('submits via Ctrl+Enter even when focus rests on the dialog container itself'
   fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
   expect(await screen.findByTestId('sent')).toHaveTextContent('copy@example.test')
 })
+
+it('does not submit via Ctrl+Enter when the quote has no primary contact email', () => {
+  const onSend = jest.fn().mockResolvedValue(undefined)
+  render(
+    <QuoteSendDialog
+      open
+      onOpenChange={() => {}}
+      initialCc={['copy@example.test']}
+      contactEmail={null}
+      sending={false}
+      validForDays={14}
+      defaultQuoteValidityDays={14}
+      setValidForDays={() => {}}
+      onSend={onSend}
+    />,
+  )
+  const dialog = screen.getByRole('dialog')
+  dialog.focus()
+  fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+  expect(onSend).not.toHaveBeenCalled()
+})

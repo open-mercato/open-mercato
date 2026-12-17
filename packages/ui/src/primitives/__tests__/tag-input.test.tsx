@@ -306,5 +306,43 @@ describe('TagInput primitive', () => {
       expect(screen.getByText('one')).toBeInTheDocument()
       expect(screen.getByTestId('pending')).toHaveTextContent('two')
     })
+
+    it('preserves newer DOM keystrokes when a controlled inputValue echo commits late', () => {
+      const reported: string[] = []
+      const { rerender } = render(
+        <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="" onInputValueChange={(t) => reported.push(t)} />,
+      )
+      const input = getInput()
+      fireEvent.change(input, { target: { value: 'a' } })
+      fireEvent.change(input, { target: { value: 'a-' } })
+      expect(reported).toEqual(['a', 'a-'])
+      expect(input.value).toBe('a-')
+
+      // Late echo of the first keystroke must not rewind the DOM input back to 'a'
+      rerender(
+        <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="a" onInputValueChange={(t) => reported.push(t)} />,
+      )
+      expect(input.value).toBe('a-')
+
+      // External programmatic clear still clears the DOM input
+      rerender(
+        <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="" onInputValueChange={(t) => reported.push(t)} />,
+      )
+      expect(input.value).toBe('')
+    })
+
+    it('removes two tags clicked back-to-back before the parent commits the first removal', () => {
+      const updates: string[][] = []
+      render(
+        <TagInput
+          aria-label="tags"
+          value={['first@example.test', 'second@example.test']}
+          onChange={(next) => updates.push(next)}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Remove first@example.test' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Remove second@example.test' }))
+      expect(updates).toEqual([['second@example.test'], []])
+    })
   })
 })

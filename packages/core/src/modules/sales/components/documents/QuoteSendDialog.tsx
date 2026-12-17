@@ -26,23 +26,52 @@ type QuoteSendDialogProps = {
 }
 
 export function QuoteSendDialog(props: QuoteSendDialogProps) {
+  const submitRef = React.useRef<(() => void) | null>(null)
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      {props.open ? <QuoteSendFields {...props} /> : null}
+      <DialogContent
+        onKeyDownCapture={(event) => {
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!props.sending && props.contactEmail) submitRef.current?.()
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            props.onOpenChange(false)
+          }
+        }}
+      >
+        {props.open ? <QuoteSendFields {...props} submitRef={submitRef} /> : null}
+      </DialogContent>
     </Dialog>
   )
 }
 
-function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defaultQuoteValidityDays, setValidForDays, onOpenChange: setSendOpen, onSend }: QuoteSendDialogProps) {
+function QuoteSendFields({
+  initialCc,
+  contactEmail,
+  sending,
+  validForDays,
+  defaultQuoteValidityDays,
+  setValidForDays,
+  onOpenChange: setSendOpen,
+  onSend,
+  submitRef,
+}: QuoteSendDialogProps & { submitRef: React.MutableRefObject<(() => void) | null> }) {
   const t = useT()
   const [sendCc, setSendCc] = React.useState(initialCc)
   const [sendCcDraft, setSendCcDraft] = React.useState('')
   const [sendCcError, setSendCcError] = React.useState<string | null>(null)
+  const sendCcRef = React.useRef(initialCc)
+  const sendCcDraftRef = React.useRef('')
   const sendCcFieldId = React.useId()
 
   const handleSendQuote = async () => {
-    if (sending) return
-    const committedCc = commitPendingCc(sendCc, sendCcDraft)
+    if (sending || !contactEmail) return
+    const committedCc = commitPendingCc(sendCcRef.current, sendCcDraftRef.current)
     if (!committedCc.ok) {
       setSendCcError(
         committedCc.reason === 'limit'
@@ -51,28 +80,25 @@ function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defau
       )
       return
     }
+    sendCcRef.current = committedCc.cc
+    sendCcDraftRef.current = ''
     setSendCc(committedCc.cc)
     setSendCcDraft('')
     setSendCcError(null)
     await onSend(committedCc.cc)
   }
 
+  React.useLayoutEffect(() => {
+    submitRef.current = () => {
+      void handleSendQuote()
+    }
+    return () => {
+      submitRef.current = null
+    }
+  })
+
   return (
-    <DialogContent
-      onKeyDownCapture={(event) => {
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault()
-          event.stopPropagation()
-          if (!sending) void handleSendQuote()
-        }
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          setSendOpen(false)
-        }
-      }}
-    >
+    <>
       <DialogHeader>
         <DialogTitle>{t('sales.quotes.send.title', 'Send quote to customer')}</DialogTitle>
         <DialogDescription className="wrap-anywhere">
@@ -88,11 +114,13 @@ function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defau
           id={sendCcFieldId}
           value={sendCc}
           onChange={(next) => {
+            sendCcRef.current = next
             setSendCc(next)
             setSendCcError(null)
           }}
           inputValue={sendCcDraft}
           onInputValueChange={(text) => {
+            sendCcDraftRef.current = text
             setSendCcDraft(text)
             setSendCcError(null)
           }}
@@ -137,6 +165,6 @@ function QuoteSendFields({ initialCc, contactEmail, sending, validForDays, defau
           {t('sales.quotes.send.submit', 'Send quote')}
         </Button>
       </DialogFooter>
-    </DialogContent>
+    </>
   )
 }
