@@ -1,0 +1,23 @@
+{
+  "oldFullFileExpectCount": 27,
+  "newFullFileExpectCount": 28,
+  "everyOriginalExpectOccurrencePreserved": true,
+  "additionalCleanupExpect": [
+    "expect(response.ok(), `Fixture cleanup failed: ${path}`).toBeTruthy()"
+  ],
+  "screenshotNames": [
+    "'caseload-inbox-allowed'",
+    "'proposal-detail-allowed'",
+    "'proposal-detail-pl'",
+    "'proposal-detail-mobile-pl'",
+    "'proposal-detail-denied'",
+    "'proposal-detail-wrong-org'"
+  ],
+  "threeTestNames": [
+    "'same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail'",
+    "'same-org viewer without deals.view receives 403 and sees only the short ref'",
+    "'cross-org viewer with deals.view receives no deal and sees only the short ref'"
+  ],
+  "noBudgetOrSharedHookChange": true,
+  "sourceScope": "independent parent AST and manual full diff/fixture context assessment, not native execution or security12984 third review"
+}

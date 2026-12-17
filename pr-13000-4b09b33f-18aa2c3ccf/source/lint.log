@@ -1,0 +1,1 @@
+Pages directory cannot be found at /home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/4b09b33f-76c4-4124-9198-8f0abfe38334/pages or /home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/4b09b33f-76c4-4124-9198-8f0abfe38334/src/pages. If using a custom path, please configure with the `no-html-link-for-pages` rule in your eslint config file.

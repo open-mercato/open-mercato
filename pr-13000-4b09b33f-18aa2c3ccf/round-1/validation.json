@@ -1,0 +1,71 @@
+{
+  "verdict": "PASS",
+  "stats": {
+    "startTime": "2026-12-17T21:51:01.047Z",
+    "duration": 21625.345,
+    "expected": 3,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "sourceHead": "18aa2c3ccf05d6ae69636f55aa6520ef0a3d6b70",
+  "actualTimeoutMs": 20000,
+  "cases": [
+    {
+      "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+      "durationMs": 5549,
+      "attempts": 1,
+      "retry": 0
+    },
+    {
+      "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+      "durationMs": 3717,
+      "attempts": 1,
+      "retry": 0
+    },
+    {
+      "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+      "durationMs": 3396,
+      "attempts": 1,
+      "retry": 0
+    }
+  ],
+  "screenshots": [
+    {
+      "name": "caseload-inbox-allowed",
+      "file": "screenshots/caseload-inbox-allowed.png",
+      "sha256": "6a238d690c68e6c086e98c4b4852ca260c476fc152dce32722535dbacc43fba9",
+      "bytes": 129414
+    },
+    {
+      "name": "proposal-detail-allowed",
+      "file": "screenshots/proposal-detail-allowed.png",
+      "sha256": "8e4025861983966a0c7f0dbecb416860a3f78950e388585ae102fcc2ba70fa87",
+      "bytes": 78134
+    },
+    {
+      "name": "proposal-detail-pl",
+      "file": "screenshots/proposal-detail-pl.png",
+      "sha256": "f32d6fac730c98981fe4a156784451df4e8fe4705218a8b95532b572db2607ff",
+      "bytes": 85818
+    },
+    {
+      "name": "proposal-detail-mobile-pl",
+      "file": "screenshots/proposal-detail-mobile-pl.png",
+      "sha256": "9989c7bfa142a5d8513c065a30f419b464293ac8148c0a43459ce60b70b78993",
+      "bytes": 55403
+    },
+    {
+      "name": "proposal-detail-denied",
+      "file": "screenshots/proposal-detail-denied.png",
+      "sha256": "61f4b04a313fa52f5fa70f7cfbe022057d05728007860cc33c9c36d5021469b1",
+      "bytes": 71917
+    },
+    {
+      "name": "proposal-detail-wrong-org",
+      "file": "screenshots/proposal-detail-wrong-org.png",
+      "sha256": "3a6d191fb6eb1372b6e9a387cc2a395fe9849d05afadcaa6f971f907eac3742e",
+      "bytes": 74291
+    }
+  ]
+}

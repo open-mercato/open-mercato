@@ -1,0 +1,15 @@
+{
+  "startingHead": "8a2177bf88fc9a7a68091b6eccf7a9a9142b6bea",
+  "head": "18aa2c3ccf05d6ae69636f55aa6520ef0a3d6b70",
+  "changedFiles": [
+    ".ai/runs/2026-12-17-bundle-main-commerce-crm-ai-security.md",
+    "packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts"
+  ],
+  "allOtherTrackedBlobsIdentical": true,
+  "productionAndWmsIdentical": true,
+  "correctedWmsFixtureSha256": "1fdf7639c28f03a250e40277a3fb4ebddb52d1b3ee2c9c3616fd2433e1d67cd8",
+  "fullOriginalCreditBlockIdentical": true,
+  "creditBlockSha256": "37011004587a3a06e61c2a2ef13cc46a58c97155c9ab11662e2c8fca06dbb2cc",
+  "nativeConfigSha256": "11f4b0d65445a6b599482cf38c051be6a96a96bab178968d876e17827bffd425",
+  "sourceTestSha256": "476dd31e57f69e1596a7e62a49962b9a1fe90085ed9685817087b0ff4558c6b8"
+}

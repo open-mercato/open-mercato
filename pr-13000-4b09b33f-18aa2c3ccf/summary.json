@@ -1,0 +1,150 @@
+{
+  "requiredPasses": 9,
+  "actualRequiredPasses": 9,
+  "sourceHead": "18aa2c3ccf05d6ae69636f55aa6520ef0a3d6b70",
+  "testCommit": "b7e14505420c5a5748bcc4229d2f6083ce74a63a",
+  "rounds": [
+    {
+      "round": 1,
+      "startTime": "2026-12-17T21:51:01.047Z",
+      "cases": [
+        {
+          "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+          "durationMs": 5549,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+          "durationMs": 3717,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+          "durationMs": 3396,
+          "attempts": 1,
+          "retry": 0
+        }
+      ],
+      "stats": {
+        "startTime": "2026-12-17T21:51:01.047Z",
+        "duration": 21625.345,
+        "expected": 3,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      }
+    },
+    {
+      "round": 2,
+      "startTime": "2026-12-17T21:51:26.879Z",
+      "cases": [
+        {
+          "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+          "durationMs": 5325,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+          "durationMs": 3175,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+          "durationMs": 3482,
+          "attempts": 1,
+          "retry": 0
+        }
+      ],
+      "stats": {
+        "startTime": "2026-12-17T21:51:26.879Z",
+        "duration": 21091.285,
+        "expected": 3,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      }
+    },
+    {
+      "round": 3,
+      "startTime": "2026-12-17T21:51:52.150Z",
+      "cases": [
+        {
+          "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+          "durationMs": 6089,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+          "durationMs": 3065,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+          "durationMs": 3381,
+          "attempts": 1,
+          "retry": 0
+        }
+      ],
+      "stats": {
+        "startTime": "2026-12-17T21:51:52.150Z",
+        "duration": 21572.682,
+        "expected": 3,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      }
+    }
+  ],
+  "allCaseTimeoutsMs": 20000,
+  "actualAttemptsPerCase": 1,
+  "nativeExitCodes": [
+    0,
+    0,
+    0
+  ],
+  "noNativeErrors": true,
+  "screenshots": 18,
+  "rootSourceAssessment": "27/27 full-file original assertions preserved; bounded source-only acceptance, not independent GitHub review or whole-basket re-review",
+  "limits": [
+    "Outer series command wrapper returned143 after final successful validator, fixture-output cleanup and handoff log; actual three supported native invocations each returned0. Cause not established; not reported as successful outer wrapper.",
+    "Initial actual3PASS execution followed by artifact collector KeyError:path; recovered evidence retained locally and excluded from required9. A subsequent preflight stopped before tests on own tracked runtime email output; exact committed output restored after ownership check.",
+    "Historical other6native/132PG results are not newly executed here; source/config identities remain explicit. No whole-basket/native approval or fullCI pass claimed.",
+    "Native CLI reported inherited temporary superadmin password failed its production policy and used its standard ephemeral default consistently. Playwright used its normal Ubuntu24.04 fallback on Arch; actual browser cases passed."
+  ],
+  "cleanup": {
+    "status": "PASS",
+    "nativeStop": "supported CLI returned stopped owner1672280/app34803",
+    "ownedContainersAndVolumes": [
+      {
+        "id": "a794758aae0ae8df93bb8a1d88010c629eb1c19a0d972ad881771ba93dd638f1",
+        "containerPresent": false,
+        "volumes": [
+          {
+            "name": "a33bc5092c3e3476418f1099d1ccd073d66499074bff3c60ae196fbd41f1d371",
+            "present": false
+          }
+        ]
+      },
+      {
+        "id": "bab7c33ee4a443f1dbe76a99ec0f5217e5d6fa855cd1670148f6599bff8d078b",
+        "containerPresent": false,
+        "volumes": []
+      }
+    ],
+    "sourceFenceObservedPids": 694,
+    "remainingOwnProcesses": [],
+    "stateAndOwnerLocksAbsent": true,
+    "developerContainersRetained": [
+      "3167bb6620d7 mercato-postgres pgvector/pgvector:pg17-trixie",
+      "76edbac10f13 mercato-verdaccio 7b067a47ae51",
+      "669993d4cf82 mercato-opencode opencode-mvp",
+      "ab6a6c31a2fb mercato-meilisearch getmeili/meilisearch:v1.11"
+    ]
+  }
+}

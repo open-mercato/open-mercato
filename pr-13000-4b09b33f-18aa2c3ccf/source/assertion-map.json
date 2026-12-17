@@ -1,0 +1,260 @@
+{
+  "originalExpectAssertions": 27,
+  "callbackAndSetupAssertions": 26,
+  "unchangedLoginHelperAssertions": 1,
+  "preservedOriginalExpectAssertions": 27,
+  "additionalAssertions": [
+    {
+      "line": 175,
+      "text": "expect(response.ok(), `Fixture cleanup failed: ${path}`).toBeTruthy()"
+    }
+  ],
+  "mapping": [
+    {
+      "oldLine": 44,
+      "newLine": 41,
+      "scenario": "unchanged login helper",
+      "assertion": "expect(page).toHaveURL(/\\/backend/, { timeout: 15_000 })",
+      "newAssertion": "expect(page).toHaveURL(/\\/backend/, { timeout: 15_000 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 68,
+      "newLine": 73,
+      "scenario": "per-case setup",
+      "assertion": "expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()",
+      "newAssertion": "expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()",
+      "preserved": true
+    },
+    {
+      "oldLine": 72,
+      "newLine": 77,
+      "scenario": "per-case setup",
+      "assertion": "expect(tenantId).toBeTruthy()",
+      "newAssertion": "expect(tenantId).toBeTruthy()",
+      "preserved": true
+    },
+    {
+      "oldLine": 194,
+      "newLine": 209,
+      "scenario": "allowed",
+      "assertion": "expect(allowedApi.status()).toBe(200)",
+      "newAssertion": "expect(allowedApi.status()).toBe(200)",
+      "preserved": true
+    },
+    {
+      "oldLine": 195,
+      "newLine": 210,
+      "scenario": "allowed",
+      "assertion": "expect(allowedBody?.items).toEqual([expect.objectContaining({ id: dealAId, title: secretDealTitle })])",
+      "newAssertion": "expect(allowedBody?.items).toEqual([expect.objectContaining({ id: dealAId, title: secretDealTitle })])",
+      "preserved": true
+    },
+    {
+      "oldLine": 203,
+      "newLine": 249,
+      "scenario": "allowed",
+      "assertion": "expect(deniedApi.status()).toBe(403)",
+      "newAssertion": "expect(deniedApi.status()).toBe(403)",
+      "preserved": true
+    },
+    {
+      "oldLine": 204,
+      "newLine": 250,
+      "scenario": "allowed",
+      "assertion": "expect(await deniedApi.text()).not.toContain(secretDealTitle)",
+      "newAssertion": "expect(await deniedApi.text()).not.toContain(secretDealTitle)",
+      "preserved": true
+    },
+    {
+      "oldLine": 213,
+      "newLine": 277,
+      "scenario": "allowed",
+      "assertion": "expect(crossOrgApi.status()).toBe(200)",
+      "newAssertion": "expect(crossOrgApi.status()).toBe(200)",
+      "preserved": true
+    },
+    {
+      "oldLine": 214,
+      "newLine": 278,
+      "scenario": "allowed",
+      "assertion": "expect(crossOrgBody?.items ?? []).toHaveLength(0)",
+      "newAssertion": "expect(crossOrgBody?.items ?? []).toHaveLength(0)",
+      "preserved": true
+    },
+    {
+      "oldLine": 220,
+      "newLine": 215,
+      "scenario": "allowed",
+      "assertion": "expect(inboxDeal).toBeVisible({ timeout: 15_000 })",
+      "newAssertion": "expect(inboxDeal).toBeVisible({ timeout: 15_000 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 221,
+      "newLine": 216,
+      "scenario": "allowed",
+      "assertion": "expect(inboxDeal).toHaveAttribute('title', `${secretDealTitle} (${dealAId})`)",
+      "newAssertion": "expect(inboxDeal).toHaveAttribute('title', `${secretDealTitle} (${dealAId})`)",
+      "preserved": true
+    },
+    {
+      "oldLine": 226,
+      "newLine": 221,
+      "scenario": "allowed",
+      "assertion": "expect(detailDeal).toBeVisible({ timeout: 15_000 })",
+      "newAssertion": "expect(detailDeal).toBeVisible({ timeout: 15_000 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 227,
+      "newLine": 222,
+      "scenario": "allowed",
+      "assertion": "expect(detailDeal).toHaveAttribute('title', `${secretDealTitle} (${dealAId})`)",
+      "newAssertion": "expect(detailDeal).toHaveAttribute('title', `${secretDealTitle} (${dealAId})`)",
+      "preserved": true
+    },
+    {
+      "oldLine": 231,
+      "newLine": 226,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByText('Szansa sprzedaży', { exact: true })).toBeVisible()",
+      "newAssertion": "expect(page.getByText('Szansa sprzedaży', { exact: true })).toBeVisible()",
+      "preserved": true
+    },
+    {
+      "oldLine": 232,
+      "newLine": 227,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByText(secretDealTitle, { exact: true })).toBeVisible()",
+      "newAssertion": "expect(page.getByText(secretDealTitle, { exact: true })).toBeVisible()",
+      "preserved": true
+    },
+    {
+      "oldLine": 233,
+      "newLine": 228,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByRole('button', { name: 'Otwórz pełny ślad', exact: true })).toBeInViewport()",
+      "newAssertion": "expect(page.getByRole('button', { name: 'Otwórz pełny ślad', exact: true })).toBeInViewport()",
+      "preserved": true
+    },
+    {
+      "oldLine": 234,
+      "newLine": 229,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByRole('button', { name: 'Powrót do kolejki zadań', exact: true })).toBeInViewport()",
+      "newAssertion": "expect(page.getByRole('button', { name: 'Powrót do kolejki zadań', exact: true })).toBeInViewport()",
+      "preserved": true
+    },
+    {
+      "oldLine": 237,
+      "newLine": 232,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByText(secretDealTitle, { exact: true })).toBeVisible()",
+      "newAssertion": "expect(page.getByText(secretDealTitle, { exact: true })).toBeVisible()",
+      "preserved": true
+    },
+    {
+      "oldLine": 238,
+      "newLine": 233,
+      "scenario": "allowed",
+      "assertion": "expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)",
+      "newAssertion": "expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)",
+      "preserved": true
+    },
+    {
+      "oldLine": 239,
+      "newLine": 234,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByRole('button', { name: 'Otwórz pełny ślad', exact: true })).toBeInViewport({ ratio: 1 })",
+      "newAssertion": "expect(page.getByRole('button', { name: 'Otwórz pełny ślad', exact: true })).toBeInViewport({ ratio: 1 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 240,
+      "newLine": 235,
+      "scenario": "allowed",
+      "assertion": "expect(page.getByRole('button', { name: 'Powrót do kolejki zadań', exact: true })).toBeInViewport({ ratio: 1 })",
+      "newAssertion": "expect(page.getByRole('button', { name: 'Powrót do kolejki zadań', exact: true })).toBeInViewport({ ratio: 1 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 253,
+      "newLine": 260,
+      "scenario": "denied",
+      "assertion": "expect(fallbackRef).toBeVisible({ timeout: 10_000 })",
+      "newAssertion": "expect(fallbackRef).toBeVisible({ timeout: 10_000 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 254,
+      "newLine": 261,
+      "scenario": "denied",
+      "assertion": "expect(fallbackRef).toHaveAttribute('title', dealAId!)",
+      "newAssertion": "expect(fallbackRef).toHaveAttribute('title', dealAId)",
+      "preserved": true
+    },
+    {
+      "oldLine": 255,
+      "newLine": 262,
+      "scenario": "denied",
+      "assertion": "expect(page.getByText(secretDealTitle)).toHaveCount(0)",
+      "newAssertion": "expect(page.getByText(secretDealTitle)).toHaveCount(0)",
+      "preserved": true
+    },
+    {
+      "oldLine": 268,
+      "newLine": 288,
+      "scenario": "cross-org",
+      "assertion": "expect(fallbackRef).toBeVisible({ timeout: 10_000 })",
+      "newAssertion": "expect(fallbackRef).toBeVisible({ timeout: 10_000 })",
+      "preserved": true
+    },
+    {
+      "oldLine": 269,
+      "newLine": 289,
+      "scenario": "cross-org",
+      "assertion": "expect(fallbackRef).toHaveAttribute('title', dealAId!)",
+      "newAssertion": "expect(fallbackRef).toHaveAttribute('title', dealAId)",
+      "preserved": true
+    },
+    {
+      "oldLine": 270,
+      "newLine": 290,
+      "scenario": "cross-org",
+      "assertion": "expect(page.getByText(secretDealTitle)).toHaveCount(0)",
+      "newAssertion": "expect(page.getByText(secretDealTitle)).toHaveCount(0)",
+      "preserved": true
+    }
+  ],
+  "screenshots": [
+    "caseload-inbox-allowed",
+    "proposal-detail-allowed",
+    "proposal-detail-pl",
+    "proposal-detail-mobile-pl",
+    "proposal-detail-denied",
+    "proposal-detail-wrong-org"
+  ],
+  "unchangedBudgets": true,
+  "independentFixtures": {
+    "allowed": {
+      "orgs": 1,
+      "actors": 2,
+      "runs": 1,
+      "proposals": 1
+    },
+    "denied": {
+      "orgs": 1,
+      "actors": 2,
+      "runs": 1,
+      "proposals": 1
+    },
+    "crossOrg": {
+      "orgs": 2,
+      "actors": 2,
+      "runs": 1,
+      "proposals": 1
+    }
+  },
+  "cleanup": "Each invocation owns its accumulated organization, role, user and deal IDs inside try/finally. Every cleanup operation attempted even if another fails; deletion response errors aggregate and fail rather than disappear. Isolated browser context always closes."
+}

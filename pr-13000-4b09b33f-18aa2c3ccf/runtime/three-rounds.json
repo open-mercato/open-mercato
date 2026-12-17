@@ -1,0 +1,227 @@
+{
+  "requiredPasses": 9,
+  "actualRequiredPasses": 9,
+  "rounds": [
+    {
+      "verdict": "PASS",
+      "stats": {
+        "startTime": "2026-12-17T21:51:01.047Z",
+        "duration": 21625.345,
+        "expected": 3,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "sourceHead": "18aa2c3ccf05d6ae69636f55aa6520ef0a3d6b70",
+      "actualTimeoutMs": 20000,
+      "cases": [
+        {
+          "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+          "durationMs": 5549,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+          "durationMs": 3717,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+          "durationMs": 3396,
+          "attempts": 1,
+          "retry": 0
+        }
+      ],
+      "screenshots": [
+        {
+          "name": "caseload-inbox-allowed",
+          "file": "screenshots/caseload-inbox-allowed.png",
+          "sha256": "6a238d690c68e6c086e98c4b4852ca260c476fc152dce32722535dbacc43fba9",
+          "bytes": 129414
+        },
+        {
+          "name": "proposal-detail-allowed",
+          "file": "screenshots/proposal-detail-allowed.png",
+          "sha256": "8e4025861983966a0c7f0dbecb416860a3f78950e388585ae102fcc2ba70fa87",
+          "bytes": 78134
+        },
+        {
+          "name": "proposal-detail-pl",
+          "file": "screenshots/proposal-detail-pl.png",
+          "sha256": "f32d6fac730c98981fe4a156784451df4e8fe4705218a8b95532b572db2607ff",
+          "bytes": 85818
+        },
+        {
+          "name": "proposal-detail-mobile-pl",
+          "file": "screenshots/proposal-detail-mobile-pl.png",
+          "sha256": "9989c7bfa142a5d8513c065a30f419b464293ac8148c0a43459ce60b70b78993",
+          "bytes": 55403
+        },
+        {
+          "name": "proposal-detail-denied",
+          "file": "screenshots/proposal-detail-denied.png",
+          "sha256": "61f4b04a313fa52f5fa70f7cfbe022057d05728007860cc33c9c36d5021469b1",
+          "bytes": 71917
+        },
+        {
+          "name": "proposal-detail-wrong-org",
+          "file": "screenshots/proposal-detail-wrong-org.png",
+          "sha256": "3a6d191fb6eb1372b6e9a387cc2a395fe9849d05afadcaa6f971f907eac3742e",
+          "bytes": 74291
+        }
+      ]
+    },
+    {
+      "verdict": "PASS",
+      "stats": {
+        "startTime": "2026-12-17T21:51:26.879Z",
+        "duration": 21091.285,
+        "expected": 3,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "sourceHead": "18aa2c3ccf05d6ae69636f55aa6520ef0a3d6b70",
+      "actualTimeoutMs": 20000,
+      "cases": [
+        {
+          "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+          "durationMs": 5325,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+          "durationMs": 3175,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+          "durationMs": 3482,
+          "attempts": 1,
+          "retry": 0
+        }
+      ],
+      "screenshots": [
+        {
+          "name": "caseload-inbox-allowed",
+          "file": "screenshots/caseload-inbox-allowed.png",
+          "sha256": "aedfa0deb73c8e55d390896bdb141a05eed6b053700705dd02788e1cece04925",
+          "bytes": 128977
+        },
+        {
+          "name": "proposal-detail-allowed",
+          "file": "screenshots/proposal-detail-allowed.png",
+          "sha256": "bd47d86dbe5172feb467add03bea3296fc0b43054b0201a2a5c9cfe68870d282",
+          "bytes": 74987
+        },
+        {
+          "name": "proposal-detail-pl",
+          "file": "screenshots/proposal-detail-pl.png",
+          "sha256": "f32d6fac730c98981fe4a156784451df4e8fe4705218a8b95532b572db2607ff",
+          "bytes": 85818
+        },
+        {
+          "name": "proposal-detail-mobile-pl",
+          "file": "screenshots/proposal-detail-mobile-pl.png",
+          "sha256": "9989c7bfa142a5d8513c065a30f419b464293ac8148c0a43459ce60b70b78993",
+          "bytes": 55403
+        },
+        {
+          "name": "proposal-detail-denied",
+          "file": "screenshots/proposal-detail-denied.png",
+          "sha256": "ad2343acf0be5f28c9660cdfee0592322eac4eea1bcca6552503ac2a68f7e6d8",
+          "bytes": 71847
+        },
+        {
+          "name": "proposal-detail-wrong-org",
+          "file": "screenshots/proposal-detail-wrong-org.png",
+          "sha256": "1d062fb3e57094d8bb881214fb471a5146ce7fc8e6c6a3d9c0988154d50b83f7",
+          "bytes": 74116
+        }
+      ]
+    },
+    {
+      "verdict": "PASS",
+      "stats": {
+        "startTime": "2026-12-17T21:51:52.150Z",
+        "duration": 21572.682,
+        "expected": 3,
+        "skipped": 0,
+        "unexpected": 0,
+        "flaky": 0
+      },
+      "sourceHead": "18aa2c3ccf05d6ae69636f55aa6520ef0a3d6b70",
+      "actualTimeoutMs": 20000,
+      "cases": [
+        {
+          "name": "same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail",
+          "durationMs": 6089,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "same-org viewer without deals.view receives 403 and sees only the short ref",
+          "durationMs": 3065,
+          "attempts": 1,
+          "retry": 0
+        },
+        {
+          "name": "cross-org viewer with deals.view receives no deal and sees only the short ref",
+          "durationMs": 3381,
+          "attempts": 1,
+          "retry": 0
+        }
+      ],
+      "screenshots": [
+        {
+          "name": "caseload-inbox-allowed",
+          "file": "screenshots/caseload-inbox-allowed.png",
+          "sha256": "d483a898244f45534b008a00e1a6a8b5803cfde155091c7fb8bbec9ce9e687bb",
+          "bytes": 128863
+        },
+        {
+          "name": "proposal-detail-allowed",
+          "file": "screenshots/proposal-detail-allowed.png",
+          "sha256": "917258950d561e8eeb07b639485bb92d1450bc4a1810f1da57c292c57819625d",
+          "bytes": 78168
+        },
+        {
+          "name": "proposal-detail-pl",
+          "file": "screenshots/proposal-detail-pl.png",
+          "sha256": "2106a4c423b3479fc5e66b9d00ee50196a2b932bc99ffcbf16833a5756bd98b9",
+          "bytes": 88768
+        },
+        {
+          "name": "proposal-detail-mobile-pl",
+          "file": "screenshots/proposal-detail-mobile-pl.png",
+          "sha256": "10ae0e4463173cdcc9531120618a9da8e0139c40736a547ba514fb02aa29c46f",
+          "bytes": 56060
+        },
+        {
+          "name": "proposal-detail-denied",
+          "file": "screenshots/proposal-detail-denied.png",
+          "sha256": "8e80142fc40150a7e1ce260d8b3b57bf90327f13c41ada8f740ebcb1a5fe0332",
+          "bytes": 71991
+        },
+        {
+          "name": "proposal-detail-wrong-org",
+          "file": "screenshots/proposal-detail-wrong-org.png",
+          "sha256": "630e86a0ebacf9becf864c9f19991933eda9905248c1810fb9a21db53b1d7879",
+          "bytes": 74508
+        }
+      ]
+    }
+  ],
+  "nativeExitCodes": [
+    0,
+    0,
+    0
+  ],
+  "outerSeriesWrapperExit": 143,
+  "outerWrapperNote": "Returned143 after final successful validation, own email-output cleanup and handoff log; all three actual supported native invocations returned0. Not represented as a successful outer wrapper.",
+  "excludedDiagnostic": "Initial3PASS execution followed by artifact collector KeyError:path; retained separately and excluded from required9. Source/config unchanged."
+}

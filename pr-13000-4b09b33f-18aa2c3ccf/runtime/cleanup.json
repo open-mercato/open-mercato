@@ -1,0 +1,30 @@
+{
+  "status": "PASS",
+  "nativeStop": "supported CLI returned stopped owner1672280/app34803",
+  "ownedContainersAndVolumes": [
+    {
+      "id": "a794758aae0ae8df93bb8a1d88010c629eb1c19a0d972ad881771ba93dd638f1",
+      "containerPresent": false,
+      "volumes": [
+        {
+          "name": "a33bc5092c3e3476418f1099d1ccd073d66499074bff3c60ae196fbd41f1d371",
+          "present": false
+        }
+      ]
+    },
+    {
+      "id": "bab7c33ee4a443f1dbe76a99ec0f5217e5d6fa855cd1670148f6599bff8d078b",
+      "containerPresent": false,
+      "volumes": []
+    }
+  ],
+  "sourceFenceObservedPids": 694,
+  "remainingOwnProcesses": [],
+  "stateAndOwnerLocksAbsent": true,
+  "developerContainersRetained": [
+    "3167bb6620d7 mercato-postgres pgvector/pgvector:pg17-trixie",
+    "76edbac10f13 mercato-verdaccio 7b067a47ae51",
+    "669993d4cf82 mercato-opencode opencode-mvp",
+    "ab6a6c31a2fb mercato-meilisearch getmeili/meilisearch:v1.11"
+  ]
+}

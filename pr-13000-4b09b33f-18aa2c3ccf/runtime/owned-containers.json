@@ -1,0 +1,39 @@
+[
+  {
+    "id": "a794758aae0ae8df93bb8a1d88010c629eb1c19a0d972ad881771ba93dd638f1",
+    "name": "/stupefied_stonebraker",
+    "image": "pgvector/pgvector:pg16",
+    "labels": {
+      "org.testcontainers": "true",
+      "org.testcontainers.lang": "node",
+      "org.testcontainers.session-id": "3afbac852633",
+      "org.testcontainers.version": "12.0.4"
+    },
+    "mounts": [
+      {
+        "type": "volume",
+        "name": "a33bc5092c3e3476418f1099d1ccd073d66499074bff3c60ae196fbd41f1d371",
+        "destination": "/var/lib/postgresql/data"
+      }
+    ]
+  },
+  {
+    "id": "bab7c33ee4a443f1dbe76a99ec0f5217e5d6fa855cd1670148f6599bff8d078b",
+    "name": "/testcontainers-ryuk-3afbac852633",
+    "image": "testcontainers/ryuk:0.14.0",
+    "labels": {
+      "org.testcontainers": "true",
+      "org.testcontainers.lang": "node",
+      "org.testcontainers.ryuk": "true",
+      "org.testcontainers.session-id": "3afbac852633",
+      "org.testcontainers.version": "12.0.4"
+    },
+    "mounts": [
+      {
+        "type": "bind",
+        "name": null,
+        "destination": "/var/run/docker.sock"
+      }
+    ]
+  }
+]

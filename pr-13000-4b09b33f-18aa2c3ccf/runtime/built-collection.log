@@ -1,0 +1,5 @@
+Listing tests:
+  [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:200:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail
+  [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:241:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › same-org viewer without deals.view receives 403 and sees only the short ref
+  [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:268:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › cross-org viewer with deals.view receives no deal and sees only the short ref
+Total: 3 tests in 1 file

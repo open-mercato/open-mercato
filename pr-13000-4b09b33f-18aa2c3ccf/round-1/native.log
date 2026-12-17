@@ -1,0 +1,24 @@
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running test:integration TC-AGENT-12059-proposal-deal-facts-scope --screenshots
+[integration] Running Playwright suite...
+[integration] Checking whether an existing ephemeral environment can be reused...
+[integration] Reusing existing ephemeral environment at http://127.0.0.1:34803.
+[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: <redacted> is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using the ephemeral default instead.
+[integration] Ensuring Playwright Chromium is installed...
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+BEWARE: your OS is not officially supported by Playwright; downloading fallback build for ubuntu24.04-x64.
+
+Running 3 tests using 1 worker
+
+  ✓  1 [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:200:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › same-org viewer with deals.view sees title and full tooltip in inbox and Polish mobile detail (5.5s)
+  ✓  2 [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:241:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › same-org viewer without deals.view receives 403 and sees only the short ref (3.7s)
+  ✓  3 [integration] › packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts:268:3 › TC-AGENT-12059: proposal facts deal lookup enforces CRM permissions and organization scope › cross-org viewer with deals.view receives no deal and sees only the short ref (3.4s)
+
+  3 passed (21.6s)
+[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.
+[integration] Screenshot capture is enabled (override with --screenshots / --no-screenshots)
+⏱️ Done in 24372ms
