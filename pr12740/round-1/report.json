@@ -1,0 +1,66 @@
+{
+  "round": 1,
+  "head": "2f13ae68ccecdd01dab80f646262f4653a5cdbe5",
+  "result": "PASS: native TC-PRIVACY-003 cases; broader complex QA not signed off",
+  "scope": "Original source branch only; not successor #12983 qualification",
+  "stats": {
+    "startTime": "2026-12-17T13:51:37.453Z",
+    "duration": 18571.014,
+    "expected": 4,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "costs": {
+    "privacy-list-request-cost": {
+      "statements": 20,
+      "containers": 2,
+      "schemaProbes": 0,
+      "byTable": {
+        "encryption_maps": 4,
+        "organizations": 2,
+        "privacy_requests": 2,
+        "role_acls": 2,
+        "user_acls": 2,
+        "user_roles": 2,
+        "users": 2,
+        "custom_field_defs": 1,
+        "enforcement_deadline": 1,
+        "sessions": 1,
+        "tenants": 1
+      }
+    },
+    "privacy-all-organizations-list-request-cost": {
+      "statements": 29,
+      "containers": 2,
+      "schemaProbes": 0,
+      "byTable": {
+        "encryption_maps": 12,
+        "custom_field_defs": 2,
+        "organizations": 2,
+        "privacy_requests": 2,
+        "role_acls": 2,
+        "user_acls": 2,
+        "user_roles": 2,
+        "users": 2,
+        "enforcement_deadline": 1,
+        "sessions": 1,
+        "tenants": 1
+      }
+    }
+  },
+  "coverage": [
+    "Explicit authorized organizationId:null, including tenantScopeWide:false ->201 and persisted tenant/null scope",
+    "Omitted organization under All organizations ->403",
+    "Explicit flag tenant-wide intake ->201; restricted actor null/flag ->403",
+    "Concrete non-home selected/explicit organization ->201 and stored selected scope",
+    "Forbidden/foreign organization intake ->403 and cross-tenant rows excluded",
+    "Native UI intake and top-bar switcher refresh; ordinary intake hidden in All organizations",
+    "PostgreSQL locking and dispatch-confirmation contention"
+  ],
+  "limits": [
+    "No native approving review; active successor not claimed or modified",
+    "No full bundle QA, locale/responsive sweep or human Privacy approval",
+    "Selected screenshot can capture dialog transition frame; persisted scope and receipt asserted by the native case"
+  ]
+}
