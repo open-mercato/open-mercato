@@ -20,7 +20,8 @@
  * - `promotionsService`: a deterministic evaluator. `reserveCode`, `extendReservation` and
  *   `releaseCode` write and delete real `CodeReservation` rows on their own connection, as
  *   the promotions module does; `evaluate` grants one `ADD_FREE_ITEM` gift for every seeded
- *   gift code in its `codes` input. The rule-tree engine has its own tables and cache, and no
+ *   gift code in its `codes` input, and one `CART_DISCOUNT` of the seeded percentage of the
+ *   items' net and gross subtotals, rounded half up to cents, for every seeded order code. The rule-tree engine has its own tables and cache, and no
  *   cart lock depends on how it reaches its result: what the cart writes is decided by the
  *   `codes` the cart reads under its lock, which the stub records per call.
  * - `dataEngine`: a sink. It only receives CRUD/index side effects, which run after commit.
@@ -179,6 +180,8 @@ export type RecordedEvaluation = { codeIds: string[] }
 
 type SeededGiftCode = { codeId: string; promotionId: string; giftProductId: string; scope: TenantScope }
 
+type SeededOrderCode = { codeId: string; promotionId: string; percent: number; scope: TenantScope }
+
 type PromotionsStub = Pick<PromotionsService, 'evaluate' | 'reserveCode' | 'releaseCode' | 'extendReservation'>
 
 const CODE_RESERVATION_TTL_MS = 30 * 60 * 1000
@@ -259,6 +262,18 @@ export type SeededGiftPromotion = {
   giftProductId: string
 }
 
+export type SeededOrderPromotion = {
+  promotionId: string
+  codeId: string
+  codeString: string
+}
+
+function percentOfItems(items: EvaluateInput['items'], key: 'unitPriceNet' | 'unitPriceGross', percent: number): string {
+  const base = items.reduce((sum, item) => sum + Number(item.quantity) * Number(item[key]), 0)
+  const cents = Math.round((base * percent) / 100 * 100 + Number.EPSILON)
+  return (-cents / 100).toFixed(2)
+}
+
 /** Optional per-context DI registrations; an omitted service stays unregistered. */
 export type HarnessContextServices = {
   storeContextService?: unknown
@@ -318,6 +333,8 @@ export type CartRaceHarness = {
   seedBasketCart(scope: TenantScope, products: SeededProduct[]): Promise<SeededCart>
   /** A code-gated promotion whose benefit is one free unit of `giftProduct`. */
   seedGiftCodePromotion(scope: TenantScope, giftProduct: SeededProduct): Promise<SeededGiftPromotion>
+  /** A code-gated promotion whose benefit is `percent` % off the whole cart (`CART_DISCOUNT`). */
+  seedOrderPercentCodePromotion(scope: TenantScope, percent: number): Promise<SeededOrderPromotion>
   readCart(cartId: string): Promise<Cart>
   readActiveLines(cartId: string): Promise<CartLine[]>
   countApplications(cartId: string): Promise<number>
@@ -394,12 +411,14 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
   const salesCalculation = new DefaultSalesCalculationService(null)
   const giftCodesByString = new Map<string, SeededGiftCode>()
   const giftCodesById = new Map<string, SeededGiftCode>()
+  const orderCodesByString = new Map<string, SeededOrderCode>()
+  const orderCodesById = new Map<string, SeededOrderCode>()
   const evaluations: RecordedEvaluation[] = []
 
   const promotions: PromotionsStub = {
     async reserveCode(input: ReserveCodeInput): Promise<CodeReservationResult> {
       await checkpoints.pass('promotions.reserveCode')
-      const seeded = giftCodesByString.get(input.codeString)
+      const seeded = giftCodesByString.get(input.codeString) ?? orderCodesByString.get(input.codeString)
       if (!seeded) throw new Error('[internal] code_invalid')
       const em = orm.em.fork()
       const expiresAt = new Date(Date.now() + CODE_RESERVATION_TTL_MS)
@@ -433,7 +452,25 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
       const codeIds = (input.codes ?? []).map((code) => code.id)
       evaluations.push({ codeIds })
       await checkpoints.pass('promotions.evaluate')
-      const appliedPromotions = codeIds
+      const orderDiscounts = codeIds
+        .map((codeId) => orderCodesById.get(codeId))
+        .filter((seeded): seeded is SeededOrderCode => !!seeded)
+        .map((seeded) => ({
+          promotionId: seeded.promotionId,
+          promotionName: 'Order discount',
+          effects: [
+            {
+              type: 'CART_DISCOUNT' as const,
+              appliesTo: 'order' as const,
+              currency: input.currency,
+              label: { en: `${seeded.percent}% off` },
+              amountNet: percentOfItems(input.items, 'unitPriceNet', seeded.percent),
+              amountGross: percentOfItems(input.items, 'unitPriceGross', seeded.percent),
+              basis: 'net' as const,
+            },
+          ],
+        }))
+      const gifts = codeIds
         .map((codeId) => giftCodesById.get(codeId))
         .filter((seeded): seeded is SeededGiftCode => !!seeded)
         .map((seeded) => ({
@@ -453,7 +490,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
             },
           ],
         }))
-      return { appliedPromotions }
+      return { appliedPromotions: [...gifts, ...orderDiscounts] }
     },
   }
 
@@ -669,6 +706,26 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     return { promotionId: promotion.id, codeId: code.id, codeString, giftProductId: giftProduct.productId }
   }
 
+  async function seedOrderPercentCodePromotion(scope: TenantScope, percent: number): Promise<SeededOrderPromotion> {
+    const em = orm.em.fork()
+    const codeString = `ORDER-${randomUUID().slice(0, 8).toUpperCase()}`
+    const promotion = em.create(promotionEntities.Promotion, { ...scope, name: `Order ${codeString}`, order: 0, active: true })
+    const code = em.create(promotionEntities.Code, { ...scope, name: codeString, type: 'static', code: codeString, usage: 'unlimited' })
+    em.persist([promotion, code])
+    await em.flush()
+    const group = em.create(promotionEntities.RuleGroup, { ...scope, promotionId: promotion.id, operator: 'and' })
+    em.persist(group)
+    await em.flush()
+    em.persist(
+      em.create(promotionEntities.Rule, { ...scope, promotionId: promotion.id, ruleGroupId: group.id, ruleType: 'code', config: { codeId: code.id } }),
+    )
+    await em.flush()
+    const seeded: SeededOrderCode = { codeId: code.id, promotionId: promotion.id, percent, scope }
+    orderCodesByString.set(codeString, seeded)
+    orderCodesById.set(code.id, seeded)
+    return { promotionId: promotion.id, codeId: code.id, codeString }
+  }
+
   async function readCart(cartId: string): Promise<Cart> {
     return orm.em.fork().findOneOrFail(Cart, { id: cartId })
   }
@@ -743,6 +800,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     seedPricedProduct,
     seedBasketCart,
     seedGiftCodePromotion,
+    seedOrderPercentCodePromotion,
     readCart,
     readActiveLines,
     countApplications,
