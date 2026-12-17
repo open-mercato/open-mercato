@@ -9,7 +9,12 @@ import PaymentGatewaysPage from '../page'
 const mockApiCall = jest.fn()
 const mockFlash = jest.fn()
 const mockCapture = jest.fn()
-const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
+const mockTranslate = jest.fn((key: string, fallback?: string, params?: Record<string, unknown>) => {
+  const template = fallback ?? key
+  return params
+    ? template.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? ''))
+    : template
+})
 
 const LOAD_ERROR = 'Failed to load payment transactions'
 type TableProps = {
@@ -21,6 +26,7 @@ type TableProps = {
   manualSorting?: boolean
   sorting?: SortingState
   onSortingChange?: (sorting: SortingState) => void
+  onRowClick?: (row: Record<string, unknown>) => void
   pagination: { onPageChange: (page: number) => void }
   onFiltersApply: (filters: Record<string, string>) => void
   onRowClick?: (row: Record<string, unknown>) => void
@@ -62,6 +68,11 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
       <button onClick={() => props.onSortingChange?.([])}>Clear sort</button>
       <button onClick={() => props.pagination.onPageChange(2)}>Next page</button>
       <button onClick={() => props.onFiltersApply({ providerKey: 'mock', status: 'captured' })}>Filter</button>
+      {(props.data ?? []).map((row) => (
+        <button key={String(row.id)} onClick={() => props.onRowClick?.(row)}>
+          Select {String(row.id)}
+        </button>
+      ))}
     </div>
     )
   },
@@ -94,6 +105,12 @@ async function waitForLoaded() {
 describe('payment gateways transactions page load errors', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockTranslate.mockImplementation((key: string, fallback?: string, params?: Record<string, unknown>) => {
+      const template = fallback ?? key
+      return params
+        ? template.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? ''))
+        : template
+    })
   })
 
   it('passes the load error to the table instead of showing an empty list', async () => {
@@ -159,6 +176,130 @@ describe('payment gateways transactions page load errors', () => {
     expect(mockTableProps.manualSorting).toBe(true)
     expect(mockTableProps.columns.filter((column) => column.enableSorting).map((column) => column.accessorKey))
       .toEqual(['providerKey', 'unifiedStatus', 'amount', 'updatedAt'])
+  })
+
+  it('surfaces durable reconciliation operations when logs are absent and localizes the reconciliation log code', async () => {
+    mockTranslate.mockImplementation((key: string, fallback?: string, params?: Record<string, unknown>) => {
+      const overrides: Record<string, string> = {
+        'payment_gateways.transactions.detail.reconciliation.title': 'Wymagane uzgodnienie',
+        'payment_gateways.transactions.log.manualResultNotApplied': 'Operacja płatności u dostawcy została zakończona. Wymagane uzgodnienie.',
+        'payment_gateways.transactions.operationAction.capture': 'Przechwycenie',
+        'payment_gateways.status.captured': 'Przechwycona',
+        'payment_gateways.status.cancelled': 'Anulowana',
+      }
+      const template = overrides[key] ?? fallback ?? key
+      return params
+        ? template.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? ''))
+        : template
+    })
+    const row = {
+      id: 'txn-reconcile',
+      paymentId: 'pay-1',
+      providerKey: 'mock',
+      unifiedStatus: 'cancelled',
+      amount: '100',
+      currencyCode: 'EUR',
+      createdAt: '2026-12-17T12:00:00.000Z',
+      updatedAt: '2026-12-17T12:00:00.000Z',
+    }
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/payment_gateways/transactions/txn-reconcile')) {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            transaction: { ...row, gatewayMetadata: null, webhookLog: [] },
+            logs: [
+              {
+                id: 'log-reconcile',
+                integrationId: 'gateway_mock',
+                level: 'warn',
+                code: 'payment_gateways.manual_result_not_applied',
+                message: 'Provider payment operation completed. Reconciliation required.',
+                payload: { operationId: 'op-1' },
+                createdAt: '2026-12-17T12:00:00.000Z',
+              },
+              {
+                id: 'log-other',
+                integrationId: 'gateway_mock',
+                level: 'info',
+                code: null,
+                message: 'Stored provider notice',
+                payload: null,
+                createdAt: '2026-12-17T11:59:00.000Z',
+              },
+            ],
+            reconciliationOperations: [
+              {
+                operationId: 'op-1',
+                action: 'capture',
+                settledStatus: 'cancelled',
+                resultStatus: 'captured',
+                updatedAt: '2026-12-17T12:00:00.000Z',
+              },
+            ],
+          },
+        }
+      }
+      return { ok: true, status: 200, result: { items: [row], total: 1, page: 1, pageSize: 20, totalPages: 1 } }
+    })
+
+    render(<PaymentGatewaysPage />)
+    await waitForLoaded()
+    fireEvent.click(screen.getByText('Select txn-reconcile'))
+
+    const alert = await screen.findByTestId('reconciliation-alert')
+    expect(alert.textContent).toContain('Wymagane uzgodnienie')
+    expect(alert.textContent).toContain('op-1')
+    expect(alert.textContent).toContain('Przechwycenie')
+    expect(alert.textContent).toContain('Przechwycona')
+    expect(alert.textContent).toContain('Anulowana')
+    expect(screen.getByText('Operacja płatności u dostawcy została zakończona. Wymagane uzgodnienie.')).toBeTruthy()
+    expect(screen.getByText('Stored provider notice')).toBeTruthy()
+  })
+
+  it('still surfaces the durable reconciliation alert when gateway logs are empty', async () => {
+    const row = {
+      id: 'txn-no-logs',
+      paymentId: 'pay-2',
+      providerKey: 'mock',
+      unifiedStatus: 'failed',
+      amount: '50',
+      currencyCode: 'EUR',
+      createdAt: '2026-12-17T12:00:00.000Z',
+      updatedAt: '2026-12-17T12:00:00.000Z',
+    }
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/payment_gateways/transactions/txn-no-logs')) {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            transaction: { ...row, gatewayMetadata: null, webhookLog: [] },
+            logs: [],
+            reconciliationOperations: [
+              {
+                operationId: 'op-crash-safe',
+                action: 'refund',
+                settledStatus: 'failed',
+                resultStatus: 'refunded',
+                updatedAt: '2026-12-17T12:00:00.000Z',
+              },
+            ],
+          },
+        }
+      }
+      return { ok: true, status: 200, result: { items: [row], total: 1, page: 1, pageSize: 20, totalPages: 1 } }
+    })
+
+    render(<PaymentGatewaysPage />)
+    await waitForLoaded()
+    fireEvent.click(screen.getByText('Select txn-no-logs'))
+
+    const alert = await screen.findByTestId('reconciliation-alert')
+    expect(alert.textContent).toContain('Reconciliation required')
+    expect(alert.textContent).toContain('op-crash-safe')
+    expect(screen.getByText('No transaction-scoped logs are available yet.')).toBeTruthy()
   })
 })
 
