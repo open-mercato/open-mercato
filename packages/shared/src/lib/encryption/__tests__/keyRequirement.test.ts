@@ -118,6 +118,11 @@ describe('assertTenantEncryptionKeyConfigured', () => {
     expect(() => assertTenantEncryptionKeyConfigured(env, 4242)).toThrow(TenantEncryptionKeyMissingError)
   })
 
+  it('ignores the dev marker when the parent is pid 1 (an init process such as tini)', () => {
+    const env = { NODE_ENV: 'production', [DEV_SERVER_CHILD_ENV]: '1' }
+    expect(() => assertTenantEncryptionKeyConfigured(env, 1)).toThrow(TenantEncryptionKeyMissingError)
+  })
+
   it('treats a Vault address made only of slashes as missing', () => {
     expect(() => assertTenantEncryptionKeyConfigured({ NODE_ENV: 'production', VAULT_ADDR: '/', VAULT_TOKEN: 'vault-token' }))
       .toThrow(TenantEncryptionKeyMissingError)

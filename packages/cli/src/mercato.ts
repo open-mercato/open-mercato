@@ -2987,7 +2987,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager worker auto-spawn enabled - starting workers for all queues...')
-                    const workerProcess = spawn('node', [mercatoBin, 'queue', 'worker', '--all'], {
+                    const workerProcess = spawn(process.execPath, [mercatoBin, 'queue', 'worker', '--all'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3013,7 +3013,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager scheduler auto-spawn enabled - starting scheduler polling engine...')
-                    const schedulerProcess = spawn('node', [mercatoBin, 'scheduler', 'start'], {
+                    const schedulerProcess = spawn(process.execPath, [mercatoBin, 'scheduler', 'start'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
