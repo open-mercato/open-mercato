@@ -106,7 +106,7 @@ function toNumber(value: unknown): number {
   return 0
 }
 
-function getWarehouseId(balance: WarehouseInventoryBalance): string | null {
+function getWarehouseId(balance: Pick<WarehouseInventoryBalance, 'warehouse'>): string | null {
   const relation = balance.warehouse as { id?: string } | string | undefined
   if (typeof relation === 'string') return relation
   return typeof relation?.id === 'string' ? relation.id : null
@@ -243,7 +243,16 @@ const ORDER_HOLD_LIFECYCLE_LOCK_PREFIX = 'wms_sales_order_hold_lifecycle:'
 
 type OrderHoldAutomation = 'sales.order.confirmed' | 'sales.order.revived'
 
-type OrderHoldReleaseReason = 'sales.order.cancelled' | 'sales.order.deleted'
+type OrderHoldReleaseReason =
+  | 'sales.order.cancelled'
+  | 'sales.order.deleted'
+  | 'wms.sales_order.warehouse_reassigned'
+
+function isAllocatedHold(reservation: WarehouseInventoryReservation): boolean {
+  const metadata = reservation.metadata
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  return (metadata as Record<string, unknown>).allocationState === 'allocated'
+}
 
 /**
  * Serializes every flow that writes one order's `order` holds. The advisory lock lives on a
@@ -305,13 +314,20 @@ async function reserveMissingOrderHolds(
   const requiredByVariant = buildRequiredQuantityByVariant(lines)
   if (requiredByVariant.size === 0) return
 
-  const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
   const balances = await loadInventoryBalances(em, Array.from(requiredByVariant.keys()), scope)
   const availabilityByVariant = buildWarehouseAvailability(balances)
   const [primaryWarehouseId, assignedWarehouseId] = await Promise.all([
     resolvePrimaryWarehouseId(em, scope),
     loadExplicitWarehouseIdForOrder(em, orderId, scope),
   ])
+  const staleReservations = assignedWarehouseId
+    ? activeReservations.filter(
+      (reservation) => getWarehouseId(reservation) !== assignedWarehouseId && !isAllocatedHold(reservation),
+    )
+    : []
+  const reservedByVariant = buildReservedQuantityByVariant(
+    activeReservations.filter((reservation) => !staleReservations.includes(reservation)),
+  )
   const preferredWarehouseId = assignedWarehouseId ?? primaryWarehouseId
   const shortfalls: ReservationShortfallLine[] = []
 
@@ -374,6 +390,10 @@ async function reserveMissingOrderHolds(
     }
   }
 
+  await releaseOrderHolds(ctx, scope, orderId, staleReservations, {
+    reason: 'wms.sales_order.warehouse_reassigned',
+  })
+
   if (shortfalls.length > 0) {
     await emitWmsEvent('wms.inventory.reservation_shortfall', {
       id: orderId,
@@ -393,11 +413,22 @@ async function releaseActiveOrderHolds(
   options: { reason: OrderHoldReleaseReason },
 ): Promise<void> {
   const em = ctx.resolve<EntityManager>('em').fork()
+  const activeReservations = await loadInventoryReservations(em, 'order', orderId, scope, 'active')
+  await releaseOrderHolds(ctx, scope, orderId, activeReservations, options)
+}
+
+async function releaseOrderHolds(
+  ctx: EventContext,
+  scope: Scope,
+  orderId: string,
+  reservations: WarehouseInventoryReservation[],
+  options: { reason: OrderHoldReleaseReason },
+): Promise<void> {
+  if (reservations.length === 0) return
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)
-  const activeReservations = await loadInventoryReservations(em, 'order', orderId, scope, 'active')
 
-  for (const reservation of activeReservations) {
+  for (const reservation of reservations) {
     try {
       await commandBus.execute('wms.inventory.release', {
         input: {
