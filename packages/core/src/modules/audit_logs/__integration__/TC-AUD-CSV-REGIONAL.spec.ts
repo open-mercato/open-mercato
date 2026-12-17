@@ -3,11 +3,44 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
-import { parseCsvText } from '@open-mercato/core/modules/wms/lib/inventoryImportCsv'
 import { DICTIONARY_ENTRY_RESOURCE_KIND, createAuditableDictionaryEntry, exportActionLogs, EXPORT_PATH } from './helpers/auditLogsApi'
 
 const payload = 'Łódź; "North", 東京\r\nsecond row;=1+1'
 const protectedPayload = 'Łódź; "North", 東京\r\nsecond row;\'=1+1'
+
+function parseAuditCsv(text: string, delimiter: 'comma' | 'semicolon') {
+  const separator = delimiter === 'comma' ? ',' : ';'
+  const records: string[][] = []
+  let row: string[] = []
+  let field = ''
+  let quoted = false
+  const body = text.replace(/^\uFEFF/, '')
+  for (let index = 0; index < body.length; index++) {
+    const char = body[index]
+    if (char === '"') {
+      if (quoted && body[index + 1] === '"') {
+        field += '"'
+        index++
+      } else {
+        quoted = !quoted
+      }
+    } else if (!quoted && (char === separator || char === '\n' || char === '\r')) {
+      row.push(field)
+      field = ''
+      if (char !== separator) {
+        records.push(row)
+        row = []
+        if (char === '\r' && body[index + 1] === '\n') index++
+      }
+    } else {
+      field += char
+    }
+  }
+  expect(quoted).toBe(false)
+  if (row.length || field) records.push([...row, field])
+  const [headers, ...rows] = records
+  return { headers, rows }
+}
 
 for (const locale of ['en', 'pl'] as const) {
   test(`regional CSV API and native export menu preserve fields (${locale})`, async ({ page, request }, testInfo) => {
@@ -24,7 +57,7 @@ for (const locale of ['en', 'pl'] as const) {
         expect(response.status()).toBe(200)
         const bytes = await response.body()
         expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(delimiter === 'semicolon')
-        const parsed = parseCsvText(bytes.toString('utf8'))
+        const parsed = parseAuditCsv(bytes.toString('utf8'), delimiter)
         expect(parsed.headers).toEqual(['When', 'User', 'Action', 'Field', 'Old Value', 'New Value', 'Source'])
         const labelRow = parsed.rows.find((row) => row[3] === 'label')
         expect(labelRow?.[4]).toBe('Original')
@@ -65,7 +98,7 @@ for (const locale of ['en', 'pl'] as const) {
         await download.saveAs(path)
         await testInfo.attach(`regional-${locale}-${index}`, { path, contentType: 'text/csv' })
         const bytes = await readFile(path)
-        const parsed = parseCsvText(bytes.toString('utf8'))
+        const parsed = parseAuditCsv(bytes.toString('utf8'), index === 0 ? 'comma' : 'semicolon')
         expect(parsed.rows.some((row) => row[5] === protectedPayload)).toBe(true)
         expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(index === 1)
       }
@@ -99,10 +132,10 @@ test('CSV modes retain self-only authorization and reject missing grants and inv
     for (const csvDelimiter of ['comma', 'semicolon'] as const) {
       const allowed = await exportActionLogs(request, adminToken, { ...filters, csvDelimiter })
       expect(allowed.status()).toBe(200)
-      expect(parseCsvText(await allowed.text()).rows.length).toBeGreaterThan(0)
+      expect(parseAuditCsv(await allowed.text(), csvDelimiter).rows.length).toBeGreaterThan(0)
       const ownOnly = await exportActionLogs(request, viewer.token, { ...filters, csvDelimiter })
       expect(ownOnly.status()).toBe(200)
-      expect(parseCsvText(await ownOnly.text()).rows).toEqual([])
+      expect(parseAuditCsv(await ownOnly.text(), csvDelimiter).rows).toEqual([])
       const noGrant = await exportActionLogs(request, denied.token, { ...filters, csvDelimiter })
       expect(noGrant.status()).toBe(403)
     }
