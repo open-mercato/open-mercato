@@ -70,7 +70,7 @@ PR: #13000
 
 ### Phase 7: Bounded proposal scenario split (first pending work)
 
-- [ ] 7.1 Split the overlong proposal scope case into three self-contained default20s cases; preserve every API/UI/security/locale/mobile/cleanup assertion and obtain root assessment of the exact staged diff and assertion map before managed native boot.
+- [x] 7.1 Split the overlong proposal scope case into three self-contained default20s cases; preserve every API/UI/security/locale/mobile/cleanup assertion and obtain root assessment of the exact staged diff and assertion map before managed native boot. — b7e14505420c5a5748bcc4229d2f6083ce74a63a
 - [ ] 7.2 Run three actual supported managed native rounds of all three cases at unchanged committed source (9 required passes, no skip/retry/flaky); publish exact-head evidence by ordinary existing-PR update and clean only owned resources/claim. Hosted CI, independent review and human monetary QA remain separate gates.
 
 ### Phase 6: Bounded WMS live-variant fixture follow-up
