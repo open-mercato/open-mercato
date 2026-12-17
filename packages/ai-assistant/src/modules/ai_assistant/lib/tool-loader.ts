@@ -1,5 +1,6 @@
 /// <reference path="./ai-tools-generated.d.ts" />
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import type { SearchService } from '@open-mercato/search/service'
 import { registerMcpTool, getToolRegistry, toolRegistry, unregisterMcpTool } from './tool-registry'
@@ -108,14 +109,33 @@ export function registerGeneratedAiToolEntries(entries: AiToolConfigEntry[]): nu
   for (const entry of entries) {
     if (!entry || typeof entry.moduleId !== 'string') continue
     if (!Array.isArray(entry.tools) || entry.tools.length === 0) continue
-    for (const candidate of entry.tools) {
-      if (!isModuleAiTool(candidate)) {
-        logger.warn('Skipping malformed AI tool', { moduleId: entry.moduleId })
-        continue
+    try {
+      for (const candidate of entry.tools) {
+        if (!isModuleAiTool(candidate)) {
+          logger.warn('Skipping malformed AI tool', { moduleId: entry.moduleId })
+          continue
+        }
+        // Register the full typed tool — see comment on `loadModuleTools`.
+        registerMcpTool(candidate as McpToolDefinition, { moduleId: entry.moduleId })
+        registered += 1
       }
-      // Register the full typed tool — see comment on `loadModuleTools`.
-      registerMcpTool(candidate as McpToolDefinition, { moduleId: entry.moduleId })
-      registered += 1
+    } catch (error) {
+      logger.error('Failed to register AI tools for module; skipping module', {
+        moduleId: entry.moduleId,
+        err: error,
+      })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'ai_assistant',
+          code: 'ai_assistant.tool_registration_failed',
+          attributes: {
+            component: 'tool-loader',
+            moduleId: entry.moduleId,
+          },
+        })
+      } catch {
+        // Ignore telemetry reporting failures so one broken entry cannot abort registration.
+      }
     }
   }
   return registered
@@ -178,8 +198,9 @@ async function importGeneratedAiToolsModule(): Promise<Record<string, unknown> |
     const tsPath = findGeneratedFile('ai-tools.generated.ts')
     if (!tsPath) return null
     // App-source modules (apps/<app>/src/modules/*/ai-tools.ts) are .ts that
-    // node cannot import directly — bundle their sources so one app-source tool
-    // does not abort the whole registry.
+    // node cannot import directly — bundle and import each module entry in
+    // isolation so one broken module is logged and skipped without aborting
+    // the rest of the registry.
     return compileAndImportGenerated(tsPath, { bundleLocalModules: true })
   }
 }
