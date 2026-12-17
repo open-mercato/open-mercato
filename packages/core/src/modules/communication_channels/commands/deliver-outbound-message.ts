@@ -715,7 +715,7 @@ function applyAcceptedDelivery(
   // `requires_reauth` / `error` state so a recovered channel doesn't keep
   // showing a stale reconnect banner (e.g. after a forced-refresh retry).
   if (channel.status === 'requires_reauth' || channel.status === 'error') {
-    bumpChannelLifecycleGeneration(channel, { status: 'connected' })
+    channel.status = 'connected'
   }
   const { providerConversationId } = receipt
   link.deliveryStatus = receipt.status
