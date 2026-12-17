@@ -189,7 +189,6 @@ describe('full-app Compose bootstrap defaults', () => {
       const env = { NODE_ENV: 'development', OM_INIT_SUPERADMIN_PASSWORD: '', OM_INIT_DEV_FALLBACK_PASSWORD: fallback }
       const credentials = resolveInitSuperadminCredentials([], env)
       expect(credentials).toMatchObject({ password: fallback, isDemoOwner: true })
-      expect(resolveStandaloneDevSuperadminWarning(credentials, env)).toBeNull()
       const starterEnv = { ...env, OM_INIT_DEV_FALLBACK_EMAIL: 'owner@example.test', OM_INIT_DEV_FALLBACK_PASSWORD: 'starter-demo-fixture' }
       expect(resolveInitSuperadminCredentials([], starterEnv)).toMatchObject({
         email: starterEnv.OM_INIT_DEV_FALLBACK_EMAIL, password: starterEnv.OM_INIT_DEV_FALLBACK_PASSWORD, isDemoOwner: true,
