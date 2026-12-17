@@ -340,9 +340,14 @@ export default function PromotionsListPage() {
   }, [])
 
   const handleFiltersApply = React.useCallback((next: FilterValues) => {
+    const tags = Array.isArray(next.tags) ? next.tags : [next.tags]
+    if (tags.some((tag) => typeof tag === 'string' && tag.includes(','))) {
+      flash(t('promotions.list.filters.commaTagUnsupported', 'Tags containing commas cannot be used as filters.'), 'error')
+      return
+    }
     setFilterValues(next)
     setPage(1)
-  }, [])
+  }, [t])
 
   const isFiltered = Boolean(search) || Object.values(filterValues).some(isFilterValueActive)
   const orderDirty = !sameOrder(rows, serverRows)

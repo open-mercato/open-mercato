@@ -5,6 +5,9 @@ import * as React from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import PromotionsListPage from '../page'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 
 const apiCallMock = jest.fn()
 
@@ -85,4 +88,19 @@ describe('Promotions list tag filtering', () => {
     expect(await screen.findByText('Winter promotion')).toBeInTheDocument()
     expect(new URL(apiCallMock.mock.lastCall[0], 'http://localhost').searchParams.has('tags')).toBe(false)
   })
+  it('rejects a comma-containing tag without submitting ambiguous API filters', async () => {
+    renderWithProviders(<PromotionsListPage />)
+    await screen.findByText('Winter promotion')
+    const reads = apiCallMock.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+    const input = within(screen.getByRole('group', { name: 'Tags' })).getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'winter,test' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Apply' })[0])
+    expect(flash).toHaveBeenCalledWith('Tags containing commas cannot be used as filters.', 'error')
+    expect(apiCallMock).toHaveBeenCalledTimes(reads)
+    expect(screen.getByText('Winter promotion')).toBeInTheDocument()
+    expect(screen.getByText('Summer promotion')).toBeInTheDocument()
+  })
+
 })
