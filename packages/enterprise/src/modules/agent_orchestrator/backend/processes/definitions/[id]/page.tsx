@@ -27,6 +27,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { formatDateTime } from '../../../../components/types'
@@ -162,6 +163,7 @@ function mapRun(raw: Record<string, unknown>): ProcessExecutionRow | null {
 export default function ProcessDefinitionDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const detailSeqRef = React.useRef(0)
@@ -467,12 +469,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
       {
         accessorKey: 'createdAt',
         header: t('agent_orchestrator.processDefinitions.runs.col.started'),
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.createdAt, locale) ?? '—'}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.createdAt, locale, dateLocaleSettings) ?? '—'}</span>,
       },
       {
         accessorKey: 'completedAt',
         header: t('agent_orchestrator.processDefinitions.runs.col.completed'),
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.completedAt, locale) ?? '—'}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.completedAt, locale, dateLocaleSettings) ?? '—'}</span>,
       },
       {
         id: 'outcome',
@@ -509,7 +511,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         },
       },
     ],
-    [t, locale, router],
+    [t, locale, dateLocaleSettings, router],
   )
 
   const [origin, setOrigin] = React.useState('')

@@ -5,6 +5,7 @@ import { RefreshCw } from 'lucide-react'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { formatSnapshotTimestamp } from './formatters'
 
 export interface UsagePageHeaderProps {
@@ -16,6 +17,7 @@ export interface UsagePageHeaderProps {
 export function UsagePageHeader({ collectedAt, refreshing, onRefresh }: UsagePageHeaderProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
 
   return (
     <header className="flex flex-wrap items-start justify-between gap-3">
@@ -40,7 +42,7 @@ export function UsagePageHeader({ collectedAt, refreshing, onRefresh }: UsagePag
         {collectedAt ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             {t('database_usage.header.collectedAt', 'Collected {timestamp}', {
-              timestamp: formatSnapshotTimestamp(collectedAt, locale),
+              timestamp: formatSnapshotTimestamp(collectedAt, locale, dateLocaleSettings),
             })}
           </span>
         ) : null}
