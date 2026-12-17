@@ -69,7 +69,7 @@ jest.mock('../../../components/formConfig', () => {
     createPersonFormSchema: () => undefined,
     createCompanyFormFields: createFields,
     createPersonFormFields: createFields,
-    createCompanyFormGroups: () => undefined,
+    createCompanyFormGroups: () => [{ id: 'profile', title: 'Profile', column: 1, fields: ['displayName', 'addresses'] }],
     createPersonFormGroups: () => undefined,
     buildCompanyPayload: (values: Record<string, unknown>) => values,
     buildPersonPayload: (values: Record<string, unknown>) => values,
