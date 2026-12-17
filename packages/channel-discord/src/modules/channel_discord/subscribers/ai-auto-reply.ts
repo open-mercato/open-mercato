@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ComposeTransactionGuard } from '@open-mercato/shared/modules/messages/compose-payload'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
 import { resolveCommunicationChannelsSystemUserId } from '@open-mercato/core/modules/communication_channels/lib/system-user'
@@ -73,6 +74,7 @@ export const metadata = {
 export const AUTO_SEND_MIN_CONFIDENCE = 0.6
 
 const CHANNEL_DISCORD_AUTO_REPLY_IDEMPOTENCY_PREFIX = 'channel_discord:ai-auto-reply:'
+const outcomeAlreadyCommitted = new Error('[internal] Discord auto-reply outcome already committed')
 
 type MessageReceivedPayload = {
   messageId?: string
@@ -162,6 +164,8 @@ export default async function handler(payload: MessageReceivedPayload, ctx: Ctx)
       scope,
       tier: classification.tier,
       classificationReason: classification.reason,
+    }).catch((err: unknown) => {
+      if (err !== outcomeAlreadyCommitted) throw err
     })
     // Clearing costs a read-modify-write, so only pay it on a channel that is
     // actually carrying a stale failure. The row was already loaded above.
@@ -218,7 +222,8 @@ async function draftAndRoute(args: {
   const { ctx, em, message, channelId, conversationId, agentId, body, scope, tier, classificationReason } = args
 
   const autoReplyKey = `${CHANNEL_DISCORD_AUTO_REPLY_IDEMPOTENCY_PREFIX}${message.id}`
-  if (await wasAlreadyHandled({ em, scope, inboundMessageId: message.id, autoReplyKey })) return
+  const outcome = { scope, inboundMessageId: message.id, autoReplyKey }
+  if (await wasAlreadyHandled({ em, ...outcome })) return
 
   const principal = await resolveDiscordAiPrincipal({ em, resolver: { resolve: (name) => resolveFromCtx(ctx, name) }, scope })
 
@@ -231,6 +236,16 @@ async function draftAndRoute(args: {
   const autoSend =
     tier === 'easy' && !draft.requiresHuman && draft.confidence >= AUTO_SEND_MIN_CONFIDENCE
   const commandBus = resolveFromCtx<CommandBus>(ctx, 'commandBus')
+  const lockKey = `channel_discord:auto-reply:${scope.tenantId}:${scope.organizationId ?? '-'}:${message.id}`.toLowerCase()
+  const composeTransaction: ComposeTransactionGuard = {
+    composeTransactionGuard: async (txEm) => {
+      await txEm.execute("set local lock_timeout = '5s'")
+      await txEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
+      if (await wasAlreadyHandled({ em: txEm, ...outcome })) {
+        throw outcomeAlreadyCommitted
+      }
+    },
+  }
   const containerCtx = {
     container: { resolve: (name: string) => resolveFromCtx(ctx, name) },
     auth: null,
@@ -238,6 +253,7 @@ async function draftAndRoute(args: {
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
+    ...composeTransaction,
   }
   const botUserId = await resolveCommunicationChannelsSystemUserId(em, scope.tenantId, null)
 

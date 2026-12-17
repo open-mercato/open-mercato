@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { VariableDeclarationKind, type WriterFunction } from 'ts-morph'
 import type { GeneratorExtension } from '../extension'
 import {
@@ -27,8 +29,9 @@ export function createMessagesExtension(): GeneratorExtension {
   const messageTypeEntries: WriterFunction[] = []
   const messageObjectTypeImports: Array<ReturnType<typeof namespaceImportSpec>> = []
   const messageObjectTypeEntries: WriterFunction[] = []
-  const messageObjectClientImports: Array<ReturnType<typeof namespaceImportSpec>> = []
-  const messageObjectClientEntries: WriterFunction[] = []
+  const clientOnlyMessageObjectImports: Array<ReturnType<typeof namespaceImportSpec>> = []
+  const clientOnlyMessageObjectEntries: WriterFunction[] = []
+  const clientMessageObjectPaths = new Map<string, string>()
 
   return {
     id: 'registry.messages',
@@ -61,8 +64,7 @@ export function createMessagesExtension(): GeneratorExtension {
           ]),
       })
 
-      const messageObjectImportCountBefore = messageObjectTypeImports.length
-      ctx.processStandaloneConfig({
+      const serverImportName = ctx.processStandaloneConfig({
         roots: ctx.roots,
         imps: ctx.imps,
         modId: ctx.moduleId,
@@ -85,32 +87,47 @@ export function createMessagesExtension(): GeneratorExtension {
           ]),
       })
 
-      const clientImportName = ctx.processStandaloneConfig({
-        roots: ctx.roots,
-        imps: ctx.imps,
-        modId: ctx.moduleId,
-        relativePath: 'message-objects.client.ts',
-        prefix: 'MSG_OBJECTS_CLIENT',
-        importIdRef: ctx.importIdRef,
-        standaloneImports: messageObjectClientImports,
-        standaloneEntries: messageObjectClientEntries,
-        writeConfig: ({ importName, moduleId }) =>
-          moduleEntry(moduleId, [
-            {
-              name: 'types',
-              value: namespaceFallback({
-                importName,
-                members: ['default', 'messageObjectTypes'],
-                fallback: emptyArray(),
-                castType: 'MessageObjectTypeDefinition[]',
-              }),
-            },
-          ]),
-      })
-
-      if (!clientImportName && messageObjectTypeImports.length > messageObjectImportCountBefore) {
-        messageObjectClientImports.push(messageObjectTypeImports[messageObjectTypeImports.length - 1]!)
-        messageObjectClientEntries.push(messageObjectTypeEntries[messageObjectTypeEntries.length - 1]!)
+      const coreImportBase = `@open-mercato/core/modules/${ctx.moduleId}`
+      const hasClientFile = (base: string) => {
+        const clientFile = join(base, 'message-objects.client')
+        return existsSync(`${clientFile}.ts`) || existsSync(`${clientFile}.js`)
+      }
+      const serverFile = serverImportName ? ctx.resolveModuleFile(ctx.roots, ctx.imps, 'message-objects.ts') : null
+      if (serverFile) {
+        const clientBase = serverFile.fromApp
+          ? { root: ctx.roots.appBase, importBase: ctx.imps.appBase }
+          : ctx.imps.pkgBase === coreImportBase
+            ? { root: ctx.roots.pkgBase, importBase: coreImportBase }
+            : null
+        if (clientBase && hasClientFile(clientBase.root)) {
+          clientMessageObjectPaths.set(
+            ctx.sanitizeGeneratedModuleSpecifier(`${clientBase.importBase}/message-objects`),
+            ctx.sanitizeGeneratedModuleSpecifier(`${clientBase.importBase}/message-objects.client`),
+          )
+        }
+      } else if (hasClientFile(ctx.roots.appBase) || ctx.imps.pkgBase === coreImportBase) {
+        ctx.processStandaloneConfig({
+          roots: ctx.roots,
+          imps: ctx.imps,
+          modId: ctx.moduleId,
+          relativePath: 'message-objects.client.ts',
+          prefix: 'MSG_OBJECTS_CLIENT',
+          importIdRef: ctx.importIdRef,
+          standaloneImports: clientOnlyMessageObjectImports,
+          standaloneEntries: clientOnlyMessageObjectEntries,
+          writeConfig: ({ importName, moduleId }) =>
+            moduleEntry(moduleId, [
+              {
+                name: 'types',
+                value: namespaceFallback({
+                  importName,
+                  members: ['default', 'messageObjectTypes'],
+                  fallback: emptyArray(),
+                  castType: 'MessageObjectTypeDefinition[]',
+                }),
+              },
+            ]),
+        })
       }
     },
     generateOutput() {
@@ -269,7 +286,11 @@ export function createMessagesExtension(): GeneratorExtension {
           { namedImports: ['registerMessageObjectTypes'], moduleSpecifier: '@open-mercato/core/modules/messages/lib/message-objects-registry' },
           { namedImports: ['configureMessageUiComponentRegistry'], moduleSpecifier: '@open-mercato/core/modules/messages/components/utils/typeUiRegistry' },
           ...messageTypeImports,
-          ...messageObjectClientImports,
+          ...messageObjectTypeImports.map((spec) => ({
+            ...spec,
+            moduleSpecifier: clientMessageObjectPaths.get(spec.moduleSpecifier) ?? spec.moduleSpecifier,
+          })),
+          ...clientOnlyMessageObjectImports,
         ],
         build(sourceFile) {
           sourceFile.addTypeAlias({ name: 'MessageTypeEntry', type: '{ moduleId: string; types: MessageTypeDefinition[] }' })
@@ -288,7 +309,7 @@ export function createMessagesExtension(): GeneratorExtension {
             declarationKind: VariableDeclarationKind.Const,
             declarations: [
               { name: 'messageTypeEntriesRaw', type: 'MessageTypeEntry[]', initializer: arrayLiteral(messageTypeEntries, writeValue) },
-              { name: 'messageObjectTypeEntriesRaw', type: 'MessageObjectTypeEntry[]', initializer: arrayLiteral(messageObjectClientEntries, writeValue) },
+              { name: 'messageObjectTypeEntriesRaw', type: 'MessageObjectTypeEntry[]', initializer: arrayLiteral([...messageObjectTypeEntries, ...clientOnlyMessageObjectEntries], writeValue) },
               {
                 name: 'allMessageTypes',
                 initializer: methodCall(identifier('messageTypeEntriesRaw'), 'flatMap', [
