@@ -19,8 +19,8 @@
 | 1 | 1.1 | Schema: generated `grand_total_gross_amount`, two indexes, migration, snapshot (+ core compat copy), money allowlist | inline | done | c75e19b80b |
 | 1 | 1.2 | `cart.reprice`: `admin_reprice` trigger, trigger-scoped abandoned acceptance (pre-check and under the lock), refreshed-fields branch | inline | done | c294dacf54 |
 | 1 | 1.3 | Libs: admin caller of `storedBuyerRefresh`, `buildCartResponseEnvelope` `kind` + admin line option, `adminCartScope` | inline | done | 303b575f8e |
-| 1 | 1.4 | `GET /api/cart/carts` list (kind/proposal branch, lineCount, customerName via DI), validators, ADM-06 enumeration test | inline | done | |
-| 1 | 1.5 | `GET /api/cart/carts/:id` detail | inline | todo | |
+| 1 | 1.4 | `GET /api/cart/carts` list (kind/proposal branch, lineCount, customerName via DI), validators, ADM-06 enumeration test | inline | done | 653d77d1f0 |
+| 1 | 1.5 | `GET /api/cart/carts/:id` detail | inline | done | |
 | 2 | 2.1 | `POST /api/cart/carts/:id/reprice` (header, WithGuards, 409 embed, refresh table, error mapping) | inline | todo | |
 | 2 | 2.2 | i18n: `cart.admin.errors.*` in five locales | inline | todo | |
 | 2 | 2.3 | Real PostgreSQL: TRUST-07 and the generated column | inline | todo | |

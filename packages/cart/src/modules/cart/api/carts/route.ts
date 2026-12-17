@@ -12,10 +12,9 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { E } from '#generated/entities.ids.generated'
 import { Cart, CartLine } from '../../data/entities'
 import { cartAdminListQuerySchema, type CartAdminListQuery } from '../../data/validators'
+import { CART_PROPOSALS_VIEW_FEATURE } from '../../lib/adminCartRoute'
 
 export { cartAdminListQuerySchema }
-
-export const CART_PROPOSALS_VIEW_FEATURE = 'cart.proposals.view'
 
 export const cartAdminListRouteMetadata = {
   GET: { requireAuth: true, requireFeatures: ['cart.carts.view'] },
