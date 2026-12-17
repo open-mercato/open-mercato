@@ -1,6 +1,11 @@
 "use client"
 
 import * as React from 'react'
+<<<<<<< HEAD
+=======
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome, useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import { MessageComposer } from '@open-mercato/ui/backend/messages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -45,6 +50,8 @@ function MessageConversationDetailItem({
 }) {
   const state = useMessageDetails(messageId)
   const messageUiRegistry = React.useMemo(() => getMessageUiComponentRegistry(), [])
+  const chromePolicy = useBackendChromePolicy()
+  const canExecuteActions = chromePolicy.state === 'ready' && hasFeature(chromePolicy.features, 'messages.actions')
 
   if (state.isLoadingDetail) {
     return (
@@ -114,6 +121,7 @@ function MessageConversationDetailItem({
 
         <MessageDetailActionsSection
           detail={state.detail}
+          canExecuteActions={canExecuteActions}
           messageActions={state.messageActions}
           executingActionId={state.executingActionId}
           ActionsComponent={ActionsComponent}
@@ -123,6 +131,7 @@ function MessageConversationDetailItem({
 
         <MessageDetailObjectsSection
           detail={state.detail}
+          canExecuteActions={canExecuteActions}
           objectActionsByObjectId={state.objectActionsByObjectId}
           onExecuteAction={state.handleExecuteAction}
         />
@@ -143,7 +152,7 @@ function MessageConversationDetailItem({
       />
 
       <MessageDetailDialogs
-        pendingActionConfirmation={state.pendingActionConfirmation}
+        pendingActionConfirmation={canExecuteActions ? state.pendingActionConfirmation : null}
         setPendingActionConfirmation={state.setPendingActionConfirmation}
         executingActionId={state.executingActionId}
         handleConfirmPendingAction={state.handleConfirmPendingAction}

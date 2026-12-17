@@ -60,6 +60,46 @@ function buildScope(
   }
 }
 
+<<<<<<< HEAD
+=======
+export async function getActiveVectorReindexGeneration(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  organizationId: string | null,
+  queuedAt: string,
+): Promise<string | null> {
+  const { rows: [lock] } = await sql<{ generation: string }>`
+    select started_at::text as generation
+    from entity_index_jobs
+    where entity_type = ${LOCK_ENTITY_TYPES.vector}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is null and partition_count is null
+      and finished_at is null and started_at <= ${queuedAt}::timestamptz
+  `.execute(db)
+  return lock?.generation ?? null
+}
+
+export async function getActiveFulltextReindexLock(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  organizationId: string | null,
+  options?: { forUpdate: true },
+): Promise<string | null> {
+  const { rows: [lock] } = await sql<{ generation: string; active: boolean }>`
+    select case when status like ${`${FULLTEXT_GENERATION_PREFIX}%`} then status
+                else started_at::text end as generation, finished_at is null as active
+    from entity_index_jobs
+    where entity_type = ${LOCK_ENTITY_TYPES.fulltext}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is null and partition_count is null
+    ${options?.forUpdate ? sql`for update` : sql``}
+  `.execute(db)
+  return lock?.active ? lock.generation : null
+}
+
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 /**
  * Check if a reindex operation is currently in progress for a specific type.
  * Returns the lock status if active, null if no lock or lock is stale.

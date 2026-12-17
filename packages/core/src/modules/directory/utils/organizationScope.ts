@@ -10,6 +10,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('directory').child({ component: 'org-scope-cache' })
@@ -409,6 +410,18 @@ export async function resolveOrganizationScope({
   }
 }
 
+function resolveOptionalScopeDependency<T>(container: AwilixContainer, name: string): T | null {
+  const hasRegistration = (container as { hasRegistration?: (key: string) => boolean }).hasRegistration
+  if (typeof hasRegistration === 'function') {
+    return tryResolve<T>(container, name) ?? null
+  }
+  try {
+    return (container.resolve(name, { allowUnregistered: true }) as T | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function resolveOrganizationScopeForRequest({
   container,
   auth,
@@ -431,10 +444,8 @@ export async function resolveOrganizationScopeForRequest({
     if (boundFeatureScope) return boundFeatureScope.scope
   }
 
-  let em: EntityManager | null = null
-  let rbac: RbacService | null = null
-  try { em = container.resolve<EntityManager>('em') } catch { em = null }
-  try { rbac = container.resolve<RbacService>('rbacService') } catch { rbac = null }
+  const em = resolveOptionalScopeDependency<EntityManager>(container, 'em')
+  const rbac = resolveOptionalScopeDependency<RbacService>(container, 'rbacService')
   const normalizeString = (value: unknown): string | null => {
     if (typeof value === 'string' && value.trim().length > 0) return value.trim()
     return null

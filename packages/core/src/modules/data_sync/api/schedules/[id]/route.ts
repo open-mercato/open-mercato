@@ -11,10 +11,15 @@ import { buildScheduleValueErrorBody } from '../../../lib/schedule-value'
 import { updateSyncScheduleSchema } from '../../../data/validators'
 import type { SyncScheduleService } from '../../../lib/sync-schedule-service'
 import { serializeSchedule } from '../serialize'
+<<<<<<< HEAD
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+=======
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { scheduleWriteErrorResponse } from '../../../lib/schedule-write-error'
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -148,8 +153,12 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     if (isInvalidScheduleValueError(error)) {
       return NextResponse.json(buildScheduleValueErrorBody(error.scheduleType), { status: 422 })
     }
-    const message = error instanceof Error ? error.message : 'Failed to update sync schedule'
-    return NextResponse.json({ error: message }, { status: 422 })
+    return scheduleWriteErrorResponse(error, {
+      ...scope,
+      operation: 'update',
+      scheduleId: current.id,
+      integrationId: current.integrationId,
+    })
   }
 }
 
@@ -222,7 +231,10 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
     }
-    const message = error instanceof Error ? error.message : 'Failed to delete sync schedule'
-    return NextResponse.json({ error: message }, { status: 422 })
+    return scheduleWriteErrorResponse(error, {
+      ...scope,
+      operation: 'delete',
+      scheduleId: parsedParams.data.id,
+    })
   }
 }

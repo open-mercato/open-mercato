@@ -14,6 +14,7 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import {
   getMessageUiComponentRegistry,
 } from '../../../../components/utils/typeUiRegistry'
+import { omitUnavailableMessageActionHref } from '../../../../lib/action-href'
 import { getMessageObjectType } from '../../../../lib/message-objects-registry'
 import { getMessageTypeOrDefault } from '../../../../lib/message-types-registry'
 
@@ -147,7 +148,7 @@ function mergeTokenActions(
   for (const action of messageActions?.actions ?? []) {
     const normalizedId = action.id.trim()
     if (!normalizedId) continue
-    deduped.set(normalizedId, { ...action, id: normalizedId })
+    deduped.set(normalizedId, { ...omitUnavailableMessageActionHref(action), id: normalizedId })
   }
 
   for (const action of defaultActions ?? []) {

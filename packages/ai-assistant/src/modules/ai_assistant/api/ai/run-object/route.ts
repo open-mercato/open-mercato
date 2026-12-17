@@ -10,6 +10,7 @@ import { getAgent, loadAgentRegistry } from '../../../lib/agent-registry'
 import { checkAgentPolicy, type AgentPolicyDenyCode } from '../../../lib/agent-policy'
 import { runAiAgentObject } from '../../../lib/agent-runtime'
 import { AgentPolicyError } from '../../../lib/agent-tools'
+import { StoredAiBaseUrlNotAllowlistedError } from '../../../lib/baseurl-allowlist'
 import { AiModelFactoryError } from '../../../lib/model-factory'
 import { aiAgentHttpCallSettingsSchema } from '../../../lib/agent-call-contract'
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
@@ -107,7 +108,16 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+<<<<<<< HEAD
         { status: 400, description: 'Malformed payload or message cap exceeded.' },
+=======
+        {
+          status: 400,
+          description: 'Malformed payload, message cap exceeded, `callSettings` sent to an agent declaring ' +
+            '`allowRuntimeOverride: false` (`runtime_override_disabled`), or a selected saved endpoint outside ' +
+            'the allowlist (`baseurl_not_allowlisted`).',
+        },
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
         { status: 401, description: 'Unauthenticated caller.' },
         { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
         { status: 404, description: 'Unknown agent id.' },
@@ -349,6 +359,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   } catch (error) {
     if (error instanceof AgentPolicyError) {
       return jsonError(statusForDenyCode(error.code), error.message, error.code)
+    }
+    if (error instanceof StoredAiBaseUrlNotAllowlistedError) {
+      const { t } = await resolveTranslations()
+      return jsonError(400, t('ai_assistant.errors.savedBaseUrlNotAllowed'), error.code)
     }
     if (error instanceof AiModelFactoryError) {
       return jsonError(503, 'No LLM provider is configured for this deployment.', error.code)

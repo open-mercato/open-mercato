@@ -36,7 +36,12 @@ jest.mock('../vector', () => ({
 }))
 
 jest.mock('awilix', () => ({
+<<<<<<< HEAD
   asValue: (v: unknown) => ({ _value: v }),
+=======
+  ...jest.requireActual<typeof import('awilix')>('awilix'),
+  asValue: (value: unknown) => ({ ...jest.requireActual<typeof import('awilix')>('awilix').asValue(value), _value: value }),
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 }))
 
 jest.mock('../fulltext/drivers', () => ({
@@ -93,23 +98,88 @@ describe('search module DI — vector singleton cache', () => {
     clearSingletonGlobals()
   })
 
-  it('returns the same EmbeddingService instance on consecutive registrations', () => {
-    const c1 = makeMockContainer()
-    const c2 = makeMockContainer()
-    register(c1 as never)
-    register(c2 as never)
-
-    expect(c1._registered.vectorEmbeddingService).toBe(c2._registered.vectorEmbeddingService)
+  it.each([undefined, '1'])('isolates embedding state across child scopes (disable singleton cache: %s)', async (disableCache) => {
+    if (disableCache) process.env.SEARCH_DISABLE_SINGLETON_CACHE = disableCache
+    else delete process.env.SEARCH_DISABLE_SINGLETON_CACHE
+    const root = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    register(root)
+    const first = root.createScope()
+    const second = root.createScope()
+    try {
+      const firstService = first.resolve('vectorEmbeddingService')
+      expect(first.resolve('vectorEmbeddingService')).toBe(firstService)
+      expect(second.resolve('vectorEmbeddingService')).not.toBe(firstService)
+    } finally {
+      await first.dispose()
+      await second.dispose()
+      await root.dispose()
+    }
   })
 
+<<<<<<< HEAD
   it('returns fresh EmbeddingService instances when SEARCH_DISABLE_SINGLETON_CACHE=1', () => {
+=======
+  it('resolves vector drivers under CLASSIC injection with singleton caching disabled', async () => {
     process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
-    const c1 = makeMockContainer()
-    const c2 = makeMockContainer()
-    register(c1 as never)
-    register(c2 as never)
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    try {
+      register(container)
+      const drivers = container.resolve('vectorDrivers')
+      expect(drivers).toEqual(container.resolve('vectorStoreResolver').getCompatDrivers())
+    } finally {
+      await container.dispose()
+    }
+  })
 
-    expect(c1._registered.vectorEmbeddingService).not.toBe(c2._registered.vectorEmbeddingService)
+  it('keeps the process provider alive when a CLASSIC container is disposed', async () => {
+    process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
+    const close = jest.fn(async () => undefined)
+    registerDefaultVectorStoreFallbackFactory(() => createBindingFromCompatDriver({
+      providerId: 'open-mercato/pgvector',
+      label: 'pgvector',
+      packageName: '@open-mercato/vector-store-pgvector',
+      driver: {
+        id: 'pgvector',
+        ensureReady: jest.fn(),
+        upsert: jest.fn(),
+        delete: jest.fn(),
+        query: jest.fn(),
+        getChecksum: jest.fn(),
+        close,
+      },
+    }))
+    try {
+      await initializeVectorStoreProviders([], { env: {} })
+      for (let index = 0; index < 2; index += 1) {
+        const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+        try {
+          register(container)
+          expect(container.resolve('vectorDrivers')[0].close).toBe(close)
+        } finally {
+          await container.dispose()
+        }
+        expect(close).not.toHaveBeenCalled()
+      }
+      await closeVectorStoreProviders()
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      await resetVectorStoreProvidersForTests()
+    }
+  })
+
+  it('returns fresh EmbeddingService instances when SEARCH_DISABLE_SINGLETON_CACHE=1', async () => {
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
+    process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
+    const first = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    const second = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    try {
+      register(first)
+      register(second)
+      expect(first.resolve('vectorEmbeddingService')).not.toBe(second.resolve('vectorEmbeddingService'))
+    } finally {
+      await first.dispose()
+      await second.dispose()
+    }
   })
 
   it('reuses the same vectorDrivers array when cache is enabled', () => {

@@ -98,6 +98,33 @@ import {
   resetCalendarEventTypeRegistryForTests,
   resolveCalendarEventType,
 } from '@open-mercato/core/modules/customers/calendar-event-types'
+<<<<<<< HEAD
+=======
+import {
+  isAttachmentsModuleAvailable,
+  isNotificationsModuleAvailable,
+} from '@open-mercato/core/modules/messages/lib/optionalModules'
+import {
+  copyAttachmentsForForwardMessages,
+  deleteMessageAttachmentRows,
+  getMessageAttachments,
+  getMessageEmailAttachments,
+  linkAttachmentsToMessage,
+  linkLibraryAttachmentsToMessage,
+} from '@open-mercato/core/modules/messages/lib/attachments'
+import { getAttachmentIdsForMessage } from '@open-mercato/core/modules/messages/commands/shared'
+import handleMessageSent from '@open-mercato/core/modules/messages/subscribers/message-notification'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
+import { Message } from '@open-mercato/core/modules/messages/data/entities'
+import { asValue, createContainer, InjectionMode } from 'awilix'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { register as registerCustomersDi } from '@open-mercato/core/modules/customers/di'
+import { register as registerBusinessRulesDi } from '@open-mercato/core/modules/business_rules/di'
+import { getDataExitDeclarations } from '@open-mercato/shared/modules/data-exit'
+import { getPrivacyDeclarations } from '@open-mercato/shared/modules/privacy'
+>>>>>>> 10ca0c56f9 (fix(security): group 13 approved backward-compatibility security hardening fixes (#12784))
 
 // Build module list that mirrors enabled modules without catalog/sales/api_keys
 function buildReducedModules(): Module[] {
