@@ -10,7 +10,7 @@ Engine: om-auto-create-pr (steps: 4, --loop: no)
 
 ## Scope
 
-One existing design specification and this execution plan. The design must distinguish current overlay/fields modes from the proposed fully readable field presentation and preserve editing and authorization boundaries. This is a one-source topical basket, below the fifteen-source ceiling.
+One existing design specification, this execution plan, and one focused existing scope lesson/catalog update required after independent review corrected an acceptance oracle. The design must distinguish current overlay/fields modes from the proposed fully readable field presentation and preserve editing and authorization boundaries. This is a one-source topical basket, below the fifteen-source ceiling.
 
 ## Non-goals
 
@@ -34,6 +34,7 @@ No runtime implementation, UI component edits, API/ACL/schema changes, dependenc
 - Current main already supports readOnlyDisplay fields/overlay and record-access-driven fields mode. Preserve the overlay default and authorization semantics; do not describe existing work as new implementation.
 - Source #11241 remains separately claimed. This design does not assert its behavior passes or authorize modifying it.
 - Original assignee zielivia is retained. The assignee-only signal was older than24 hours with no newer owner activity and no atomic/live candidate; transparent handback notice preceded a fresh create-only source claim.
+- Independent review R1: Customer Groups are tenant-wide (orgField: null). Preserve same-tenant visibility; cross-tenant and feature-denied writes are separate negative oracles. Update the existing focused scope lesson/catalog rather than adding an unrelated rule.
 - Docs-only gate: Markdown AST/schema/local references, source-grounding, compatibility and diff review. No configured docs lint command exists; no runtime checks are substituted for pending hosted CI.
 
 ## Progress

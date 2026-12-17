@@ -114,7 +114,7 @@ Before runtime merge, capture client-boundary checks, production build/bundle ev
 
 ## Data Models and API Contracts
 
-No new entities, columns, migrations, money values, events, jobs or API shapes. Existing permission IDs, tenant/organization scoping, encryption and response redaction remain authoritative. Display only values the authorized page already received.
+No new entities, columns, migrations, money values, events, jobs or API shapes. Existing permission IDs, each resource’s actual scoping contract, encryption and response redaction remain authoritative. Customer Groups are tenant-wide: their CRUD configuration uses orgField: null and tenantField: tenantId. A nullable organization column records provenance without restricting same-tenant visibility. Display only values the authorized page already received.
 
 The [Customer Groups resource route](../../packages/customer-groups/src/modules/customer_groups/api/customer-groups/route.ts) exports existing CRUD handlers. Runtime tests use its `/api/customer_groups/customer-groups` GET/POST/PUT/DELETE contract and test-owned role/user/group fixtures. No convenience endpoint or bypass of `apiCall`/CRUD helpers. Direct denied updates must remain denied server-side; absence of a client request alone is insufficient authorization evidence.
 
@@ -135,7 +135,7 @@ Notices remain translated caller-owned nodes. Verify long translated notices at 
 | Severity | Failure scenario / affected area | Mitigation | Residual risk |
 | --- | --- | --- | --- |
 | High | Removing overlay protection enables a custom/group/injection mutation. | Keep non-text surfaces disabled/inert; guard setters/section callbacks and server authorization; assert zero callbacks/requests including stale references. | Hostile extension code may issue requests; server RBAC must deny unauthorized writes. |
-| High | Fallback reveals hidden field/object data. | Use visible projection only, no raw object serialization; test hidden/redacted values and wrong-org reads. | Pre-existing API disclosure requires separate repair if found. |
+| High | Fallback reveals hidden field/object data. | Use visible projection only, no raw object serialization; test hidden/redacted values and cross-tenant reads; preserve authorized same-tenant visibility. | Pre-existing API disclosure requires separate repair if found. |
 | Medium | Text remains clipped or copying is blocked. | Real 30-line/final-marker/long-token browser checks at both widths/zoom; selection/copy and scroll. | Arbitrary custom/rich-text fields need separate adapter review before adoption. |
 | Medium | Global change breaks callers. | Additive opt-in only; tests pin overlay default, fields and metadata-driven selection. | Consumers must deliberately adopt and validate their custom surfaces. |
 | Low | Grouped/ungrouped/embedded dispatch diverges or text expands layout. | Shared helper; fixture matrix with hidden groups, loading/error/empty and overflow checks. | Very large already-authorized text can make a long page; no extra fetch or virtualization. |
@@ -146,7 +146,7 @@ All following coverage ships with the eventual runtime implementation; none has 
 
 - Shared unit/render matrix: overlay default/explicit, fields, readable and editable; supplied/absent notices; grouped/ungrouped/embedded; text/textarea null/empty/Unicode/markup/newlines; hidden/redacted values; inert custom controls and injected/section callbacks; prevented native/keyboard submission.
 - `/backend/customer-groups/<id>/edit`: self-contained viewer/manager fixture, 30-line description/final marker/long token, real browser selection/copy/scroll at 320 px/1440 px/200% zoom, no Save/Delete or viewer write requests. Manager edits another field using its own `updatedAt`.
-- `/api/customer_groups/customer-groups`: authorized create/read/cleanup; viewer direct update returns existing denial response with no database change. Wrong-organization/wrong-tenant reads/writes reveal no fixture data. Use existing auth fixture helpers, never seeded accounts.
+- `/api/customer_groups/customer-groups`: authorized create/read/cleanup; viewer direct update returns existing denial response with no database change. Cross-tenant reads/writes reveal no fixture data. Same-tenant organization changes preserve tenant-wide group visibility for actors with customer_groups.groups.view; actors lacking customer_groups.groups.manage still cannot write. Do not add organization filtering to make a negative test pass. Use existing auth fixture helpers, never seeded accounts.
 - Two independent actor sessions: viewer opens, manager changes description, viewer reloads and reads complete new value but cannot mutate. A manager stale-write regression preserves the optimistic-lock conflict; do not invent a viewer lock token.
 - Existing people/company v2 fields consumers and record-access automatic mode: focused regressions retain mode/notice/disabled behavior. Services runtime remains unclaimed before #9092 is available.
 
@@ -170,3 +170,4 @@ Documentary review verifies current contracts, inherited multiline finding dispo
 - 2026-11-30: Initial proposal for #11227, based on main 581e904cc8; original author and commit preserved from #11240.
 - 2026-12-17: Reconciled current fields/overlay and record-access contracts; replaced notice-only approach with additive full text/textarea display; retained separate implementation ownership and future acceptance gates.
 - 2026-12-17: Review round 1 clarified custom-output inert boundaries and explicit localized empty-value behavior; neither can disable readable text or introduce misleading values.
+- 2026-12-17: Independent review R1 corrected the acceptance oracle to preserve tenant-wide Customer Groups; cross-tenant denial and RBAC write denial remain separate requirements.
