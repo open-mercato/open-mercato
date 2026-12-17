@@ -43,6 +43,26 @@ PR: #12656
 - [x] 3.2 Cover API, storage and browser paths and document the upgrade — 15432c3540
 - [x] 3.3 Run validation and resolve independent review findings — e0ada29604
 
-### Validation handoff, 2026-12-17
+### Review fixes and regression checks
 
-All 130 package builds and 367 tests in 22 changed unit suites passed locally. The regenerated shared inventory passed its consistency check. No independent review findings had been submitted at handoff. Independent review, hosted CI, database and browser integration, and human QA remain outstanding. The checkboxes record implementation and local validation only.
+- [x] Post-review fix — retain draft state during initial organization selection and isolate company tabs by organization and company — 5e2af65e2c
+- [x] Post-review fix — publish the corresponding identifier and index changes after a company transaction commits — 8057cba4a4
+- [x] Post-review fix — recheck approved company changes under the row lock and test VAT updates on PostgreSQL — 1e19aa2b62
+- [x] Post-review fix — discard delayed previews and stale submissions after cross-tab organization changes — f57cc06434
+- [x] Post-review fix — exercise grants with shared role and multi-organization fixtures — f44ce4dc05
+- [x] Post-review fix — keep edited drafts in their original organization and permit initial tenant resolution before entry — 3660598296, 5777ca9107, 81172a2585
+- [x] Repair the customer facts fixture and keep the first typed character on creation — ed6f346116
+- [x] Keep long localized type names visible and test narrow layouts — 5a618cad7b, 616218e400
+- [x] Test startup input, company lookup cost and VAT freshness — 0aeb5fb4f6
+- [x] Put the identifier actions in the table header and load the form, editor and hierarchy tab on demand with retry — 15a2b3bf75, 6cc312cf32, d55a4bc2ff
+- [x] Remove the experimental query-index changes after measuring no improvement on warm requests — f369030016
+- [x] Fetch company profiles and relationship types together. Check ownership before exposing either and keep the 20-statement list limit — de8055e333, 336bbeddf0
+- [x] Preserve the first edit and keyboard focus while loading the selected organization and identifier controls — 87a6db1e15
+- [x] Use the hierarchy suite’s account fixture timeout for cross-organization tests and update the creator fixture for joined results — fba2e976e1, 21ca47c9ad
+- [x] Apply organization checks when resolving list filters before pagination and export — 156b8b45b6
+- [x] Preserve stored parent links and scope advanced company filters across organizations in both query engines — ff5abc7b60
+- [x] Apply profile read policies to direct and advanced hierarchy filters, including mixed empty conditions — a2262c625c
+
+### Validation record, 2026-12-17
+
+The 33 changed suites passed locally with 514 tests. The last profile policy correction reproduced in both PostgreSQL engines before the fix. All five SQL API tests and 62 focused tests passed afterward. The generated table inventory passed its consistency check. The upgrade, digest repair and integration checks used disposable databases. See [PR #12656](https://github.com/open-mercato/open-mercato/pull/12656) for build, browser, review and QA results.
