@@ -26,6 +26,7 @@ import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
+import { withSessionRevocationCommand } from './lib/revoke-all-sessions'
 import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
@@ -2210,7 +2211,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       if (app && Array.isArray(app?.default)) appCli = app.default
     } catch { /* @/cli may not exist in standalone apps — safe to ignore */ }
   }
-  const all = modules.slice()
+  const all = withSessionRevocationCommand(modules)
 
   all.push({
     id: 'deploy',
