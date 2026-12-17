@@ -1870,12 +1870,8 @@ describe('init command failure output', () => {
       expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users'])).toBe(0)
       expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Ephemeral-Owner-937!']))
       const output = consoleLogSpy.mock.calls.map((args) => args.join(' ')).join('\n')
-      if (integrationMode === 'false') {
-        expect(output).toContain('Ephemeral-Owner-937!')
-      } else {
-        expect(output).not.toContain('Ephemeral-Owner-937!')
-        expect(output).toContain('[redacted]')
-      }
+      expect(output).not.toContain('Ephemeral-Owner-937!')
+      expect(output).toContain(integrationMode === 'false' ? 'Password:  as provided' : '[redacted]')
     } finally {
       process.env = previousEnv
     }
