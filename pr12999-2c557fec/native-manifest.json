@@ -1,0 +1,102 @@
+{
+  "head": "9698b94aa79cc27f61a8592cf452b08f46187adf",
+  "reviewedForPublication": true,
+  "rawReportsUnmodified": true,
+  "files": [
+    {
+      "file": "native-three-round-summary.json",
+      "sha256": "d0d5592ce13aa41ff1dad8eebf7ba1ec22c4cf4507606171ed79c6ff10046154",
+      "bytes": 8133
+    },
+    {
+      "file": "native-environment-proof.json",
+      "sha256": "191908b94e87ee753e5513cfe6376cfaecb226678b6193e55ab4bf9a1a81db70",
+      "bytes": 341
+    },
+    {
+      "file": "native-cleanup.json",
+      "sha256": "d06dd0c85efc421f809783dcf1806ffb98d3b6072434a3d5cb7a1c4de78ac0c2",
+      "bytes": 624
+    },
+    {
+      "file": "login-desktop.png",
+      "sha256": "a827241cab7983f869edb506a6466a89392a2f03641aa636e608cd6c6ec5b2a3",
+      "bytes": 547742
+    },
+    {
+      "file": "generator-1gb-target.json",
+      "sha256": "208146e62f0e6c9d9c87491f9d2e20c12cf218f22266f2c2d3f501fc459954ec",
+      "bytes": 489
+    },
+    {
+      "file": "generator-1gb-target.log",
+      "sha256": "8d3ac71674863e7b830a3b6566afa65a1152bfbce232e998fc5416741a6a3262",
+      "bytes": 522
+    },
+    {
+      "file": "credits-verified.json",
+      "sha256": "44ee8c301efd4325d52d77d366aea7e92b95c13b3b6e2b99304eeaf62aa91b2c",
+      "bytes": 8243
+    },
+    {
+      "file": "round-1-recovery-raw.json",
+      "sha256": "fd8d12df1ca43a6ddc3d5018be40431119258d1908456190c1f0f1004255d5a4",
+      "bytes": 8210
+    },
+    {
+      "file": "round-1-quota-raw.json",
+      "sha256": "4fe6430d85e8331470af13fb8834e921a7f9e703352fd28bac54b46836f9991e",
+      "bytes": 17114
+    },
+    {
+      "file": "round-1-runtime.json",
+      "sha256": "05bde309dfa1f1bc75e07438bb97b1269cccd36dc7bbe157a94dfabee0c81f70",
+      "bytes": 356
+    },
+    {
+      "file": "round-1-login-mobile.png",
+      "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c",
+      "bytes": 79497
+    },
+    {
+      "file": "round-2-recovery-raw.json",
+      "sha256": "1d18dadd4515604e7836fc7c4eeb03d61a01192349c715b507229276330474a9",
+      "bytes": 8210
+    },
+    {
+      "file": "round-2-quota-raw.json",
+      "sha256": "03ae6bb09cb7dbd4d17f163cfe8be67656bb1387365379fe51662ce487abab3e",
+      "bytes": 17114
+    },
+    {
+      "file": "round-2-runtime.json",
+      "sha256": "2338c94a61a54a15fa7ccc7fd760f5b75f276959e39e7f0ee6794623aead1ae9",
+      "bytes": 356
+    },
+    {
+      "file": "round-2-login-mobile.png",
+      "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c",
+      "bytes": 79497
+    },
+    {
+      "file": "round-3-recovery-raw.json",
+      "sha256": "cfdcbbac0f564ceb63f3584cfa3f7ddd3c104204b3b5666801ba1b9f50353a3e",
+      "bytes": 8210
+    },
+    {
+      "file": "round-3-quota-raw.json",
+      "sha256": "9f1e6a7a8a1cf8e1a92e5db5a730a7729dd08b04058dbbbb04638287d6c489f4",
+      "bytes": 17123
+    },
+    {
+      "file": "round-3-runtime.json",
+      "sha256": "ed272f67194288a12e63b9f1b2583ea4dc814f032672312653bb86a4c19d111b",
+      "bytes": 356
+    },
+    {
+      "file": "round-3-login-mobile.png",
+      "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c",
+      "bytes": 79497
+    }
+  ]
+}
