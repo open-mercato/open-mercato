@@ -60,6 +60,7 @@ type PersonOverview = {
     displayName: string
     description?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
@@ -700,6 +701,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
             person={person}
             profile={profile}
             createdByUserId={person.createdByUserId}
+            createdByName={person.createdByName}
             validators={{
               email: validators.email,
               phone: validators.phone,
@@ -851,6 +853,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                 return (
                   <ActivitiesSection
                     entityId={personId}
+                    includeLinked
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}

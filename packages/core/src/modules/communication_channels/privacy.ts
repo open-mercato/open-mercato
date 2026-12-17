@@ -1,9 +1,27 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'communication_channels:retention-prune',
+      name: 'Communication channels operational retention prune',
+      description:
+        'Prunes old channel ingest dead letters and clears expired message channel link payloads on an installation-wide daily schedule.',
+      tables: ['channel_ingest_dead_letters', 'message_channel_links'],
+      envVars: [
+        'OM_COMMUNICATION_CHANNELS_CHANNEL_INGEST_DEAD_LETTERS_RETENTION_DAYS',
+        'OM_COMMUNICATION_CHANNELS_MESSAGE_CHANNEL_LINKS_RETENTION_DAYS',
+      ],
+    },
+  ],
   dataClasses: [
     {
       id: 'communication_channels.conversations',
+      retentionPolicy: {
+        mode: 'operational',
+        scheduleKeys: ['communication_channels:retention-prune'],
+        reason: 'The schedule prunes dead letters and expires channel-link payloads. Other conversation records follow the controller lifecycle.',
+      },
       subjectKinds: ['auth:user', 'customers:person'],
       identifierKinds: ['user_id', 'person_id', 'email', 'phone'],
       tables: [

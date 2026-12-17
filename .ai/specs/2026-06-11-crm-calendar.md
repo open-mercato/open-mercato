@@ -395,6 +395,11 @@ None.
 
 ## Changelog
 
+### 2026-12-16 — Issue #12418: contain rejected-save scrolling
+
+- The calendar editor opts its existing body into error-reveal scrolling. The helper scrolls that body directly, preserving error focus and scroll margin without scrolling the dialog shell or outer ancestors. Other forms retain their existing behavior. The shell clips overflow and its body can shrink inside the viewport; header and footer remain outside the scrolling region.
+- `TC-CAL-12418-validation-scroll.spec.ts` covers missing title and missing customer (Email, which still requires a customer), repeated button/keyboard rejection, viewport-visible close/save controls, focused errors, and usable wheel scrolling at desktop/mobile sizes. Validation performs no successful writes. No API, mutation guard, optimistic version, or public component signature changes.
+
 ### 2026-11-22 — Issue #6683: assignable staff in the event editor
 
 - Calendar managers can find and save staff attendees without customer role-management permissions. All-organizations reads filter staff by the caller's organization grants. The browser regression covers mixed staff and customer results and verifies that the selected staff participant persists after save.
@@ -450,3 +455,8 @@ None.
 - Added an explicit IANA timezone selector and nullable `customer_interactions.timezone` storage. `scheduledAt` remains an instant; null-zone legacy records retain browser-local behavior, while explicit zones restore local editor fields and preserve recurrence wall time across DST.
 - Visit reuses the standard Customers type panel and adds module-owned availability feedback. Weekly availability templates are evaluated before their next-occurrence DTSTART anchor without changing dated one-off schedules or existing planner caller defaults.
 - Integration coverage: TC-CAL-014 exercises API zone persistence/validation, editor restoration and changing zone, Warsaw DST recurrence, and configured display-zone placement across the browser’s day boundary; TC-EXAMPLE-018 covers staff/resource weekly and dated availability, direct-save rejection, and metadata-only updates. Live execution is pending the approved timezone migration and test gate.
+
+### 2026-12-15 — Calendar Sync Hub extension points & meeting fields
+
+- Implemented Part A of `.ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md` (PR #12649): `CustomerInteraction` meeting fields (`meetingUrl`, `meetingProvider`, `meetingDetails`) with TDE encryption and `isAllowedMeetingEntryPointUri` scheme allowlist (`@open-mercato/shared/lib/url/meetingEntryPoint`), `includeLinked=true` filter backed by a GIN index on `linked_entities`, `customerPersonEmailMatcher` & `customerInteractionAccess` services, `calendar:customers.item-sources` and `section:customers.calendar-peek.external-details` extension points, external item rendering/conflict checks/peek details, participant "Create person", and email-only composer channel filters.
+- Integration coverage added: `TC-CAL-016-meeting-fields.spec.ts` and `TC-CAL-017-external-calendar-items.spec.ts`.

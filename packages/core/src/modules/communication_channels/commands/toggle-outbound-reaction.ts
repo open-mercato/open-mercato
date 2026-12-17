@@ -4,13 +4,15 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../events'
-import { Message } from '../../messages/data/entities'
+import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+import { hasChannelThreadReadAccess } from '@open-mercato/core/modules/messages/lib/routeHelpers'
 import {
   CommunicationChannel,
   ChannelThreadMapping,
   MessageChannelLink,
   MessageReaction,
 } from '../data/entities'
+import { channelOrgScopeWhere } from '../lib/access-control'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import type { ReactionProcessorPayload } from '../lib/reaction-processor-types'
 import {
@@ -126,6 +128,31 @@ const toggleOutboundReactionCommand: CommandHandler<
     if (!message) {
       return { status: 'not_found', reason: 'message not found' }
     }
+    const isSender = message.senderUserId === input.reactedByUserId
+    const recipient = isSender ? null : await findOneWithDecryption(
+      em,
+      MessageRecipient,
+      { messageId: message.id, recipientUserId: input.reactedByUserId, deletedAt: null },
+      undefined,
+      dscope,
+    )
+    if (!isSender && !recipient) {
+      if (message.visibility !== 'public') {
+        return { status: 'not_found', reason: 'message not found' }
+      }
+      const canReadViaChannelThread = await hasChannelThreadReadAccess(
+        ctx,
+        {
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          userId: input.reactedByUserId,
+        },
+        message,
+      )
+      if (!canReadViaChannelThread) {
+        return { status: 'not_found', reason: 'message not found' }
+      }
+    }
     const channelLink = await findOneWithDecryption(
       em,
       MessageChannelLink,
@@ -140,18 +167,15 @@ const toggleOutboundReactionCommand: CommandHandler<
     if (!channelLink) {
       return { status: 'no_channel_link', reason: 'message is not channel-linked' }
     }
-    // Resolve the channel deterministically from the thread→channel mapping.
-    // We MUST NOT fall back to an arbitrary channel matching only
-    // (tenant, org, providerKey): for a tenant with several same-provider
-    // mailboxes owned by different users that would react from the wrong
-    // user's account.
+    // A thread can span multiple channels. React through the conversation that owns this message.
     const mapping = await findOneWithDecryption(
       em,
       ChannelThreadMapping,
       {
         messageThreadId: message.threadId ?? message.id,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
+        externalConversationId: channelLink.externalConversationId,
+        providerKey: channelLink.providerKey,
+        ...dscope,
       },
       undefined,
       dscope,
@@ -165,7 +189,9 @@ const toggleOutboundReactionCommand: CommandHandler<
       {
         id: mapping.channelId,
         tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
+        providerKey: channelLink.providerKey,
+        channelType: channelLink.channelType,
+        ...channelOrgScopeWhere(input.scope.organizationId),
       },
       undefined,
       dscope,
@@ -240,10 +266,7 @@ const toggleOutboundReactionCommand: CommandHandler<
           messageId: message.id,
           reactionId: reaction.id,
           emoji: input.emoji,
-          conversationId:
-            (channelLink.channelMetadata as Record<string, unknown> | null)?.['thread_id'] as
-              | string
-              | undefined,
+          conversationId: mapping.externalThreadRef,
           scope: {
             tenantId: input.scope.tenantId,
             organizationId: input.scope.organizationId,
@@ -318,10 +341,7 @@ const toggleOutboundReactionCommand: CommandHandler<
         messageId: message.id,
         emoji: input.emoji,
         externalReactionId,
-        conversationId:
-          (channelLink.channelMetadata as Record<string, unknown> | null)?.['thread_id'] as
-            | string
-            | undefined,
+        conversationId: mapping.externalThreadRef,
         scope: {
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId,

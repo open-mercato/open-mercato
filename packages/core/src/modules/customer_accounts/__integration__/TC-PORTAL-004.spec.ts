@@ -86,11 +86,20 @@ test.describe('TC-PORTAL-004: portal user deletion guards', () => {
       })
       expect(stillAlive.status(), 'userA session should remain valid').toBe(200)
 
-      // userB's session is valid before deletion.
+      // userB's session is valid before deletion and backed by a live session row.
       const bBefore = await request.get('/api/customer_accounts/portal/profile', {
         headers: portalCookieHeaders(sessionB),
       })
       expect(bBefore.status(), 'userB session valid before delete').toBe(200)
+      const sessionRowsBefore = await withClient((client) =>
+        client
+          .query<{ id: string }>(
+            'select id from customer_user_sessions where user_id = $1 and deleted_at is null',
+            [userB.id],
+          )
+          .then((result) => result.rows),
+      )
+      expect(sessionRowsBefore.length, 'userB should have at least one active session row before delete').toBeGreaterThanOrEqual(1)
 
       // Delete userB (same company) succeeds.
       const delRes = await request.delete(`/api/customer_accounts/portal/users/${userB.id}`, {
@@ -107,21 +116,28 @@ test.describe('TC-PORTAL-004: portal user deletion guards', () => {
       expect(bAfter.status(), 'userB session revoked after deletion').toBe(401)
 
       // The 401 above is also produced by the user soft-delete, so assert the
-      // session rows directly: revokeAllUserSessions must have set deleted_at on
-      // every CustomerUserSession for userB (the atomic-revocation side effect).
-      const sessionRows = await withClient((client) =>
+      // session rows directly: GDPR anonymization hard-deletes CustomerUserSession
+      // rows (leaving 0 active rows) and marks the user deleted + anonymized.
+      const activeSessionRowsAfter = await withClient((client) =>
         client
-          .query<{ deleted_at: Date | null }>(
-            'select deleted_at from customer_user_sessions where user_id = $1',
+          .query<{ id: string }>(
+            'select id from customer_user_sessions where user_id = $1 and deleted_at is null',
             [userB.id],
           )
           .then((result) => result.rows),
       )
-      expect(sessionRows.length, 'userB should have had at least one session row').toBeGreaterThanOrEqual(1)
-      expect(
-        sessionRows.every((row) => row.deleted_at !== null),
-        'all of userB sessions must be revoked (deleted_at set)',
-      ).toBe(true)
+      expect(activeSessionRowsAfter.length, 'no active customer_user_sessions rows may remain for deleted userB').toBe(0)
+      const deletedUserRow = await withClient((client) =>
+        client
+          .query<{ deleted_at: Date | null; anonymized_at: Date | null; sessions_revoked_at: Date | null }>(
+            'select deleted_at, anonymized_at, sessions_revoked_at from customer_users where id = $1',
+            [userB.id],
+          )
+          .then((result) => result.rows[0] ?? null),
+      )
+      expect(deletedUserRow?.deleted_at, 'deleted_at must be set on deleted userB').not.toBeNull()
+      expect(deletedUserRow?.anonymized_at, 'anonymized_at must be set on deleted userB').not.toBeNull()
+      expect(deletedUserRow?.sessions_revoked_at, 'sessions_revoked_at must be set on deleted userB').not.toBeNull()
 
       // Re-deleting userB returns 404 — it is soft-deleted (no longer active).
       const reDelRes = await request.delete(`/api/customer_accounts/portal/users/${userB.id}`, {

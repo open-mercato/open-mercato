@@ -57,6 +57,16 @@ describe('restoreMessageAggregateSnapshot attachment cleanup', () => {
       organizationId,
       excludeIds: [keptAttachmentId],
     })
+    expect(em.find).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        id: { $in: [keptAttachmentId] },
+        entityId: 'messages:message',
+        recordId: messageId,
+        tenantId,
+        organizationId,
+      },
+    )
     expect(enqueueMessageAttachmentSectionCleanupMock).toHaveBeenCalledWith(deleted)
     expect(em.commit.mock.invocationCallOrder[0]).toBeLessThan(
       enqueueMessageAttachmentSectionCleanupMock.mock.invocationCallOrder[0],

@@ -17,7 +17,7 @@ Module IDs are FROZEN contract prefixes (`BACKWARD_COMPATIBILITY.md` §1, §5, �
 1. `@open-mercato/shared/lib/modules/renamed-modules` exports `RENAMED_MODULES` (`{ from, to, package, since, earliestRemoval }[]`), `validateRenamedModules`, `resolveRenamedModuleId`, `mapRenamedFeatureId` and `mapRenamedFeatureList`. Feature IDs are mapped by module prefix (`from`, `from.*`, `from.<rest>`); lists keep order and drop duplicates.
 2. `packages/cli/src/lib/renamed-modules.ts` rewrites activation entries after the moved-core redirect: a legacy ID from the core package, the target package or with no `from` becomes `{ id: to, from: package }` and prints one `[deprecated]` warning. `@app` modules and other packages that reuse the legacy ID are left alone. When both IDs are listed, the legacy entry is dropped with a warning.
 3. `packages/cli/src/lib/db/renamed-modules-reconcile.ts` runs from `migrateModules` right after `beforeDatabaseMigrate()` and before the first module migration, only for renames whose new ID is enabled. With an empty manifest it opens no connection.
-4. `dbGreenfield` also drops the legacy migration table of an applicable rename.
+4. `dbGreenfield` needs no rename-specific step: it drops every table of the target schema, legacy migration tables included.
 
 5. Runtime bridges, removed at `earliestRemoval` (0.13.0) or earlier only after a maintainer decision on Pre-GA status:
    - `authorizeFeatures`, `resolveEffectiveFeatures` (`@open-mercato/shared/security/featurePolicy`) and `matchFeature` (`@open-mercato/shared/lib/auth/featureMatch`) map legacy feature IDs on the requirement and the grant side, so code that still declares `sales_invoices_gl_posting.*` (guards, `defaultRoleFeatures`, API key feature lists) keeps working;
@@ -26,7 +26,7 @@ Module IDs are FROZEN contract prefixes (`BACKWARD_COMPATIBILITY.md` §1, §5, �
    - `commandRegistry.get`, `has` and `load` (`@open-mercato/shared/lib/commands/registry`) resolve a command id with a legacy module prefix to the renamed handler, so callers and undo/redo of `action_logs` rows stored as `journal_entry_line_dimensions.dimensions.set` keep working; stored audit rows are not rewritten;
    - `@open-mercato/core/modules/sales_invoices_gl_posting/*` shims retarget the new folder (`targetModuleId` in `moved-modules.manifest.json`); `salesInvoicesGlPostingMetadata` stays as a deprecated alias.
 
-For `ledger_dimensions` the data table keeps its name `journal_entry_line_dimensions`, which equals the legacy module ID; table, index, constraint and advisory lock names are not module IDs and stay unchanged. Entity IDs (`sales_invoices_gl_posting:*`, `journal_entry_line_dimensions:*`) are not bridged: neither module declares custom fields, search, encryption map or query index entries, so no stored row carries them.
+For `ledger_dimensions` the data table keeps its name `journal_entry_line_dimensions`, which equals the legacy module ID; table, index, constraint and advisory lock names are not module IDs and stay unchanged. Entity IDs (`sales_invoices_gl_posting:*`, `journal_entry_line_dimensions:*`) are not bridged: neither module declares custom fields, search, encryption map or query index entries, so no stored row carries them. Their `data-exit.ts` declarations use the new IDs, so GDPR return archives list both modules under the new IDs; a stored Data Exit run whose `module_ids` filter names a legacy ID is not rewritten.
 
 ## Architecture
 
@@ -86,3 +86,4 @@ Renamed paths are covered by the existing integration tests moved to the new IDs
 - 2026-12-16: Removed the unused `dryRun` option; `db migrate` is the only caller.
 - 2026-12-16: First rename `sales_invoices_gl_posting → ledger_invoices` with runtime bridges (feature ID mapping, legacy API routes, backend redirect, core import shims) in the same change.
 - 2026-12-16: Second rename `journal_entry_line_dimensions → ledger_dimensions` with a command-ID bridge in the command registry.
+- 2026-12-17: Merged `main`: dropped the greenfield legacy-table step (greenfield now drops the whole schema); the renamed modules' `data-exit.ts` declarations use the new module and entity ids.

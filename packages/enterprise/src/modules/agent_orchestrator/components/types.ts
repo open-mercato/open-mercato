@@ -8,7 +8,10 @@ import { normalizeAgentTags } from '../data/agentTags'
 import { proposalPayloadSource, deriveEnvelopeConfidence, normalizeProposalEnvelope } from '../data/proposalEnvelope'
 import type { AgentType } from '../data/validators'
 import type { AgentTokenUsage, TokenizedFile } from '../lib/tokens/types'
+import { parseISO } from 'date-fns/parseISO'
 import { readGuardEvidence, type RawOutputStatus } from './guardrailEvidence'
+import { formatDisplayDateTime, toZonedWallClock, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { getActiveDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
 
 export type ProposalView = {
   id: string
@@ -1178,19 +1181,27 @@ export function formatNumber(value: number | null | undefined, locale: string): 
   return new Intl.NumberFormat(locale).format(value)
 }
 
-export function formatDateTime(iso: string | null | undefined, locale: string): string | null {
-  if (!iso) return null
-  const parsed = Date.parse(iso)
-  if (!Number.isFinite(parsed)) return null
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+const FLOATING_ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/
+
+export function formatDateTime(
+  iso: string | null | undefined,
+  locale: string,
+  settings?: DisplaySettings,
+): string | null {
+  return formatDisplayDateTime(iso, locale, settings)
 }
 
-/** Compact HH:mm label for dense timeline rows (locale-neutral 24h clock). */
-export function formatTimeShort(iso: string | null | undefined): string | null {
+/** Compact HH:mm label for dense timeline rows (locale-neutral 24h clock in the active display timezone). */
+export function formatTimeShort(iso: string | null | undefined, timeZone?: string | null): string | null {
   if (!iso) return null
-  const parsed = Date.parse(iso)
-  if (!Number.isFinite(parsed)) return null
-  const date = new Date(parsed)
+  const trimmed = iso.trim()
+  if (!trimmed) return null
+  const raw = parseISO(trimmed)
+  if (Number.isNaN(raw.getTime())) return null
+  const resolvedZone = FLOATING_ISO_RE.test(trimmed)
+    ? null
+    : (timeZone !== undefined ? timeZone : getActiveDateLocaleSettings().timeZone)
+  const date = resolvedZone ? toZonedWallClock(raw, resolvedZone) : raw
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 

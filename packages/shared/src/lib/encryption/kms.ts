@@ -1,3 +1,4 @@
+import { assertEncryptionKeyPolicy } from './keyPolicy'
 import crypto from 'node:crypto'
 import { writeKmsWarning } from './kms-warning-presentation'
 import { hashForLookup } from './aes'
@@ -877,6 +878,7 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
  * unchanged settings call {@link resetKmsServiceForTests}.
  */
 export function createKmsService(): KmsService {
+  if (isTenantDataEncryptionEnabled()) assertEncryptionKeyPolicy()
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
   const memo = readKmsServiceMemo()

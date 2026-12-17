@@ -62,6 +62,7 @@ import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
 import { companyRefSchema, serializeCompanyRef } from '../payload'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
   buildCollectionTags,
@@ -148,6 +149,7 @@ function buildCompanyDetailCacheKey(parts: {
   tenantId: string | null
   organizationId: string | null
   companyId: string
+  updatedAt: string
   selectedOrganizationId: string | null
   filterIds: string[] | null
   allowedIds: string[] | null
@@ -164,10 +166,11 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail:v3',
+    'customers:companies:detail:v4',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
+    `version:${parts.updatedAt}`,
     `selected:${parts.selectedOrganizationId ?? 'null'}`,
     `filter:${filterIds}`,
     `allowed:${allowedIds}`,
@@ -576,6 +579,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         tenantId: cacheTenantId,
         organizationId: companyScope.organizationId,
         companyId: company.id,
+        updatedAt: company.updatedAt.toISOString(),
         selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
         filterIds: scope?.filterIds ?? null,
         allowedIds: scope?.allowedIds ?? null,
@@ -589,7 +593,14 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) return respond(cached as Record<string, unknown>)
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile === null && !company.companyProfile) {
+      return respond(cached)
+    }
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile && typeof cached.profile === 'object' &&
+        'id' in cached.profile && company.companyProfile && cached.profile.id === company.companyProfile.id &&
+        company.companyProfile.tenantId === company.tenantId && company.companyProfile.organizationId === company.organizationId) {
+      return respond({ ...cached, profile: { ...cached.profile, taxId: company.companyProfile.taxId ?? null } })
+    }
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -825,8 +836,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
   if (viewerUserId) authorIds.add(viewerUserId)
+  if (company.createdByUserId) authorIds.add(company.createdByUserId)
 
-  let userMap = new Map<string, { name: string | null; email: string | null }>()
+  let userMap = new Map<string, { name: string | null; email: string | null; deletedAt: Date | string | null }>()
   if (authorIds.size) {
     const authorIdList = Array.from(authorIds)
     const users = await findWithDecryption(
@@ -845,6 +857,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         {
           name: user.name ?? null,
           email: user.email ?? null,
+          deletedAt: user.deletedAt ?? null,
         },
       ])
     )
@@ -1053,6 +1066,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       description: company.description,
       ownerUserId: company.ownerUserId,
       createdByUserId: company.createdByUserId ?? null,
+      createdByName: company.createdByUserId
+        ? normalizeCreatorDisplayName(userMap.get(company.createdByUserId))
+        : null,
       primaryEmail: company.primaryEmail,
       primaryPhone: company.primaryPhone,
       status: company.status,
@@ -1273,7 +1289,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   if (cache && cacheKey) {
     try {
       await runWithCacheTenant(cacheTenantId, () =>
-        cache.set(cacheKey, payload, {
+        cache.set(cacheKey, { ...payload, profile: payload.profile ? { ...payload.profile, taxId: null } : null }, {
           ttl: COMPANY_DETAIL_CACHE_TTL_MS,
           tags: buildCompanyDetailCacheTags(cacheTenantId, companyScope.organizationId),
         }),
@@ -1307,6 +1323,11 @@ const companyDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),

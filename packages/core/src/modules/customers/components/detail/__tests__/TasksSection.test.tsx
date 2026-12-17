@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { TodoLinkSummary } from '../types'
 import { TasksSection } from '../TasksSection'
+import { buildTaskSubmitPayload } from '../TaskForm'
 
 const usePersonTasksMock = jest.fn()
 const useInteractionsMock = jest.fn()
@@ -356,6 +357,47 @@ describe('TasksSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     expect(taskDialogMock).toHaveBeenLastCalledWith(expect.objectContaining({
       open: true, useCanonicalInteractions: true, initialValues: expect.objectContaining({ status }),
+    }))
+  })
+
+  it.each([
+    { isDone: false, status: 'planned' },
+    { isDone: true, status: 'done' },
+  ])('lets the legacy done checkbox decide when editing a task with isDone=$isDone', ({ isDone, status }) => {
+    usePersonTasksMock.mockReturnValue({
+      ...usePersonTasksMock(),
+      tasks: [{ ...sampleTask, status, isDone }],
+    })
+    renderWithProviders(
+      <TasksSection entityId="customer-1" initialTasks={[]} emptyLabel="No date"
+        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const dialogProps = taskDialogMock.mock.lastCall?.[0] as {
+      useCanonicalInteractions: boolean
+      initialValues: Record<string, unknown>
+    }
+    expect(dialogProps.useCanonicalInteractions).toBe(false)
+    expect(dialogProps.initialValues).toEqual(expect.objectContaining({ is_done: isDone }))
+    expect(dialogProps.initialValues).not.toHaveProperty('status')
+    const toggled = buildTaskSubmitPayload({ ...dialogProps.initialValues, is_done: !isDone }, (key, fallback) => fallback ?? key)
+    expect(toggled.base.is_done).toBe(!isDone)
+  })
+
+  it('keeps the task status in the canonical edit form', () => {
+    useInteractionsMock.mockReturnValue({
+      ...useInteractionsMock(),
+      interactions: [{ ...sampleTask, status: 'planned', isDone: false }],
+    })
+    renderWithProviders(
+      <TasksSection entityId="customer-1" initialTasks={[]} useCanonicalInteractions emptyLabel="No date"
+        addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(taskDialogMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      open: true,
+      useCanonicalInteractions: true,
+      initialValues: expect.objectContaining({ status: 'planned', is_done: false }),
     }))
   })
 

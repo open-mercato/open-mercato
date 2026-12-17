@@ -1,7 +1,7 @@
 "use client"
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/webhooks/modules/webhooks/extension-points'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { RotateCw } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -100,6 +100,7 @@ const DELIVERY_AUTO_REFRESH_INTERVAL_MS = 30000
 
 export default function WebhookDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const t = useT()
   const locale = useLocale()
   const webhookId = params?.id ?? null
@@ -108,7 +109,6 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
-  const [isEditing, setIsEditing] = React.useState(false)
 
   const [deliveries, setDeliveries] = React.useState<DeliveryRow[]>([])
   const [deliveryPage, setDeliveryPage] = React.useState(1)
@@ -123,6 +123,8 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
   const [revealedSecret, setRevealedSecret] = React.useState<string | null>(null)
   const refreshInFlightRef = React.useRef(false)
   const access = useWebhookFeatureAccess()
+  const detailHref = webhookId ? `/backend/webhooks/${encodeURIComponent(webhookId)}` : '/backend/webhooks'
+  const isEditing = searchParams?.get('mode') === 'edit' && access.canManage
 
   const fetchWebhook = React.useCallback(async (options?: { silent?: boolean }) => {
     if (!webhookId) {
@@ -443,7 +445,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
         {
           id: 'edit',
           label: t('webhooks.list.actions.edit'),
-          onSelect: () => setIsEditing(true),
+          onSelect: () => router.push(`${detailHref}?mode=edit`),
         },
         {
           id: 'toggle-active',
@@ -478,7 +480,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
     }
 
     return items
-  }, [access.canManage, access.canSecrets, access.canTest, handleDelete, handleRotateSecret, handleTest, handleToggleActive, t, webhook?.isActive])
+  }, [access.canManage, access.canSecrets, access.canTest, detailHref, handleDelete, handleRotateSecret, handleTest, handleToggleActive, router, t, webhook?.isActive])
 
   if (isLoading) return <Page><PageBody><LoadingMessage label={t('webhooks.detail.loading')} /></PageBody></Page>
   if (isNotFound) {
@@ -503,20 +505,20 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
           <CrudForm
             title={t('webhooks.form.title.edit')}
             titleHeadingLevel={1}
-            backHref={`/backend/webhooks/${webhook.id}`}
+            backHref={detailHref}
             fields={fields}
             groups={groups}
             initialValues={createWebhookInitialValues(webhook)}
             optimisticLockUpdatedAt={webhook.updatedAt}
             submitLabel={t('common.save')}
-            cancelHref={`/backend/webhooks/${webhook.id}`}
+            cancelHref={detailHref}
             contentHeader={contentHeader}
             onDelete={access.canManage ? handleDelete : undefined}
             onSubmit={async (values) => {
               const payload = normalizeWebhookFormPayload(values as WebhookFormValues, t)
               await updateCrud(`webhooks/${encodeURIComponent(webhook.id)}`, payload)
               flash(t('webhooks.form.updateSuccess'), 'success')
-              setIsEditing(false)
+              router.push(detailHref)
               await refreshDeliveryState()
             }}
           />

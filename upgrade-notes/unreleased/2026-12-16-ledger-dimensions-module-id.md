@@ -13,4 +13,5 @@ spec: .ai/specs/2026-12-16-module-id-rename.md
 - Command id `journal_entry_line_dimensions.dimensions.set` → `ledger_dimensions.dimensions.set`. Callers using the legacy id and undo/redo of audit log entries written under it keep resolving to the renamed command until 0.13.0. Stored `action_logs` rows are not rewritten.
 - Imports: `@open-mercato/ledger/modules/journal_entry_line_dimensions/*` → `@open-mercato/ledger/modules/ledger_dimensions/*`. `journalEntryLineDimensionsMetadata` from `@open-mercato/ledger` is deprecated in favour of `ledgerDimensionsMetadata`.
 - i18n keys `journal_entry_line_dimensions.*` → `ledger_dimensions.*`.
+- Data Exit: the module's entries in a GDPR return archive and its manifest move from `journal_entry_line_dimensions` to `ledger_dimensions`; the entity id `journal_entry_line_dimensions:journal_entry_line_dimension` becomes `ledger_dimensions:journal_entry_line_dimension`.
 - Rollback to the previous version after the reconcile: `ALTER TABLE mikro_orm_migrations_ledger_dimensions RENAME TO mikro_orm_migrations_journal_entry_line_dimensions;`.

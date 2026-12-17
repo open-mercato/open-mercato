@@ -20,7 +20,7 @@ jest.mock('../modules/search/lib/auto-indexing', () => ({
   resolveAutoIndexingEnabled: jest.fn().mockResolvedValue(true),
 }))
 jest.mock('../modules/search/lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 function createMockDriver(id: 'pgvector' | 'qdrant', overrides: Partial<VectorDriver> = {}): VectorDriver {

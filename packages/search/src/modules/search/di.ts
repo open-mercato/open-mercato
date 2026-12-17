@@ -23,7 +23,6 @@ import { createSearchPrivacyHandler, type SearchPrivacyIndexerLike, type SearchP
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { AsyncQueueOptions, Queue } from '@open-mercato/queue'
 
-const EMBEDDING_SERVICE_KEY = '__omSearchEmbeddingService__'
 const VECTOR_DRIVERS_KEY = '__omSearchVectorDrivers__'
 const VECTOR_STORE_RESOLVER_KEY = '__omSearchVectorStoreResolver__'
 const VECTOR_INDEX_QUEUE_KEY = '__omSearchVectorIndexQueue__'
@@ -33,7 +32,6 @@ const SHUTDOWN_KEY = '__omSearchSingletonsShutdown__'
 const SEARCH_SINGLETONS_SHUTDOWN_HOOK_ID = 'search:singletons'
 
 type SearchSingletonCache = {
-  [EMBEDDING_SERVICE_KEY]?: EmbeddingService
   [VECTOR_DRIVERS_KEY]?: VectorDriver[]
   [VECTOR_STORE_RESOLVER_KEY]?: VectorStoreResolver
   [VECTOR_INDEX_QUEUE_KEY]?: Queue<VectorIndexJobPayload>
@@ -146,7 +144,6 @@ function resolveOrCreateVectorStoreBundle(pool?: PgPool): {
 }
 
 function getOrCreateSingletons(): {
-  embeddingService: EmbeddingService
   resolver: VectorStoreResolver
   drivers: VectorDriver[]
   vectorIndexQueue: Queue<VectorIndexJobPayload>
@@ -155,14 +152,12 @@ function getOrCreateSingletons(): {
   const g = getSearchGlobals()
 
   if (
-    g[EMBEDDING_SERVICE_KEY] &&
     g[VECTOR_DRIVERS_KEY] &&
     g[VECTOR_STORE_RESOLVER_KEY] &&
     g[VECTOR_INDEX_QUEUE_KEY] &&
     g[FULLTEXT_INDEX_QUEUE_KEY]
   ) {
     return {
-      embeddingService: g[EMBEDDING_SERVICE_KEY],
       resolver: g[VECTOR_STORE_RESOLVER_KEY],
       drivers: g[VECTOR_DRIVERS_KEY],
       vectorIndexQueue: g[VECTOR_INDEX_QUEUE_KEY],
@@ -199,7 +194,6 @@ function getOrCreateSingletons(): {
   }
 
   const { queueStrategy, queueConnection } = buildQueueOptions()
-  const embeddingService = new EmbeddingService()
 
   let vectorIndexQueue: Queue<VectorIndexJobPayload> | undefined
   let fulltextIndexQueue: Queue<FulltextIndexJobPayload>
@@ -218,7 +212,6 @@ function getOrCreateSingletons(): {
     throw error
   }
 
-  g[EMBEDDING_SERVICE_KEY] = embeddingService
   g[VECTOR_STORE_RESOLVER_KEY] = resolver
   g[VECTOR_DRIVERS_KEY] = drivers
   g[VECTOR_INDEX_QUEUE_KEY] = vectorIndexQueue
@@ -229,7 +222,6 @@ function getOrCreateSingletons(): {
       const resolverToClose = g[VECTOR_STORE_RESOLVER_KEY]
       const vectorQueue = g[VECTOR_INDEX_QUEUE_KEY]
       const fulltextQueue = g[FULLTEXT_INDEX_QUEUE_KEY]
-      delete g[EMBEDDING_SERVICE_KEY]
       delete g[VECTOR_STORE_RESOLVER_KEY]
       delete g[VECTOR_DRIVERS_KEY]
       delete g[VECTOR_INDEX_QUEUE_KEY]
@@ -255,7 +247,7 @@ function getOrCreateSingletons(): {
     g[SHUTDOWN_KEY] = true
   }
 
-  return { embeddingService, resolver, drivers, vectorIndexQueue, fulltextIndexQueue }
+  return { resolver, drivers, vectorIndexQueue, fulltextIndexQueue }
 }
 
 /**
@@ -268,7 +260,7 @@ function getOrCreateSingletons(): {
  * - vectorIndexQueue: Queue for vector indexing jobs
  * - fulltextIndexQueue: Queue for fulltext indexing jobs
  *
- * These are process-scoped singletons (globalThis) to avoid per-request pg.Pool
+ * Drivers and queues are process-scoped singletons (globalThis) to avoid per-request pg.Pool
  * creation, DDL re-runs, and BullMQ/ioredis connection leaks. Disable with
  * SEARCH_DISABLE_SINGLETON_CACHE=1.
  */
@@ -278,7 +270,7 @@ export function register(container: AppContainer) {
 
     let ownedResolver: VectorStoreResolver | undefined
     container.register({
-      vectorEmbeddingService: asValue(new EmbeddingService()),
+      vectorEmbeddingService: asScopedService(() => new EmbeddingService()),
       vectorStoreResolver: asFunction(() => {
         const bundle = resolveOrCreateVectorStoreBundle()
         if (bundle.usesRuntimeProviders) {
@@ -314,10 +306,10 @@ export function register(container: AppContainer) {
     return
   }
 
-  const { embeddingService, resolver, drivers, vectorIndexQueue, fulltextIndexQueue } = getOrCreateSingletons()
+  const { resolver, drivers, vectorIndexQueue, fulltextIndexQueue } = getOrCreateSingletons()
 
   container.register({
-    vectorEmbeddingService: asValue(embeddingService),
+    vectorEmbeddingService: asScopedService(() => new EmbeddingService()),
     vectorStoreResolver: asValue(resolver),
     vectorDrivers: asValue(drivers),
     vectorIndexQueue: asValue(vectorIndexQueue),

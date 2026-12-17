@@ -1,11 +1,20 @@
 import type { AttachmentStorageValidationContext } from '@open-mercato/core/modules/attachments/lib/drivers'
-import { s3StorageConfigurationSchema } from '../data/validators'
+import { s3StorageConfigurationSchema, tenantS3AuthenticationSchema } from '../data/validators'
 import { assertStaticallySafeS3Endpoint } from './endpoint-safety'
 
 export function validateS3StorageConfiguration(context: AttachmentStorageValidationContext): boolean {
   const parsed = s3StorageConfigurationSchema.safeParse(context.config)
   if (!parsed.success) return false
   const config = parsed.data
+  if (config.credentialSource === 'tenant_integration') {
+    if (
+      config.credentialsEnvPrefix !== undefined
+      || config.authMode === 'ambient'
+      || !tenantS3AuthenticationSchema.safeParse(config).success
+    ) {
+      return false
+    }
+  }
   const hasAccessKey = Boolean(config.accessKeyId)
   const hasSecretKey = Boolean(config.secretAccessKey)
   if (hasAccessKey !== hasSecretKey) return false
