@@ -276,6 +276,15 @@ describe('Company create identifier drafts', () => {
     renderWithProviders(<CreateCompanyPage />, { dict: en })
   })
 
+  it('keeps company changes made without a native input event in their original organization', async () => {
+    act(() => form.onDirtyChange?.(true))
+    act(() => emitOrganizationScopeChanged({ organizationId: 'new-company-org', tenantId: 'company-tenant' }))
+    await expect(form.onSubmit?.({ displayName: company.displayName, identifiers: [] })).rejects.toMatchObject({
+      message: en['customers.identifiers.errors.scopeChanged'],
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+  })
+
   it('omits empty drafts so legacy create payloads remain unchanged', async () => {
     jest.mocked(createCrud).mockResolvedValue(created)
     await act(async () => { await form.onSubmit?.({ displayName: company.displayName, identifiers: [] }) })

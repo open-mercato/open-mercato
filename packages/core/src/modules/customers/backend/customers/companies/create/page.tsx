@@ -84,6 +84,7 @@ export default function CreateCompanyPage() {
             />
           ) : undefined}
           initialValues={initialValues}
+          onDirtyChange={previews.onDirtyChange}
           injectionSpotId={extensionPoints.hosts.companyForm.spotId}
           legacyInjectionSpotId={COMPANY_CREATE_LEGACY_INJECTION_SPOT_ID}
           entityId="customers.company"

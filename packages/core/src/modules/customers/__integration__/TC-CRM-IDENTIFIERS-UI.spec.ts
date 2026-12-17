@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { expect, test as base, type Locator, type Page, type Response } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
-import { acknowledgeGlobalNotices, login } from '@open-mercato/core/helpers/integration/auth'
+import { acknowledgeGlobalNotices, login, setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { createUserFixture, deleteUserIfExists, setUserAclVisibility } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -114,14 +114,27 @@ async function rowAction(page: Page, value: string, action: 'Edit' | 'Delete') {
   await page.getByRole('menuitem', { name: `${action} identifier`, exact: true }).click()
 }
 
-test('TC-CRM-IDENTIFIERS-UI saves a company without identifiers after the switcher restores a missing tenant', async ({ page, track, rows }) => {
-  await login(page, 'admin')
+test('TC-CRM-IDENTIFIERS-UI saves a company without identifiers after the switcher restores a missing tenant', async ({ page, admin, track, rows }) => {
+  const { organizationId, tenantId } = getTokenContext(admin)
+  await setAuthSessionCookies(page, admin)
   await page.context().clearCookies({ name: 'om_selected_tenant' })
-  await page.goto('/backend/customers/companies/create')
-  await expect.poll(async () => (await page.context().cookies()).some((cookie) =>
-    cookie.name === 'om_selected_tenant' && cookie.value.length > 0,
-  )).toBe(true)
-  await fillControlledInput(page.getByRole('textbox', { name: /^Display name/i }), `Hillcrest Works ${unique()}`)
+  const scopeCookie = async (name: string) => (await page.context().cookies()).find((cookie) => cookie.name === name)?.value
+  const release = Promise.withResolvers<void>()
+  await page.route('**/api/directory/organization-switcher*', async (route) => {
+    await release.promise
+    await route.continue()
+  })
+  const name = page.getByRole('textbox', { name: /^Display name/i })
+  try {
+    await page.goto('/backend/customers/companies/create', { waitUntil: 'domcontentloaded' })
+    await expect(name).toBeEnabled()
+    expect(await scopeCookie('om_selected_org')).toBe(organizationId)
+    expect(await scopeCookie('om_selected_tenant')).toBeUndefined()
+  } finally {
+    release.resolve()
+  }
+  await expect.poll(() => scopeCookie('om_selected_tenant')).toBe(tenantId)
+  await fillControlledInput(name, `Hillcrest Works ${unique()}`)
   const response = await mutate(page, companies, 'POST', () =>
     page.getByRole('button', { name: 'Create Company', exact: true }).first().click())
   expect(response.status()).toBe(201)

@@ -46,6 +46,10 @@ export function useIdentifierPreviews(enabled = true) {
       cancelSubmission()
     }
 
+    function onDirtyChange(dirty: boolean) {
+      if (dirty) onInputCapture()
+    }
+
     function recordEdit() {
       onInputCapture()
       latest.current += 1
@@ -94,7 +98,7 @@ export function useIdentifierPreviews(enabled = true) {
       }
     }
 
-    return { enabled, register, cancelSubmission, onInputCapture, onSubmitCapture, recordEdit, isScopeCurrent }
+    return { enabled, register, cancelSubmission, onDirtyChange, onInputCapture, onSubmitCapture, recordEdit, isScopeCurrent }
   }, [enabled, isScopeCurrent, version])
 
   function assertCurrent(t: TranslateFn) {
