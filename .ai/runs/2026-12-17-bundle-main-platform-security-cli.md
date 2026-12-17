@@ -62,7 +62,7 @@ PR: #12999
 
 ### Phase 2: Targeted validation and PR finalization
 
-- [ ] 2.1 Run targeted builds, generation, typechecks, Jest suites, and Vite checks
+- [x] 2.1 Run targeted builds, generation, typechecks, Jest suites, and Vite checks — c07c855df2
 - [ ] 2.2 Finalize PR body, apply labels, and close the 5 superseded PRs
 
 ### Phase 3: Review and QA rounds
