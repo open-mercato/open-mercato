@@ -6,7 +6,7 @@ import {
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoByLogId, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
 type Item = Record<string, unknown>
 
@@ -420,10 +420,7 @@ test.describe('TC-CAT-UNDO-003 product update undo keeps offers created later', 
         title: conflictingTitle,
       })
 
-      const redoRes = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/redo', {
-        token,
-        data: { logId: operation.logId },
-      })
+      const redoRes = await redoByLogId(request, token, operation.logId)
       expect(redoRes.status()).toBe(409)
       const redoBody = await readJsonSafe<{ code?: string; error?: string }>(redoRes)
       expect(redoBody?.code).toBe('catalog.errors.redoConflict')
