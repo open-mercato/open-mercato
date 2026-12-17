@@ -26,7 +26,7 @@ import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, t
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import {
   alignCapturedAmountWithStatus,
@@ -812,9 +812,16 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction.providerKey,
           { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
         )
+        const currencyCode = transaction.currencyCode?.trim().toUpperCase()
+        const currencyDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
+        const amount = parseDecimal(transaction.amount)
+        const expectedAmount = amount && currencyCode && currencyDecimalPlaces !== null
+          ? { amount: amount.toFixed(), currency: { code: currencyCode, decimalPlaces: currencyDecimalPlaces } }
+          : null
         status = await adapter.getStatus({
           sessionId: readProviderSessionId(transaction),
           credentials,
+          expectedAmount,
         })
       } catch (error) {
         try {

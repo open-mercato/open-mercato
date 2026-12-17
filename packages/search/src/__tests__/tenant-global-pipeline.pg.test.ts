@@ -21,7 +21,7 @@ import type { SearchOptions, SearchIndexDocFilter } from '../types'
 jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: jest.fn() }))
 
 jest.mock('../modules/search/lib/auto-indexing', () => ({ resolveAutoIndexingEnabled: async () => true }))
-jest.mock('../modules/search/lib/embedding-config', () => ({ resolveEmbeddingConfig: async () => null }))
+jest.mock('../modules/search/lib/embedding-config', () => ({ resolveEmbeddingRuntimeConfig: async () => ({ config: null, source: 'env' }) }))
 jest.mock('../vector/lib/vector-logs', () => ({ logVectorOperation: async () => undefined }))
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL

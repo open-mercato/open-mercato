@@ -5,6 +5,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { applyResponseEnricherToRecord } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '../../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../../data/entities'
@@ -370,10 +371,18 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   const { ctx, scope } = await resolveMessageContext(req)
+  const rawBody = await req.text()
+  const parsed = updateDraftSchema.safeParse(await readJsonSafe(rawBody || '{}'))
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return Response.json(
+      { error: translate('messages.errors.invalidComposePayload', 'Invalid message payload'), details: parsed.error.issues },
+      { status: 400 },
+    )
+  }
+  const input = parsed.data
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
-  const body = await req.json().catch(() => ({}))
-  const input = updateDraftSchema.parse(body)
 
   const message = await em.findOne(Message, {
     id: params.id,
@@ -650,9 +659,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Draft updated', schema: okResponseSchema },
       ],
       errors: [
+        { status: 400, description: 'Invalid message payload', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: errorResponseSchema },
         { status: 404, description: 'Message not found', schema: errorResponseSchema },
         { status: 409, description: 'Only drafts can be edited, or the draft was modified concurrently (optimistic lock conflict)', schema: errorResponseSchema },
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: errorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
         { status: 503, description: 'External email budget enforcement is temporarily unavailable', schema: errorResponseSchema },
       ],

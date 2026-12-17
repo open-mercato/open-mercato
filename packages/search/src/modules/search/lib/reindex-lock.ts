@@ -60,6 +60,23 @@ function buildScope(
   }
 }
 
+export async function getActiveVectorReindexGeneration(
+  db: Kysely<any>,
+  tenantId: string,
+  organizationId: string | null,
+  queuedAt: string,
+): Promise<string | null> {
+  const { rows: [lock] } = await sql<{ generation: string }>`
+    select started_at::text as generation
+    from entity_index_jobs
+    where entity_type = ${LOCK_ENTITY_TYPES.vector}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is null and partition_count is null
+      and finished_at is null and started_at <= ${queuedAt}::timestamptz
+  `.execute(db)
+  return lock?.generation ?? null
+}
 /**
  * Check if a reindex operation is currently in progress for a specific type.
  * Returns the lock status if active, null if no lock or lock is stale.
@@ -182,7 +199,25 @@ export async function clearReindexLock(
   tenantId: string,
   type: ReindexLockType,
   organizationId?: string | null,
+  generation?: string,
 ): Promise<void> {
+  if (generation !== undefined) {
+    try {
+      await db
+        .updateTable('entity_index_jobs' as any)
+        .set({ finished_at: sql`clock_timestamp()`, heartbeat_at: sql`clock_timestamp()` } as any)
+        .where('entity_type' as any, '=', LOCK_ENTITY_TYPES[type])
+        .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
+        .where(sql<boolean>`organization_id is not distinct from ${organizationId ?? null}`)
+        .where(sql<boolean>`partition_index is null and partition_count is null`)
+        .where('finished_at' as any, 'is', null)
+        .where(sql<boolean>`started_at::text = ${generation}`)
+        .execute()
+    } catch {
+      // Ignore errors when clearing lock
+    }
+    return
+  }
   try {
     const scope = buildScope(type, tenantId, organizationId)
     await finalizeJob(db, scope)

@@ -1,4 +1,11 @@
 import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '../../lib/webhooks/body'
+export interface GatewayExpectedAmount {
+  amount: string
+  currency: {
+    code: string
+    decimalPlaces: number
+  }
+}
 
 // ── Unified Payment Status ──────────────────────────────────────────────────
 
@@ -255,6 +262,8 @@ export interface CancelResult {
 export interface GetStatusInput {
   sessionId: string
   credentials: Record<string, unknown>
+  /** Exact stored transaction amount and currency. Null means the expected settlement could not be determined. */
+  expectedAmount?: GatewayExpectedAmount | null
 }
 
 export interface GatewayPaymentStatus {

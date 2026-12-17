@@ -220,6 +220,12 @@ The `official-modules` copy is unaffected and remains inert in this repo: the
 activate `forms`. Retiring it there is separate work in that repository, and until it happens the
 two copies can drift — so that PR should follow closely.
 
+### Portal submission detail authorization
+
+`GET /api/forms/form-submissions/:id` requires a current, non-revoked, non-deleted actor assignment for the authenticated portal customer. A missing assignment returns `404 NOT_FOUND` before the route reads the submission details. Active participants keep the existing response schema and answer-field permissions. Staff detail, invitation resume and internal projection keep their existing access paths.
+
+This changes the authorization behavior of a STABLE API route (section 7). A compatibility bridge that still serves detail without an assignment would preserve the authorization flaw. Core-team maintainer @pkarw approved the Emergency Security Exception on 2026-12-16. Clients should open submissions through the authenticated runner or an invitation that grants legitimate access. Operators can use the existing actor-assignment workflow for intended participants and retain staff reads through the staff API. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-12-forms-portal-submission-access.md) and [exception record](../../upgrade-notes/security-exceptions/2026-12-12-forms-portal-submission-access.md).
+
 ## Integration Coverage
 
 Root `AGENTS.md` requires integration coverage for every affected API path and key UI path, shipping
@@ -239,6 +245,8 @@ areas — the P0/P1/P2 breakdown lives in
 - rate limiting and captcha on the public endpoints
 - the analytics endpoint
 - the portal pages under `frontend/[orgSlug]/portal/forms/**`
+
+`TC-FORMS-RUN-030` verifies that the participant can read their submission and another authenticated customer in the same organization receives `404 NOT_FOUND`. Mocked handler tests in `runtime-submission-id.test.ts` cover the active actor requirement, including absent, revoked and deleted assignments, and verify that an active participant's role and session scope reach the submission service. `submission-service.test.ts` covers role slicing, invitation resume and internal projection.
 
 Studio interactions that depend on real drag-and-drop go to browser QA rather than integration
 tests.
@@ -440,6 +448,7 @@ is static, so failing the boot with one clear message beats thirty runtime 500s.
 
 ## Changelog
 
+- 2026-12-12 — Required an active actor assignment before reading portal submission detail (#12368).
 - 2026-10-28 — Enforced pinned field-role permissions on public attachment uploads and downloads
   (#7533), with route regression tests and `TC-FORMS-ATT-005` integration coverage.
 - 2026-10-05 — Review autofix resolved the conflict with `develop`, all Critical/High/Medium
