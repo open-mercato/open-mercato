@@ -1,4 +1,4 @@
-# Tenant deal-status vocabulary compatibility
+## Tenant deal-status vocabulary compatibility (2026-12-17)
 
 Source: #9815, composed head `8e8e04a4ebcafe46ed803451b738ceb1052f443b`; replacement #12997.
 Spec: `.ai/specs/2026-10-18-deal-status-vocabulary.md`.

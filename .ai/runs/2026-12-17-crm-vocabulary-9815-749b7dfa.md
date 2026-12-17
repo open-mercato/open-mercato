@@ -71,13 +71,13 @@ PR: #12997
 
 - [x] 2.1 Prove actual resolver/app/source/output/module roots before installs/builds; use lifecycle-disabled private dependency state.
 - [x] 2.2 Run relevant unit tests and scoped package checks; serialize required generation/builds with the cockpit heavy guard.
-- [ ] 2.3 Prepare a managed native disposable PostgreSQL/Redis environment through the installed environment skill and descriptor; verify fixture isolation and head.
+- [x] 2.3 Prepare a managed native disposable PostgreSQL/Redis environment through the installed environment skill and descriptor; verify fixture isolation and head.
 
 ### Phase 3: Three review and QA rounds
 
-- [ ] 3.1 Complete substantive om-auto-review-pr --autofix round 1 and actual managed API/headless UI QA round 1 with screenshots.
-- [ ] 3.2 Complete substantive om-auto-review-pr --autofix round 2 and actual managed API/headless UI QA round 2 with screenshots.
-- [ ] 3.3 Complete substantive om-auto-review-pr --autofix round 3 and actual managed API/headless UI QA round 3 with screenshots.
+- [x] 3.1 Complete substantive om-auto-review-pr --autofix round 1 and actual managed API/headless UI QA round 1 with screenshots.
+- [x] 3.2 Complete substantive om-auto-review-pr --autofix round 2 and actual managed API/headless UI QA round 2 with screenshots.
+- [x] 3.3 Complete substantive om-auto-review-pr --autofix round 3 and actual managed API/headless UI QA round 3 with screenshots.
 
 ### Phase 4: Verified publication and handback
 
@@ -97,8 +97,19 @@ Validation:45 scoped suites/705 tests pass; Core package typecheck passes; initi
 
 Current-head hosted CI exposed 11 additional customer fixture suites that model optional DI peers incompletely. Reproduced 133 failures before repair; explicit absent-service fixtures and distinct-status SQL results now pass 199 tests across the affected 12 suites (11 suites plus vocabulary transaction coverage; aggregate cache final rerun20/20). Preserve the aggregate 20k/keyset guard: the only SQL before its 422 is the status-spelling lookup, never aggregation. Core package types pass.
 
-The runtime settings command now inherits the already registered scoped configuration service in its child transaction scope rather than importing a foreign module factory. Transaction, two-actor and rollback tests continue to pass. Native integration declares its audit-log/dashboard dependencies; module coupling reports zero new/stale/preset-breaking pairs. A newer deal-type integration expects the spec's canonical `win` while preserving `closureOutcome: won`; no persisted data rewrite. Hosted integration also reports unrelated hierarchy/picker and generated-loader failures, which remain disclosed pending rechecks. Native cold readiness failed before any live QA, and no QA pass is inferred from unit checks.
+The runtime settings command now inherits the already registered scoped configuration service in its child transaction scope rather than importing a foreign module factory. Transaction, two-actor and rollback tests continue to pass. Native integration declares its audit-log/dashboard dependencies; module coupling reports zero new/stale/preset-breaking pairs. A newer deal-type integration expects the spec's canonical `win` while preserving `closureOutcome: won`; no persisted data rewrite. Final hosted summaries establish that hierarchy/picker cases passed on retry (flaky), and the generated next/headers loader warning has no distinct failing test. The actual old-head integration failures were the canonical-status and added monthly-rate assertions; their corrections are recorded below. Native cold readiness failed before any live QA, and no QA pass is inferred from unit checks.
 
 Independent source advisor7759f66c found scalar-array normalization could bypass the dashboard set bound. Added eight failing-before/passing-after eq/neq regressions across interceptor/single/batch transport; scalar values now require strings, set values require at most200 strings. Unsupported scalar shapes retain the existing transport semantics and never become trusted SQL. All47 focused tests and Core types pass. No shared public contract narrowed.
 
 Hosted native vocabulary integration ran10 tests successfully, including UI save/filter/reset, but failed the added monthly-rate assertion: the established series contract is a fraction (0.5), while headline win rate is percent(50). Corrected only the expectation to headline/100; runtime behavior remains unchanged. This hosted evidence does not substitute for the three requested managed local QA rounds.
+
+
+## Current verification milestone
+
+At runtime head5c2dc2b96b, all three current-head source passes are published as author-owned COMMENT reviews (6395802351,6395831644,6396116969), with final independent source-only approval by1bec8999. No native approving review or human signoff is supplied. Final50 changed Core suites/805 tests pass; source ancestry retains all53 original commits/29 merges.
+
+Three actual managed native vocabulary rounds passed11/11 each (33 passes, zero flaky/skipped/failed). They used the CLI-owned production app and disposable PostgreSQL, actual role/tenant fixtures, two actors/stale writes, confirmation/reset/undo, reader/monthly metrics, single/batch analytics and headless editor/kanban screenshots. Additional fresh-row two-actor API proof produced exactly200/409 with the standard conflict code. A headless provider walk verified list/pipeline/timeline/map/detail/settings/company-v2/dashboard, configured pipeline widget, Won map filtering, Polish decimal-comma input and390px layout without horizontal overflow.
+
+The first native8GB app type-check heap exhausted; the supported12GB bound completed compilation/type checking. A detached fresh-launch control error occurred after the owner was ready; supported warm CLI attachment passed real login/profile probes. No tests or checks were disabled. Primary rounds used the recorded cache-disabled runtime. An extra related deal-type spec passed13 cases but its two tests expecting a cached stale raw-SQL read failed with fresh data; four optional runtime-bootstrap cases skipped. CLI state proves CRUD cache was false. A fresh managed cache-enabled environment is now running to verify those cache contracts and the feature with cache invalidation enabled; its results are pending.
+
+Hosted current-head test failure is the compatibility record heading shape, fixed by this documentation change and checked with the native fragment validator. This docs-only change does not alter application build inputs, runtime source or the still-running managed build. Human QA remains requested and source9815 stays open until final verification/publication.
