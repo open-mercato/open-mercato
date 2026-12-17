@@ -31,7 +31,12 @@ import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/conne
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
+import {
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+  resolveStandaloneDevSuperadminWarning,
+} from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -1730,10 +1735,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         createdUsers.push({ label, icon, email: value })
         createdPasswords.set(value.toLowerCase(), passwordValue)
       }
-      pushUser('Superadmin', '👑', email, password)
+      const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
+      const resolveDemoDisplayPassword = (override: string | null) =>
+        !override || override === password ? superadminDisplayPassword : override
+      pushUser('Superadmin', '👑', email, superadminDisplayPassword)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
-        pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
+        pushUser('Admin', '🧰', adminEmailDerived, resolveDemoDisplayPassword(adminPasswordOverride))
+        pushUser('Employee', '👷', employeeEmailDerived, resolveDemoDisplayPassword(employeePasswordOverride))
       }
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
@@ -1742,7 +1750,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           ...entry,
           password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
             ? '[redacted]'
-            : createdPasswords.get(entry.email.toLowerCase()) ?? password,
+            : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,

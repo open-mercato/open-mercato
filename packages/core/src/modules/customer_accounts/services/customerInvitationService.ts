@@ -302,7 +302,7 @@ export class CustomerInvitationService {
                 organizationId: invitation.organizationId,
                 deletedAt: null,
               },
-              { lockMode: LockMode.PESSIMISTIC_READ },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
               scope,
             )
           : []
