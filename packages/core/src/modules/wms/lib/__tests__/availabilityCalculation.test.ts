@@ -315,6 +315,13 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
     expect(params).toEqual([ORG, TENANT, 'v1', 'wh-1', 'loc-1', 'staging', 'dock'])
   })
 
+  it('excludes balances on an archived location from the balance aggregation', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    await loadBalanceAggregates(em, TENANT, ORG, ['v1'])
+    const sql = String(execute.mock.calls[0][0]).replace(/\s+/g, ' ')
+    expect(sql).toContain('and loc.deleted_at is null')
+  })
+
   it('treats an empty warehouseIds like an omitted one: no warehouse filter', async () => {
     const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
     const resolveMany = jest.fn().mockResolvedValue([overlay()])
