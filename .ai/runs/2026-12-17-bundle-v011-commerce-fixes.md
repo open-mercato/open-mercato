@@ -47,6 +47,8 @@ Non-goals:
 
 ## Progress
 
+PR: #12981
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Catalog & Promotions Fixes
@@ -63,6 +65,6 @@ Non-goals:
 
 ### Phase 3: Validation, Review & Browser QA
 
-- [ ] 3.1 Run targeted Jest, typecheck, lint/DS, and i18n checks
-- [ ] 3.2 Normalize PR labels and close superseded PRs
-- [ ] 3.3 Run review and browser QA rounds on port 3103
+- [x] 3.1 Run targeted Jest, typecheck, lint/DS, and i18n checks — 3d21fcd814
+- [x] 3.2 Normalize PR labels and close superseded PRs — 3d21fcd814
+- [x] 3.3 Run review and browser QA rounds on port 3103 — 2e2bbf8781
