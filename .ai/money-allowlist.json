@@ -4,12 +4,17 @@
     {
       "path": "packages/cart/src/modules/cart/data/entities.ts",
       "pattern": "grand_total_gross_amount|grandTotalGrossAmount",
-      "reason": "Cart admin sort column (cart spec \u00a74.1 rev 10.13, D-CA4a-1 = A, RL-34): a read-only Postgres generated projection of the existing Release-4 carts.totals jsonb, its currency is carts.currency_code; no code writes it or computes with it."
+      "reason": "Cart admin sort column (cart spec \u00a74.1 rev 10.15, D-CA4a-1 = A, RL-34): a read-only Postgres generated projection of the existing Release-4 carts.totals jsonb, its currency is carts.currency_code; no code writes it or computes with it."
     },
     {
       "path": "packages/cart/src/modules/cart/migrations/Migration*_cart.ts",
       "pattern": "grand_total_gross_amount|grandTotalGrossAmount",
-      "reason": "Cart admin sort column (cart spec \u00a74.1 rev 10.13, D-CA4a-1 = A, RL-34): a read-only Postgres generated projection of the existing Release-4 carts.totals jsonb, its currency is carts.currency_code; no code writes it or computes with it."
+      "reason": "Cart admin sort column (cart spec \u00a74.1 rev 10.15, D-CA4a-1 = A, RL-34): a read-only Postgres generated projection of the existing Release-4 carts.totals jsonb, its currency is carts.currency_code; no code writes it or computes with it."
+    },
+    {
+      "path": "packages/cart/src/modules/cart/api/carts/route.ts",
+      "pattern": "grand_total_gross_amount|grandTotalGrossAmount",
+      "reason": "Cart admin list row (cart spec \u00a710.2, D-CA4a-1 = A, RL-34): returns the generated sort column as a decimal string next to currencyCode, a read-only projection of carts.totals; no code computes with it."
     }
   ]
 }

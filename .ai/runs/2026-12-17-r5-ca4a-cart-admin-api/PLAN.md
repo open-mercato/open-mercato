@@ -25,7 +25,7 @@
 | 2 | 2.2 | i18n: `cart.admin.errors.*` in five locales | inline | done | 525b13c491 |
 | 2 | 2.3 | Real PostgreSQL: TRUST-07 and the generated column | inline | done | 790dadba9c |
 | 2 | 2.4 | Playwright: `TC-CART-ADM-01-05-admin-api.spec.ts` | inline | done | 0a9550bce5 |
-| 2 | 2.5 | Upgrade fragment and spec changelog | inline | done | |
+| 2 | 2.5 | Upgrade fragment and spec changelog | inline | done | b795048889 |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `commands/cart.ts`, `lib/cartView.ts` and the route files.
 
