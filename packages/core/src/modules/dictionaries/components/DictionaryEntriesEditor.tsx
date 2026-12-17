@@ -14,11 +14,13 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { notifyForbiddenAccess } from '@open-mercato/ui/backend/utils/api'
 import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useQueryClient } from '@tanstack/react-query'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -38,6 +40,29 @@ const logger = createLogger('dictionaries').child({ component: 'DictionaryEntrie
 
 type Entry = DictionaryEntryRecord
 
+function readForbiddenPermissionHints(error: unknown) {
+  if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 403) return null
+  const { requiredFeatures, requiredRoles } = error as { requiredFeatures?: unknown; requiredRoles?: unknown }
+  const features = Array.isArray(requiredFeatures) ? requiredFeatures.filter((feature) => typeof feature === 'string') : []
+  const roles = Array.isArray(requiredRoles) ? requiredRoles.filter((role) => typeof role === 'string') : []
+  return features.length || roles.length ? { requiredFeatures: features, requiredRoles: roles } : null
+}
+
+async function writeDictionaryEntry(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: string) {
+  const requestScope = getCurrentOrganizationScopeVersion()
+  const headers: Record<string, string> = { 'x-om-forbidden-redirect': '0' }
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  try {
+    return await apiCallOrThrow(path, { method, headers, body })
+  } catch (error) {
+    const permissionHints = readForbiddenPermissionHints(error)
+    if (permissionHints && requestScope === getCurrentOrganizationScopeVersion()) {
+      notifyForbiddenAccess(permissionHints)
+    }
+    throw error
+  }
+}
+
 /**
  * Message the server sent with a rejected write (for example a command interceptor or
  * mutation guard answering 422 with `{ error }`), or `null` when the failure carries none.
@@ -51,7 +76,7 @@ function readServerRejectionMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null
   const { status, error, details } = err as { status?: unknown; error?: unknown; details?: unknown }
   if (typeof status !== 'number' || !SERVER_MESSAGE_STATUSES.has(status)) return null
-  if (details !== undefined) return null
+  if (details !== undefined || readForbiddenPermissionHints(err)) return null
   if (typeof error !== 'string') return null
   const message = error.trim()
   return message.length > 0 ? message : null
@@ -179,11 +204,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           operation: () =>
             withScopedApiRequestHeaders(
               buildOptimisticLockHeader(expectedUpdatedAt),
-              () => apiCallOrThrow(`/api/dictionaries/${dictionaryId}/entries/${entryId}`, {
-                method: 'PATCH',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(payload),
-              }),
+              () => writeDictionaryEntry(`/api/dictionaries/${dictionaryId}/entries/${entryId}`, 'PATCH', JSON.stringify(payload)),
             ),
           context: {
             formId: mutationContextId,
@@ -196,11 +217,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         flash(t('dictionaries.config.entries.success.update', 'Dictionary entry updated.'), 'success')
       } else {
         await runMutation({
-          operation: () => apiCallOrThrow(`/api/dictionaries/${dictionaryId}/entries`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          }),
+          operation: () => writeDictionaryEntry(`/api/dictionaries/${dictionaryId}/entries`, 'POST', JSON.stringify(payload)),
           context: {
             formId: mutationContextId,
             resourceKind: 'dictionaries.dictionary_entry',
@@ -249,7 +266,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           operation: () =>
             withScopedApiRequestHeaders(
               buildOptimisticLockHeader(entry.updatedAt),
-              () => apiCallOrThrow(`/api/dictionaries/${dictionaryId}/entries/${entry.id}`, { method: 'DELETE' }),
+              () => writeDictionaryEntry(`/api/dictionaries/${dictionaryId}/entries/${entry.id}`, 'DELETE'),
             ),
           context: {
             formId: mutationContextId,

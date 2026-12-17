@@ -35,11 +35,16 @@ jest.mock('@open-mercato/core/modules/translations/components/TranslationManager
   TranslationManager: () => null,
 }))
 
-const mockApiFetch = jest.fn()
-jest.mock('@open-mercato/ui/backend/utils/api', () => ({
-  ...jest.requireActual('@open-mercato/ui/backend/utils/api'),
-  apiFetch: (...args: unknown[]) => mockApiFetch(...args),
-}))
+const mockFetch = jest.fn()
+const originalFetch = globalThis.fetch
+
+beforeAll(() => {
+  globalThis.fetch = mockFetch
+})
+
+afterAll(() => {
+  globalThis.fetch = originalFetch
+})
 
 const mockFlash = jest.fn()
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -58,7 +63,7 @@ function appearanceCell(rowLabel: string): HTMLElement {
 }
 
 function rejectWrite(status: number, body: Record<string, unknown>) {
-  mockApiFetch.mockResolvedValue(new Response(JSON.stringify(body), { status }))
+  mockFetch.mockResolvedValue(new Response(JSON.stringify(body), { status }))
 }
 
 describe('DictionaryEntriesEditor appearance column', () => {
@@ -84,7 +89,7 @@ describe('DictionaryEntriesEditor appearance column', () => {
 
 describe('DictionaryEntriesEditor delete feedback', () => {
   beforeEach(() => {
-    mockApiFetch.mockReset()
+    mockFetch.mockReset()
     mockFlash.mockReset()
   })
 
@@ -92,8 +97,8 @@ describe('DictionaryEntriesEditor delete feedback', () => {
     fireEvent.click(screen.getByRole('button', { name: `Delete ${rowLabel}` }))
   }
 
-  it('shows the message a rejected delete returns', async () => {
-    rejectWrite(422, { error: 'This entry is still used by 3 records.' })
+  it.each([403, 422])('shows the message for a rejected delete with HTTP %i', async (status) => {
+    rejectWrite(status, { error: 'This entry is still used by 3 records.' })
     renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
 
     clickDelete('Both')
@@ -101,9 +106,21 @@ describe('DictionaryEntriesEditor delete feedback', () => {
     await waitFor(() => {
       expect(mockFlash).toHaveBeenCalledWith('This entry is still used by 3 records.', 'error')
     })
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', {
+    expect(mockFetch).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', expect.objectContaining({
       method: 'DELETE',
-      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: entryVersion },
+      headers: expect.objectContaining({ [OPTIMISTIC_LOCK_HEADER_NAME]: entryVersion }),
+    }))
+  })
+
+  it('keeps the standard access warning when the response carries permission hints', async () => {
+    rejectWrite(403, { error: 'Forbidden', requiredFeatures: ['dictionaries.manage'] })
+    renderWithProviders(<DictionaryEntriesEditor dictionaryId="dictionary-1" dictionaryName="Statuses" />)
+
+    clickDelete('Both')
+
+    await waitFor(() => {
+      expect(mockFlash).toHaveBeenCalledWith(expect.stringContaining('dictionaries.manage'), 'warning')
+      expect(mockFlash).toHaveBeenCalledWith('Failed to delete dictionary entry.', 'error')
     })
   })
 
@@ -132,7 +149,7 @@ describe('DictionaryEntriesEditor delete feedback', () => {
 
 describe('DictionaryEntriesEditor create feedback', () => {
   beforeEach(() => {
-    mockApiFetch.mockReset()
+    mockFetch.mockReset()
     mockFlash.mockReset()
   })
 
@@ -155,7 +172,7 @@ describe('DictionaryEntriesEditor create feedback', () => {
 
 describe('DictionaryEntriesEditor update feedback', () => {
   beforeEach(() => {
-    mockApiFetch.mockReset()
+    mockFetch.mockReset()
     mockFlash.mockReset()
   })
 
@@ -173,7 +190,7 @@ describe('DictionaryEntriesEditor update feedback', () => {
       expect(mockFlash).toHaveBeenCalledWith('An entry with this value already exists.', 'error')
     })
     expect(screen.getByLabelText(/^Value/)).toHaveValue('color')
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', expect.objectContaining({
+    expect(mockFetch).toHaveBeenCalledWith('/api/dictionaries/dictionary-1/entries/entry-1', expect.objectContaining({
       method: 'PATCH',
       headers: expect.objectContaining({ [OPTIMISTIC_LOCK_HEADER_NAME]: entryVersion }),
     }))
