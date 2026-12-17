@@ -10,7 +10,7 @@ import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { canViewTenantAuditLogs } from '@open-mercato/core/modules/audit_logs/api/audit-logs/readScope'
 import { resolveActionAgentAttribution } from '../../../../lib/identity/actionAgentAttribution'
-import { displayNameOf, loadUserDisplayNames } from '../../../../lib/identity/userDisplayNames'
+import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../../lib/identity/userDisplayNames'
 import {
   RUN_CORRELATION_KEY,
   parseCorrelationKeys,
@@ -89,6 +89,32 @@ async function canReadOtherUsersTrail(
     if (!granted) return false
   }
   return true
+}
+
+async function resolveScopedDisplayNameAccess(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: ResolvedAuth,
+  scopedOrganizationIds: string[] | null | undefined,
+  organizationId: string | null,
+) {
+  if (Array.isArray(scopedOrganizationIds) && scopedOrganizationIds.length > 1) {
+    const grants = await Promise.all(
+      scopedOrganizationIds.map((orgId) =>
+        resolveUserDisplayNameAccess(container, auth, {
+          tenantId: auth.tenantId!,
+          organizationId: orgId,
+        }),
+      ),
+    )
+    return {
+      includeUsers: grants.every((grant) => grant.includeUsers),
+      includeApiKeys: grants.every((grant) => grant.includeApiKeys),
+    }
+  }
+  return resolveUserDisplayNameAccess(container, auth, {
+    tenantId: auth.tenantId!,
+    organizationId,
+  })
 }
 
 export const responseSchema = z.object({
@@ -181,17 +207,27 @@ export async function GET(req: Request, ctx: RouteContext) {
     { tenantId: auth.tenantId, organizationId, organizationIds: scopedOrganizationIds ?? undefined },
     typedRows.map((row) => parseCorrelationKeys(readKeys(row))),
   )
-  const userNames = await loadUserDisplayNames(
-    em,
-    { tenantId: auth.tenantId, organizationId },
-    [
-      parsedId.data,
-      ...typedRows.flatMap((row) => [
-        (row.actorUserId as string | null) ?? null,
-        (row.onBehalfOfUserId as string | null) ?? null,
-      ]),
-    ],
+  const displayNameAccess = await resolveScopedDisplayNameAccess(
+    container,
+    auth,
+    scopedOrganizationIds,
+    organizationId,
   )
+  const userNames =
+    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
+      ? await loadUserDisplayNames(
+          em,
+          { tenantId: auth.tenantId, organizationId },
+          [
+            parsedId.data,
+            ...typedRows.flatMap((row) => [
+              (row.actorUserId as string | null) ?? null,
+              (row.onBehalfOfUserId as string | null) ?? null,
+            ]),
+          ],
+          displayNameAccess,
+        )
+      : {}
 
   const items = typedRows.map((row, index) => {
     const decrypted = decryptedById.get(String(row.id))
