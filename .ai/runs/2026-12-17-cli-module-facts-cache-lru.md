@@ -42,7 +42,7 @@ This competing same-repository PR carries forward the 256-entry LRU cache idea f
 
 ### Phase 1: Cache bound and regression test
 
-- [ ] 1.1 Bound sourceFile cache to 256 LRU entries
+- [x] 1.1 Bound sourceFile cache to 256 LRU entries — dd41f38a55
 - [ ] 1.2 Add LRU eviction and hit-promotion regression test
 
 ### Phase 2: Validation and PR finalization
