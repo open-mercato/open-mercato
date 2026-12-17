@@ -1,6 +1,6 @@
 # CSV regional export supersession
 
-Status: in-progress
+Status: complete
 Engine: om-auto-create-pr (steps: 6, --loop: no)
 Claim-Run: 2f627d0c-e4eb-45b2-b1eb-45c8e7a27056
 Source: #11951 at 3dda0c1840fe73574b1b3968ff28a0e906664a88
@@ -71,9 +71,19 @@ PR: #12976
 
 Authorized continuation on existing PR #12976 at `3330f47051319a9fb7c23928f062f5157a875c58`; preserve credited commits, released predecessor claims and source #11951 branch. The test-local CSV parser is already fixed in that head and must not be duplicated. Retained pkarw assignment is an acknowledged handoff; this run owns a new atomic claim.
 
-- [ ] 3.1 Verify the live head/base, complete claim history/reset and trust, exact failing CI logs, and upstream #13002 changes and passing jobs.
-- [ ] 3.2 Merge the latest actual PR base into this isolated PR branch without rewriting history, retaining formula/header hardening, default comma, opt-in semicolon/BOM, five locales, permissions, export auditing and every parser assertion.
-- [ ] 3.3 Review the final combined CSV diff and inherited findings; use exact-head hosted checks first and only scoped local fallback when unavailable. Rerun four current native cases if this continuation changes fixture/parser inputs; historical three QA rounds remain at `943a6d50ae`.
-- [ ] 3.4 Publish exact-head source review, honest CI/QA limits and parent artifacts; stop owned resources and release only this run's exact claim last. CI follow-up is bounded to configured 40 minutes; pending CI is never a pass or merge authorization.
+- [x] 3.1 Verify the live head/base, complete claim history/reset and trust, exact failing CI logs, and upstream #13002 changes and passing jobs.
+- [x] 3.2 Merge the latest actual PR base into this isolated PR branch without rewriting history, retaining formula/header hardening, default comma, opt-in semicolon/BOM, five locales, permissions, export auditing and every parser assertion.
+- [x] 3.3 Review the final combined CSV diff and inherited findings; use exact-head hosted checks first and only scoped local fallback when unavailable. Rerun four current native cases if this continuation changes fixture/parser inputs; historical three QA rounds remain at `943a6d50ae`.
+- [x] 3.4 Publish exact-head source review, honest CI/QA limits and parent artifacts; stop owned resources and release only this run's exact claim last. CI follow-up is bounded to configured 40 minutes; pending CI is never a pass or merge authorization.
 
 This continuation does not merge the PR, reopen #11951, change defaults/dependencies/workflows/governance, waive checks, grant independent approval or claim historical QA on a new head. The older completion evidence above remains attributed to its original revisions.
+
+### Follow-up checkpoint and remaining merge gates
+
+- Fresh preflight confirmed exact3330, same-repository MEMBER/core author pkarw, retained assignment and released predecessor candidates; no human claim-reset or competing lock. Own run91b7e812 acquired atomic lock ee2e6152029010c7f18b29a6f91c34499bb3af89 without takeover.
+- Plan checkpoint `f650b4ee3d` precedes clean merge `6d38619236363001cf68f63e71b1b5d7c671a8df`; its base parent is `d511691ab8dc06d9d8aa9442a3becb0ba359f75c`. Upstream #13002 merge `718619d069ed70483f4751f5c0a4362741ff9ee1` fixes exactly the sort-comparator and signup-consent assertions from run50085891008. Upstream run [50083714552](https://github.com/open-mercato/open-mercato/actions/runs/50083714552) passed both test and core-timezone1/4 at `fa8270ea5bf35c1815f7807ed9be8abf19819652`.
+- The continuation makes no CSV runtime, parser or fixture changes. All existing parser assertions, formula/header protection, five locales, permissions, source credits and `logDataExport` survive the merge. Net feature diff remains16files. Source/contract review found no new actionable defect; independent read-only review was dispatched separately and is not a native approval.
+- Narrow local fallback before hosted checks existed: 147unit assertions passed (40shared including export-audit,107core including merged route auditing), six suites, and strict shared-exporter types passed. Test logs retain expected error-path audit-write and mock-redaction warnings. Docker probes were unavailable; runner was local Node24.22.3 using existing dependencies and this worktree's source/config, no installation or build.
+- Hosted run50104672094 started for the merged head; a documentation checkpoint gets its own exact-head hosted checks. All unfinished workflows remain pending. No local whole-suite/types/build substitutes are run while usable hosted checks are pending. Full affected API/UI type validation is delegated to hosted CI; only shared strict types ran locally.
+- Historical native rounds remain exactly `943a6d50ae`; no current-head native QA, desktop Excel, independent native approval or human-QA waiver is claimed. This continuation changed no parser/fixture inputs and starts no native app/services. The current parser from3330 has source/targeted checks; its native execution on the new combined head remains unproven.
+- This is the completed implementation/documentation checkpoint, with publication and exact ownership cleanup performed immediately afterward and verified in parent Assets `csv-ci-followup-final.md/json`. Those artifacts, not this pre-publication checkpoint, establish actual review links, final CI state and claim release. CI follow-up remains bounded to40minutes; real red checks remain findings and pending checks never count as green. Independent approval/human spreadsheet QA remain external merge gates. No PR/base merge or source-branch deletion is authorized or performed.
