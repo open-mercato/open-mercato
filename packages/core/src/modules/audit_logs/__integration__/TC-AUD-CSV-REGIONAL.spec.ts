@@ -46,6 +46,15 @@ for (const locale of ['en', 'pl'] as const) {
       const screenshot = testInfo.outputPath(`regional-menu-${locale}.png`)
       await page.screenshot({ path: screenshot, fullPage: true })
       await testInfo.attach(`regional-menu-${locale}`, { path: screenshot, contentType: 'image/png' })
+      await page.keyboard.press('Escape')
+      await expect(menu).toBeHidden()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await exportButton.focus()
+      await page.keyboard.press('Enter')
+      await expect(menu).toBeVisible()
+      const narrowScreenshot = testInfo.outputPath(`regional-menu-${locale}-narrow.png`)
+      await page.screenshot({ path: narrowScreenshot, fullPage: true })
+      await testInfo.attach(`regional-menu-${locale}-narrow`, { path: narrowScreenshot, contentType: 'image/png' })
       for (const index of [0, 1]) {
         if (index > 0) await exportButton.click()
         const downloadPromise = page.waitForEvent('download')
@@ -60,6 +69,17 @@ for (const locale of ['en', 'pl'] as const) {
         expect(parsed.rows.some((row) => row[5] === protectedPayload)).toBe(true)
         expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(index === 1)
       }
+      await page.getByLabel(locale === 'pl' ? 'Tylko do cofnięcia' : 'Undoable only', { exact: true }).check()
+      await expect(exportButton).toBeEnabled()
+      await exportButton.click()
+      const filteredRequest = page.waitForRequest((request) => {
+        const url = new URL(request.url())
+        return url.pathname === EXPORT_PATH && url.searchParams.get('undoableOnly') === 'true'
+      })
+      const filteredDownload = page.waitForEvent('download')
+      await page.getByRole('menu').getByRole('button', { name: 'CSV', exact: true }).nth(1).click()
+      await filteredRequest
+      expect((await filteredDownload).suggestedFilename()).toBe('changelog-export.csv')
     } finally {
       const deleted = await apiRequest(request, 'DELETE', `/api/dictionaries/${fixture.dictionaryId}`, { token })
       expect(deleted.ok()).toBe(true)
