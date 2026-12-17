@@ -1,8 +1,9 @@
 import type { MessageObjectTypeDefinition } from '@open-mercato/shared/modules/messages/types'
-import { MessageObjectDetail, MessageObjectPreview } from '@open-mercato/ui/backend/messages'
+import clientMessageObjectTypes from './message-objects.client'
 
-const objectMessageTypes = ['default', 'messages.defaultWithObjects']
+type PreviewLoader = NonNullable<MessageObjectTypeDefinition['loadPreview']>
 
+<<<<<<< HEAD
 export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'resources',
@@ -30,7 +31,25 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
       const { loadResourcePreview } = await import('./lib/messageObjectPreviews')
       return loadResourcePreview(entityId, ctx)
     },
+=======
+const previewLoaders: Record<string, PreviewLoader | undefined> = {
+  resource: async (entityId, ctx) => {
+    const { loadResourcePreview } = await import('./lib/messageObjectPreviews')
+    return loadResourcePreview(entityId, ctx)
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   },
-]
+}
+
+export const messageObjectTypes: MessageObjectTypeDefinition[] = clientMessageObjectTypes.map((type) => {
+  const loadServerPreview = previewLoaders[type.entityType]
+  if (!loadServerPreview) return type
+  return {
+    ...type,
+    loadPreview: (entityId, ctx) => {
+      if (typeof window !== 'undefined' && type.loadPreview) return type.loadPreview(entityId, ctx)
+      return loadServerPreview(entityId, ctx)
+    },
+  }
+})
 
 export default messageObjectTypes

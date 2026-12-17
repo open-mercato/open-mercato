@@ -135,3 +135,9 @@ export function resolveStandaloneDevSuperadminWarning(
   return createInitTranslator(env)('cli.init.messages.standaloneDevSuperadminConfig', { variables: variables.join(', ') })
 >>>>>>> ad518654ad (fix(security): resolve open security advisories, Dependabot, and CodeQL alerts (#12769))
 }
+
+export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    ? createInitTranslator(env)('cli.init.passwordProvided')
+    : password
+}

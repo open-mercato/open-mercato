@@ -10,6 +10,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { findRoleForUpdate, nextRoleVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleLock'
 
 export const metadata = {}
 
@@ -92,7 +93,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+  const { scope } = target
 
+<<<<<<< HEAD
   const role = await em.findOne(CustomerRole, {
     id: params.id,
     tenantId: auth.tenantId,
@@ -142,8 +145,45 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
   }).catch(() => undefined)
+=======
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+    if (role.isSystem && parsed.data.name !== undefined && parsed.data.name !== role.name) {
+      return NextResponse.json({ ok: false, error: 'Cannot change name of a system role' }, { status: 400 })
+    }
+
+    const currentVersion = role.updatedAt ?? role.createdAt ?? null
+    try {
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: 'customer_accounts.role',
+        resourceId: role.id,
+        current: currentVersion,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+
+    const updatedAt = nextRoleVersion(currentVersion)
+    await tx.nativeUpdate(CustomerRole, { ...scope, id: role.id }, { ...parsed.data, updatedAt })
+    return { role, updatedAt }
+  })
+  if (result instanceof Response) return result
+  const { role, updatedAt } = result
+
+  void emitCustomerAccountsEvent('customer_accounts.role.updated', {
+    id: role.id,
+    name: parsed.data.name ?? role.name,
+    ...scope,
+  }, organizationEventScope(scope)).catch(() => undefined)
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
+
+  return NextResponse.json({ ok: true, updatedAt: updatedAt.toISOString() })
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
@@ -160,6 +200,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+<<<<<<< HEAD
 
   const role = await em.findOne(CustomerRole, {
     id: params.id,
@@ -171,32 +212,57 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
   }
 
+=======
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   const { translate } = await resolveTranslations()
+  const { scope } = target
 
-  // System roles are seed-provided defaults but may still be removed once they are no
-  // longer needed (#3556). Only the default role is hard-protected here because signup
-  // auto-assigns it to new portal users — reassign the default first, then delete.
-  if (role.isDefault) {
-    return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteDefault', 'Cannot delete the default role. Set another role as default first.') }, { status: 400 })
-  }
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
 
-  // Optimistic lock: refuse a stale delete. Strictly additive.
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'customer_accounts.role',
-      resourceId: role.id,
-      current: role.updatedAt ?? role.createdAt ?? null,
-      request: req,
+    // System roles are seed-provided defaults but may still be removed once they are no
+    // longer needed (#3556). Only the default role is hard-protected here because signup
+    // auto-assigns it to new portal users — reassign the default first, then delete.
+    if (role.isDefault) {
+      return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteDefault', 'Cannot delete the default role. Set another role as default first.') }, { status: 400 })
+    }
+
+    // Optimistic lock: refuse a stale delete. Strictly additive.
+    try {
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: 'customer_accounts.role',
+        resourceId: role.id,
+        current: role.updatedAt ?? role.createdAt ?? null,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+
+    const assignedUsersCount = await tx.count(CustomerUserRole, {
+      role: role.id,
+      deletedAt: null,
     })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
+    if (assignedUsersCount > 0) {
+      return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteAssigned', 'Cannot delete role with {count} assigned user(s). Reassign users first.', { count: assignedUsersCount }) }, { status: 400 })
+    }
 
-  const assignedUsersCount = await em.count(CustomerUserRole, {
-    role: role.id as any,
-    deletedAt: null,
+    await tx.nativeUpdate(CustomerRole, {
+      id: role.id,
+      ...scope,
+    }, { deletedAt: new Date() })
+    await tx.nativeUpdate(CustomerRoleAcl, {
+      role: role.id,
+      tenantId: scope.tenantId,
+    }, { deletedAt: new Date() })
+
+    return role
   })
+<<<<<<< HEAD
   if (assignedUsersCount > 0) {
     return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.roles.error.deleteAssigned', 'Cannot delete role with {count} assigned user(s). Reassign users first.', { count: assignedUsersCount }) }, { status: 400 })
   }
@@ -210,14 +276,23 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     role: role.id as any,
     tenantId: auth.tenantId,
   }, { deletedAt: new Date() })
+=======
+  if (result instanceof Response) return result
+  const role = result
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
   void emitCustomerAccountsEvent('customer_accounts.role.deleted', {
     id: role.id,
     name: role.name,
     slug: role.slug,
+<<<<<<< HEAD
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
   }).catch(() => undefined)
+=======
+    ...scope,
+  }, organizationEventScope(scope)).catch(() => undefined)
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
   return NextResponse.json({ ok: true })
 }

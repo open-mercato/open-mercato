@@ -9,10 +9,16 @@ import { CustomerRbacService } from '@open-mercato/core/modules/customer_account
 import { updateRoleAclSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+=======
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findRoleForUpdate, nextRoleVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleLock'
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
 export const metadata = {}
 
@@ -26,11 +32,18 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const tenantId = auth.tenantId
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const rbacService = container.resolve('rbacService') as RbacService
   const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId, organizationId: auth.orgId })
   if (!hasAccess) {
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
   }
+=======
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
+  const { scope } = target
+  const { tenantId } = scope
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
   let body: unknown
   try {
@@ -46,6 +59,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
+<<<<<<< HEAD
   const role = await em.findOne(CustomerRole, {
     id: params.id,
     tenantId,
@@ -55,24 +69,43 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   if (!role) {
     return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
   }
+=======
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
-  // The ACL is part of the role aggregate: the role-edit screen loads and saves
-  // the role and its permissions together. Guard the write against the parent
-  // role's `updatedAt` so two admins editing the same role cannot silently
-  // overwrite each other's permission changes (#3194). Strictly additive — when
-  // the client sends no expected-version header the helper is a no-op.
-  try {
-    enforceCommandOptimisticLock({
-      resourceKind: ROLE_RESOURCE_KIND,
-      resourceId: role.id,
-      current: role.updatedAt ?? role.createdAt ?? null,
-      request: req,
+    const currentVersion = role.updatedAt ?? role.createdAt ?? null
+    try {
+      enforceCommandOptimisticLock({
+        resourceKind: ROLE_RESOURCE_KIND,
+        resourceId: role.id,
+        current: currentVersion,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { ...scope, userId: auth.sub },
+      input: {
+        resourceKind: ROLE_RESOURCE_KIND,
+        resourceId: role.id,
+        operation: 'update',
+        mutationPayload: parsed.data,
+      },
     })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
+    if (!guardResult.ok) return guardResult.response
+    const payload = guardResult.modifiedPayload ? updateRoleAclSchema.safeParse(guardResult.modifiedPayload) : parsed
+    if (!payload.success) return invalidPayloadResponse(payload.error)
 
+<<<<<<< HEAD
   const guardResult = await validateCrudMutationGuard(container, {
     tenantId,
     organizationId: auth.orgId,
@@ -115,10 +148,30 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
   const nextUpdatedAt = new Date()
   await em.nativeUpdate(CustomerRole, { id: role.id }, { updatedAt: nextUpdatedAt })
+=======
+    const acl = await findOneWithDecryption(tx, CustomerRoleAcl, { role: role.id, tenantId }, undefined, scope)
+    const updates = {
+      featuresJson: payload.data.features,
+      isPortalAdmin: payload.data.isPortalAdmin ?? acl?.isPortalAdmin ?? false,
+    }
+    if (acl) {
+      await tx.nativeUpdate(CustomerRoleAcl, { id: acl.id, tenantId }, updates)
+    } else {
+      tx.persist(tx.create(CustomerRoleAcl, { ...updates, role, tenantId, createdAt: new Date() }))
+      await tx.flush()
+    }
+
+    const updatedAt = nextRoleVersion(currentVersion)
+    await tx.nativeUpdate(CustomerRole, { ...scope, id: role.id }, { updatedAt })
+    return { roleId: role.id, updatedAt, runAfterSuccess: guardResult.runAfterSuccess }
+  })
+  if (result instanceof Response) return result
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
-  await customerRbacService.invalidateRoleCache(role.id)
+  await customerRbacService.invalidateRoleCache(result.roleId, tenantId)
 
+<<<<<<< HEAD
   if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
     await runCrudMutationGuardAfterSuccess(container, {
       tenantId,
@@ -132,8 +185,11 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       metadata: guardResult.metadata ?? null,
     })
   }
+=======
+  await result.runAfterSuccess()
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+  return NextResponse.json({ ok: true, updatedAt: result.updatedAt.toISOString() })
 }
 
 const successSchema = z.object({ ok: z.literal(true), updatedAt: z.string().datetime() })

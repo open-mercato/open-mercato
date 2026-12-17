@@ -1,8 +1,9 @@
 import type { MessageObjectTypeDefinition } from '@open-mercato/shared/modules/messages/types'
-import { MessageObjectDetail, MessageObjectPreview } from '@open-mercato/ui/backend/messages'
+import clientMessageObjectTypes from './message-objects.client'
 
-const objectMessageTypes = ['default', 'messages.defaultWithObjects']
+type PreviewLoader = NonNullable<MessageObjectTypeDefinition['loadPreview']>
 
+<<<<<<< HEAD
 export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'catalog',
@@ -26,17 +27,20 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
     loadPreview: async (entityId, ctx) => {
       if (typeof window !== 'undefined') {
         return { title: 'Product', subtitle: entityId }
+=======
+const previewLoaders: Record<string, PreviewLoader | undefined> = {
+  product: async (entityId, ctx) => {
+    const previews = await import('./lib/messageObjectPreviews')
+    const productLoader = (
+      previews as typeof previews & {
+        loadCatalogProductPreview?: (id: string, previewCtx: typeof ctx) => Promise<{ title: string; subtitle?: string }>
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
       }
-      const previews = await import('./lib/messageObjectPreviews')
-      const productLoader = (
-        previews as typeof previews & {
-          loadCatalogProductPreview?: (id: string, previewCtx: typeof ctx) => Promise<{ title: string; subtitle?: string }>
-        }
-      ).loadCatalogProductPreview
-      if (productLoader) return productLoader(entityId, ctx)
-      return previews.loadCatalogCategoryPreview(entityId, ctx)
-    },
+    ).loadCatalogProductPreview
+    if (productLoader) return productLoader(entityId, ctx)
+    return previews.loadCatalogCategoryPreview(entityId, ctx)
   },
+<<<<<<< HEAD
   {
     module: 'catalog',
     entityType: 'variant',
@@ -59,17 +63,19 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
     loadPreview: async (entityId, ctx) => {
       if (typeof window !== 'undefined') {
         return { title: 'Variant', subtitle: entityId }
+=======
+  variant: async (entityId, ctx) => {
+    const previews = await import('./lib/messageObjectPreviews')
+    const variantLoader = (
+      previews as typeof previews & {
+        loadCatalogVariantPreview?: (id: string, previewCtx: typeof ctx) => Promise<{ title: string; subtitle?: string }>
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
       }
-      const previews = await import('./lib/messageObjectPreviews')
-      const variantLoader = (
-        previews as typeof previews & {
-          loadCatalogVariantPreview?: (id: string, previewCtx: typeof ctx) => Promise<{ title: string; subtitle?: string }>
-        }
-      ).loadCatalogVariantPreview
-      if (variantLoader) return variantLoader(entityId, ctx)
-      return previews.loadCatalogProductPreview(entityId, ctx)
-    },
+    ).loadCatalogVariantPreview
+    if (variantLoader) return variantLoader(entityId, ctx)
+    return previews.loadCatalogProductPreview(entityId, ctx)
   },
+<<<<<<< HEAD
   {
     module: 'catalog',
     entityType: 'category',
@@ -96,7 +102,24 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
       const { loadCatalogCategoryPreview } = await import('./lib/messageObjectPreviews')
       return loadCatalogCategoryPreview(entityId, ctx)
     },
+=======
+  category: async (entityId, ctx) => {
+    const { loadCatalogCategoryPreview } = await import('./lib/messageObjectPreviews')
+    return loadCatalogCategoryPreview(entityId, ctx)
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   },
-]
+}
+
+export const messageObjectTypes: MessageObjectTypeDefinition[] = clientMessageObjectTypes.map((type) => {
+  const loadServerPreview = previewLoaders[type.entityType]
+  if (!loadServerPreview) return type
+  return {
+    ...type,
+    loadPreview: (entityId, ctx) => {
+      if (typeof window !== 'undefined' && type.loadPreview) return type.loadPreview(entityId, ctx)
+      return loadServerPreview(entityId, ctx)
+    },
+  }
+})
 
 export default messageObjectTypes

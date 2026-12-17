@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
 
 const mockCheckAuthRateLimit = jest.fn()
@@ -175,7 +176,7 @@ describe('POST /api/customer_accounts/signup', () => {
       organizationId,
       isDefault: true,
       deletedAt: null,
-    })
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
       role: expect.objectContaining({ id: defaultRoleId }),
     }))
@@ -198,6 +199,12 @@ describe('POST /api/customer_accounts/signup', () => {
 
     expect(result.status).toBe(202)
     expect(mockProvisionDefaults).toHaveBeenCalledWith(mockEm, { tenantId, organizationId })
+    expect(mockFindOneRole).toHaveBeenNthCalledWith(3, expect.any(Function), {
+      tenantId,
+      organizationId,
+      isDefault: true,
+      deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ role }))
   })
 

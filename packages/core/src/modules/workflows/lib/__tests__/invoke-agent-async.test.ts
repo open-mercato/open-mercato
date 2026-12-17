@@ -33,6 +33,16 @@ import {
   type ActivityContext,
 } from '../activity-executor'
 import { handleInvokeAgentJob } from '../activity-worker-handler'
+<<<<<<< HEAD
+=======
+import {
+  INVOKE_AGENT_INPUT_UNRESOLVED,
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  resolveWorkflowFailureMessage,
+} from '../workflow-failure-message'
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 import type { WorkflowActivityJobInvokeAgent } from '../activity-queue-types'
 import { StepInstance, WorkflowInstance } from '../../data/entities'
 import type { StepInstanceStatus } from '../../data/entities'
@@ -82,6 +92,88 @@ beforeEach(() => {
 })
 
 describe('executeInvokeAgent (enqueue + park)', () => {
+<<<<<<< HEAD
+=======
+  it.each([
+    ['strict', undefined],
+    ['lenient', undefined],
+    ['lenient', 'branch-1'],
+  ] as const)('refuses unresolved %s input without retrying (branch %s)', async (interpolationMode, branchInstanceId) => {
+    const invokeAgentForWorkflow = jest.fn().mockResolvedValue({ kind: 'research', data: {} })
+    const em = {} as EntityManager
+    const container = {
+      resolve: jest.fn((name: string) => name === 'agentWorkflowBridge' ? { invokeAgentForWorkflow } : em),
+    } as unknown as AwilixContainer
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: {
+        agentId: 'a',
+        input: { deals: [{ id: '{{context.dealId}}' }] },
+        onResult: { alwaysAsk: true },
+      },
+      retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+    }, { ...makeContext(), interpolationMode, branchInstanceId })
+
+    expect(result).toMatchObject({
+      success: false,
+      retryCount: 1,
+      error: expect.stringContaining('context.dealId'),
+      errorCode: INVOKE_AGENT_INPUT_UNRESOLVED,
+    })
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('passes resolved context values as data even when they contain template syntax', async () => {
+    const em = {} as EntityManager
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    const context = {
+      ...makeContext(),
+      workflowContext: { notes: 'Keep {{literal.example}} in the notes' },
+    }
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: {
+        agentId: 'a',
+        input: { notes: '{{context.notes}}', status: '{{context.status | default("open")}}' },
+        onResult: { alwaysAsk: true },
+      },
+    }, context)
+
+    expect(result.success).toBe(true)
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ input: { notes: context.workflowContext.notes, status: 'open' } }),
+      expect.anything(),
+    )
+  })
+
+  it('does not retry an invoke-agent activity without a traceable principal', async () => {
+    const context = makeContext()
+    context.workflowInstance.metadata = {}
+    const em = { findOne: jest.fn().mockResolvedValue(null) } as unknown as EntityManager
+    const container = {
+      resolve: jest.fn((name: string) => name === 'em' ? em : {}),
+    } as unknown as AwilixContainer
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: { agentId: 'claims.liability.policy_check', input: {}, onResult: { alwaysAsk: true } },
+      retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+    }, context)
+
+    expect(result).toMatchObject({ success: false, retryCount: 1, error: expect.stringContaining('no traceable user') })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   it('enqueues an invoke_agent job and parks the step on the proposal-ready signal', async () => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
 
@@ -429,3 +521,51 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     expect(result).toMatchObject({ details: { code: 'agent_invoke_denied' } })
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('workflow grant failure presentation', () => {
+  it('uses the viewer translation only for the known structured error', () => {
+    const translate = jest.fn(() => 'Translated grant guidance')
+    const raw = 'Activity failed: ' + INVOKE_AGENT_TRIGGER_GRANT_FALLBACK
+
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
+      .toBe('Translated grant guidance')
+    expect(translate).toHaveBeenCalledWith(
+      INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+      INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+    )
+    expect(resolveWorkflowFailureMessage(raw, null, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage(raw, { code: 'agent_invoke_denied' }, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage(null, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
+      .toBeNull()
+    expect(translate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('unresolved agent input failure presentation', () => {
+  it.each([
+    'INVOKE_AGENT could not resolve the input reference "context.dealId". Check the workflow context and input mapping.',
+    'INVOKE_AGENT nie może rozpoznać odwołania wejściowego "context.dealId". Sprawdź kontekst.',
+  ])('uses the viewer locale for a coded server diagnostic: %s', (diagnostic) => {
+    const translate = jest.fn(() => 'Przetłumaczone odwołanie "{reference}"')
+    const raw = 'Activity failed after 1 attempts: ' + diagnostic
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_INPUT_UNRESOLVED }, translate))
+      .toBe('Przetłumaczone odwołanie "context.dealId"')
+    expect(resolveWorkflowFailureMessage(raw, null, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage('Unrelated failure', { code: INVOKE_AGENT_INPUT_UNRESOLVED }, translate))
+      .toBe('Unrelated failure')
+    expect(translate).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('unresolved reference display preserves authored paths', () => {
+  it('keeps quoted path characters and replacement tokens as plain data', () => {
+    const reference = 'context["deal$&"]'
+    const raw = `INVOKE_AGENT could not resolve the input reference "${reference}". Check input.`
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_INPUT_UNRESOLVED }, () => 'Reference: {reference}'))
+      .toBe(`Reference: ${reference}`)
+  })
+})
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))

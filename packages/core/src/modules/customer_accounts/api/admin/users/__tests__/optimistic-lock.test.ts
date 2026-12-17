@@ -13,7 +13,13 @@ const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 
 const mockEm = {
+<<<<<<< HEAD
   nativeUpdate: jest.fn(async () => undefined),
+=======
+  transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
+  getMetadata: () => ({ find: mockFindMetadata }),
+  nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _updates: Record<string, unknown>) => undefined),
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   nativeDelete: jest.fn(async () => undefined),
   create: jest.fn(() => ({})),
   persist: jest.fn().mockReturnThis(),

@@ -1,6 +1,69 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+<<<<<<< HEAD
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from '../init-secrets'
+=======
+import {
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+  resolveStandaloneDevSuperadminWarning,
+} from '../init-secrets'
+
+describe('resolveInitSuperadminDisplayPassword', () => {
+  it.each(['production', ' Production '])('redacts the production password for %s', (nodeEnv) => {
+    expect(resolveInitSuperadminDisplayPassword('Unique-Owner-937!', { NODE_ENV: nodeEnv, LC_ALL: 'en' }))
+      .toBe('as provided')
+  })
+
+  it.each([undefined, 'development', 'test', 'staging'])('retains non-production display for %s', (nodeEnv) => {
+    expect(resolveInitSuperadminDisplayPassword('secret', { NODE_ENV: nodeEnv })).toBe('secret')
+  })
+
+  it('uses the existing CLI locale for the redaction marker', () => {
+    expect(resolveInitSuperadminDisplayPassword('Unique-Owner-937!', { NODE_ENV: 'production', LC_ALL: 'pl_PL.UTF-8' }))
+      .toBe('zgodnie z podanym hasłem')
+  })
+})
+
+describe('resolveStandaloneDevSuperadminWarning', () => {
+  it('names the email setting when --email overrides the development default', () => {
+    const env = { LANG: 'en' }
+    const credentials = resolveInitSuperadminCredentials(['--email=owner@example.test'], env)
+
+    const warning = resolveStandaloneDevSuperadminWarning(credentials, env)
+
+    expect(warning).toContain("OM_INIT_SUPERADMIN_EMAIL in the app's .env")
+    expect(warning).not.toContain('OM_INIT_SUPERADMIN_PASSWORD')
+    expect(warning).not.toContain(credentials.email)
+  })
+
+  it('names both mismatched settings without echoing their values', () => {
+    const env = { LANG: 'en', OM_INIT_SUPERADMIN_EMAIL: 'different@example.test' }
+    const credentials = resolveInitSuperadminCredentials(['--email=owner@example.test', '--password=test-only-value'], env)
+
+    const warning = resolveStandaloneDevSuperadminWarning(credentials, env)
+
+    expect(warning).toContain('OM_INIT_SUPERADMIN_EMAIL, OM_INIT_SUPERADMIN_PASSWORD')
+    expect(warning).not.toContain(credentials.email)
+    expect(warning).not.toContain(credentials.password)
+  })
+
+  it('stays quiet when the default or configured account already matches', () => {
+    const env = { OM_INIT_SUPERADMIN_EMAIL: 'owner@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'test-only-value' }
+
+    expect(resolveStandaloneDevSuperadminWarning(resolveInitSuperadminCredentials([], {}), {})).toBeNull()
+    expect(resolveStandaloneDevSuperadminWarning(resolveInitSuperadminCredentials([], env), env)).toBeNull()
+  })
+
+  it('stays quiet in production', () => {
+    expect(resolveStandaloneDevSuperadminWarning(
+      { email: 'owner@example.test', password: 'test-only-value' },
+      { NODE_ENV: ' Production ' },
+    )).toBeNull()
+  })
+})
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
 describe('resolveInitDerivedSecrets', () => {
   it("seeds the well-known 'secret' password in non-production when no env overrides are set", () => {

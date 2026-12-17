@@ -20,12 +20,19 @@ const aclRowId = '55555555-5555-4555-8555-555555555555'
 const CURRENT_VERSION = '2026-06-18T08:42:20.999Z'
 const STALE_VERSION = '2026-06-18T08:42:18.123Z'
 
+import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 class CustomerRoleStub {}
 class CustomerRoleAclStub {}
 
+const committed = jest.fn()
 const em = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof em) => Promise<Result>): Promise<Result> => {
+    const result = await work(em)
+    committed()
+    return result
+  }),
   findOne: jest.fn(),
   nativeUpdate: jest.fn(async () => 1),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: aclRowId, ...data })),
@@ -107,6 +114,16 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
     delete process.env.OM_OPTIMISTIC_LOCK
   })
 
+  it('uses creation time to reject a stale ACL write on a legacy null-version role', async () => {
+    em.findOne.mockImplementation(async (entity: unknown) => entity === CustomerRoleStub
+      ? { id: roleId, tenantId, createdAt: new Date(CURRENT_VERSION), updatedAt: null }
+      : null)
+    const response = await PUT(makeRequest(['portal.orders.view'], STALE_VERSION), { params: { id: roleId } })
+    expect(response.status).toBe(409)
+    expect((await response.json()).currentUpdatedAt).toBe(CURRENT_VERSION)
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
   it('returns the structured 409 conflict body when the expected version is stale', async () => {
     const res = await PUT(makeRequest(['portal.orders.view'], STALE_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(409)
@@ -151,13 +168,41 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       { id: roleId },
       expect.objectContaining({ updatedAt: expect.any(Date) }),
     )
-    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId)
+    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId, tenantId)
   })
 
+<<<<<<< HEAD
+=======
+  it('uses the selected organization for the manage check, role lookup and mutation guard', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
+    const scope = { tenantId, organizationId: selectedOrganizationId }
+    const response = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
+
+    expect(response.status).toBe(200)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(userId, ['customer_accounts.roles.manage'], scope)
+    expect(em.findOne).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope, deletedAt: null }, {
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      refresh: true,
+    })
+    expect(validateMutationMock).toHaveBeenCalledWith(expect.objectContaining(scope))
+    expect(em.nativeUpdate).toHaveBeenCalledWith(CustomerRoleStub, { id: roleId, ...scope }, expect.anything())
+  })
+
+  it('stops before loading or mutating the role when the selected organization lacks the manage grant', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: selectedOrganizationId, tenantId })
+    rbacService.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    expect((await PUT(makeRequest([], CURRENT_VERSION), { params: { id: roleId } })).status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(validateMutationMock).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
   it('succeeds without a version header (strictly additive — plain API consumers keep working)', async () => {
     const res = await PUT(makeRequest(['portal.orders.view'], null), { params: { id: roleId } })
     expect(res.status).toBe(200)
-    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId)
+    expect(invalidateRoleCacheMock).toHaveBeenCalledWith(roleId, tenantId)
   })
 
   it('blocks the write when the generic mutation guard rejects it', async () => {
@@ -168,8 +213,13 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })
 
+<<<<<<< HEAD
   it('runs the mutation-guard after-success hook when the guard requests it', async () => {
     validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
+=======
+  it('invalidates and runs the mutation-guard after-success hook after commit', async () => {
+    validateMutationMock.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { trace: 'x' } })
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
     const res = await PUT(makeRequest(['portal.orders.view'], CURRENT_VERSION), { params: { id: roleId } })
     expect(res.status).toBe(200)
     expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
@@ -181,6 +231,9 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
         metadata: { trace: 'x' },
       }),
     )
+    const commitOrder = committed.mock.invocationCallOrder[0]
+    expect(invalidateRoleCacheMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
+    expect(afterMutationSuccessMock.mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
   })
 
   it('returns 404 when the role does not exist', async () => {
@@ -212,8 +265,13 @@ describe('customer role ACL PUT — optimistic locking + mutation guard (#3194)'
       tenantId,
       organizationId,
       deletedAt: null,
+<<<<<<< HEAD
     })
     expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+=======
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(validateMutationMock).not.toHaveBeenCalled()
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(invalidateRoleCacheMock).not.toHaveBeenCalled()
   })

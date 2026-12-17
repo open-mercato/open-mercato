@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -33,15 +34,30 @@ export async function PATCH(req: Request) {
     }
 
     const ctx = await resolveRequestContext(req)
-    const resolved = await resolveActionAndProposal(new URL(req.url), ctx)
-    if (isErrorResponse(resolved)) return resolved
+    const result = await ctx.em.transactional(async (em) => {
+      const resolved = await resolveActionAndProposal(new URL(req.url), { ...ctx, em }, LockMode.PESSIMISTIC_WRITE)
+      if (isErrorResponse(resolved)) return resolved
 
-    const { action } = resolved
+      const { action } = resolved
+      if (action.status !== 'pending' && action.status !== 'failed') {
+        return NextResponse.json({ error: 'Action already processed' }, { status: 409 })
+      }
 
-    if (action.status !== 'pending' && action.status !== 'failed') {
-      return NextResponse.json({ error: 'Action already processed' }, { status: 409 })
-    }
+      // Optimistic lock: refuse a stale overwrite when two tabs edit the same action
+      // payload. Strictly additive — a no-op without the expected-version header.
+      try {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'inbox_ops.action',
+          resourceId: action.id,
+          current: action.updatedAt ?? null,
+          request: req,
+        })
+      } catch (err) {
+        if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+        throw err
+      }
 
+<<<<<<< HEAD
     // Optimistic lock: refuse a stale overwrite when two tabs edit the same action
     // payload. Strictly additive — a no-op without the expected-version header.
     try {
@@ -82,9 +98,50 @@ export async function PATCH(req: Request) {
     if (guardResult && !guardResult.ok) {
       return NextResponse.json(guardResult.body, { status: guardResult.status })
     }
+=======
+      let mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
+      const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
+      const definition = getInboxAction(action.actionType)
+      const validatePayload = (payload: Record<string, unknown>) => {
+        const validation = validateActionPayloadForType(action.actionType, payload, definition?.payloadSchema)
+        return validation.success ? null : NextResponse.json({ error: validation.error }, { status: 400 })
+      }
+      let payloadError = validatePayload(mergedPayload)
+      if (payloadError) return payloadError
+>>>>>>> cd1839689d (fix(core,ai,comms): group 13 communications, AI assistant, workflows, and platform bug fixes (#12773))
 
-    action.payload = mergedPayload
-    await ctx.em.flush()
+      const guardResult = await runRouteMutationGuards({
+        container: ctx.container,
+        req,
+        auth: {
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+          userId: ctx.userId,
+        },
+        input: {
+          resourceKind: 'inbox_ops:inbox_proposal_action',
+          resourceId: action.id,
+          operation: 'update',
+          mutationPayload: parsed.data,
+        },
+      })
+      if (!guardResult.ok) {
+        return guardResult.response
+      }
+      if (guardResult.modifiedPayload) {
+        const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
+        if (!updated.success) return invalidPayloadResponse(updated.error)
+        mergedPayload = { ...action.payload as Record<string, unknown>, ...updated.data.payload }
+        payloadError = validatePayload(mergedPayload)
+        if (payloadError) return payloadError
+      }
+
+      action.payload = mergedPayload
+      await em.flush()
+      return { action, guardResult }
+    })
+    if (result instanceof Response) return result
+    const { action, guardResult } = result
 
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(ctx.container, {
