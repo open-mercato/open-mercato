@@ -1228,14 +1228,22 @@ export class HybridQueryEngine implements QueryEngine {
         (src) => src.entity !== String(entity) || src.recordIdColumn !== 'b.id'
       )
 
+      const indexEntityIds = Array.from(new Set(indexSources.map((source) => String(source.entityId))))
+      let projectionDefinitions: CustomFieldDefRow[] | undefined
+
       // Additional partial-coverage checks for customFieldSources
       if (!partialIndexWarning && Array.isArray(opts.customFieldSources) && opts.customFieldSources.length > 0 && this.isForcePartialIndexEnabled()) {
+        if (opts.includeCustomFields === true && indexEntityIds.length > 1) {
+          projectionDefinitions = await this.resolveCustomFieldDefs(indexEntityIds, opts.tenantId ?? null).catch(() => undefined)
+        }
         const seen = new Set<string>([entity])
         for (const source of opts.customFieldSources) {
           const targetEntity = source?.entityId ? String(source.entityId) : null
           if (!targetEntity || seen.has(targetEntity)) continue
           seen.add(targetEntity)
-          const sourceHasCustomFields = await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
+          const sourceHasCustomFields = projectionDefinitions && indexEntityIds.includes(targetEntity)
+            ? projectionDefinitions.some((definition) => definition.entityId === targetEntity)
+            : await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
           if (!sourceHasCustomFields) {
             if (debugEnabled) this.debug('query:coverage:skip-no-custom-fields', { entity: targetEntity })
             continue
@@ -1772,9 +1780,10 @@ export class HybridQueryEngine implements QueryEngine {
       }
       if (injectsTenantIdForDecrypt) selectFieldSet.add('tenant_id')
       if (opts.includeCustomFields === true) {
-        const entityIds = Array.from(new Set(indexSources.map((src) => String(src.entityId))))
         try {
-          const resolvedKeys = await this.resolveAvailableCustomFieldKeys(entityIds, opts.tenantId ?? null)
+          const resolvedKeys = projectionDefinitions
+            ? projectionDefinitions.map((definition) => definition.key)
+            : await this.resolveAvailableCustomFieldKeys(indexEntityIds, opts.tenantId ?? null)
           resolvedKeys.forEach((key) => selectFieldSet.add(`cf:${key}`))
           if (this.isDebugVerbosity()) this.debug('query:cf:resolved-keys', { entity, keys: resolvedKeys })
         } catch (err) {
@@ -1897,7 +1906,7 @@ export class HybridQueryEngine implements QueryEngine {
       const resolveCustomFieldKinds = (): Promise<CustomFieldKindMapResolver> => {
         if (!customFieldKinds) {
           customFieldKinds = this.resolveCustomFieldKindIndex(
-            Array.from(new Set(indexSources.map((src) => String(src.entityId)))),
+            indexEntityIds,
             opts.tenantId ?? null,
           ).then((index) => createCustomFieldKindMapResolver(index))
         }

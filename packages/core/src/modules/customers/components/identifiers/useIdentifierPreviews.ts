@@ -32,8 +32,8 @@ function createScopeCheck(version: number) {
 
 export function useIdentifierPreviews(enabled = true) {
   const scopeVersion = useOrganizationScopeVersion()
-  const [draftVersion, setDraftVersion] = React.useState<number>()
-  const version = draftVersion ?? scopeVersion
+  const draftVersion = React.useRef<number | undefined>(undefined)
+  const version = draftVersion.current ?? scopeVersion
   const isScopeCurrent = React.useMemo(() => createScopeCheck(version), [version])
   const latest = React.useRef(0)
   const [revision, setRevision] = React.useState(0)
@@ -42,7 +42,7 @@ export function useIdentifierPreviews(enabled = true) {
     let submission: PreviewCheck[] | undefined
 
     function onInputCapture() {
-      setDraftVersion(version)
+      draftVersion.current ??= version
       cancelSubmission()
     }
 

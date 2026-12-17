@@ -813,6 +813,34 @@ describe('HybridQueryEngine', () => {
     warnSpy.mockRestore()
   })
 
+  test.each([true, false])('shares the company list definition lookup with profile coverage (profile fields: %s)', async (hasProfileFields) => {
+    process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
+    const db = createFakeKysely({
+      baseTable: 'customer_entities', hasIndexAny: true, baseCount: 5, indexCount: 5,
+      customFieldKeys: {
+        'customers:customer_entity': ['sector'],
+        'customers:customer_company_profile': hasProfileFields ? ['industry'] : [],
+      },
+    })
+    const em = buildEm(db)
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', organizationId: 'org1', fields: ['id', 'display_name'],
+      includeCustomFields: true,
+      customFieldSources: [{
+        entityId: 'customers:customer_company_profile',
+        table: 'customer_companies', alias: 'company_profile',
+        recordIdColumn: 'id',
+        join: { fromField: 'id', toField: 'entity_id' },
+      }],
+      page: { page: 1, pageSize: 10 },
+    })
+    const reads = db._chains.filter((chain: ChainLog) => chain.table === 'custom_field_defs')
+    expect(db._chains.filter((chain: ChainLog) => chain.table === 'entity_index_coverage')).toHaveLength(hasProfileFields ? 1 : 0)
+    expect(reads).toHaveLength(1)
+    expect(reads[0].wheres).toContainEqual(['entity_id', 'in', ['customers:customer_entity', 'customers:customer_company_profile']])
+  })
+
   test('propagates partial coverage metadata from custom field sources', async () => {
     process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
     const db = createFakeKysely({ baseTable: 'customer_entities', hasIndexAny: true, baseCount: 5, indexCount: 5 })

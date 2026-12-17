@@ -24,7 +24,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
     form = props
     const values = mockValues
     const field = props.fields.find(({ id }) => id === 'identifiers')
-    if (!values || field?.type !== 'custom') return null
+    if (!values || field?.type !== 'custom') return <input aria-label="Lookup" />
     return (
       <form aria-label="Company" onSubmit={(event) => {
         event.preventDefault()
@@ -274,6 +274,16 @@ describe('Company create identifier drafts', () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready' })
     jest.mocked(createCrud).mockReset()
     renderWithProviders(<CreateCompanyPage />, { dict: en })
+  })
+
+  it('pins scope without rerendering the form on the first input in an injected lookup', async () => {
+    const initialSubmit = form.onSubmit
+    fireEvent.input(screen.getByRole('textbox', { name: 'Lookup' }), { target: { value: '5252344078' } })
+    expect(form.onSubmit).toBe(initialSubmit)
+    act(() => emitOrganizationScopeChanged({ organizationId: 'another-org', tenantId: 'company-tenant' }))
+    await expect(form.onSubmit?.({ displayName: company.displayName, identifiers: [] })).rejects.toMatchObject({
+      message: en['customers.identifiers.errors.scopeChanged'],
+    })
   })
 
   it('keeps company changes made without a native input event in their original organization', async () => {
