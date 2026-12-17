@@ -18,12 +18,14 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { LogList, type LogListEntry } from '@open-mercato/ui/backend/LogList'
 import { CreditCard, HandCoins, RefreshCw, Webhook } from 'lucide-react'
+import { MANUAL_RESULT_NOT_APPLIED_CODE } from '@open-mercato/core/modules/payment_gateways/lib/log-codes'
 
 type TransactionRow = {
   id: string
@@ -56,6 +58,14 @@ type TransactionLogEntry = {
   createdAt: string | null
 }
 
+type PaymentReconciliationOperation = {
+  operationId: string
+  action: string
+  settledStatus: string | null
+  resultStatus: string | null
+  updatedAt: string | null
+}
+
 type TransactionDetail = {
   transaction: {
     id: string
@@ -84,6 +94,7 @@ type TransactionDetail = {
     updatedAt: string | null
   }
   logs: TransactionLogEntry[]
+  reconciliationOperations?: PaymentReconciliationOperation[]
 }
 
 type TransactionsResponse = {
@@ -560,6 +571,53 @@ export default function PaymentTransactionsPage() {
               {!isLoadingDetail && detailError ? <ErrorMessage label={detailError} /> : null}
               {!isLoadingDetail && !detailError && detail ? (
                 <>
+                  {detail.reconciliationOperations && detail.reconciliationOperations.length > 0 ? (
+                    <Alert status="warning" style="lighter" size="default" data-testid="reconciliation-alert">
+                      <AlertTitle>
+                        {t('payment_gateways.transactions.detail.reconciliation.title', 'Reconciliation required')}
+                      </AlertTitle>
+                      <AlertDescription className="space-y-2">
+                        <p>
+                          {t(
+                            'payment_gateways.transactions.detail.reconciliation.description',
+                            'A manual provider operation completed after this transaction moved to an incompatible status. Review the provider dashboard and reconcile the transaction.',
+                          )}
+                        </p>
+                        <ul className="list-disc space-y-1 pl-5">
+                          {detail.reconciliationOperations.map((operation) => {
+                            const actionLabel = operation.action === 'capture'
+                              ? t('payment_gateways.transactions.operationAction.capture', 'Capture')
+                              : operation.action === 'refund'
+                                ? t('payment_gateways.transactions.operationAction.refund', 'Refund')
+                                : operation.action === 'cancel'
+                                  ? t('payment_gateways.transactions.operationAction.cancel', 'Cancel')
+                                  : formatTypeLabel(operation.action)
+                            const resultStatusLabel = operation.resultStatus
+                              ? t(`payment_gateways.status.${operation.resultStatus}`, formatTypeLabel(operation.resultStatus))
+                              : noneLabel
+                            const settledStatusLabel = operation.settledStatus
+                              ? t(`payment_gateways.status.${operation.settledStatus}`, formatTypeLabel(operation.settledStatus))
+                              : noneLabel
+                            return (
+                              <li key={operation.operationId} className="break-all">
+                                {t(
+                                  'payment_gateways.transactions.detail.reconciliation.item',
+                                  'Operation {operationId} ({action}): provider returned {resultStatus} while transaction status was {settledStatus}',
+                                  {
+                                    operationId: operation.operationId,
+                                    action: actionLabel,
+                                    resultStatus: resultStatusLabel,
+                                    settledStatus: settledStatusLabel,
+                                  },
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+
                   <div className="grid gap-4 lg:grid-cols-4">
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.status', 'Status')}
@@ -658,13 +716,16 @@ export default function PaymentTransactionsPage() {
                               [t('payment_gateways.transactions.log.entityId', 'Entity ID'), log.scopeEntityId ?? null],
                             ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0)
                             const { inlineEntries, nestedEntries } = splitLogPayload(log.payload)
+                            const localizedMessage = log.code === MANUAL_RESULT_NOT_APPLIED_CODE
+                              ? t('payment_gateways.transactions.log.manualResultNotApplied', 'Provider payment operation completed. Reconciliation required.')
+                              : log.message
 
                             return {
                               id: log.id,
                               time: formatDateTime(log.createdAt, locale),
                               level: log.level,
                               levelLabel: t(`payment_gateways.transactions.level.${log.level}`, log.level),
-                              message: log.message,
+                              message: localizedMessage,
                               body: (
                                 <div className="space-y-4">
                                   {metadataEntries.length > 0 ? (
