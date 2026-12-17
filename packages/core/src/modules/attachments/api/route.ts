@@ -555,7 +555,7 @@ async function uploadAttachment(req: Request) {
   const ownerAccess = await evaluateAttachmentAccess({
     auth: scopedAuth, context: createAttachmentAccessContext(container), em, partition,
     attachment: proposedAttachment,
-    action: 'create', requireAuthForPublic: true, requireParentEntityAccess: true,
+    action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
     requireAllParentEntities: true,
   })
   if (!ownerAccess.ok) {
@@ -698,7 +698,7 @@ async function uploadAttachment(req: Request) {
         context: createAttachmentAccessContext(container),
         auth: scopedAuth,
         attachment: proposedAttachment,
-        action: 'create',
+        action: 'reassign',
         commitBoundary: true,
         requireAllParentEntities: true,
       })

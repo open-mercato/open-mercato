@@ -98,7 +98,7 @@ describe('sync_excel attachment access resolver', () => {
     },
   )
 
-  it.each(['create', 'delete', 'reassign'] as const)(
+  it.each(['delete', 'reassign'] as const)(
     'requires sync_excel.run for %s and denies callers with only sync_excel.view',
     async (action) => {
       const result = await resolver.resolve(
@@ -150,7 +150,7 @@ describe('sync_excel attachment access resolver', () => {
     jest.mocked(findWithDecryption).mockResolvedValueOnce([{ id: UPLOAD_ID }])
 
     await expect(resolver.resolve({ ...input, targets })).resolves.toEqual({ ok: true })
-    await expect(resolver.resolve({ ...input, targets, action: 'create' })).resolves.toMatchObject({ ok: false, status: 404 })
+    await expect(resolver.resolve({ ...input, targets, action: 'reassign' })).resolves.toMatchObject({ ok: false, status: 404 })
     expect(findWithDecryption).toHaveBeenCalledTimes(1)
     expect(findWithDecryption).toHaveBeenCalledWith(
       input.em, expect.anything(), { id: { $in: [UPLOAD_ID, missingId] }, tenantId: TENANT_ID, organizationId: ORG_ID },

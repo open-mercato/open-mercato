@@ -46,7 +46,6 @@ Export domain types/functions from `@open-mercato/core/modules/attachments`; imp
 ```ts
 type AttachmentAccessAction =
   | 'read' | 'render' | 'metadata' | 'reassign' | 'delete' | 'export'
-  | 'create'
 
 type AttachmentAccessTarget = {
   entityId: string
@@ -159,7 +158,7 @@ No URL, method, input or successful response field is removed.
 | `GET /api/attachments/library` | `metadata` before enrichment, with authorized pagination/count/facets. |
 | `GET /api/attachments/library/:id` | `metadata` before content/custom fields. |
 | Entity/record attachment GET | `metadata` per row before serialization. |
-| `POST /api/attachments` | `create` on the normalized primary owner and every assignment, before storage and in the persisting transaction. |
+| `POST /api/attachments` | `reassign` on the normalized primary owner and every assignment, before storage and in the persisting transaction. |
 | `POST /api/attachments/transfer` | `reassign` on all original/prospective rows before writes. |
 | `PATCH /api/attachments/library/:id` | `reassign` on original/prospective assignments before tags/custom fields/ORM mutation. |
 | Both host DELETE routes | `delete` before row, thumbnail or provider mutation. |
@@ -211,9 +210,9 @@ Verification covers the three record kinds, missing or invalid owners, module re
 
 ### Generic upload owner authorization (#8891)
 
-Generic uploads evaluate `create` with all parent owners in the effective tenant and organization. The first check protects quota and storage, and the fresh transaction check observes an owner change while storage or extraction was in flight. Documents takes its existing aggregate lock in stable document ID order and requires a current editor capability on every document owner. The route compensates storage and the quota reservation when the commit check denies. The existing Customers and Sales order record checks still run before storage. The new action continues the current manage requirements for Customers, Messages and Sync Excel.
+Generic uploads evaluate the existing `reassign` action with all parent owners in the effective tenant and organization. The first check protects quota and storage, and the fresh transaction check observes an owner change while storage or extraction was in flight. Documents takes its existing aggregate lock in stable document ID order and requires a current editor capability on every document owner. The route compensates storage and the quota reservation when the commit check denies. The existing Customers and Sales order record checks still run before storage. Current manage requirements apply for Customers, Messages and Sync Excel.
 
-This changes STABLE authorization and extends `AttachmentAccessAction`. A bridge that keeps accepting uploads when an owner check denies would retain the vulnerability. Module authors must account for `create` in matching resolvers and explicitly add it to an `actions` allowlist when that resolver governs uploads. The [upgrade note](../../upgrade-notes/unreleased/2026-11-07-attachment-upload-owner-access.md) describes the client and operator migration. The [named human acknowledgment](https://github.com/open-mercato/open-mercato/pull/8975#pullrequestreview-6004454500) requested by @haxiorz and [personal exact-head authorization and concurrency QA](https://github.com/open-mercato/open-mercato/pull/8975#pullrequestreview-6093536230) remain required. The #6829 read-side acknowledgment applies to that earlier change.
+The stricter owner checks change STABLE authorization. Existing `reassign` action filters continue to apply in both checks. A bridge that keeps accepting uploads when an owner check denies would retain the vulnerability. The upgrade note covers client and operator migration. The named human acknowledgment requested by @haxiorz and personal exact-head authorization and concurrency QA remain required. The #6829 read-side acknowledgment applies to that earlier change. [Upgrade note](../../upgrade-notes/unreleased/2026-11-07-attachment-upload-owner-access.md) · [Named acknowledgment](https://github.com/open-mercato/open-mercato/pull/8975#pullrequestreview-6004454500) · [Personal QA](https://github.com/open-mercato/open-mercato/pull/8975#pullrequestreview-6093536230)
 
 ## 📝 Risks & Impact Review
 
@@ -267,7 +266,7 @@ Create temporary users, roles, documents, shares, partitions and files; clean th
 | Current permissions | No feature denies; a visible-plus-hidden Documents assignment may allow bytes but must deny metadata/labels; revoked user/role share denies next request; active role share works; API-key subjects use current grants. |
 | Metadata pagination/facets | Hidden rows interleaved across pages never enter items/totals/tags/OCR/custom fields/assignment enrichments; visible pages have no gaps/duplicates. |
 | Transfer/assignment escalation | Reject source-only/destination-only permission, protected-link stripping and mixed denied bulk transfer; prove rows/bytes unchanged. A concurrent reassignment cannot invalidate the locked authorization snapshot. Editor transfer succeeds. |
-| Generic upload create | `TC-ATT-039` covers viewer and unshared primary owners, a denied secondary assignment and an editor upload. The Documents PostgreSQL suites check both transaction orderings, storage/quota compensation and stable locking across reversed targets. |
+| Generic upload owner checks | `TC-ATT-039` covers viewer and unshared primary owners, a denied secondary assignment and an editor upload. The Documents PostgreSQL suites check both transaction orderings, storage/quota compensation and stable locking across reversed targets. |
 | Historical Sync Excel requirements | The PostgreSQL backfill cases exercise scoped primary and legacy assigned owners, preservation of existing requirements and repeat safety. Runner tests cover denial when a required resolver is unavailable. |
 | Mutations | Viewer with attachments.manage cannot PATCH/delete; permitted editor can. Denial causes no provider/thumbnail deletion, field write or event. |
 | Missing provider | Primary/assignment historical Documents rows deny with empty registry; unrelated wildcard resolver cannot satisfy the requirement. Unrelated owner in the shared partition preserves access. |
@@ -300,4 +299,4 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 - 2026-10-29: Record @haxiorz’s explicit Emergency Security Exception waiver and migration acknowledgment; preserve independent review, QA and CI gates.
 
 - 2026-12-08: Documented private parent authorization, scoped polymorphic owner lookup and migration for #11942.
-- 2026-12-17: Documented #8891’s dedicated upload action and transaction check and #8763’s historical Sync Excel backfill. The named compatibility decisions and personal QA remain outstanding.
+- 2026-12-17: Documented #8891’s transaction check with the existing resolver action and #8763’s historical Sync Excel backfill. The named compatibility decisions and personal QA remain outstanding.

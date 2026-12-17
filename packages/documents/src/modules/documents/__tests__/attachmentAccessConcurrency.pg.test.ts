@@ -123,7 +123,7 @@ maybe('attachment upload commit-boundary recheck vs. concurrent Documents mutati
 
   function buildResolverInput(em: EntityManager, commitBoundary: boolean): AttachmentAccessInput {
     return Object.freeze({
-      action: 'create',
+      action: 'reassign',
       subject: Object.freeze({
         auth: Object.freeze({
           sub: EDITOR_ID, userId: EDITOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID,
@@ -193,7 +193,7 @@ maybe('attachment upload commit-boundary recheck vs. concurrent Documents mutati
     assignmentRecordId: string,
   ): AttachmentAccessInput {
     return Object.freeze({
-      action: 'create',
+      action: 'reassign',
       subject: Object.freeze({
         auth: Object.freeze({
           sub: EDITOR_ID, userId: EDITOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID,

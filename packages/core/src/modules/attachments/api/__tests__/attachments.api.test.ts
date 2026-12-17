@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { registerAttachmentAccessResolvers } from '@open-mercato/core/modules/attachments/lib/access-registry'
-import type { AttachmentAccessResolver } from '@open-mercato/core/modules/attachments/lib/access-types'
+import type { AttachmentAccessInput, AttachmentAccessResolver } from '@open-mercato/core/modules/attachments/lib/access-types'
 
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
@@ -1133,10 +1133,8 @@ describe('attachments API', () => {
         id: 'test.deny-documents-owner',
         targetPartition: '*',
         targetEntity: 'documents:document',
-        actions: ['create'],
-        async resolve() {
-          return { ok: false, status: 403, reason: 'test_denied' }
-        },
+        actions: ['reassign'],
+        resolve: jest.fn(async () => ({ ok: false as const, status: 403 as const, reason: 'test_denied' })),
       }
       registerAttachmentAccessResolvers([{ moduleId: 'test', resolvers: [denyResolver] }])
 
@@ -1149,6 +1147,8 @@ describe('attachments API', () => {
       const res = await upload(req)
 
       expect(res.status).toBe(403)
+      expect(denyResolver.resolve).toHaveBeenCalledTimes(1)
+      expect(denyResolver.resolve).toHaveBeenCalledWith(expect.objectContaining({ action: 'reassign', commitBoundary: undefined }))
       expect(mockEm.create).not.toHaveBeenCalled()
       expect(fsp.writeFile).not.toHaveBeenCalled()
     })
@@ -1159,7 +1159,7 @@ describe('attachments API', () => {
         id: 'test.revoke-mid-flight',
         targetPartition: '*',
         targetEntity: 'documents:document',
-        actions: ['create'],
+        actions: ['reassign'],
         async resolve() {
           calls += 1
           // Approve the pre-storage check, then deny the commit-boundary recheck —
@@ -1207,7 +1207,7 @@ describe('attachments API', () => {
       expect(mockAttachmentQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-1')
     })
 
-    it('does not authorize a create action against a resolver that opted out of it', async () => {
+    it('falls back to the parent manage policy when only a read resolver matches the owner', async () => {
       const readOnlyResolver: AttachmentAccessResolver = {
         id: 'test.read-only-owner',
         targetPartition: '*',
@@ -1225,23 +1225,20 @@ describe('attachments API', () => {
       const req = new Request('http://x/api/attachments', { method: 'POST', body: fd })
       const res = await upload(req)
 
-      // The read-only resolver is never consulted for 'create'. With no resolver
-      // owning the upload action, the owner falls back to the parent-entity
-      // policy (#11942), which fails closed for an unregistered owner type.
       expect(readOnlyResolver.resolve).not.toHaveBeenCalled()
       expect(res.status).toBe(403)
       expect(fsp.writeFile).not.toHaveBeenCalled()
     })
 
     it('passes the normalized primary owner and merged assignments as targets to registered resolvers', async () => {
-      const seenTargets: unknown[] = []
+      const seenChecks: Pick<AttachmentAccessInput, 'targets' | 'commitBoundary'>[] = []
       const recordingResolver: AttachmentAccessResolver = {
         id: 'test.record-targets',
         targetPartition: '*',
         targetEntity: 'catalog.products',
-        actions: ['create'],
+        actions: ['reassign'],
         async resolve(input) {
-          seenTargets.push(input.targets)
+          seenChecks.push({ targets: input.targets, commitBoundary: input.commitBoundary })
           return { ok: true }
         },
       }
@@ -1255,10 +1252,8 @@ describe('attachments API', () => {
       const res = await upload(req)
 
       expect(res.status).toBe(200)
-      // Called twice: the pre-storage check, then the commit-boundary recheck
-      // (#8975) — both must see the identical normalized owner set.
-      expect(seenTargets).toHaveLength(2)
-      for (const targets of seenTargets) {
+      expect(seenChecks.map(({ commitBoundary }) => commitBoundary)).toEqual([undefined, true])
+      for (const { targets } of seenChecks) {
         expect(targets).toEqual(
           expect.arrayContaining([
             { entityId: 'example:todo', recordId: 'r1', origin: 'primary' },
@@ -1273,7 +1268,7 @@ describe('attachments API', () => {
         id: 'test.approve',
         targetPartition: '*',
         targetEntity: 'documents:document',
-        actions: ['create'],
+        actions: ['reassign'],
         async resolve() {
           return { ok: true }
         },

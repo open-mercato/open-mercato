@@ -49,7 +49,7 @@ it('requires authentication for an adopted global public owner before invoking c
   expect(allow).not.toHaveBeenCalled()
 })
 
-it.each(['read', 'render', 'metadata', 'delete', 'reassign', 'export', 'create'] as const)('denies absent required provider for %s', async (action) => {
+it.each(['read', 'render', 'metadata', 'delete', 'reassign', 'export'] as const)('denies absent required provider for %s', async (action) => {
   registerAttachmentAccessResolvers([{ moduleId: 'other', resolvers: [resolver({ id: 'other.wildcard', targetEntity: '*' })] }])
   expect(await evaluate({ action, partition: { ...partition, accessResolverRequirements: [requirement] } })).toMatchObject({ ok: false, reason: 'required_resolver_missing' })
   expect(allow).not.toHaveBeenCalled()
@@ -119,8 +119,8 @@ it('marks only the commit-boundary authorization check and forwards the caller e
     },
   })] }])
 
-  expect(await evaluate({ action: 'create', em: entityManager })).toMatchObject({ ok: true })
-  expect(await evaluate({ action: 'create', em: entityManager, commitBoundary: true })).toMatchObject({ ok: true })
+  expect(await evaluate({ action: 'reassign', em: entityManager })).toMatchObject({ ok: true })
+  expect(await evaluate({ action: 'reassign', em: entityManager, commitBoundary: true })).toMatchObject({ ok: true })
 
   expect(observed[0].em).toBe(entityManager)
   expect(observed[0].commitBoundary).toBeUndefined()

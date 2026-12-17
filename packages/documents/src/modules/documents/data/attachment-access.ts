@@ -10,7 +10,7 @@ import { loadScopedDocument, resolveActiveSubjectRoleIds, resolvePermission } fr
 const ownerIdSchema = z.string().uuid()
 const resolverId = 'documents.document-attachments'
 
-const EDIT_ACTIONS: ReadonlySet<AttachmentAccessInput['action']> = new Set(['create', 'reassign', 'delete'])
+const EDIT_ACTIONS: ReadonlySet<AttachmentAccessInput['action']> = new Set(['reassign', 'delete'])
 
 async function capabilitiesForDocument(input: AttachmentAccessInput, documentId: string): Promise<DocumentCapabilities | null> {
   const { subject, container, cache, signal, em, commitBoundary } = input
