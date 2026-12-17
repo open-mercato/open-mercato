@@ -123,6 +123,7 @@ const companyListJoins = (): QueryJoinEdge[] => [
   },
   {
     alias: 'company_hierarchy',
+    entityId: E.customers.customer_company_profile,
     table: 'customer_companies',
     from: { field: 'id' },
     to: { field: 'entity_id' },

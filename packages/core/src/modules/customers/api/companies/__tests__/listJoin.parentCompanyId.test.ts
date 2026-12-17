@@ -18,6 +18,7 @@ const parentId = 'a1111111-1111-4111-8111-111111111111'
 const childId = 'b2222222-2222-4222-8222-222222222222'
 const hierarchyJoin = {
   alias: 'company_hierarchy',
+  entityId: 'customers:customer_company_profile',
   table: 'customer_companies',
   from: { field: 'id' },
   to: { field: 'entity_id' },
