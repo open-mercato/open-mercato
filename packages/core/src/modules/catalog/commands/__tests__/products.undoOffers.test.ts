@@ -751,6 +751,40 @@ describe('catalog.products.update redo — fields edited after the undo', () => 
     expect(customHarness.em.flush).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { action: 'adding the first', previous: null, next: { material: 'cotton' } },
+    { action: 'removing the last', previous: { material: 'cotton' }, next: null },
+  ])('refuses redo after $action custom field if it was edited after undo', async ({ previous, next }) => {
+    const handler = loadUpdateCommand()
+    const harness = createHarness([], [], {}, { custom: { material: 'wool' } })
+    const undo = { before: { ...before, custom: previous }, after: { ...before, custom: next } }
+
+    await expect(handler.redo!({
+      input: { id: productId, cf_material: next?.material ?? null } as ProductUpdateInput,
+      ctx: harness.ctx as unknown as CommandRuntimeContext,
+      logEntry: { commandPayload: { undo } } as unknown as CommandUndoLogEntry,
+    })).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(setCustomFieldsIfAny).not.toHaveBeenCalled()
+    expect(harness.em.flush).not.toHaveBeenCalled()
+  })
+
+  it('keeps a custom field added after undo when both snapshots were empty', async () => {
+    const handler = loadUpdateCommand()
+    const harness = createHarness([], [], {}, { custom: { material: 'wool' } })
+    const undo = { before: { ...before, custom: null }, after: { ...after, custom: null } }
+
+    await handler.redo!({
+      input: { id: productId, title: after.title, cf_material: null } as ProductUpdateInput,
+      ctx: harness.ctx as unknown as CommandRuntimeContext,
+      logEntry: { commandPayload: { undo } } as unknown as CommandUndoLogEntry,
+    })
+    expect(harness.record.title).toBe(after.title)
+    expect(setCustomFieldsIfAny).not.toHaveBeenCalled()
+  })
+
   it('rejects redo snapshots whose tenant or organization scope does not match the product', async () => {
     const foreignBefore = {
       ...before,

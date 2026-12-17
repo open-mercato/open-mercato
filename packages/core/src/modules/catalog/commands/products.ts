@@ -1484,7 +1484,7 @@ async function keepEditsMadeAfterUndo(params: {
   }
 
   const customKeys = Object.keys(custom);
-  if (customKeys.length > 0 && before.custom && after.custom) {
+  if (customKeys.length > 0) {
     const currentCustom = await loadCustomFieldSnapshot(em, {
       entityId: E.catalog.catalog_product,
       recordId: record.id,
@@ -1495,8 +1495,8 @@ async function keepEditsMadeAfterUndo(params: {
       if (
         resolveRedoFieldAction(
           currentCustom[key],
-          before.custom[key],
-          after.custom[key],
+          before.custom?.[key],
+          after.custom?.[key],
           translate,
         ) === "keep"
       ) {
