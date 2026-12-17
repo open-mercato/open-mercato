@@ -4,10 +4,6 @@ import { notifyCreditReinstatementRefused } from '../creditReinstatementNotifica
 const mockCreateBatch = jest.fn()
 const mockCreateForFeature = jest.fn()
 
-jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
-  resolveNotificationService: () => ({ createBatch: mockCreateBatch, createForFeature: mockCreateForFeature }),
-}))
-
 jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
   isModuleEnabled: () => true,
 }))
@@ -24,6 +20,7 @@ const orderNotification = {
 describe('credit reinstatement refusal notifications', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    container.resolve.mockReturnValue({ createBatch: mockCreateBatch, createForFeature: mockCreateForFeature })
   })
 
   test('uses the account manager assignment in the order scope', async () => {
@@ -57,4 +54,27 @@ describe('credit reinstatement refusal notifications', () => {
     )
     expect(mockCreateBatch).not.toHaveBeenCalled()
   })
+
+  test('does not query recipients when the optional service is unregistered', async () => {
+    container.resolve.mockReturnValue(undefined)
+    const execute = jest.fn()
+
+    await notifyCreditReinstatementRefused(container, { execute } as unknown as EntityManager, scope, 'order', 'customer')
+
+    expect(container.resolve).toHaveBeenCalledWith('notificationService', { allowUnregistered: true })
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockCreateBatch).not.toHaveBeenCalled()
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
+  })
+
+  test('propagates failure to construct the registered service', async () => {
+    const failure = new Error('[internal] notification service construction failed')
+    container.resolve.mockImplementationOnce(() => { throw failure })
+    const execute = jest.fn()
+
+    await expect(notifyCreditReinstatementRefused(container, { execute } as unknown as EntityManager, scope, 'order', 'customer')).rejects.toThrow(failure)
+
+    expect(execute).not.toHaveBeenCalled()
+  })
+
 })

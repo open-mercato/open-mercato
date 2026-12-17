@@ -3,19 +3,22 @@ import {
   buildBatchNotificationFromType,
   buildFeatureNotificationFromType,
 } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
-import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
+import type { NotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { creditReinstatementRefusedNotification } from '../notifications'
 import type { CommerceScope } from '../services/customerCreditService'
 
 export async function notifyCreditReinstatementRefused(
-  container: Parameters<typeof resolveNotificationService>[0],
+  container: SoftResolver,
   em: EntityManager,
   scope: CommerceScope,
   orderId: string,
   customerId: string,
 ): Promise<void> {
   if (!isModuleEnabled('notifications')) return
+  const notifications = tryResolve<NotificationService>(container, 'notificationService')
+  if (!notifications) return
 
   const type = creditReinstatementRefusedNotification
   const options = {
@@ -33,7 +36,6 @@ export async function notifyCreditReinstatementRefused(
     )
     : []
 
-  const notifications = resolveNotificationService(container)
   if (manager) {
     await notifications.createBatch(
       buildBatchNotificationFromType(type, { ...options, recipientUserIds: [manager.user_id] }),
