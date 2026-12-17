@@ -22,8 +22,8 @@
 | 1 | 1.3 | Attempt fence on lock, extendOnly, unlock, markConverted and the stale-lock sweep | inline | done | 91469d30e9 |
 | 1 | 1.4 | lock({ request }) route context, storefront 400, I7 store/customer assertion, context dropped for non-storefront carts | inline | done | cd385ce764 |
 | 1 | 1.5 | Lock-time stored-buyer identity refresh (lib/storedBuyerRefresh.ts, TRUST-06) | inline | done | 7e58401827 |
-| 1 | 1.6 | getCheckoutView and resolveCheckoutCartByToken on cartService | inline | done | |
-| 1 | 1.7 | Real-PostgreSQL checkpoint: LOCK-13 fence half, CONC-09 different attempts, TRUST-06 | inline | todo | |
+| 1 | 1.6 | getCheckoutView and resolveCheckoutCartByToken on cartService | inline | done | 581d7cd73f |
+| 1 | 1.7 | Real-PostgreSQL checkpoint: LOCK-13 fence half, CONC-09 different attempts, TRUST-06 | inline | done | |
 | 2 | 2.1 | Sales snapshot: shared order-discount draft builder, toSalesSnapshots, appliedCodes, getSalesSnapshot | inline | todo | |
 | 2 | 2.2 | Conversion: lineMap validation, conversion identity, replay with alreadyConverted, converted payload | inline | todo | |
 | 2 | 2.3 | Code release on conversion | inline | todo | |
