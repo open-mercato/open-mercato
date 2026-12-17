@@ -8,6 +8,7 @@ import privacy from '../privacy'
 import {
   SalesCreditMemo,
   SalesDocumentAddress,
+  SalesDocumentCreationKey,
   SalesInvoice,
   SalesNote,
   SalesOrder,
@@ -378,6 +379,7 @@ describe('createSalesPrivacyHandler', () => {
     }
 
     const nativeDeletes: Array<{ entity: unknown; where: Record<string, unknown> }> = []
+    const nativeUpdates: Array<{ entity: unknown; where: Record<string, unknown>; data: Record<string, unknown> }> = []
     const flush = jest.fn(async () => {})
 
     const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
@@ -417,6 +419,10 @@ describe('createSalesPrivacyHandler', () => {
         nativeDeletes.push({ entity, where })
         const ids = (where.id as { $in?: string[] } | undefined)?.$in
         return ids ? ids.length : 1
+      }),
+      nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+        nativeUpdates.push({ entity, where, data })
+        return 0
       }),
       flush,
       fork() {
@@ -464,6 +470,7 @@ describe('createSalesPrivacyHandler', () => {
       shipment,
       salesReturn,
       nativeDeletes,
+      nativeUpdates,
       flush,
       customerPersonLookupService,
       shippingCarrierService,
@@ -518,6 +525,7 @@ describe('createSalesPrivacyHandler', () => {
     ])
     expect(f.flush).not.toHaveBeenCalled()
     expect(f.nativeDeletes).toHaveLength(0)
+    expect(f.nativeUpdates).toHaveLength(0)
     expect(f.shippingCarrierService.clearForOrders).not.toHaveBeenCalled()
   })
 
@@ -601,6 +609,13 @@ describe('createSalesPrivacyHandler', () => {
     expect(f.nativeDeletes).toEqual(expect.arrayContaining([
       { entity: SalesQuote, where: { tenantId: TENANT_ID, organizationId: ORG_ID, id: { $in: [QUOTE_ID] } } },
     ]))
+    expect(f.nativeUpdates).toEqual([
+      {
+        entity: SalesDocumentCreationKey,
+        where: { tenantId: TENANT_ID, organizationId: ORG_ID, documentKind: 'quote', documentId: { $in: [QUOTE_ID] }, state: 'created' },
+        data: { state: 'removed', updatedAt: expect.any(Date) },
+      },
+    ])
 
     // Carrier clearing only for non-commercial orders; commercial order files excluded from filesToDelete
     expect(f.shippingCarrierService.clearForOrders).toHaveBeenCalledWith(
