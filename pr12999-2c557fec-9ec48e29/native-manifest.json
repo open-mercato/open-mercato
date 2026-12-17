@@ -1,0 +1,153 @@
+{
+  "testedCodeHead": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "reviewedForPublication": true,
+  "rawReportsUnmodified": true,
+  "sourceRounds": "Historical substantive passes with final source-applicability/autofix rereview, not three different humans/native approvals",
+  "files": [
+    {
+      "file": "native-three-round-summary.json",
+      "sha256": "5e8f4c25e7708b3c99c929b0933e067b7d96b3782f75624775c8eb76ae3a6015",
+      "bytes": 8750
+    },
+    {
+      "file": "native-environment-proof.json",
+      "sha256": "f83165d6aa79fc2e5a04d919bf6d69e47708477313edf5383c720f586fb2f1d9",
+      "bytes": 830
+    },
+    {
+      "file": "native-cleanup.json",
+      "sha256": "a965cd142837e6db3552399e90c90bb520a655e71df53097595b0424616fbfca",
+      "bytes": 1285
+    },
+    {
+      "file": "login-desktop.png",
+      "sha256": "a827241cab7983f869edb506a6466a89392a2f03641aa636e608cd6c6ec5b2a3",
+      "bytes": 547742
+    },
+    {
+      "file": "generator-1gb-target.json",
+      "sha256": "3c04e98b9a21b13e54768761676538a394099ec14f5101a3620282731e3824b8",
+      "bytes": 489
+    },
+    {
+      "file": "generator-1gb-target.log",
+      "sha256": "d9859df608354cfc92cb89413558f15c96b85da56f7bce99c2f802354dad4ecc",
+      "bytes": 244
+    },
+    {
+      "file": "credits-verified.json",
+      "sha256": "44ee8c301efd4325d52d77d366aea7e92b95c13b3b6e2b99304eeaf62aa91b2c",
+      "bytes": 8243
+    },
+    {
+      "file": "source-branches-retained.json",
+      "sha256": "40c7af797058af57fb6c1662830ecdf8cf759863b5d79e24645fea4644070797",
+      "bytes": 780
+    },
+    {
+      "file": "module-coupling.log",
+      "sha256": "fe369a2c2aa6ffa9e17caa79bedfb6f9c36b7855a57bb33b56e2e1249e798140",
+      "bytes": 125
+    },
+    {
+      "file": "fixture-18-guards.log",
+      "sha256": "dda36a2b73efff3b4bd8aaa148500808b18fbee00664228f5469ba7a7085898c",
+      "bytes": 703
+    },
+    {
+      "file": "independent-18-guards.json",
+      "sha256": "08de87a1222a0b34707e0c97a3a9bba6dd219fdc3b826c34588c16769e6a3e5c",
+      "bytes": 1269
+    },
+    {
+      "file": "source-round-1.md",
+      "sha256": "2132dc3d883b16b2b93e18fc569d9aec346250fd5e6a0a7baddf716134116a14",
+      "bytes": 2168
+    },
+    {
+      "file": "source-round-1-applicability.md",
+      "sha256": "ed316ce489354b6f0a3fc5e846c2a14df903ae110f198ddbb5d3eeaeaefa84ce",
+      "bytes": 1104
+    },
+    {
+      "file": "source-round-2.md",
+      "sha256": "453d658dfe2b63e923d9f5a3517b73a8dbd7947f979c228b1ffcb1e92ad045b4",
+      "bytes": 2664
+    },
+    {
+      "file": "source-round-3-initial.md",
+      "sha256": "b2cc7093b2a73c8aebe672f2b004ea2d3c735b92cd57e46b01d87f151d6e5ff3",
+      "bytes": 3293
+    },
+    {
+      "file": "source-round-3-autofix-clearance.md",
+      "sha256": "eb62c7b79410b11cfca3b1ecc0738680cccda58b765059588295a082e15b4d6a",
+      "bytes": 2352
+    },
+    {
+      "file": "source-round-3-autofix-clearance.json",
+      "sha256": "f22fca2ebefb32cd2f58cf8a3e3ec056fc2a75676eeb1e5b7265d02a643309b7",
+      "bytes": 1377
+    },
+    {
+      "file": "round-1-recovery-raw.json",
+      "sha256": "5bf41fcecb916e2c71359ff1a517a7920db0de2db77928dd50ea3a8351745791",
+      "bytes": 8207
+    },
+    {
+      "file": "round-1-quota-raw.json",
+      "sha256": "49512e6607c1d4c0f689a94c31c6d6dc8ab5a2148b2ff911a93bc8268c420b8b",
+      "bytes": 17113
+    },
+    {
+      "file": "round-1-runtime.json",
+      "sha256": "225f400bc4cc508d478b62db724b1757d3beb60fdc06efde8ab1f9f67bb4d841",
+      "bytes": 356
+    },
+    {
+      "file": "round-1-login-mobile.png",
+      "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c",
+      "bytes": 79497
+    },
+    {
+      "file": "round-2-recovery-raw.json",
+      "sha256": "60861b15cd46f936edd8a1877fa77415f57c97576a0cbf054b1cca8c1d68c775",
+      "bytes": 8216
+    },
+    {
+      "file": "round-2-quota-raw.json",
+      "sha256": "5e75792e74baa20cadf4930ec0aa712948445fbf7d20cc3dc0db4be7d318da36",
+      "bytes": 17123
+    },
+    {
+      "file": "round-2-runtime.json",
+      "sha256": "e63e57fdf2c68e13481a6a0f0d218b3e4465361a9f9a7aabe419e2dd1c79b172",
+      "bytes": 356
+    },
+    {
+      "file": "round-2-login-mobile.png",
+      "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c",
+      "bytes": 79497
+    },
+    {
+      "file": "round-3-recovery-raw.json",
+      "sha256": "4336f0dfc223a1e8301571ce58b069b8e079bb54dd525b04485aa7186154aedc",
+      "bytes": 8207
+    },
+    {
+      "file": "round-3-quota-raw.json",
+      "sha256": "b6f2a58c3efde95163cf28a654c6991aa2c1fa0044f35f56bf78a98c3d74ab87",
+      "bytes": 17114
+    },
+    {
+      "file": "round-3-runtime.json",
+      "sha256": "1effa44495409891da11f17d4525ceef7118d7bacddd6cf606e48d81674abe37",
+      "bytes": 356
+    },
+    {
+      "file": "round-3-login-mobile.png",
+      "sha256": "3887c289f02c5afb11cf4c873591b4b6e8e075035f49b9d3a9f2c8d97d83845c",
+      "bytes": 79497
+    }
+  ]
+}
