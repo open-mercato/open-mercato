@@ -1,0 +1,414 @@
+{
+  "config": {
+    "argv": [
+      "/home/pkarw/.local/share/mise/installs/node/24.22.3/bin/node",
+      "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/node_modules/.bin/playwright",
+      "test",
+      "--config",
+      ".ai/qa/tests/playwright.config.ts"
+    ],
+    "configFile": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/tests/playwright.config.ts",
+    "rootDir": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/artifacts",
+        "repeatEach": 1,
+        "retries": 1,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "integration",
+        "name": "integration",
+        "testDir": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471",
+        "testIgnore": [
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/.mercato/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.claude/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.codex/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/tmp/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/cezar/**",
+          "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/create-app/template/**"
+        ],
+        "testMatch": [
+          "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts"
+        ],
+        "timeout": 20000
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/results.json"
+        }
+      ],
+      [
+        "html",
+        {
+          "outputFolder": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/test-results/html",
+          "open": "never"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "missing",
+    "updateSourceMethod": "patch",
+    "version": "1.61.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+      "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "TC-AUTH-016: Rate Limiting on Authentication Endpoints",
+          "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+          "line": 19,
+          "column": 6,
+          "specs": [
+            {
+              "title": "login rate limit — returns 429 after exceeding compound limit",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 20000,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "Uses the default endpoint quotas",
+                      "location": {
+                        "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                        "line": 20,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T19:19:59.209Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "Uses the default endpoint quotas",
+                          "location": {
+                            "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                            "line": 20,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                }
+              ],
+              "id": "493db0beaba1165540d0-8d7ad87c7147d04287bb",
+              "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+              "line": 50,
+              "column": 3
+            },
+            {
+              "title": "login rate limit — different emails get independent limits",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 20000,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "Uses the default endpoint quotas",
+                      "location": {
+                        "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                        "line": 20,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T19:19:59.209Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "Uses the default endpoint quotas",
+                          "location": {
+                            "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                            "line": 20,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                }
+              ],
+              "id": "493db0beaba1165540d0-f1744bc360fe9b6f98a4",
+              "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+              "line": 76,
+              "column": 3
+            },
+            {
+              "title": "password reset rate limit — returns 429 after exceeding compound limit",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 20000,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "Uses the default endpoint quotas",
+                      "location": {
+                        "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                        "line": 20,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T19:19:59.209Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "Uses the default endpoint quotas",
+                          "location": {
+                            "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                            "line": 20,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                }
+              ],
+              "id": "493db0beaba1165540d0-6f75d328269532d4b168",
+              "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+              "line": 101,
+              "column": 3
+            },
+            {
+              "title": "login — successful login resets compound counter",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 20000,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "Uses the default endpoint quotas",
+                      "location": {
+                        "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                        "line": 20,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T19:19:59.209Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "Uses the default endpoint quotas",
+                          "location": {
+                            "file": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+                            "line": 20,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                }
+              ],
+              "id": "493db0beaba1165540d0-968e499060a233a87a28",
+              "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+              "line": 126,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "TC-AUTH-016: default proxy depth rate-limit fixture",
+          "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+          "line": 156,
+          "column": 6,
+          "specs": [
+            {
+              "title": "staff login enforces the shared fallback quota across identifiers",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 20000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 707,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T19:19:59.209Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "native-readiness-reuse",
+                          "contentType": "application/json",
+                          "body": "ewogICJzdGF0dXMiOiAicnVubmluZyIsCiAgImJhc2VVcmwiOiAiaHR0cDovLzEyNy4wLjAuMTo0Mjg1MyIsCiAgInJldXNlZCI6IHRydWUsCiAgInBpZCI6IDExOTAxMTgsCiAgImxvZ1BhdGgiOiAiL2hvbWUvcGthcncvUHJvamVjdHMvb3Blbi1tZXJjYXRvLy5haS9jZXphci93b3JrdHJlZXMvMmM1NTdmZWMtMGRmZS00ZTc1LWJmOTUtMmI2ZDUzMWRmNDcxLy5haS9xYS9lcGhlbWVyYWwtZW52LmxvZyIsCiAgInN0YXRlUGF0aCI6ICIvaG9tZS9wa2Fydy9Qcm9qZWN0cy9vcGVuLW1lcmNhdG8vLmFpL2NlemFyL3dvcmt0cmVlcy8yYzU1N2ZlYy0wZGZlLTRlNzUtYmY5NS0yYjZkNTMxZGY0NzEvLmFpL3FhL2VwaGVtZXJhbC1lbnYuanNvbiIKfQo="
+                        }
+                      ]
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "493db0beaba1165540d0-48302ac89d76f8916a2a",
+              "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+              "line": 160,
+              "column": 5
+            },
+            {
+              "title": "portal login enforces the shared fallback quota across identifiers",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 20000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "integration",
+                  "projectName": "integration",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 656,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-17T19:19:59.930Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "native-readiness-reuse",
+                          "contentType": "application/json",
+                          "body": "ewogICJzdGF0dXMiOiAicnVubmluZyIsCiAgImJhc2VVcmwiOiAiaHR0cDovLzEyNy4wLjAuMTo0Mjg1MyIsCiAgInJldXNlZCI6IHRydWUsCiAgInBpZCI6IDExOTAxMTgsCiAgImxvZ1BhdGgiOiAiL2hvbWUvcGthcncvUHJvamVjdHMvb3Blbi1tZXJjYXRvLy5haS9jZXphci93b3JrdHJlZXMvMmM1NTdmZWMtMGRmZS00ZTc1LWJmOTUtMmI2ZDUzMWRmNDcxLy5haS9xYS9lcGhlbWVyYWwtZW52LmxvZyIsCiAgInN0YXRlUGF0aCI6ICIvaG9tZS9wa2Fydy9Qcm9qZWN0cy9vcGVuLW1lcmNhdG8vLmFpL2NlemFyL3dvcmt0cmVlcy8yYzU1N2ZlYy0wZGZlLTRlNzUtYmY5NS0yYjZkNTMxZGY0NzEvLmFpL3FhL2VwaGVtZXJhbC1lbnYuanNvbiIKfQo="
+                        }
+                      ]
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "493db0beaba1165540d0-7a2db410c58b71e2afa2",
+              "file": "packages/core/src/modules/auth/__integration__/TC-AUTH-016.spec.ts",
+              "line": 160,
+              "column": 5
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-17T19:19:50.182Z",
+    "duration": 10428.65,
+    "expected": 2,
+    "skipped": 4,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}
