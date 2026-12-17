@@ -106,12 +106,14 @@ test.describe('TC-WMS-046: order holds follow a warehouse reassignment', () => {
 
     let productId: string | null = null
     let orderId: string | null = null
+    let variantId: string | null = null
     const warehouseIds: string[] = []
     const locationIds: string[] = []
+    const stockedBins: Array<{ warehouseId: string; locationId: string }> = []
 
     try {
       productId = await createProductFixture(request, adminToken, { title: `QA reassign ${stamp}`, sku: `QA-WMS-046-${stamp}` })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `QA reassign variant ${stamp}`,
         sku: `QA-WMS-046-V-${stamp}`,
@@ -144,6 +146,7 @@ test.describe('TC-WMS-046: order holds follow a warehouse reassignment', () => {
           referenceId: randomUUID(),
           performedBy: scope.userId,
         })
+        stockedBins.push({ warehouseId, locationId })
       }
       const [oldWarehouseId, newWarehouseId] = warehouseIds
 
@@ -181,6 +184,21 @@ test.describe('TC-WMS-046: order holds follow a warehouse reassignment', () => {
       }
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
       await drainIntegrationQueue('events').catch(() => undefined)
+      for (const bin of stockedBins) {
+        await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+          token: adminToken,
+          data: {
+            ...scope,
+            ...bin,
+            catalogVariantId: variantId,
+            delta: -10,
+            reason: 'TC-WMS-046 cleanup',
+            referenceType: 'manual',
+            referenceId: randomUUID(),
+            performedBy: scope.userId,
+          },
+        }).catch(() => undefined)
+      }
       for (const locationId of locationIds) {
         await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       }
