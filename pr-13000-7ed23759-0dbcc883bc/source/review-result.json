@@ -1,0 +1,34 @@
+{
+  "head": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+  "base": "ec3f86a713571ff709b1664b3cd19914620891d4",
+  "status": "complete-source-review",
+  "sourceOnlyVerdict": "approve",
+  "sourceFindings": [],
+  "clearedFindings": [
+    "M1 duplicate PG DDL",
+    "M2 weakened negative query assertions"
+  ],
+  "currentFinalQualification": true,
+  "productionSourceMerge": "0dbcc883bc77462325857c9e2aaa3825f57c5ca1",
+  "productionParity": "Entire 0dbcc..25bb delta is five test/docs files; production and native suite/helpers/config unchanged",
+  "reportsSha256": {
+    "final-source-pass-1-25bb9092af-correctness-security.md": "7e3de17ab7aed38f037e842384198f69b97d9cba6268f690dddd6bf07e4bc4f2",
+    "final-source-pass-2-25bb9092af-concurrency-replay-compatibility.md": "e96c59ad949f8d2944dd51e16adb5ba7a4bf959c3f9eb5c53f41530f6bdf8f35",
+    "final-source-pass-3-25bb9092af-inherited-findings-tests-scope.md": "e127f783a35a96875cd4fb5826a70f1ade22d775558d9bd54014d3ee181c3a0e"
+  },
+  "manifest": "exact-25bb-manifest.json",
+  "testsExecutedByReviewer": [],
+  "nativeApproval": false,
+  "githubReviewPosted": false,
+  "mergeApproval": false,
+  "hostedLimits": {
+    "counts": {
+      "in_progress": 11,
+      "skipped": 2,
+      "neutral": 1,
+      "success": 6
+    },
+    "failedOrCancelled": []
+  },
+  "notes": "Prior d546 changes reports and fabad qualification remain historical; final reports explicitly close M1/M2 without relabeling supplied tests/native evidence."
+}
