@@ -1,6 +1,6 @@
 # CSV regional export supersession
 
-Status: complete
+Status: in-progress
 Engine: om-auto-create-pr (steps: 6, --loop: no)
 Claim-Run: 2f627d0c-e4eb-45b2-b1eb-45c8e7a27056
 Source: #11951 at 3dda0c1840fe73574b1b3968ff28a0e906664a88
@@ -66,3 +66,14 @@ PR: #12976
 - Fresh main `9fc524a3b7bff2db8a359d0f629793d9a4190f1c` adds export-audit instrumentation. A read-only merge preview retains both it and this regional mode; no base merge was performed. Native execution is pinned to base50a0, so hosted CI must still verify the current combined main.
 - This run publishes source COMMENT evidence, not native approval. Human review/QA and desktop Excel execution remain explicit follow-up checks on the replacement. No CI-green or universal spreadsheet autodetection claim is made.
 - Tracker closure is credited supersession, preserving the original head branch. Ownership release is the final tracker operation after this checkpoint; the final parent report records the observed terminal comments/refs rather than treating this plan as proof of release.
+
+## Phase 3: Bounded current-base CI follow-up (91b7e812)
+
+Authorized continuation on existing PR #12976 at `3330f47051319a9fb7c23928f062f5157a875c58`; preserve credited commits, released predecessor claims and source #11951 branch. The test-local CSV parser is already fixed in that head and must not be duplicated. Retained pkarw assignment is an acknowledged handoff; this run owns a new atomic claim.
+
+- [ ] 3.1 Verify the live head/base, complete claim history/reset and trust, exact failing CI logs, and upstream #13002 changes and passing jobs.
+- [ ] 3.2 Merge the latest actual PR base into this isolated PR branch without rewriting history, retaining formula/header hardening, default comma, opt-in semicolon/BOM, five locales, permissions, export auditing and every parser assertion.
+- [ ] 3.3 Review the final combined CSV diff and inherited findings; use exact-head hosted checks first and only scoped local fallback when unavailable. Rerun four current native cases if this continuation changes fixture/parser inputs; historical three QA rounds remain at `943a6d50ae`.
+- [ ] 3.4 Publish exact-head source review, honest CI/QA limits and parent artifacts; stop owned resources and release only this run's exact claim last. CI follow-up is bounded to configured 40 minutes; pending CI is never a pass or merge authorization.
+
+This continuation does not merge the PR, reopen #11951, change defaults/dependencies/workflows/governance, waive checks, grant independent approval or claim historical QA on a new head. The older completion evidence above remains attributed to its original revisions.
