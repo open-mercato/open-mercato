@@ -469,13 +469,20 @@ async function upsertBalanceBucket(
   scope: Scope,
   input: BalanceBucketInput,
   moveSource?: InventoryBalance,
+  beforeCreate?: () => Promise<void>,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await lockBalanceBucket(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  return { balance: await createBalanceBucket(em, scope, input, moveSource), created: true }
+  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
 }
 
-async function createBalanceBucket(em: EntityManager, scope: Scope, input: BalanceBucketInput, moveSource?: InventoryBalance): Promise<InventoryBalance> {
+async function createBalanceBucket(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucketInput,
+  moveSource?: InventoryBalance,
+  beforeCreate?: () => Promise<void>,
+): Promise<InventoryBalance> {
   if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
@@ -498,6 +505,7 @@ async function createBalanceBucket(em: EntityManager, scope: Scope, input: Balan
       throw new CrudHttpError(422, { error: 'invalid_lot' })
     }
   }
+  if (beforeCreate) await beforeCreate()
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -514,6 +522,29 @@ async function createBalanceBucket(em: EntityManager, scope: Scope, input: Balan
   em.persist(balance)
   await em.flush()
   return balance
+}
+
+async function enforceTrackingForNewBucket(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucketInput,
+): Promise<void> {
+  const profile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    {
+      catalogVariantId: input.catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  enforceInventoryTrackingRequirements(profile, {
+    lotId: input.lotId ?? null,
+    serialNumber: input.serialNumber ?? null,
+  })
 }
 
 async function resolveReceivedAtForBalance(
@@ -895,13 +926,16 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope)
       }
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+      const bucket = {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
-      })
+      }
+      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, bucket, undefined, () =>
+        enforceTrackingForNewBucket(trx, scope, bucket),
+      )
       const delta = input.delta
       const performedAt = input.performedAt ?? new Date()
       const movementInput: MovementMutationInput = {
@@ -948,7 +982,12 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
-      if (delta > 0) assertLocationAcceptsStock(location)
+      if (delta > 0) {
+        assertLocationAcceptsStock(location)
+        if (!balanceWasNew) {
+          await enforceTrackingForNewBucket(trx, scope, bucket)
+        }
+      }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1491,7 +1530,14 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope)
       }
-      const existingBalance = await lockBalanceBucket(trx, scope, input)
+      const bucket: BalanceBucketInput = {
+        warehouseId: input.warehouseId,
+        locationId: input.locationId,
+        catalogVariantId: input.catalogVariantId,
+        lotId: input.lotId,
+        serialNumber: input.serialNumber,
+      }
+      const existingBalance = await lockBalanceBucket(trx, scope, bucket)
       const currentOnHand = decimalToString(existingBalance?.quantityOnHand ?? '0')
       const movementKey = (quantity: number) => buildMovementIdempotencyKey({
         referenceType: 'manual',
@@ -1504,7 +1550,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         serialNumber: input.serialNumber,
         quantity,
       })
-      const replay = (movement: InventoryMovement, quantity: number) => ({
+      const replay = (movement: InventoryMovement, quantity: number, balanceEntity: InventoryBalance | null) => ({
         adjustmentDelta: toNumericString(quantity),
         movementId: movement.id,
         warehouseId: input.warehouseId,
@@ -1512,7 +1558,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         movementEntity: movement,
-        balanceEntity: existingBalance,
+        balanceEntity,
         balanceAction: 'updated' as const,
         idempotentReplay: true as const,
       })
@@ -1520,11 +1566,14 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         const reviewedDelta = input.countedQuantity - toNumber(input.expectedOnHand)
         if (input.autoAdjust && reviewedDelta !== 0) {
           const priorMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(reviewedDelta))
-          if (priorMovement) return replay(priorMovement, reviewedDelta)
+          if (priorMovement) return replay(priorMovement, reviewedDelta, existingBalance)
         }
         throw new CrudHttpError(409, { error: 'stale_balance', currentOnHand })
       }
-      const balance = existingBalance ?? await createBalanceBucket(trx, scope, input)
+      const balanceWasNew = !existingBalance
+      const balance = existingBalance ?? await createBalanceBucket(trx, scope, bucket, undefined, () =>
+        enforceTrackingForNewBucket(trx, scope, bucket),
+      )
       const delta = input.countedQuantity - toNumber(currentOnHand)
       if (delta === 0) {
         return {
@@ -1561,8 +1610,13 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         metadata: input.metadata ?? null,
       }
       const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(delta))
-      if (existingMovement) return replay(existingMovement, delta)
-      if (delta > 0) assertLocationAcceptsStock(location)
+      if (existingMovement) return replay(existingMovement, delta, balance)
+      if (delta > 0) {
+        assertLocationAcceptsStock(location)
+        if (!balanceWasNew) {
+          await enforceTrackingForNewBucket(trx, scope, bucket)
+        }
+      }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
@@ -1575,7 +1629,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       // Persist movement before setting on-hand so a unique-constraint replay cannot
       // skew the balance and still report idempotentReplay: false.
       const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
-      if (idempotentReplay) return replay(movement, delta)
+      if (idempotentReplay) return replay(movement, delta, balance)
       setNumeric(
         balance as unknown as Record<string, unknown>,
         'quantityOnHand',

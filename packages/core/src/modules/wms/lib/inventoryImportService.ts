@@ -17,6 +17,7 @@ import {
   InventoryBalance,
   InventoryLot,
   InventoryMovement,
+  ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
 } from '../data/entities'
@@ -28,6 +29,7 @@ import type {
   InventoryImportValidateInput,
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope } from '../commands/shared'
+import { resolveInventoryTrackingError } from './inventoryTrackingValidation'
 import type { InventoryImportRawRow } from './inventoryImportCsv'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from './inventoryImportIdentity'
 
@@ -311,7 +313,7 @@ async function loadCurrentOnHand(
     lotId?: string
     serialNumber?: string
   },
-): Promise<number> {
+): Promise<number | null> {
   const balance = await findOneWithDecryption(
     em,
     InventoryBalance,
@@ -327,7 +329,25 @@ async function loadCurrentOnHand(
     undefined,
     scope,
   )
-  return balance ? toNumber(balance.quantityOnHand) : 0
+  return balance ? toNumber(balance.quantityOnHand) : null
+}
+
+async function loadTrackingProfile(
+  em: EntityManager,
+  scope: ImportScope,
+  catalogVariantId: string,
+  cache: Map<string, ProductInventoryProfile | null>,
+) {
+  if (cache.has(catalogVariantId)) return cache.get(catalogVariantId) ?? null
+  const profile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    { catalogVariantId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  cache.set(catalogVariantId, profile)
+  return profile
 }
 
 async function verifyApplyRowDeltas(
@@ -356,13 +376,13 @@ async function verifyApplyRowDeltas(
   // against the current balance to guard against staleness between validate/apply.
   const recalculated: InventoryImportApplyRowInput[] = []
   for (const row of rows) {
-    const currentOnHand = await loadCurrentOnHand(em, scope, {
+    const currentOnHand = (await loadCurrentOnHand(em, scope, {
       warehouseId: row.warehouseId,
       locationId: row.locationId,
       catalogVariantId: row.catalogVariantId,
       lotId: row.lotId,
       serialNumber: row.serialNumber,
-    })
+    })) ?? 0
     const serverDelta = row.quantity - currentOnHand
     if (Math.abs(serverDelta - row.delta) > 0.000001) {
       throw new CrudHttpError(400, {
@@ -392,6 +412,7 @@ export async function validateInventoryImport(
   const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
   const importBatchId = input.importBatchId ?? randomUUID()
   const seenBuckets = new Map<string, number>()
+  const trackingProfileCache = new Map<string, ProductInventoryProfile | null>()
   const rows: InventoryImportRowResult[] = []
 
   for (let index = 0; index < input.rows.length; index += 1) {
@@ -453,13 +474,14 @@ export async function validateInventoryImport(
     }
 
     const serialNumber = raw.serialNumber?.trim() || undefined
-    const currentOnHand = await loadCurrentOnHand(em, scope, {
+    const existingOnHand = await loadCurrentOnHand(em, scope, {
       warehouseId: warehouse.id,
       locationId: location.id,
       catalogVariantId: variant.id,
       lotId: lot?.id,
       serialNumber,
     })
+    const currentOnHand = existingOnHand ?? 0
     // Additive mode (default): quantity is the amount to receive into this bucket,
     // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
     // quantity as the target on-hand balance instead, so it can also reduce stock.
@@ -520,6 +542,22 @@ export async function validateInventoryImport(
       }
       if (currentOnHand > 0 && Math.sign(delta) !== 0) {
         warnings.push('overwriting_existing_balance')
+      }
+    }
+
+    const wouldIncreaseUntrackedBucket = existingOnHand === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
+    if (wouldIncreaseUntrackedBucket) {
+      const trackingError = resolveInventoryTrackingError(
+        await loadTrackingProfile(em, scope, variant.id, trackingProfileCache),
+        {
+          lotId: lot?.id,
+          serialNumber,
+        },
+      )
+      if (trackingError) {
+        errors.push(trackingError)
+        rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })
+        continue
       }
     }
 
