@@ -1,0 +1,24 @@
+{
+  "head": "9ec48e290b4c6f097e11b695090fc106b230b07c",
+  "node": "v24.22.3",
+  "ownerPid": 1190118,
+  "appPid": 1203685,
+  "startedAt": "2026-12-17T19:18:40.989Z",
+  "baseUrl": "http://127.0.0.1:42853",
+  "databaseFingerprint": "ede20d96e334a58459e8d1820a44a7204e8b73837d6cbf4547ae48e1c1f8da45",
+  "dbContainerId": "4f0a4f7c1961",
+  "privateDisposable": true,
+  "cache": {
+    "strategy": "sqlite",
+    "path": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/.ai/qa/ephemeral-cache.sqlite",
+    "owned": true,
+    "inode": 44802749
+  },
+  "queue": {
+    "strategy": "local",
+    "path": "/home/pkarw/Projects/open-mercato/.ai/cezar/worktrees/2c557fec-0dfe-4e75-bf95-2b6d531df471/apps/mercato/.mercato/queue",
+    "owned": true,
+    "inode": 44804009,
+    "externalRoutes": false
+  }
+}
