@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import type { EntityName } from '@mikro-orm/core'
 import { z } from 'zod'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import { createRecordAccess, type RecordAccess } from '@open-mercato/shared/lib/access/facade'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -183,9 +184,21 @@ type ReadBatchContext = {
   checks: Map<string, Promise<boolean>>
   superAdminUsers?: Promise<Set<string>>
   leaveTarget?: Promise<Record<string, unknown> | null>
+  customTarget?: Promise<{ entityType: string; classification: Awaited<ReturnType<typeof classifyCustomEntity>> } | null>
+  roleAclTarget?: Promise<{ roleId: string } | null>
 }
 
-export async function filterRecordLockTargetReaders(
+export function filterRecordLockTargetReaders(
+  em: EntityManager,
+  rbac: Pick<RbacService, 'loadAclWithEntityManager' | 'loadAclsForUsersWithEntityManager'> | null,
+  input: Omit<ReadTarget, 'userId'>,
+  userIds: readonly string[],
+  resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
+): Promise<string[]> {
+  return runOnPrimary(() => filterTargetReaders(em, rbac, input, userIds, resolveRecordAccess))
+}
+
+async function filterTargetReaders(
   em: EntityManager,
   rbac: Pick<RbacService, 'loadAclWithEntityManager' | 'loadAclsForUsersWithEntityManager'> | null,
   input: Omit<ReadTarget, 'userId'>,
@@ -259,7 +272,7 @@ export async function canReadRecordLockTarget(
   input: ReadTarget,
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
 ): Promise<boolean> {
-  return canReadTarget(em, rbac, input, resolveRecordAccess)
+  return runOnPrimary(() => canReadTarget(em, rbac, input, resolveRecordAccess))
 }
 
 async function canReadTarget(
@@ -323,15 +336,21 @@ async function canReadTarget(
     const entityId = `${input.resourceKind.split('.')[0]}:${policy.entity.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`
 
     if (policy.entity === 'CustomEntityStorage') {
-      const records = await findWithDecryption(readEm, entity,
-        { entityId: resourceId, tenantId, organizationId, deletedAt: null },
-        { fields: ['id', 'entityType'], limit: 2 }, targetScope)
-      const entityType = records[0]?.entityType
-      if (records.length !== 1 || typeof entityType !== 'string') return false
-      const classification = await classifyCustomEntity(readEm, entityType, targetScope)
-      return classification.kind === 'custom' && (
-        !classification.restricted || authorizeFeatures([`entities.records.${entityType}.view`], grants)
-      ) && await recordAccess.assertReadable(entityType, subject, [resourceId])
+      const loadCustomTarget = async () => {
+        const records = await findWithDecryption(readEm, entity,
+          { entityId: resourceId, tenantId, organizationId, deletedAt: null },
+          { fields: ['id', 'entityType'], limit: 2 }, targetScope)
+        const entityType = records[0]?.entityType
+        if (records.length !== 1 || typeof entityType !== 'string') return null
+        return { entityType, classification: await classifyCustomEntity(readEm, entityType, targetScope) }
+      }
+      const pending = batch?.customTarget ?? loadCustomTarget()
+      if (batch) batch.customTarget = pending
+      const target = await pending
+      if (!target) return false
+      return target.classification.kind === 'custom' && (
+        !target.classification.restricted || authorizeFeatures([`entities.records.${target.entityType}.view`], grants)
+      ) && await recordAccess.assertReadable(target.entityType, subject, [resourceId])
     }
 
     const where: Record<string, unknown> = {
@@ -387,11 +406,23 @@ async function canReadTarget(
       if ((await check).has(resourceId)) return false
     }
     if (policy.entity === 'RoleAcl') {
-      const target = await findOneWithDecryption(readEm, RoleAcl, {
-        id: resourceId, tenantId, deletedAt: null, role: { tenantId, deletedAt: null },
-      }, { fields: ['id', 'role'] }, targetScope)
-      return Boolean(target && (acl.isSuperAdmin || !await isRoleEffectivelySuperAdmin(readEm, target.role.id)))
-        && await recordAccess.assertReadable(entityId, subject, [resourceId])
+      const loadRoleAcl = async () => {
+        const target = await findOneWithDecryption(readEm, RoleAcl, {
+          id: resourceId, tenantId, deletedAt: null, role: { tenantId, deletedAt: null },
+        }, { fields: ['id', 'role'] }, targetScope)
+        return target ? { roleId: target.role.id } : null
+      }
+      const pending = batch?.roleAclTarget ?? loadRoleAcl()
+      if (batch) batch.roleAclTarget = pending
+      const target = await pending
+      if (!target) return false
+      if (!acl.isSuperAdmin) {
+        const key = `role:${target.roleId}`
+        const check = batch?.checks.get(key) ?? isRoleEffectivelySuperAdmin(readEm, target.roleId)
+        batch?.checks.set(key, check)
+        if (await check) return false
+      }
+      return recordAccess.assertReadable(entityId, subject, [resourceId])
     }
 
     const targetKey = JSON.stringify([policy.entity, where])

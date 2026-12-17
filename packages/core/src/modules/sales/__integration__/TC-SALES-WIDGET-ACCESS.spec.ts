@@ -51,6 +51,8 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
   const homeFeatures = [...widgetGrants, 'sales.orders.view', 'sales.quotes.view']
   const actor = await createMultiOrgAdmin(request, { label: 'sales-widget-organizations', features: homeFeatures })
   let siblingRoleId: string | null = null
+  let visibilityRoleId: string | null = null
+  const documents: Array<{ kind: 'orders' | 'quotes'; id: string; organizationId: string }> = []
 
   try {
     const siblingOrgId = expectId(actor.otherOrgId, 'Sibling organization')
@@ -68,9 +70,15 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
       organizations: [actor.homeOrgId],
       features: homeFeatures,
     })
+    visibilityRoleId = await createRoleFixture(request, superadminToken, {
+      tenantId: actor.tenantId, name: `qa-sales-widget-visibility-${randomUUID()}`,
+    })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: visibilityRoleId, organizations: null, features: widgetGrants,
+    })
     const assignment = await apiRequest(request, 'PUT', '/api/auth/users', {
       token: superadminToken,
-      data: { id: actor.userId, roles: [actor.roleId, siblingRoleId] },
+      data: { id: actor.userId, roles: [actor.roleId, siblingRoleId, visibilityRoleId] },
     })
     expect(assignment.status()).toBe(200)
 
@@ -83,8 +91,43 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
     expect((await apiRequestWithSelectedOrg(request, 'GET', orders, options)).status()).toBe(200)
     expect((await apiRequestWithSelectedOrg(request, 'GET', `${orders}${siblingScope}`, options)).status()).toBe(403)
     expect((await apiRequestWithSelectedOrg(request, 'GET', `${quotes}${siblingScope}`, options)).status()).toBe(200)
+
+    for (const organizationId of [actor.homeOrgId, siblingOrgId]) {
+      for (const kind of ['orders', 'quotes'] as const) {
+        const created = await apiRequestWithSelectedOrg(request, 'POST', `/api/sales/${kind}`, {
+          token: superadminToken, selectedOrgId: organizationId,
+          data: {
+            currencyCode: 'USD',
+            lines: [{ currencyCode: 'USD', quantity: 1, name: `Scope ${randomUUID()}`, unitPriceNet: 0, unitPriceGross: 0 }],
+          },
+        })
+        expect(created.ok(), `Create ${kind}: ${created.status()}`).toBe(true)
+        const body = await readJsonSafe<{ id: string }>(created)
+        documents.push({ kind, id: expectId(body?.id, 'Created sales document'), organizationId })
+      }
+    }
+    const allOptions = { token, selectedOrgId: '__all__' }
+    for (const [kind, path] of [['orders', orders], ['quotes', quotes]] as const) {
+      const response = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
+      expect(response.status()).toBe(200)
+      const body = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
+      const ids = body?.items.map((item) => item.id) ?? []
+      for (const document of documents.filter((candidate) => candidate.kind === kind)) {
+        if (kind === 'quotes' || document.organizationId === actor.homeOrgId) expect(ids).toContain(document.id)
+        else expect(ids).not.toContain(document.id)
+      }
+    }
+    expect((await apiRequestWithSelectedOrg(request, 'GET', `${orders}${siblingScope}`, allOptions)).status()).toBe(403)
+
   } finally {
+    for (const document of documents.reverse()) {
+      const removed = await apiRequestWithSelectedOrg(request, 'DELETE', `/api/sales/${document.kind}?id=${document.id}`, {
+        token: superadminToken, selectedOrgId: document.organizationId,
+      })
+      expect([200, 404]).toContain(removed.status())
+    }
     await actor.cleanup()
     await deleteRoleIfExists(request, superadminToken, siblingRoleId)
+    await deleteRoleIfExists(request, superadminToken, visibilityRoleId)
   }
 })
