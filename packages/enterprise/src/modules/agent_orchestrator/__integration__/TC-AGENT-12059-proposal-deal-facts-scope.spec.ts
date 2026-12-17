@@ -123,19 +123,22 @@ test.describe('TC-AGENT-12059: proposal facts deal lookup enforces CRM permissio
       dealAId = await createDealFixture(request, dealCreator.token, {
         title: secretDealTitle,
       })
-      const shortRef = dealAId.slice(0, 8)
+      const shortRef = dealAId.slice(0, 8).toUpperCase()
 
       const allowedViewer = await createActor('allowed', orgAId, [
         'agent_orchestrator.proposals.view',
+        'agent_orchestrator.agents.view',
         'agent_orchestrator.trace.view',
         'customers.deals.view',
       ])
       const deniedViewer = await createActor('no-crm', orgAId, [
         'agent_orchestrator.proposals.view',
+        'agent_orchestrator.agents.view',
         'agent_orchestrator.trace.view',
       ])
       const crossOrgViewer = await createActor('other-org', orgBId, [
         'agent_orchestrator.proposals.view',
+        'agent_orchestrator.agents.view',
         'agent_orchestrator.trace.view',
         'customers.deals.view',
       ])
