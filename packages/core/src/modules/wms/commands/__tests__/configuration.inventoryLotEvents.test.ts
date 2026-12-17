@@ -2,7 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
-import { metadata as availabilityCacheLotMetadata } from '../../subscribers/invalidate-availability-cache-lot'
+import { metadata as availabilityCacheMetadata } from '../../subscribers/invalidate-availability-cache'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -147,7 +147,7 @@ describe('WMS inventory lot events', () => {
 
   it('routes every lot event to the availability cache invalidation subscriber', () => {
     for (const eventId of ['wms.inventory_lot.created', 'wms.inventory_lot.updated', 'wms.inventory_lot.deleted']) {
-      expect(matchEventPattern(eventId, availabilityCacheLotMetadata.event)).toBe(true)
+      expect(matchEventPattern(eventId, availabilityCacheMetadata.event)).toBe(true)
     }
   })
 

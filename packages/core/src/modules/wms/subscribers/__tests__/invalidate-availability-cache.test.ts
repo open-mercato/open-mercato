@@ -5,7 +5,6 @@ import { WMS_AVAILABILITY_CACHE_TAG, computeAvailabilityCached } from '../../lib
 import balanceSubscriber, { metadata as balanceMetadata } from '../invalidate-availability-cache'
 import policySubscriber, { metadata as policyMetadata } from '../invalidate-availability-cache-policy'
 import profileSubscriber, { metadata as profileMetadata } from '../invalidate-availability-cache-profile'
-import lotSubscriber, { metadata as lotMetadata } from '../invalidate-availability-cache-lot'
 
 function makeContext() {
   const deleteByTags = jest.fn().mockResolvedValue(1)
@@ -26,7 +25,7 @@ describe('wms availability cache invalidation subscribers', () => {
     ['inventory balance', balanceSubscriber, balanceMetadata.event, 'wms.inventory_balance.updated'],
     ['availability policy', policySubscriber, policyMetadata.event, 'availability.policy.updated'],
     ['inventory profile', profileSubscriber, profileMetadata.event, 'wms.inventory_profile.updated'],
-    ['inventory lot', lotSubscriber, lotMetadata.event, 'wms.inventory_lot.updated'],
+    ['inventory lot', balanceSubscriber, balanceMetadata.event, 'wms.inventory_lot.updated'],
   ])('drops the tenant availability cache when an %s changes', async (_label, subscriber, pattern, eventId) => {
     expect(matchEventPattern(eventId, pattern)).toBe(true)
     const { ctx, deleteByTags } = makeContext()
@@ -71,7 +70,7 @@ describe('wms availability cache invalidation subscribers', () => {
     const warmed = await computeAvailabilityCached(em, container, query)
     expect(warmed.byItem['p1:v1'].isAuthoritative).toBe(false)
 
-    await lotSubscriber({ id: 'lot-1', tenantId: 'tenant-1', organizationId: 'org-1' }, container)
+    await balanceSubscriber({ id: 'lot-1', tenantId: 'tenant-1', organizationId: 'org-1' }, container)
     expect(cache.deleteByTags).toHaveBeenCalledWith([WMS_AVAILABILITY_CACHE_TAG])
 
     const afterHold = await computeAvailabilityCached(em, container, query)
@@ -79,7 +78,7 @@ describe('wms availability cache invalidation subscribers', () => {
   })
 
   it('registers a distinct subscriber id per event pattern', () => {
-    const ids = [balanceMetadata.id, policyMetadata.id, profileMetadata.id, lotMetadata.id]
+    const ids = [balanceMetadata.id, policyMetadata.id, profileMetadata.id]
     expect(new Set(ids).size).toBe(ids.length)
   })
 })
