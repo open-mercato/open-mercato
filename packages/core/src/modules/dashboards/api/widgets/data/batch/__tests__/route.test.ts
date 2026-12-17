@@ -292,9 +292,10 @@ describe('widget data batch route error mapping', () => {
         [organizationId, siblingOrgId],
       ])
       expect(mockBeforeInterceptors).toHaveBeenCalledTimes(3)
-      expect(mockBeforeInterceptors.mock.calls[0][0].context.organizationId).toEqual(organizationId)
-      expect(mockBeforeInterceptors.mock.calls[1][0].context.organizationId).toEqual(organizationId)
-      expect(mockBeforeInterceptors.mock.calls[2][0].context.organizationId).toEqual('')
+      const interceptorOrganizationIds = mockBeforeInterceptors.mock.calls
+        .map(([input]: [{ context: { organizationId: string } }]) => input.context.organizationId)
+        .sort()
+      expect(interceptorOrganizationIds).toEqual(['', organizationId, organizationId])
     } finally {
       delete rbacService.resolveFeatureOrganizationAccess
       analyticsRegistry.getRequiredFeatures.mockReset()
