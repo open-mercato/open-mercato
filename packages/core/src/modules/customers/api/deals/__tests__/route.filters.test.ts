@@ -20,6 +20,7 @@ function createDealFilterContext(rows: Array<{ id: string }>, url = 'https://exa
     request: new Request(url),
     container: {
       resolve: (key: string) => {
+        if (key === 'moduleConfigService') return undefined
         if (key !== 'em') throw new Error(`Unexpected container key: ${key}`)
         return em
       },

@@ -77,6 +77,7 @@ function makeMutationCtx(options: {
   const em = options.em ?? { findOne: jest.fn() }
   const container: FakeContainer = {
     resolve: jest.fn((name: string) => {
+      if (name === 'moduleConfigService') return undefined
       if (name === 'em') return em
       throw new Error(`unexpected resolve: ${name}`)
     }),

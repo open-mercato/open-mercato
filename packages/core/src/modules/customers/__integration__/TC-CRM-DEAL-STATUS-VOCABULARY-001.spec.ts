@@ -108,10 +108,12 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
   let otherTenantToken = ''
   let managerToken = ''
   let viewerToken = ''
+  let secondManagerToken = ''
   let tenantId: string | null = null
   let organizationId: string | null = null
   let roleId: string | null = null
   let managerId: string | null = null
+  let secondManagerId: string | null = null
   let viewerId: string | null = null
   let managerEmail = ''
   let fixturePassword = ''
@@ -149,6 +151,11 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
     managerId = await createUserFixture(request, superToken, {
       email: managerEmail, password: fixturePassword, organizationId, roles: [roleId],
     })
+    const secondManagerEmail = `vocabulary-second-manager-${stamp}@example.com`
+    secondManagerId = await createUserFixture(request, superToken, {
+      email: secondManagerEmail, password: fixturePassword, organizationId, roles: [roleId],
+    })
+    secondManagerToken = await getAuthToken(request, secondManagerEmail, fixturePassword)
     const viewerEmail = `vocabulary-viewer-${stamp}@example.com`
     viewerId = await createUserFixture(request, superToken, {
       email: viewerEmail, password: fixturePassword, organizationId, roles: [],
@@ -171,6 +178,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
 
   test.afterAll(async ({ request }) => {
     await deleteUserIfExists(request, superToken, viewerId)
+    await deleteUserIfExists(request, superToken, secondManagerId)
     await deleteUserIfExists(request, superToken, managerId)
     await deleteRoleIfExists(request, superToken, roleId)
     await deleteOrganizationIfExists(request, superToken, organizationId)
@@ -225,14 +233,14 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
     expect(await readSettings(request, managerToken)).toEqual(baseline)
   })
 
-  test('allows exactly one of two simultaneous writes with the same version', async ({ request }) => {
+  test('allows exactly one of two actors writing simultaneously with the same version', async ({ request }) => {
     const current = await saveSettings(request, managerToken, VOCABULARY)
     const alternatives = [
       { ...VOCABULARY, won: ['delivered', 'acquired'] },
       { ...VOCABULARY, closed: ['archived', 'finished'] },
     ]
-    const responses = await Promise.all(alternatives.map((vocabulary) => apiRequest(request, 'PUT', SETTINGS_PATH, {
-      token: managerToken,
+    const responses = await Promise.all(alternatives.map((vocabulary, index) => apiRequest(request, 'PUT', SETTINGS_PATH, {
+      token: index === 0 ? managerToken : secondManagerToken,
       data: { vocabulary },
       headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: current.updatedAt! },
     })))
@@ -323,8 +331,10 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       const expectSummaryMetrics = async (dealsClosed: number, winRate: number) => {
         const response = await apiRequest(request, 'GET', '/api/customers/deals/summary', { token: managerToken })
         expect(response.status()).toBe(200)
-        const body = await readJsonSafe<{ activeDeals: { value: number }; wonThisQuarter: { dealsClosed: number }; winRate: { value: number } }>(response)
+        const body = await readJsonSafe<{ activeDeals: { value: number }; wonThisQuarter: { dealsClosed: number; series: Array<{ valueExact: string }> }; winRate: { value: number; series: Array<{ rate: number }> } }>(response)
         expect(body).toMatchObject({ activeDeals: { value: 1 }, wonThisQuarter: { dealsClosed }, winRate: { value: winRate } })
+        expect(body?.wonThisQuarter.series.at(-1)?.valueExact).toBe(String(dealsClosed * 100))
+        expect(body?.winRate.series.at(-1)?.rate).toBe(winRate)
       }
       const expectEnrichedCompanyMetrics = async (clvAmount: number, activeStatus: string) => {
         const response = await apiRequest(request, 'GET', `/api/customers/people/${personId}/companies/enriched`, { token: managerToken })

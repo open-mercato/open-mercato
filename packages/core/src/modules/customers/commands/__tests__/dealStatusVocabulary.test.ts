@@ -2,7 +2,7 @@ import { asValue, createContainer } from 'awilix'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DEFAULT_DEAL_STATUS_VOCABULARY, dealStatusReclassificationErrorSchema, DEAL_STATUS_RECLASSIFICATION_HEADER } from '../../data/dealStatusVocabulary'
 
@@ -178,6 +178,27 @@ describe('tenant deal status vocabulary command', () => {
     else process.env.OM_OPTIMISTIC_LOCK = previousLockEnvironment
     if (previousCrudCacheEnvironment === undefined) delete process.env.ENABLE_CRUD_API_CACHE
     else process.env.ENABLE_CRUD_API_CACHE = previousCrudCacheEnvironment
+  })
+
+  it('allows only one first save when two actors opened settings before a tenant row existed', async () => {
+    const state = fixture()
+    const first = context(state, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
+    const second = { ...context(state, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION), auth: { sub: '44444444-4444-4444-8444-444444444444', tenantId, orgId: null } }
+    const alternatives = [nextVocabulary, { ...nextVocabulary, won: ['contracted'] }]
+    const results = await Promise.allSettled([
+      command.execute({ vocabulary: alternatives[0] }, first),
+      command.execute({ vocabulary: alternatives[1] }, second),
+    ])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    const rejected = results.find((result) => result.status === 'rejected')
+    expect(rejected).toBeDefined()
+    if (rejected?.status === 'rejected') {
+      expect(isCrudHttpError(rejected.reason)).toBe(true)
+      expect(rejected.reason).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    }
+    expect(committedWrites).toBe(1)
+    const winner = results.findIndex((result) => result.status === 'fulfilled')
+    expect(records.get(tenantId)?.valueJson).toEqual(alternatives[winner])
   })
 
   it('writes only the authenticated tenant and invalidates after commit', async () => {

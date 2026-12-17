@@ -64,13 +64,13 @@ PR: #12997
 ### Phase 1: Complete source integration
 
 - [x] 1.1 Publish this plan as the first commit and open an early draft replacement.
-- [ ] 1.2 Inventory all source commits, source merge resolutions and current-main overlaps; reconcile the complete feature without regressing current behavior.
-- [ ] 1.3 Add meaningful regression coverage and scoped compatibility/env-template checks.
+- [x] 1.2 Inventory all source commits, source merge resolutions and current-main overlaps; reconcile the complete feature without regressing current behavior.
+- [x] 1.3 Add meaningful regression coverage and scoped compatibility/env-template checks.
 
 ### Phase 2: Native validation and managed environment
 
-- [ ] 2.1 Prove actual resolver/app/source/output/module roots before installs/builds; use lifecycle-disabled private dependency state.
-- [ ] 2.2 Run relevant unit tests and scoped package checks; serialize required generation/builds with the cockpit heavy guard.
+- [x] 2.1 Prove actual resolver/app/source/output/module roots before installs/builds; use lifecycle-disabled private dependency state.
+- [x] 2.2 Run relevant unit tests and scoped package checks; serialize required generation/builds with the cockpit heavy guard.
 - [ ] 2.3 Prepare a managed native disposable PostgreSQL/Redis environment through the installed environment skill and descriptor; verify fixture isolation and head.
 
 ### Phase 3: Three review and QA rounds
@@ -84,3 +84,11 @@ PR: #12997
 - [ ] 4.1 Publish head-bound evidence and honest CI state; preserve human QA flags without supplying human/native selfapproval.
 - [ ] 4.2 Mark the replacement ready and close #9815 only after the requested verification gates hold; retain source branch.
 - [ ] 4.3 Stop owned resources, release exact owned claims last, publish final parent artifacts and report.
+
+## Review1 remediation evidence
+
+Complete source ancestry retained by merge fed1439858; independently verified all 53 source commit object hashes and ancestry, including 29 merges. The provenance artifact ledger maps all115 original paths and38 main overlaps.
+
+Regression-first fixes: first-save editor now sends the not-yet-saved token, with two-actor command coverage; configuration-service construction failures propagate through tryResolve; dashboard terminal comparisons use a parameterized normalized predicate in existing trusted interceptor metadata, retaining exact arbitrary-status comparisons and the public200-member input cap. Single and batch boundary tests cover a valid200-value mixed set. No source behavior assertions were removed; six minimal DI fixtures now explicitly model an absent optional config service.
+
+Validation:45 scoped suites/705 tests pass; Core package typecheck passes; initial native builds133tasks twice, generation and template parity pass. HeadlessChromium149 launch probe passed. Managed appQA has not yet run: the native cold boot launcher needed a local Corepack repair and was stopped before source edits. No human/native approval or QA waiver is supplied.

@@ -70,6 +70,12 @@ describe('resolved deal status vocabulary', () => {
     expect(resolvedSecond.vocabulary).toEqual(envDefault)
   })
 
+  it('does not hide configuration-service construction failures as default vocabulary', async () => {
+    const { container } = makeContainer(custom)
+    jest.mocked(container.resolve).mockImplementation(() => { throw new Error('configuration service construction failed') })
+    await expect(resolveDealStatusVocabulary(container, 'tenant-a')).rejects.toThrow('configuration service construction failed')
+  })
+
   it('does not hide database failures as default configuration', async () => {
     const { container, getRecord } = makeContainer(custom)
     getRecord.mockRejectedValue(new Error('database unavailable'))

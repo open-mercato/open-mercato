@@ -45,9 +45,11 @@ jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
   runApiInterceptorsBefore: jest.fn(async ({ request }: { request: { body: unknown } }) => ({ ok: true, request: { body: request.body } })),
 }))
 
-jest.mock('@open-mercato/core/modules/customers/lib/dealStatusFilters', () => ({
-  ...jest.requireActual('@open-mercato/core/modules/customers/lib/dealStatusFilters'),
-  resolveDealStatusFilterVocabulary: jest.fn(),
+jest.mock('@open-mercato/core/modules/customers/lib/dealStatusVocabulary', () => ({
+  resolveDealStatusVocabulary: jest.fn(async () => ({
+    vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
+    source: 'default', updatedAt: null,
+  })),
 }))
 
 jest.mock('../../../../../services/widgetDataService', () => ({
@@ -59,7 +61,7 @@ import { POST } from '../route'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
 import { interceptors } from '@open-mercato/core/modules/customers/api/interceptors'
-import { resolveDealStatusFilterVocabulary } from '@open-mercato/core/modules/customers/lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '@open-mercato/core/modules/customers/lib/dealStatusVocabulary'
 import {
   buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
@@ -395,13 +397,11 @@ describe('widget data batch route error mapping', () => {
   test('normalizes authorized widgets before service/cache and isolates denial and interceptor failure', async () => {
     analyticsRegistry.getRequiredFeatures.mockImplementation((entityType: string) => entityType === 'sales:orders' ? ['sales.orders.view'] : ['customers.deals.view'])
     rbacService.userHasAllFeatures.mockImplementation(async (_userId: string, features: string[]) => features.every((feature) => feature === 'customers.deals.view'))
-    jest.mocked(resolveDealStatusFilterVocabulary)
-      .mockRejectedValueOnce(new Error('database unavailable'))
-      .mockImplementationOnce(async (_context, vocabulary) => ({ ...vocabulary, won: [...vocabulary.won, ' WIN '] }))
+    jest.mocked(resolveDealStatusVocabulary).mockRejectedValueOnce(new Error('database unavailable'))
     jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
       const result = await interceptors[1].before!(args.request, args.context)
       return result.ok
-        ? { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: {} }
+        ? { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
         : { ok: false, statusCode: result.statusCode ?? 400, body: { error: result.message } }
     })
     fetchWidgetData.mockResolvedValue({ value: 20, data: [], metadata: { fetchedAt: '2026-10-25T00:00:00.000Z', recordCount: 1 } })
@@ -428,7 +428,26 @@ describe('widget data batch route error mapping', () => {
       routePath: 'dashboards/widgets/data', context: expect.objectContaining({ metadata: { authenticatedScope: expect.objectContaining({ organizationIds: [organizationId], auth: expect.objectContaining({ sub: userId, tenantId }) }) } }),
     }))
     expect(fetchWidgetData).toHaveBeenCalledTimes(1)
-    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({ filters: [{ field: 'status', operator: 'not_in', value: ['win', ' WIN '] }] }))
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({ filters: [{ field: 'status', operator: 'is_not_null' }],
+      authorizationPredicate: { sql: expect.stringContaining('NOT ('), params: ['win'] } }))
+  })
+
+  test('accepts a full mixed status set through bounded normalization in a batch', async () => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
+      const result = await interceptors[1].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const values = ['win', ...Array.from({ length: 199 }, (_, index) => `Review ${index}`)]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    const response = await POST(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requests: [{
+        id: 'bounded', request: { entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters: [{ field: 'status', operator: 'in', value: values }] },
+      }] }),
+    }))
+    expect(await readResults(response)).toEqual([{ id: 'bounded', ok: true, data: { value: 1 } }])
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+      authorizationPredicate: { sql: expect.stringContaining(' OR status IN ('), params: values },
+    }))
   })
 
   test('keeps a rejected interceptor response local to its widget', async () => {

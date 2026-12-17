@@ -2,15 +2,25 @@ import { z } from 'zod'
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { isClosedDealStatus } from '../lib/dealStatus'
+import { isClosedDealStatus, type DealStatusVocabulary } from '../lib/dealStatus'
+import { NORMALIZED_DEAL_STATUS_SQL } from '../lib/dealStatusSql'
+import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
-import { expandDealStatusFilterLiteral, resolveDealStatusFilterVocabulary } from '../lib/dealStatusFilters'
 
 const statusFilterSchema = z.object({
   field: z.literal('status'),
   operator: z.enum(['eq', 'neq', 'in', 'not_in']),
   value: z.union([z.string(), z.array(z.string())]),
 }).passthrough()
+
+function buildStatusLiteralPredicate(values: string[], vocabulary: DealStatusVocabulary, excluded: boolean) {
+  const terminal = Array.from(new Set(values.filter((value) => isClosedDealStatus(value, vocabulary)).map((value) => value.trim().toLowerCase())))
+  const arbitrary = values.filter((value) => !isClosedDealStatus(value, vocabulary))
+  const clauses = [`${NORMALIZED_DEAL_STATUS_SQL} IN (${terminal.map(() => '?').join(',')})`]
+  if (arbitrary.length) clauses.push(`status IN (${arbitrary.map(() => '?').join(',')})`)
+  const comparison = `(${clauses.join(' OR ')})`
+  return { sql: excluded ? `NOT ${comparison}` : comparison, params: [...terminal, ...arbitrary] }
+}
 
 const before: NonNullable<ApiInterceptor['before']> = async (request, context) => {
   const body = request.body
@@ -24,21 +34,23 @@ const before: NonNullable<ApiInterceptor['before']> = async (request, context) =
     const { translate } = await resolveTranslations()
     return { ok: false, statusCode: 403, message: translate('customers.errors.access_denied', 'Access denied') }
   }
-  const expandedVocabulary = await resolveDealStatusFilterVocabulary({
-    ...trustedScope, container: context.container,
-  }, vocabulary)
+  const predicates: Array<{ sql: string; params: string[] }> = []
+  const rewrittenFilters = body.filters.map((filter, index) => {
+    const parsed = filters[index]
+    if (!parsed.success) return filter
+    const values = [parsed.data.value].flat()
+    if (!values.some((value) => isClosedDealStatus(value, vocabulary))) return filter
+    predicates.push(buildStatusLiteralPredicate(values, vocabulary, parsed.data.operator === 'neq' || parsed.data.operator === 'not_in'))
+    return { field: 'status', operator: 'is_not_null' }
+  })
   return {
     ok: true,
-    body: {
-      ...body,
-      filters: body.filters.map((filter, index) => {
-        const parsed = filters[index]
-        if (!parsed.success) return filter
-        const values = [parsed.data.value].flat()
-        if (!values.some((value) => isClosedDealStatus(value, vocabulary))) return filter
-        const operator = parsed.data.operator === 'eq' ? 'in' : parsed.data.operator === 'neq' ? 'not_in' : parsed.data.operator
-        return { ...parsed.data, operator, value: Array.from(new Set(values.flatMap((value) => expandDealStatusFilterLiteral(value, expandedVocabulary)))) }
-      }),
+    body: { ...body, filters: rewrittenFilters },
+    metadata: {
+      [ANALYTICS_WIDGET_SCOPE_FILTER]: {
+        sql: predicates.map((predicate) => `(${predicate.sql})`).join(' AND '),
+        params: predicates.flatMap((predicate) => predicate.params),
+      },
     },
   }
 }

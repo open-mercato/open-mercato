@@ -14,7 +14,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { dealStatusVocabularySchema, dealStatusReclassificationErrorSchema, type DealStatusReclassificationImpact } from '../data/dealStatusVocabulary'
 import { formatDealStatusAliases, parseDealStatusAliases } from '../lib/dealStatusVocabularyInput'
@@ -89,7 +89,7 @@ export function DealStatusVocabularySettings(): React.ReactElement {
     let reclassificationConfirmation: { fingerprint: string } | undefined
     while (currentScope.current === scopeVersion) {
       try {
-        await withScopedApiRequestHeaders(buildOptimisticLockHeader(expectedUpdatedAt), () => readApiResultOrThrow('/api/customers/settings/deal-status-vocabulary', {
+        await withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(expectedUpdatedAt), () => readApiResultOrThrow('/api/customers/settings/deal-status-vocabulary', {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ vocabulary: nextVocabulary, ...(reclassificationConfirmation ? { reclassificationConfirmation } : {}) }),

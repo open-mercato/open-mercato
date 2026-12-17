@@ -6,6 +6,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import type { CrudFormProps } from '@open-mercato/ui/backend/CrudForm'
 import dictionary from '../../i18n/en.json'
 import { DealStatusVocabularySettings } from '../DealStatusVocabularySettings'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 let mockScopeVersion = 0
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({ useOrganizationScopeVersion: () => mockScopeVersion }))
@@ -22,7 +23,7 @@ const flashMock = jest.fn()
 const refetchMock = jest.fn()
 let hookState = {
   vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
-  source: 'tenant', updatedAt: version, isLoading: false, isError: false, refetch: refetchMock,
+  source: 'tenant', updatedAt: version as string | null, isLoading: false, isError: false, refetch: refetchMock,
 }
 
 jest.mock('../hooks/useDealStatusVocabulary', () => ({ useDealStatusVocabulary: () => hookState }))
@@ -93,6 +94,17 @@ describe('deal status vocabulary editor', () => {
       method: 'PUT', body: JSON.stringify({ vocabulary: { won: ['signed', 'contract'], lost: ['rejected'], closed: ['archived'] } }),
     }), expect.any(Object)))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['customers'] })
+  })
+
+  it('sends the not-yet-saved version when the editor first creates tenant settings', async () => {
+    hookState = { ...hookState, source: 'default', updatedAt: null }
+    renderEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Save vocabulary' }))
+    await waitFor(() => expect(readMock).toHaveBeenCalled())
+    expect(scopedHeadersMock).toHaveBeenCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION },
+      expect.any(Function),
+    )
   })
 
   it('rejects aliases assigned to conflicting groups without making a write', async () => {

@@ -1,5 +1,6 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { DEFAULT_DEAL_STATUS_VOCABULARY, dealStatusVocabularySchema, type DealStatusVocabulary } from '../data/dealStatusVocabulary'
 
@@ -21,7 +22,9 @@ function resolveEnvironmentVocabulary(): DealStatusVocabulary | null {
   let value: unknown
   try {
     value = raw ? JSON.parse(raw) : null
-  } catch {}
+  } catch {
+    value = null
+  }
   const parsed = dealStatusVocabularySchema.safeParse(value)
   cachedEnvironment = { raw, vocabulary: parsed.success ? parsed.data : null }
   if (raw && !parsed.success) logger.warn('Invalid OM_CUSTOMERS_DEAL_STATUS_VOCABULARY; using built-in defaults')
@@ -32,12 +35,9 @@ export async function resolveDealStatusVocabulary(
   container: Pick<AppContainer, 'resolve'> | undefined,
   tenantId: string | null | undefined,
 ): Promise<ResolvedDealStatusVocabulary> {
-  let service: ModuleConfigService | undefined
-  if (container && tenantId) {
-    try {
-      service = container.resolve('moduleConfigService') as ModuleConfigService | undefined
-    } catch {}
-  }
+  const service = container && tenantId
+    ? tryResolve<ModuleConfigService>(container, 'moduleConfigService')
+    : undefined
   const record = service && tenantId
     ? await service.getRecord('customers', DEAL_STATUS_VOCABULARY_CONFIG_KEY, { tenantId })
     : null

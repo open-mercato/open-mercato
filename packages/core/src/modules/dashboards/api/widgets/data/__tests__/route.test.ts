@@ -42,9 +42,11 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveFeatureScopedOrganizationIds: jest.fn(),
 }))
 
-jest.mock('@open-mercato/core/modules/customers/lib/dealStatusFilters', () => ({
-  ...jest.requireActual('@open-mercato/core/modules/customers/lib/dealStatusFilters'),
-  resolveDealStatusFilterVocabulary: jest.fn(),
+jest.mock('@open-mercato/core/modules/customers/lib/dealStatusVocabulary', () => ({
+  resolveDealStatusVocabulary: jest.fn(async () => ({
+    vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
+    source: 'default', updatedAt: null,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
@@ -74,7 +76,7 @@ import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { interceptors } from '@open-mercato/core/modules/customers/api/interceptors'
-import { resolveDealStatusFilterVocabulary } from '@open-mercato/core/modules/customers/lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '@open-mercato/core/modules/customers/lib/dealStatusVocabulary'
 
 type OpenApiSchemaNode = {
   type?: string
@@ -481,6 +483,22 @@ describe('widget data organization scope', () => {
     )
   })
 
+  test('accepts a full mixed status set through bounded normalization', async () => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
+      const result = await interceptors[0].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const values = ['win', ...Array.from({ length: 199 }, (_, index) => `Review ${index}`)]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    const response = await POST(buildRequest({
+      entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters: [{ field: 'status', operator: 'in', value: values }],
+    }))
+    expect(response.status).toBe(200)
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+      authorizationPredicate: { sql: expect.stringContaining(' OR status IN ('), params: values },
+    }))
+  })
+
   test('normalizes a headerless trusted-auth request using the original authenticated scope', async () => {
     const actualAuth = jest.requireActual<typeof import('@open-mercato/shared/lib/auth/server')>('@open-mercato/shared/lib/auth/server')
     const auth = { sub: userId, tenantId, orgId: organizationId, features: ['analytics.view', 'customers.deals.view'] }
@@ -491,13 +509,10 @@ describe('widget data organization scope', () => {
       metadata: { authenticatedScope: { auth: { sub: 'untrusted', tenantId: 'other-tenant' } } },
     }), { auth })
     jest.mocked(getAuthFromRequest).mockImplementationOnce(actualAuth.getAuthFromRequest)
-    jest.mocked(resolveDealStatusFilterVocabulary).mockImplementationOnce(async (_context, vocabulary) => ({
-      ...vocabulary, won: [...vocabulary.won, ' WIN '],
-    }))
     jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
       const result = await interceptors[0].before!(args.request, args.context)
       return result.ok
-        ? { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: {} }
+        ? { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
         : { ok: false, statusCode: result.statusCode ?? 400, body: { error: result.message } }
     })
 
@@ -508,11 +523,14 @@ describe('widget data organization scope', () => {
     expect(original.headers.has('cookie')).toBe(false)
     expect(getAuthFromRequest).toHaveBeenCalledTimes(1)
     expect(getAuthFromRequest).toHaveBeenCalledWith(original)
-    expect(resolveDealStatusFilterVocabulary).toHaveBeenCalledWith(expect.objectContaining({
-      auth, organizationIds: [organizationId], organizationScope: expect.objectContaining({ tenantId, filterIds: [organizationId] }),
-    }), expect.any(Object))
+    expect(runApiInterceptorsBefore).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ metadata: { authenticatedScope: expect.objectContaining({
+        auth, organizationIds: [organizationId], organizationScope: expect.objectContaining({ tenantId, filterIds: [organizationId] }),
+      }) } }),
+    }))
     expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
-      filters: [{ field: 'status', operator: 'not_in', value: ['win', ' WIN '] }],
+      filters: [{ field: 'status', operator: 'is_not_null' }],
+      authorizationPredicate: { sql: expect.stringContaining('NOT ('), params: ['win'] },
     }))
   })
 })

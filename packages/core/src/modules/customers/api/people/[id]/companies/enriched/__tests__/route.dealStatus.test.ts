@@ -16,6 +16,7 @@ const em = {
 
 const container = {
   resolve: jest.fn((token: string) => {
+    if (token === 'moduleConfigService') return undefined
     if (token === 'em') return em
     if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
     throw new Error(`[internal] Unexpected container token: ${token}`)

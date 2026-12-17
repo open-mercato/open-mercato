@@ -17,6 +17,7 @@ const em = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'moduleConfigService') return undefined
     if (name === 'em') return em
     if (name === 'exchangeRateService') return { getRates: getRatesMock }
     if (name === 'baseCurrencyService') return { resolveBaseCurrency: resolveBaseCurrencyMock }
