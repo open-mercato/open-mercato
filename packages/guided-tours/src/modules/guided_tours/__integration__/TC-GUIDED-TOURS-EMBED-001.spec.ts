@@ -228,16 +228,23 @@ test.describe('TC-GUIDED-TOURS-EMBED-001: embedded guided tour host protocol', (
     })
   })
 
-  test('messages from a non-allowlisted origin are ignored', async ({ browser }) => {
+  test('a non-allowlisted origin cannot frame the app and receives no messages', async ({ browser }) => {
     await withIsolatedPage(browser, appUrl, async (page) => {
+      const pageResponse = await page.request.get(PEOPLE_PATH, { maxRedirects: 0 })
+      const frameAncestors = (pageResponse.headers()['content-security-policy'] ?? '')
+        .split(';')
+        .map((directive) => directive.trim())
+        .find((directive) => directive.startsWith('frame-ancestors'))
+      expect(frameAncestors?.split(/\s+/)).toEqual(['frame-ancestors', "'self'", hostOrigin])
+
       await openHost(page, foreignOrigin, `${appUrl}${PEOPLE_PATH}`)
-      const frame = page.frameLocator('iframe')
-      const framed = await frame
+      const framed = await page
+        .frameLocator('iframe')
         .locator(`[data-tour="${CREATE_ANCHOR}"]`)
         .waitFor({ state: 'attached', timeout: 15_000 })
         .then(() => true)
         .catch(() => false)
-      test.skip(!framed, 'The app refused to be framed by a non-allowlisted origin, so there is nothing to observe.')
+      expect(framed, 'The app must refuse to be framed by a non-allowlisted origin').toBe(false)
       await send(page, 'tour.hello', { hostVersion: 'fixture-1' })
       await send(page, 'tour.ping')
       await page.waitForTimeout(SILENCE_WINDOW_MS)
