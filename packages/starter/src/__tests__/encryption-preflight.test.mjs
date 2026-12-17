@@ -271,6 +271,14 @@ test('unknown versions, malformed ciphertext, unknown scope, incomplete scans an
   ]) await assert.rejects(inspectEncryptionCompatibility(input))
 })
 
+test('allows opaque KMS wrapped DEK binary column on enterprise_kms_dek_envelopes', async () => {
+  const input = fixture([{ wrapped_dek_blob: '\\x010203' }], {
+    table: 'enterprise_kms_dek_envelopes',
+    metadata: { column: 'wrapped_dek_blob', type: 'bytea' },
+  })
+  assert.equal(await inspectEncryptionCompatibility(input), 'plaintext-only')
+})
+
 test('wrapper redacts all provider errors and preserves environment bytes on rejection', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-encryption-redaction-'))
   try {
@@ -403,6 +411,7 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },
     { env: { TENANT_DATA_ENCRYPTION_KEY: 'ambient-fixture-key' }, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'ambient-fixture-key'] },
     { env: { VAULT_ADDR: 'https://ambient-vault.fixture', VAULT_TOKEN: 'ambient-fixture-token' }, extraDefaults: {}, expected: ['VAULT_ADDR', 'https://ambient-vault.fixture'] },
+    { root: 'VAULT_ADDR=https://vault.fixture\nVAULT_TOKEN_FILE=/run/secrets/fixture-vault-token\n', env: {}, extraDefaults: {}, expected: ['VAULT_TOKEN_FILE', '/run/secrets/fixture-vault-token'] },
     { env: { VAULT_ADDR: '' }, extraDefaults: { VAULT_ADDR: 'https://vault.fixture', VAULT_TOKEN: 'fixture-token', POSTGRES_PASSWORD: 'private-fixture-password' }, expected: ['VAULT_ADDR', 'https://vault.fixture'] },
   ]
   for (const configuration of cases) {

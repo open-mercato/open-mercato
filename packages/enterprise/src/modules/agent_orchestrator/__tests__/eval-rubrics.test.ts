@@ -65,10 +65,25 @@ afterEach(() => {
 })
 
 describe('rubric library', () => {
-  it('ships the three built-ins as choice rubrics with temperature 0 and three samples', () => {
-    expect(BUILTIN_RUBRICS.map((entry) => entry.key)).toEqual(['rationale_quality', 'groundedness', 'appropriate_abstention'])
+  it('ships the built-ins as 3-choice rubrics with temperature 0 and three samples', () => {
+    expect(BUILTIN_RUBRICS.map((entry) => entry.key)).toEqual([
+      'rationale_quality',
+      'groundedness',
+      'appropriate_abstention',
+      'citation_accuracy',
+      'policy_compliance',
+      'conciseness_and_clarity',
+      'safe_refusal',
+    ])
     for (const entry of BUILTIN_RUBRICS) {
       expect(entry.rubric.scoring.kind).toBe('choice')
+      if (entry.rubric.scoring.kind === 'choice') {
+        expect(entry.rubric.scoring.choices.map((choice) => [choice.key, choice.score])).toEqual([
+          ['A', 1],
+          ['B', 0.5],
+          ['C', 0],
+        ])
+      }
       expect(entry.rubric.temperature).toBe(0)
       expect(entry.rubric.samples).toBe(3)
       expect(entry.rubric.evaluationSteps?.length).toBeGreaterThan(0)
@@ -92,6 +107,10 @@ describe('rubric library', () => {
       'agent:rationale_quality',
       'builtin:groundedness',
       'builtin:appropriate_abstention',
+      'builtin:citation_accuracy',
+      'builtin:policy_compliance',
+      'builtin:conciseness_and_clarity',
+      'builtin:safe_refusal',
     ])
     expect(listRubrics(null).every((entry) => entry.source === 'builtin')).toBe(true)
   })
@@ -124,14 +143,14 @@ describe('rubric library', () => {
 
 describe('llm_judge rubricRef config', () => {
   it('accepts { rubricRef } with tuning as a third write arm', () => {
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness' }, 'write').ok).toBe(true)
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', threshold: 0.7, samples: 5 }, 'write').ok).toBe(true)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness' }).ok).toBe(true)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', threshold: 0.7, samples: 5 }).ok).toBe(true)
   })
 
   it('refuses a rubricRef mixed with an inline rubric or an unknown key', () => {
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', rubric: 'inline' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', promptTemplate: 'inline' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'bad key!' }, 'write').ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', rubric: 'inline' }).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', promptTemplate: 'inline' }).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'bad key!' }).ok).toBe(false)
   })
 
   it('resolves the referenced rubric with its tuning applied, and never lifts an unknown ref into a legacy rubric', () => {

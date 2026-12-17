@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { mfaChallengeIdSchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
-import { mapMfaError, readString, resolveMfaRequestContext } from '../_shared'
+import { mapMfaError, resolveMfaRequestContext } from '../_shared'
 
 const querySchema = z.object({
-  challengeId: z.string().min(1),
+  challengeId: mfaChallengeIdSchema,
 })
 
 const responseSchema = z.object({
@@ -30,13 +31,13 @@ export async function GET(req: Request) {
     return securityApiError(403, 'MFA pending token is required.')
   }
 
-  const challengeId = readString(new URL(req.url).searchParams.get('challengeId'))
-  if (!challengeId) {
+  const query = querySchema.safeParse({ challengeId: new URL(req.url).searchParams.get('challengeId') })
+  if (!query.success) {
     return securityApiError(400, 'Invalid query parameters')
   }
 
   try {
-    const challenge = await context.mfaVerificationService.describeChallenge(challengeId, { userId: context.auth.sub })
+    const challenge = await context.mfaVerificationService.describeChallenge(query.data.challengeId, { userId: context.auth.sub })
     return NextResponse.json({
       ok: true,
       challengeId: challenge.challengeId,
@@ -56,7 +57,7 @@ export const openApi = buildSecurityOpenApi({
       query: querySchema,
       responses: [{ status: 200, description: 'Pending challenge methods', schema: responseSchema }],
       errors: [
-        { status: 400, description: 'Missing challenge id or expired challenge', schema: securityErrorSchema },
+        { status: 400, description: 'Missing or invalid challenge ID, or expired challenge', schema: securityErrorSchema },
         { status: 403, description: 'Pending MFA context required', schema: securityErrorSchema },
         { status: 404, description: 'Challenge not found', schema: securityErrorSchema },
       ],

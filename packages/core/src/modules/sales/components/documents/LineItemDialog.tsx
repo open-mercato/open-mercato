@@ -74,7 +74,12 @@ import {
   extractCustomFieldValues,
 } from "./customFieldHelpers";
 import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
-import { parseLocaleDecimal, parseLocaleNumber } from "@open-mercato/shared/lib/number";
+import {
+  formatLocaleDecimalInput,
+  formatLocaleNumberInput,
+  parseLocaleDecimal,
+  parseLocaleNumber,
+} from "@open-mercato/shared/lib/number";
 import {
   compareDecimals,
   decimalToString,
@@ -83,8 +88,28 @@ import {
   type DecimalInput,
 } from "@open-mercato/shared/lib/decimal";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+
+function DefaultLineTaxRate({
+  enabled,
+  defaultRate,
+  values,
+  setFormValue,
+}: {
+  enabled: boolean;
+  defaultRate: TaxRateOption | null;
+  values: FieldRenderProps["values"];
+  setFormValue: FieldRenderProps["setFormValue"];
+}) {
+  React.useEffect(() => {
+    if (!enabled || !defaultRate || values?.taxRateId || values?.taxRate != null) return;
+    setFormValue?.("taxRateId", defaultRate.id);
+    setFormValue?.("taxRate", defaultRate.rate ?? null);
+  }, [defaultRate, enabled, setFormValue, values]);
+  return null;
+}
 
 type ProductOption = {
   id: string;
@@ -630,6 +655,7 @@ export function LineItemDialog({
   const selectedProductIdRef = React.useRef<string | null>(null);
   const taxRatesRef = React.useRef<TaxRateOption[]>([]);
   const defaultTaxRateRef = React.useRef<TaxRateOption | null>(null);
+  const taxRatesRequestRef = React.useRef<Promise<TaxRateOption[] | null> | null>(null);
   const dialogContentRef = React.useRef<HTMLDivElement | null>(null);
 
   const resourcePath = React.useMemo(
@@ -724,13 +750,6 @@ export function LineItemDialog({
   const resetForm = React.useCallback(
     (next?: Partial<LineFormState>) => {
       const base = { ...defaultForm(currencyCode), ...next };
-      const defaultRate = defaultTaxRateRef.current;
-      if (!base.taxRateId && defaultRate) {
-        base.taxRateId = defaultRate.id;
-        base.taxRate = Number.isFinite(defaultRate.rate ?? null)
-          ? (defaultRate.rate as number)
-          : base.taxRate;
-      }
       setInitialValues(base);
       setLineMode(base.lineMode);
       selectedProductIdRef.current = null;
@@ -751,29 +770,33 @@ export function LineItemDialog({
     resetForm();
   }, [onOpenChange, resetForm]);
 
-  const loadTaxRates = React.useCallback(async () => {
+  const loadTaxRates = React.useCallback(async (isCurrent: () => boolean) => {
     try {
       const response = await apiCall<{
         items?: Array<Record<string, unknown>>;
       }>("/api/sales/tax-rates?pageSize=100", undefined, {
         fallback: { items: [] },
       });
+      if (!response.ok) return null;
       const items = Array.isArray(response.result?.items)
         ? response.result.items
         : [];
       const parsed = items
         .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
         .filter((entry): entry is TaxRateOption => Boolean(entry));
+      if (!isCurrent()) return parsed;
       taxRatesRef.current = parsed;
       defaultTaxRateRef.current = parsed.find((rate) => rate.isDefault) ?? null;
       setTaxRates(parsed);
       return parsed;
     } catch (err) {
+      if (!isCurrent()) return null;
       logger.error('sales.tax-rates.fetch', { err });
+      reportTelemetryError(err, { module: 'sales', code: 'sales.tax_rates_fetch_failed' });
       taxRatesRef.current = [];
       defaultTaxRateRef.current = null;
       setTaxRates([]);
-      return [];
+      return null;
     }
   }, []);
 
@@ -1597,8 +1620,17 @@ export function LineItemDialog({
 
   React.useEffect(() => {
     if (!open) return;
-    loadTaxRates().catch(() => {});
+    let cancelled = false;
+    const request = loadTaxRates(() => !cancelled);
+    taxRatesRequestRef.current = request;
     loadLineStatuses().catch(() => {});
+    return () => {
+      cancelled = true;
+      taxRatesRequestRef.current = null;
+      taxRatesRef.current = [];
+      defaultTaxRateRef.current = null;
+      setTaxRates([]);
+    };
   }, [loadLineStatuses, loadTaxRates, open]);
 
   const handleFormSubmit = React.useCallback(
@@ -1792,13 +1824,25 @@ export function LineItemDialog({
         values.catalogSnapshot
           ? values.catalogSnapshot
           : null;
+      let taxSelection = { taxRateId: values.taxRateId, taxRate: values.taxRate };
+      if (!initialLine && !hasTaxMetadata(taxSelection)) {
+        const request = taxRatesRequestRef.current;
+        const rates = request ? await request : null;
+        if (!rates || taxRatesRequestRef.current !== request) {
+          throw createCrudFormError(
+            t("sales.config.taxRates.errors.load", "Failed to load tax rates."),
+          );
+        }
+        const defaultRate = rates.find((rate) => rate.isDefault);
+        if (defaultRate) taxSelection = { taxRateId: defaultRate.id, taxRate: defaultRate.rate };
+      }
       const selectedTaxRateId =
-        typeof values.taxRateId === "string" && values.taxRateId.trim().length
-          ? values.taxRateId
+        typeof taxSelection.taxRateId === "string" && taxSelection.taxRateId.trim().length
+          ? taxSelection.taxRateId
           : null;
-      const resolvedTaxRate = Number.isFinite(values.taxRate)
-        ? (values.taxRate as number)
-        : normalizeNumber(values.taxRate);
+      const resolvedTaxRate = Number.isFinite(taxSelection.taxRate)
+        ? (taxSelection.taxRate as number)
+        : normalizeNumber(taxSelection.taxRate);
       const normalizedTaxRate = Number.isFinite(resolvedTaxRate)
         ? resolvedTaxRate
         : 0;
@@ -2001,6 +2045,7 @@ export function LineItemDialog({
       documentKey,
       documentUpdatedAt,
       editingId,
+      hasTaxMetadata,
       initialLine,
       initialValues.lineMode,
       isShippedOrderLine,
@@ -2522,7 +2567,7 @@ export function LineItemDialog({
                     ) ?? null)
                   : null;
                 if (isShippedOrderLine) {
-                  const lockedAmount = toExactAmount(values?.unitPrice);
+                  const lockedAmount = parseUserDecimal(values?.unitPrice);
                   const lockedCurrency =
                     selectedPrice?.currencyCode ??
                     (typeof values?.currencyCode === "string"
@@ -2793,6 +2838,12 @@ export function LineItemDialog({
           };
           return (
             <div className="flex items-center gap-2">
+              <DefaultLineTaxRate
+                enabled={open && !initialLine}
+                defaultRate={defaultTaxRateRef.current}
+                values={values}
+                setFormValue={setFormValue}
+              />
               <Select
                 value={resolvedValue || undefined}
                 onValueChange={(value) => handleChange({ target: { value } } as React.ChangeEvent<HTMLSelectElement>)}
@@ -3126,10 +3177,13 @@ export function LineItemDialog({
     t,
     taxRateMap,
     taxRates,
+    open,
+    initialLine,
     resolveTaxSelection,
     selectPriceAfterRefresh,
     hasTaxMetadata,
     isShippedOrderLine,
+    parseUserDecimal,
     parseUserNumber,
   ]);
 
@@ -3194,17 +3248,18 @@ export function LineItemDialog({
     nextForm.productId = initialLine.productId;
     nextForm.variantId = initialLine.productVariantId;
     nextForm.serviceId = initialLine.serviceId ?? null;
-    nextForm.quantity = initialLine.quantity.toString();
+    nextForm.quantity = formatLocaleNumberInput(initialLine.quantity, locale);
     nextForm.quantityUnit = normalizeUnitCode(initialLine.quantityUnit) ?? null;
     const metaMode = metaRec?.priceMode;
     const resolvedPriceMode =
       metaMode === "net" || metaMode === "gross"
         ? metaMode
         : (initialLine.priceMode ?? "gross");
-    nextForm.unitPrice =
+    const savedUnitPrice =
       resolvedPriceMode === "net"
-        ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet.toString())
-        : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross.toString());
+        ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet)
+        : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross);
+    nextForm.unitPrice = formatLocaleDecimalInput(savedUnitPrice, locale);
     nextForm.priceMode = resolvedPriceMode;
     nextForm.taxRate = Number.isFinite(initialLine.taxRate)
       ? initialLine.taxRate
@@ -3243,14 +3298,6 @@ export function LineItemDialog({
     let resolvedServiceOption: ServiceOption | null = null;
     if (metaRec) {
       const metaRecord = metaRec;
-      const mode = metaRecord.priceMode;
-      if (mode === "net" || mode === "gross") {
-        nextForm.priceMode = mode;
-        nextForm.unitPrice =
-          mode === "net"
-            ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet.toString())
-            : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross.toString());
-      }
       nextForm.priceId =
         typeof metaRecord.priceId === "string"
           ? metaRecord.priceId
@@ -3515,6 +3562,7 @@ export function LineItemDialog({
     loadPrices,
     loadProductUnits,
     loadVariantOptions,
+    locale,
     open,
     resetForm,
   ]);

@@ -214,8 +214,14 @@ export class AuthService {
     return { user, roles, session: sess }
   }
 
-  async requestPasswordReset(email: string) {
-    const user = await this.findUserByEmail(email)
+  async requestPasswordReset(email: string, tenantId?: string) {
+    let user: User | null
+    if (tenantId) {
+      user = await this.findUserByEmailAndTenant(email, tenantId)
+    } else {
+      const users = await this.findUsersByEmail(email)
+      user = users.length === 1 ? users[0] : null
+    }
     if (!user) return null
     const requestedEmail = user.email
     return this.em.transactional(async (txEm) => {
@@ -223,8 +229,10 @@ export class AuthService {
       if (!currentUser || currentUser.email !== requestedEmail) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
-      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: new Date() })
+      const now = new Date()
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+      await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
+      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
       await txEm.persist(row).flush()
       return { user: currentUser, token: rawToken }
     })
@@ -266,6 +274,7 @@ export class AuthService {
         { usedAt: now },
       )
       if (affected === 0) return null
+      await txEm.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: now })
       user.passwordHash = passwordHash
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })

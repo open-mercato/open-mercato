@@ -8,6 +8,7 @@ import DealDetailPage from '../page'
 import { metadata } from '../page.meta'
 
 const readApiResultOrThrowMock = jest.fn()
+const useCustomerDictionaryMock = jest.fn()
 const updateCrudMock = jest.fn()
 const deleteCrudMock = jest.fn()
 const replaceMock = jest.fn()
@@ -75,6 +76,10 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 
 jest.mock('../../../../../components/detail/hooks/useCustomFieldDisplay', () => ({
   useCustomFieldDisplay: (entityId: string, options: { includeDictionaryEntries: boolean }) => customFieldDisplayMock(entityId, options),
+}))
+
+jest.mock('../../../../../components/detail/hooks/useCustomerDictionary', () => ({
+  useCustomerDictionary: (...args: unknown[]) => useCustomerDictionaryMock(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -429,6 +434,7 @@ describe('DealDetailPage', () => {
     injectedTabWidgets = []
     dealDetailTabsPropsCapture.current = null
     readApiResultOrThrowMock.mockReset()
+    useCustomerDictionaryMock.mockReset().mockReturnValue({ isSuccess: false })
     updateCrudMock.mockReset()
     deleteCrudMock.mockReset()
     replaceMock.mockReset()
@@ -493,6 +499,25 @@ describe('DealDetailPage', () => {
       }
       throw new Error(`Unexpected URL: ${url}`)
     })
+  })
+
+  it.each([
+    { status: 'success', token: 'renewal', expected: 'Contract extension' },
+    { status: 'success', token: 'Renewal', expected: 'Renewal' },
+    { status: 'pending', token: 'renewal', expected: 'renewal' },
+    { status: 'error', token: 'renewal', expected: 'renewal' },
+  ])('renders the read-only deal type $token when its dictionary query is $status', async ({ status, token, expected }) => {
+    grantedFeatures = ['customers.deals.view']
+    const payload = createDealPayload()
+    readApiResultOrThrowMock.mockResolvedValueOnce({ ...payload, deal: { ...payload.deal, dealType: token } })
+    useCustomerDictionaryMock.mockReturnValue({
+      isSuccess: status === 'success',
+      data: status === 'pending' ? undefined : { entries: [{ value: 'renewal', label: 'Contract extension' }] },
+    })
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByText(expected, { selector: 'dd' })).toBeVisible()
+    expect(useCustomerDictionaryMock).toHaveBeenCalledWith('deal_types', expect.any(Number), 'org-1')
   })
 
   it('does not restore a late injected tab after the user has selected another tab (#4379)', async () => {

@@ -15,6 +15,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { ProposalCard, type DisposeKind } from '../../../components/ProposalCard'
 import { parseQueueState, serializeQueueState } from '../hooks'
 import { normalizeProposalEnvelope, rankProposalOptions } from '../../../data/proposalEnvelope'
@@ -51,6 +52,7 @@ export default function AgentProposalDetailPage({ params }: { params?: { proposa
   const t = useT()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
   const proposalId = params?.proposalId ?? ''
   // Queue params forwarded by the list page (spec 4 Phase 5): the Back button
   // and the post-dispose redirect rebuild the exact queue the operator left.
@@ -83,6 +85,12 @@ export default function AgentProposalDetailPage({ params }: { params?: { proposa
     let cancelled = false
     async function load() {
       setState('loading')
+      setProposal(null)
+      setRun(null)
+      setAgentLabel(null)
+      setAgentFacts(undefined)
+      setSelectedOptionId(null)
+      setDrawerOpen(false)
       try {
         const data = await readApiResultOrThrow<ProposalsResponse>(
           `/api/agent_orchestrator/proposals?id=${encodeURIComponent(proposalId)}`,
@@ -142,7 +150,7 @@ export default function AgentProposalDetailPage({ params }: { params?: { proposa
     return () => {
       cancelled = true
     }
-  }, [proposalId, reloadToken])
+  }, [proposalId, reloadToken, scopeVersion])
 
   const dispose = React.useCallback(
     async (disposition: DisposeKind, payload?: unknown, reason?: string) => {

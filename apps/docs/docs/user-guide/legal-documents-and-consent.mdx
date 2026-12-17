@@ -1,0 +1,143 @@
+---
+title: Legal Documents & Consent Versioning
+description: Manage tenant-scoped Privacy Policy and Terms of Service versions, configure data-controller identity, map public legal domains, and audit tamper-evident consent evidence.
+---
+
+# Legal Documents & Consent Versioning
+
+Open Mercato stores **Privacy Policy**, **Terms of Service**, and **data-controller identity** as tenant-scoped data rather than hard-coded package prose. Out of the box, unconfigured scopes render neutral, banner-marked placeholder samples so no downstream installation ever impersonates another legal entity.
+
+## Key Capabilities
+
+- **Versioned legal documents** (`/backend/content/legal-documents`): Author multi-locale Markdown drafts, bake data-controller identity tokens at publish time, and preserve immutable `sha256:`-hashed published snapshots.
+- **Data-controller identity** (`/backend/config/legal-entity`): Configure legal name, privacy email, registered address, and registration details per tenant (or instance defaults for platform hosts).
+- **Content-owned public host classification**: Control which scope serves unauthenticated `/privacy` and `/terms` requests without leaking instance defaults to tenants or unknown hosts.
+- **Append-only consent evidence ledger** (`consent_events` + `consent_subjects`): Record tamper-evident (`cev1:`) consent events keyed by a per-subject salted pseudonym, with lazy-loaded **Consent history** in the admin user detail view and GDPR Art. 17 erasure via CLI.
+- **Checkout & Onboarding integration**: Self-service onboarding interpolates configured controller identity and snapshots the accepted Terms version; new checkout pay links and templates automatically prefill from the tenant's published documents and show the tenant's controller name in the footer.
+
+---
+
+## Managing Data-Controller Identity
+
+Navigate to **Settings → Module Configuration → Legal entity** (`/backend/config/legal-entity`, requires `directory.legal_entity.manage`).
+
+1. Enter your **Legal name** (required), **Privacy contact email**, **Registered address**, and **Registration details**.
+2. The status badge indicates whether the active scope is configured (`Tenant` / `Instance defaults`) or `Not configured`.
+3. Super administrators can switch between the current tenant scope and **Instance defaults** (used exclusively on platform hosts).
+4. **Scope isolation**: A tenant that has not saved its own identity always resolves as `Not configured` (`source: 'none'`) — it never inherits instance defaults.
+
+### Identity CLI
+
+For unattended deployments, load a JSON file idempotently:
+
+```bash
+yarn mercato directory set-legal-entity \
+  --file ./legal-entity.json \
+  --scope tenant \
+  --tenant-id <tenant-uuid>
+```
+
+Expected JSON schema:
+
+```json
+{
+  "name": "Acme Corp Ltd.",
+  "email": "privacy@acme.example",
+  "address": "123 Main Street, Berlin, Germany",
+  "registration": "HRB 12345, VAT DE123456789"
+}
+```
+
+Re-running with identical content exits `0` with `unchanged` and performs no write. Use `--dry-run` to preview changes.
+
+---
+
+## Managing Legal Documents
+
+Navigate to **Legal documents** (`/backend/content/legal-documents`, requires `content.legal_documents.view` / `content.legal_documents.manage`).
+
+### Authoring & Publishing
+
+1. Click **Create draft** and choose a document kind (`privacy` or `terms`) and localized content per locale tab (`en`, `de`, `es`, `pl`, `ko`).
+2. You may reference identity tokens in titles or Markdown bodies:
+   - `{{controllerName}}`
+   - `{{controllerEmail}}`
+   - `{{controllerAddress}}`
+   - `{{controllerRegistration}}`
+3. Save drafts freely (optimistic locking prevents concurrent overwrites).
+4. Click **Publish** (optionally specifying a future `effective_at` date). Publishing:
+   - Resolves the target scope's `legal_entity` identity and bakes all tokens into `published_locales`.
+   - Computes a canonical `sha256:<hex>` `content_hash`.
+   - Locks the published version permanently — subsequent edits require creating a new draft version (`version + 1`).
+
+### Import CLI & One-Command Demo Import
+
+Import a directory of `<kind>.<locale>.md` files (for example `privacy.en.md`, `terms.en.md`):
+
+```bash
+yarn mercato content import-legal-documents \
+  --dir ./legal-docs \
+  --scope tenant \
+  --tenant-id <tenant-uuid> \
+  --publish
+```
+
+- **Identity-first safety**: `--publish` refuses to publish into a scope that has no `legal_entity` configured (importing drafts instead and exiting non-zero) unless `--allow-unconfigured-identity` is passed.
+- **Idempotent**: If the baked canonical content hash matches the latest published version, the command reports `unchanged` and writes nothing.
+
+In the Open Mercato monorepo, the root script composes both commands in the required order for the instance deployment:
+
+```bash
+yarn db:migrate
+yarn legal:import
+```
+
+---
+
+## Public `/privacy` and `/terms` Host Classification
+
+Unauthenticated requests to `/privacy` and `/terms` resolve their scope strictly from the normalized request hostname (`X-Forwarded-Host` → `Host`) in the following order. **No query parameter, header, cookie, or logged-in session can override the scope on these pages.**
+
+| Request Host Class | How It Matches | Resolution Chain |
+|---|---|---|
+| **1. Platform host** | Matches `PLATFORM_DOMAINS` (default: `localhost,openmercato.com`) | Default tenant (`LEGAL_DOCUMENTS_DEFAULT_TENANT_ID` env var, else the **Public access** setting) → if unset, instance rows (`tenant_id IS NULL`) → neutral sample + banner |
+| **2. Bound tenant domain** | Exact normalized match in `legal_document_domains` | That tenant's published rows (`tenant_id = :t` only) → neutral sample + banner |
+| **3. Unknown host** | Anything else (unbound, malformed, missing, or DB lookup error) | Always renders the neutral sample + warning banner |
+
+Super administrators manage domain bindings and the optional default platform tenant directly from the **Public access** card on `/backend/content/legal-documents`. When `LEGAL_DOCUMENTS_DEFAULT_TENANT_ID` is set in the environment, it takes precedence over the database setting and the UI displays an environment-override indicator.
+
+---
+
+## Consent Evidence Ledger & GDPR Art. 17 Erasure
+
+Every consent act recorded through `consentLogService` atomically writes:
+
+1. A per-`(user_id, tenant_id)` random 32-byte base64 salt in `consent_subjects` (encrypted at rest via `auth:consent_subject`).
+2. An append-only `consent_events` row keyed by `subject_ref = HMAC-SHA256(subject_salt, user_id)` (never storing raw `user_id`), deduplicated by a DB-unique `idempotency_key` and sealed with a `cev1:<hex>` HMAC over the non-PII fields (`ip_address` is encrypted at rest and kept outside the seal).
+3. An upserted `user_consents` current-state projection sealed with a `v2:<hex>` HMAC and capturing `document_id`, `document_kind`, `document_version`, and `document_content_hash`.
+
+### Inspecting Consent History
+
+Open any user in **Users → Edit user** (`/backend/auth/users/[id]/edit`) and view the **Consents** section:
+
+- Current consent cards display the localized consent type, accepted document version badge (for example `terms v2` or `Sample (v0)`), and cryptographic integrity status.
+- Expand **Consent history** to lazily load the paginated append-only event stream (`GET /api/auth/users/consents/events`).
+
+### Ordinary User Delete vs. GDPR Art. 17 Erasure
+
+- **Ordinary user delete (`auth.users.delete`)**: Reversible via undo; leaves `user_consents`, `consent_events`, and `consent_subjects` untouched and never writes consent snapshots into `action_logs.command_payload`.
+- **Irreversible Art. 17 consent erasure**:
+  ```bash
+  yarn mercato auth erase-consent-subject \
+    --user-id <user-uuid> \
+    --tenant-id <tenant-uuid> \
+    --yes
+  ```
+  This command clears `ip_address` and stamps `anonymized_at` on retained `consent_events` (preserving every `cev1:` integrity seal), hard-deletes `user_consents`, and hard-deletes the `consent_subjects` salt row so retained events can never be relinked to the erased `user_id`. After erasure, `GET /api/auth/users/consents/events` returns an empty page for that user.
+
+---
+
+## Checkout & Onboarding Behavior
+
+- **Self-service onboarding**: Interpolates the platform scope's configured `legal_entity` name into marketing consent copy (falling back neutrally to *"the operator of this service"*), hides controller registration disclosure when unconfigured, snapshots the published `terms` version on submit, and records both `terms` and conditional `marketing_email` events with deterministic idempotency keys on verification.
+- **Checkout**: New pay links and templates automatically prefill empty **Terms** and **Privacy Policy** slots from `GET /api/checkout/legal-document-defaults` (requires only `checkout.create`, silently degrading to empty if `content` is disabled or unpublished). Public pay pages render an optional muted *"Operated by …"* footer line when the link's tenant has configured a legal entity.

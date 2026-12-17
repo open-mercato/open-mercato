@@ -1,3 +1,4 @@
+import { matchingOrganizationEventScope, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { sql } from 'kysely'
@@ -29,7 +30,7 @@ function shouldAllowDeleteCoverageRefresh(entityType: string, tenantId: string |
   return true
 }
 
-export default async function handle(payload: any, ctx: { resolve: <T=any>(name: string) => T }) {
+export default async function handle(payload: any, ctx: { tenantId?: string | null; organizationId?: string | null; resolve: <T=any>(name: string) => T }) {
   // Forked EntityManager — this awaited subscriber runs synchronously on the request
   // `em`; isolating it prevents our queries/writes from resetting the originating CRUD
   // write's UnitOfWork and dropping its pending changes. See upsert_one.ts for detail.
@@ -43,6 +44,8 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
   const suppressCoverage = payload?.suppressCoverage === true
   const coverageDelayMs = typeof payload?.coverageDelayMs === 'number' ? payload.coverageDelayMs : undefined
   const alwaysConsistent = isReadProjectionAlwaysConsistent()
+  const requireAcknowledgement = payload?.propagateSearchDeleteFailure === true
+  const deleteOptions = requireAcknowledgement ? { purgeOrphanTokens: true } : {}
   try {
     const hasPayloadOrganizationId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'organizationId')
     const hasPayloadTenantId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'tenantId')
@@ -59,11 +62,14 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
     })
     organizationId = resolvedScope.organizationId
     tenantId = resolvedScope.tenantId
+    const searchEventScope = sourceScope.kind === 'row'
+      ? organizationEventScope(sourceScope.scope)
+      : matchingOrganizationEventScope(ctx, resolvedScope)
 
     if (alwaysConsistent) {
       const db = (em as any).getKysely()
       await db.transaction().execute(async (trx: any) => {
-        const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, trx })
+        const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, trx, ...deleteOptions })
 
         let baseQuery = trx
           .selectFrom(source.table as any)
@@ -122,11 +128,17 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
           delayMs: coverageRefreshDelay,
         }, { rethrowHandlerErrors: true })
       }
-      await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true })
+      await bus.emitEvent('search.delete_record', {
+        entityId: entityType,
+        recordId,
+        organizationId,
+        tenantId,
+        ...(requireAcknowledgement ? { requireAcknowledgement: true } : {}),
+      }, { rethrowHandlerErrors: true, ...searchEventScope })
       return
     }
 
-    const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId })
+    const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, ...deleteOptions })
 
     let baseDelta = 0
     let baseCheckSucceeded = false
@@ -191,8 +203,14 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
           delayMs: coverageRefreshDelay,
         })
       }
-      await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId })
+      const deletePayload = { entityId: entityType, recordId, organizationId, tenantId }
+      if (requireAcknowledgement) {
+        await bus.emitEvent('search.delete_record', { ...deletePayload, requireAcknowledgement: true }, { rethrowHandlerErrors: true, ...searchEventScope })
+      } else {
+        await bus.emitEvent('search.delete_record', deletePayload, searchEventScope)
+      }
     } catch (error) {
+      if (requireAcknowledgement) throw error
       await recordIndexerError(
         { em },
         {

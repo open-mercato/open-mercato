@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Status | Draft (design-only) |
+| Status | Implemented — Release 1 (Phases 0–5, #11510); Phase 6 (email OTP) pending |
 | Scope | Enterprise (`packages/enterprise/src/modules/security`) + minimal additive OSS seams in `packages/core/src/modules/customer_accounts` and `packages/core/src/modules/portal` |
 | Tracking issue | #7345 |
 | Related | [SPEC-ENT-001](implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md) (backoffice MFA), [SPEC-ENT-007](implemented/SPEC-ENT-007-2026-03-06-auth-login-interceptors-extension.md) (login interceptor gate), [SPEC-ENT-008](implemented/SPEC-ENT-008-2026-03-08-mfa-challenge-ui-component-registry.md) (challenge UI registry), [SPEC-ENT-009](implemented/SPEC-ENT-009-2026-03-08-mfa-enrollment-redirect-popup.md) (enrolment notice), [Passkey assertion](2026-08-14-passkey-mfa-require-webauthn-assertion.md), [Passkey attestation](2026-10-01-passkey-enrollment-require-webauthn-attestation.md), [Emergency bypass](2026-10-18-mfa-emergency-bypass-notification.md), #7344 (password strength parity) |
@@ -115,6 +115,7 @@ export type CustomerSecondFactorGateDecision =
 
 export type CustomerAuthSecondFactorGate = {
   evaluate(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision>
+  evaluateContinuation?(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision>
 }
 
 export const CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY = 'customerAuthSecondFactorGate'
@@ -148,13 +149,23 @@ Backoffice call sites keep passing no principal → `{ type: 'user', id }` overl
 
 ### Gate decision table (`PortalMfaGate.evaluate`)
 
-| Enrolled active methods (allowed by policy) | Effective portal policy | Deadline | Decision |
+| Enrolled active portal methods (allowed by policy **or not**) | Effective portal policy | Deadline | Decision |
 |---|---|---|---|
 | emergency bypass on (`readSecurityModuleConfig().mfa.emergencyBypass`) — **evaluated first** | any | — | `pass` + existing bypass warning + `requestMfaEmergencyBypassNotification` (parity with backoffice) |
-| ≥ 1 | any | — | `intercept` → **challenge** (`step: 'challenge'`) |
+| ≥ 1 | any | — | `intercept` → **challenge** (`step: 'challenge'`) with **every** active portal method — an existing factor is never skipped, even when the policy's `allowedMethods` excludes it |
 | 0 | none / `isEnforced: false` | — | `pass` |
 | 0 | enforced | in future | `pass`; JWT unaffected; portal shows enrolment notice (from `GET /api/security/portal/mfa/status`) |
 | 0 | enforced | none or past | `intercept` → **enrol** (`step: 'enroll'`) |
+
+After a successful challenge (`verify` or `recovery`), the gate is re-evaluated with `factorVerified: true` (`PortalMfaGate.evaluate(input, { factorVerified: true })`), which yields only *enrol* or *pass*:
+
+| Enrolled methods allowed by the policy | Effective portal policy | Deadline | Decision after the verified factor |
+|---|---|---|---|
+| ≥ 1 (or `allowedMethods` empty/null) | any | — | `pass` → session issued |
+| 0 (only disallowed methods) | enforced | in future | `pass` → session issued; the grace notice asks for an allowed method |
+| 0 (only disallowed methods) | enforced | none or past | **enrol**: a new `step: 'enroll'` challenge + pending cookie replace the spent one; the response is the gate's intercept body (`mfa_step: 'enroll'`, `redirect: '/{orgSlug}/portal/mfa/setup'`) and no session is issued until an allowed method is confirmed |
+
+`allowedMethods` therefore governs **enrolment** for the portal audience: the pending-enrolment `provider` routes reject a provider outside the effective portal policy with 403, while challenge creation/verification for `customer_user` principals accepts every active enrolled method (proof of possession of an existing factor is never weakened by a policy change).
 
 Policy resolution reuses `MfaEnforcementService.resolveEffectivePolicy` with an `audience` argument: organization policy → tenant policy → platform policy, all filtered by `audience = 'portal'`. Backoffice policies never apply to portal users and vice versa.
 
@@ -236,8 +247,9 @@ Auth modes: **pending** = valid `customer_mfa_pending` cookie (its `step` noted)
 | GET | `/portal/mfa/providers` | customer or pending (`step=enroll`) | → providers allowed for portal audience and policy |
 | GET | `/portal/mfa/methods` | customer | → `{ methods: [{ id, type, label, createdAt, lastUsedAt }], recoveryCodesRemaining }` |
 | GET | `/portal/mfa/status` | customer | → `{ enrolled, enforced, deadline, compliant }` (drives grace notice) |
-| POST | `/portal/mfa/provider/[providername]` | customer + `portal.security.mfa.manage` (+ `reauth` when the principal already has an active method), or pending (`step=enroll`) | setup → `{ setupId, clientData }` (TOTP: `otpauthUrl`, `qrDataUrl`, `secret`) |
+| POST | `/portal/mfa/provider/[providername]` | customer + `portal.security.mfa.manage` + `reauth` (`currentPassword` for the first method; password or fresh TOTP/passkey proof afterwards), or pending (`step=enroll`, provider must be allowed by the effective portal policy, else 403) | setup → `{ setupId, clientData }` (TOTP: `otpauthUrl`, `qrDataUrl`, `secret`) |
 | PUT | `/portal/mfa/provider/[providername]` | same as POST (the setup id is bound to the principal that started it) | `{ setupId, payload }` → `{ ok, recoveryCodes? }` (codes returned on first method only). On the **first** method all *other* portal sessions of the user are revoked (pre-MFA sessions must not outlive enrolment). In the `enroll` step it also issues the session (`redirect` to dashboard) |
+| POST | `/portal/mfa/reauth/prepare` | customer + `portal.security.mfa.manage` | → `{ clientData, challengeToken }` for a fresh passkey assertion. The short-lived token is bound to the current session, customer, tenant and organization. Submit it with `reauth: { methodType: "passkey", challengeToken, payload: { response } }` on the protected mutation. |
 | DELETE | `/portal/mfa/methods/[id]` | customer + `portal.security.mfa.manage` | → `{ ok }`; `409` when removing the last method while enforced; requires `currentPassword` or a fresh TOTP/passkey assertion in body (`reauth`) |
 | POST | `/portal/mfa/recovery-codes/regenerate` | customer + `portal.security.mfa.manage` | `{ reauth }` → `{ recoveryCodes }` |
 
@@ -281,7 +293,7 @@ Proposal prototype (low-fi, clickable, commentable, illustrative — **not** an 
 1. **Login → challenge** (`/{orgSlug}/portal/mfa/challenge`, `page.meta.ts`: `requireCustomerAuth: false`). Reuses `MfaChallengePanel` inside `MfaApiBaseProvider base="/api/security/portal/mfa"`. Default method = last used; method switcher; "Use a recovery code instead" link; attempts remaining shown after a failure; expired/exhausted challenge → `ErrorMessage` with "Back to sign in". Passkey button triggers `navigator.credentials.get` immediately on click. `Cmd/Ctrl+Enter` submits, `Escape` returns to login.
 2. **Forced enrolment** (`/{orgSlug}/portal/mfa/setup`, public meta, pending `step=enroll`): stepper *Choose method → Scan QR / register passkey → Confirm code → Save recovery codes → Continue*. Recovery codes step requires an "I have saved these codes" checkbox before Continue (which lands on the dashboard with a fresh session).
 3. **Security page** (`/{orgSlug}/portal/security`, `requireCustomerAuth: true`, `requireCustomerFeatures: ['portal.security.mfa.manage']`, `nav: { group: 'account', order: 20, labelKey: 'security.portal.nav.security' }`): method list (`MfaMethodCard`), "Add authenticator app", "Add passkey", recovery codes remaining + "Regenerate" (re-auth dialog), remove method (re-auth dialog; disabled with tooltip when it is the last method under enforcement).
-4. **Grace notice:** `Alert` (status `warning` token) injected at `portal:dashboard:sections` (and rendered inline at the top of the Security page) when `status.enforced && !status.enrolled && deadline > now`: "Your organization requires two-step verification from {date}. Set it up now." → Security page.
+4. **Grace notice:** `Alert` (status `warning` token) injected at `portal:dashboard:before` (and rendered inline at the top of the Security page) when `status.enforced && !status.enrolled && deadline > now`: "Your organization requires two-step verification from {date}. Set it up now." → Security page.
 
 ### Backoffice (admin)
 
@@ -306,7 +318,12 @@ All strings via i18n keys under `security.portal.*` and `security.admin.portalMf
 | Pending cookie missing / expired / tampered / wrong audience | 401 `{ ok:false, error }` → challenge page shows "Your sign-in expired" + back to login. |
 | Backoffice `mfa_pending` JWT sent to portal routes, or portal pending token sent to `/api/security/mfa/*` | Rejected: distinct JWT audiences (`customer_mfa_pending` vs staff JWT) and `principal_type` filters (TC-SEC-PORTAL-016). |
 | Challenge replay after success | 410; challenge `verifiedAt` set atomically (`UPDATE … WHERE verified_at IS NULL`). |
-| Attempts exhausted | Challenge invalidated; user must restart login (password re-check + rate limit apply again). |
+| Attempts exhausted | Challenge invalidated; user must restart login (password re-check + rate limit apply again). Wrong recovery codes count against the same challenge attempt cap (and the per-principal limiter), so the cap holds even when cache rate limiting is off. |
+| Concurrent recovery-code submissions | The challenge row is locked (`SELECT … FOR UPDATE`) and the code is consumed and the challenge marked verified in one transaction — a request that loses the race gets 410 and never burns a code. |
+| Concurrent forced-enrolment confirms | The enrolment challenge is claimed before the method is confirmed; the loser gets 410 without confirming a method, and a failed confirmation releases the claim so the user can retry. |
+| Session issuance after the second factor | `verify`, `recovery` and the forced-enrolment confirm issue the session under `runWithDatabaseExecutionContext({ kind: 'tenant', source: 'public-token' })` with a tenant-context request container, like the login, magic-link and invitation routes. |
+| Admin reset of a customer user in another organization | The reset command itself enforces the tenant and the actor's organization scope (shared `resolveScopedPortalUser`), so a direct command-bus call cannot cross organizations; the route checks sudo before any user lookup. |
+| Second-factor redirect handling | The portal sign-in pages only follow an `mfa_required` redirect under `/{orgSlug}/portal/` (or the slugless `/portal/` root), rejecting dot-segment escapes. |
 | Customer user deactivated / locked / deleted between primary auth and verify | Verify re-loads the user via `customerUserService` and re-runs `isActive` + `checkLockout` + tenant active check → 401 generic; no session. |
 | Policy changes from "not enforced" to enforced while users are signed in | Existing sessions remain until expiry (≤ 30 days); next sign-in hits the gate. Documented in admin form hint. |
 | Admin resets MFA while user is mid-challenge | Open challenges invalidated; verify → 410. |
@@ -315,6 +332,11 @@ All strings via i18n keys under `security.portal.*` and `security.admin.portalMf
 | Recovery codes exhausted | `recoveryCodesRemaining: 0` → Security page warning; challenge hides the recovery link. |
 | Clock skew on TOTP | Existing provider window (±1 step). |
 | Invitation accept under enforcement | New user has no methods → `enroll` step before the first session. |
+| Policy restricts `allowedMethods` to methods the user has not enrolled | The existing factor is still challenged first; after it verifies, an overdue policy continues to forced enrolment of an allowed method (no session until confirmed), a policy in grace issues the session. Enrolling a disallowed provider during forced enrolment → 403. |
+| First method added from the Security page | Requires `reauth: { currentPassword }` (a stolen session alone cannot enrol a factor and revoke the owner's other sessions). Forced enrolment (pending `enroll` step) needs no password — the pending token already proves the primary factor. |
+| Passwordless (magic-link / invitation-only) customer user adds the first method from the Security page | Password re-auth can never succeed, so the route answers 403 `{ error, code: "password_required" }` (no failure-limiter hit) and the Security page tells the user to set a password first. A user that already has a method re-authenticates with a factor instead. |
+| Security page enrols a provider outside an enforced portal policy's `allowedMethods` | Setup and confirm reject it with the same 403 as forced enrolment (checked before re-auth); the providers list already only offers allowed providers. |
+| Recovery-code generation fails after a forced-enrolment method is confirmed | The challenge claim is released only when the method confirmation itself fails; once the method exists the claim stays spent (500, user signs in again). Forced enrolment issues recovery codes for the first method and whenever the user has no unused codes left, so a later enrolment or regeneration restores them. |
 | Magic-link token is single-use | Token is consumed before the gate (unchanged order) — the pending cookie, not the link, carries the rest of the flow. Losing the challenge means requesting a new link. |
 
 ## 📝 Risks & Impact Review
@@ -382,7 +404,7 @@ Each step leaves the app working and names its verification.
 ### Phase 3 — Portal challenge + UI; gate switched on
 19. Challenge routes `api/portal/mfa/{challenge,prepare,verify,recovery}` and pending-token support (`step=enroll`) on the enrolment routes.
 20. `MfaApiBaseProvider`; refactor `MfaChallengePanel`, `GenericProviderSetup`, `*ProviderDetails`, `useMfaStatus` to read it (default unchanged; backoffice tests green).
-21. Pages `frontend/[orgSlug]/portal/mfa/challenge`, `.../mfa/setup`, `.../security` (+ `page.meta.ts` each), grace-notice widget on `portal:dashboard:sections`; i18n keys; `yarn generate`.
+21. Pages `frontend/[orgSlug]/portal/mfa/challenge`, `.../mfa/setup`, `.../security` (+ `page.meta.ts` each), grace-notice widget on `portal:dashboard:before`; i18n keys; `yarn generate`.
 22. Register `customerAuthSecondFactorGate` in `security/di.ts`.
 23. Integration tests TC-SEC-PORTAL-002…007, 013, 014, 016.
 
@@ -410,7 +432,7 @@ Runner: `yarn test:integration` (Playwright, headless Chromium) against the loca
 | ID | Path(s) | Asserts |
 |----|---------|---------|
 | TC-PORTAL-MFA-OSS-001 (customer_accounts, OSS suite) | `POST /api/customer_accounts/login`, `/magic-link/verify` | Security disabled: 200 with `user`, both cookies set, no `mfa_required`, no `customer_mfa_pending` cookie |
-| TC-SEC-PORTAL-001 | `/portal/mfa/provider/totp` POST+PUT, `/portal/mfa/methods` | TOTP enrol with generated code; 10 recovery codes returned once; method listed; another portal session of the same user is revoked on first enrolment; adding a second method without `reauth` → 403; customer role without `portal.security.mfa.manage` → 403 |
+| TC-SEC-PORTAL-001 | `/portal/mfa/provider/totp` POST+PUT, `/portal/mfa/methods` | TOTP enrol with generated code; 10 recovery codes returned once; method listed; another portal session of the same user is revoked on first enrolment; adding the first method without `reauth.currentPassword` → 403; adding a second method without `reauth` → 403; customer role without `portal.security.mfa.manage` → 403 |
 | TC-SEC-PORTAL-002 | `/api/customer_accounts/login` | Enrolled user → `mfa_required`, `mfa_step: 'challenge'`, no auth cookies, pending cookie present; `/api/customer_accounts/portal/profile` → 401 with only the pending cookie |
 | TC-SEC-PORTAL-003 | `/portal/mfa/challenge`, `/portal/mfa/verify` | Valid TOTP → session cookies, profile 200; replay → 410 |
 | TC-SEC-PORTAL-004 | `/portal/mfa/verify` | Wrong code × max attempts → challenge exhausted (410); `attemptsRemaining` decrements; account `failedLoginAttempts` unchanged; restarting login and failing again hits the per-principal limiter (429) even after a correct password |
@@ -419,11 +441,11 @@ Runner: `yarn test:integration` (Playwright, headless Chromium) against the loca
 | TC-SEC-PORTAL-007 | `/password/reset-request`, `/password/reset-confirm`, `/login` | Reset (token seeded) mints no session and keeps MFA methods; next login challenged |
 | TC-SEC-PORTAL-008 | `/api/customer_accounts/invitations/accept` | Tenant portal policy enforced, no deadline → `mfa_step: 'enroll'`; enrol via pending token → session issued |
 | TC-SEC-PORTAL-009 | `/api/security/enforcement` (`audience: portal`), login | Past deadline unenrolled → `enroll`; future deadline → session + `status.enforced && !enrolled`; backoffice-audience policy does not affect portal login and portal policy does not affect backoffice login |
-| TC-SEC-PORTAL-010 | enforcement org vs tenant | Organization portal policy overrides tenant policy (allowed methods restricted to `passkey` ⇒ TOTP-only user is treated as not enrolled) |
+| TC-SEC-PORTAL-010 | enforcement org vs tenant | Organization portal policy overrides tenant policy (allowed methods restricted to `passkey`, no deadline ⇒ TOTP-only user is still challenged with TOTP, then the verify response continues to the `enroll` step requiring a passkey; TOTP setup in that step → 403) |
 | TC-SEC-PORTAL-011 | `/api/security/portal/users/[id]/mfa/{status,reset}` | Without feature 403; without sudo blocked; with both: methods gone, portal sessions revoked (old cookie → 401), next login not challenged; other-tenant admin → 404 |
-| TC-SEC-PORTAL-012 | passkey setup/prepare/verify | Virtual authenticator enrol + login on `localhost`; unsigned assertion rejected |
+| TC-SEC-PORTAL-012 | passkey setup/prepare/verify | Virtual authenticator enrol + login on `localhost`; unsigned assertion rejected; passwordless magic-link user can regenerate recovery codes with a fresh passkey assertion |
 | TC-SEC-PORTAL-013 (UI) | `/{orgSlug}/portal/login` → `/mfa/challenge` | TOTP entry lands on dashboard; "Use a recovery code" path works |
-| TC-SEC-PORTAL-014 (UI) | `/{orgSlug}/portal/security` | Add authenticator (secret read from the page's manual-entry field), recovery codes shown, regenerate with re-auth, remove a method with re-auth (Phase 4 adds: last method blocked under enforcement) |
+| TC-SEC-PORTAL-014 (UI) | `/{orgSlug}/portal/security` | Add authenticator after the first-method password re-auth dialog (secret read from the page's manual-entry field), recovery codes shown, regenerate with re-auth, remove a method with re-auth (Phase 4 adds: last method blocked under enforcement) |
 | TC-SEC-PORTAL-015 (UI) | `/backend/security/enforcement/create`, `/backend/customer_accounts/users/[id]` | Create portal-audience policy; Reset MFA dialog with reason + sudo; badge updates |
 | TC-SEC-PORTAL-016 | cross-audience | Backoffice `mfa_pending` token rejected by portal routes; portal pending cookie rejected by `/api/security/mfa/*`; customer method id not deletable via `/api/security/mfa/methods/[id]` |
 | TC-SEC-PORTAL-017 (UI) | `/{orgSlug}/portal/mfa/setup` | Forced-enrolment stepper requires saved-codes confirmation before continuing |
@@ -452,3 +474,10 @@ Unit tests (Jest, offline): gate decision table (emergency bypass first); per-pr
 
 - **2026-11-13** — Initial draft from #7345 (`om-auto-write-spec`, autonomous defaults Q1–Q9).
 - **2026-11-13** — Fresh-context review applied: gate registration moved to Phase 3 with the pages; portal audience rejected until Phase 4; enrolment requires the feature + re-auth and revokes other sessions on the first method; per-principal MFA failure limiter; repo-wide `createSession` guard; emergency bypass evaluated first; portal rpId resolution; `purpose` renamed to `step`.
+- **2026-12-02** — Release 1 (Phases 0–5) implemented in #11510. Grace notice injected at `portal:dashboard:before` (the spot the portal dashboard exposes); portal passkeys enrolled on a mapped domain carry the host in their label.
+- **2026-12-02** — Review fix: existing factors are always challenged (portal `allowedMethods` no longer hides an enrolled method from the challenge); a user with only disallowed methods must then enrol an allowed method once the deadline has passed (grace: session issued). Forced enrolment rejects providers outside the portal policy (403). The first method added from the Security page now requires the current password.
+- **2026-12-02** — Review fix: recovery-code failures count against the challenge attempt cap; recovery consumption and challenge claim are one transaction; forced-enrolment confirm claims the challenge first (released on failure); the portal MFA reset command enforces organization scope and the route checks sudo first; post-factor session issuance runs in the tenant database execution context; the second-factor redirect is restricted to the portal root.
+- **2026-12-02** — Re-review follow-ups: passwordless customer users get a distinct `password_required` 403 when adding the first method; forced-enrolment confirm keeps the challenge claim once the method is confirmed and issues recovery codes whenever none are left; the post-factor continuation resolves the DI-registered portal gate; Security-page setup/confirm enforce the portal policy's allowed methods.
+- **2026-12-04** — Re-review fixes preserve saved enforcement restrictions when the provider list is unavailable and keep portal modules optional for backoffice Security. Session-bound passkey re-authentication supports passwordless users. Portal removal shares the enrolment lock and rechecks policy in the write transaction. PostgreSQL coverage exercises concurrent removals and migration rollback.
+
+- **2026-12-08** — Review fix: verification and recovery serialize on the same challenge row. The registered gate controls post-factor continuation through `evaluateContinuation`; pending challenge completion denies session issuance if the method is unavailable.

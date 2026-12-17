@@ -4,6 +4,7 @@
 
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -136,6 +137,36 @@ describe('OTel export settings page', () => {
     expect(JSON.parse(String(init.body))).toEqual({ ...SETTINGS.settings, exportUserIds: true, destination: 'deployment' })
     expect(withScopedApiRequestHeaders.mock.calls[0][0]).toEqual({
       'x-om-ext-optimistic-lock-expected-updated-at': '2026-10-27T10:00:00.000Z',
+    })
+  })
+
+  it('sends the not-yet-saved version on the first save and switches to the returned updatedAt', async () => {
+    mockApi(
+      { result: { ok: true, httpStatus: 200, latencyMs: 42, errorCode: null } },
+      { ...SETTINGS, source: 'default', updatedAt: null },
+    )
+    grant(['agent_orchestrator.*'])
+    const savedAt = '2026-10-27T11:00:00.000Z'
+    readApiResultMock
+      .mockResolvedValueOnce({ ...SETTINGS, settings: { ...SETTINGS.settings, exportUserIds: true }, updatedAt: savedAt })
+      .mockResolvedValueOnce({ ...SETTINGS, settings: { ...SETTINGS.settings, exportUserIds: false }, updatedAt: '2026-10-27T11:01:00.000Z' })
+    const { withScopedApiRequestHeaders } = jest.requireMock('@open-mercato/ui/backend/utils/apiCall') as {
+      withScopedApiRequestHeaders: jest.Mock
+    }
+
+    renderWithProviders(<OtelExportSettingsPage />)
+    fireEvent.click(await screen.findByRole('switch', { name: 'Include user ids' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(readApiResultMock).toHaveBeenCalledTimes(1))
+    expect(withScopedApiRequestHeaders.mock.calls[0][0]).toEqual({
+      'x-om-ext-optimistic-lock-expected-updated-at': OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+    })
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Include user ids' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(readApiResultMock).toHaveBeenCalledTimes(2))
+    expect(withScopedApiRequestHeaders.mock.calls[1][0]).toEqual({
+      'x-om-ext-optimistic-lock-expected-updated-at': savedAt,
     })
   })
 
@@ -304,5 +335,18 @@ describe('OTel export settings page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Send test span' }))
     expect(await screen.findByText(message)).toBeTruthy()
     expect(screen.queryByText(/did not accept the test span/)).toBeNull()
+  })
+})
+
+describe('OTel export settings page without tenant-wide authority', () => {
+  it('renders read-only with the tenant-wide notice but keeps the test span', async () => {
+    jest.clearAllMocks()
+    mockApi({ result: { ok: true, httpStatus: 200, latencyMs: 42, errorCode: null } }, { ...SETTINGS, canWrite: false })
+    grant(['agent_orchestrator.*'])
+    renderWithProviders(<OtelExportSettingsPage />)
+    expect(await screen.findByTestId('tenant-wide-read-only-notice')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send test span' })).toBeTruthy()
+    expect(screen.queryByText(/You can see these settings but not change them/)).toBeNull()
   })
 })

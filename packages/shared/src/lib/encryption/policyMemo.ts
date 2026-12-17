@@ -1,7 +1,25 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { QueryExecutorProvider } from 'kysely'
 import { getRequestScopeSlot } from '../di/request-scope'
 import { parseNumberWithDefault } from '../number'
 import type { EncryptedFieldRule, EncryptionMapRecord } from './tenantDataEncryptionService'
+
+export type KyselyPolicyExecutor = QueryExecutorProvider & {
+  readonly isTransaction?: boolean
+}
+
+export type KyselyPolicyTransaction = KyselyPolicyExecutor & {
+  readonly isTransaction: true
+}
+
+export function isKyselyTransaction(executor: unknown): executor is KyselyPolicyTransaction {
+  return Boolean(
+    executor
+    && typeof executor === 'object'
+    && typeof (executor as Partial<QueryExecutorProvider>).getExecutor === 'function'
+    && (executor as { isTransaction?: unknown }).isTransaction === true,
+  )
+}
 
 export type ResolvedEncryptionPolicy = {
   map: EncryptionMapRecord | null
@@ -41,14 +59,20 @@ function readOpenTransaction(em: EntityManager): object | null {
   return context && typeof context === 'object' ? context : null
 }
 
-function resolvePolicyMemoOwners(em: EntityManager): object[] {
+function resolvePolicyMemoOwners(em?: EntityManager, trx?: KyselyPolicyExecutor): object[] {
+  if (isKyselyTransaction(trx)) return [trx]
+  if (!em) return []
   const transaction = readOpenTransaction(em)
   return transaction ? [transaction, em] : [em]
 }
 
-/** The resolved policies of an EntityManager or its open transaction. */
-export function getEncryptionPolicyMemo(em: EntityManager): Map<string, Promise<ResolvedEncryptionPolicy>> {
-  const [owner] = resolvePolicyMemoOwners(em)
+/** The resolved policies of an EntityManager or its open transaction (including a Kysely `trx`). */
+export function getEncryptionPolicyMemo(
+  em: EntityManager | undefined,
+  trx?: KyselyPolicyExecutor,
+): Map<string, Promise<ResolvedEncryptionPolicy>> {
+  const [owner] = resolvePolicyMemoOwners(em, trx)
+  if (!owner) return new Map()
   const existing = policyMemos.get(owner)
   if (existing && existing.generation === policyMemoGeneration) return existing.entries
   const memo: PolicyMemo = { generation: policyMemoGeneration, entries: new Map() }
@@ -80,6 +104,8 @@ export type MemoizedEncryptionReadOptions = {
   memoizeNonTransactionalEntityManager?: boolean
   /** Publish the read only once it succeeds, so concurrent callers never share a failing read. */
   cacheOnlyOnSuccess?: boolean
+  /** Optional Kysely executor; when `isTransaction === true`, isolates memo on `trx` and bypasses request memo. */
+  trx?: KyselyPolicyExecutor
 }
 
 function rememberUntilRejected<T>(entries: Map<string, T>, key: string, entry: T, policy: Promise<unknown>): void {
@@ -106,10 +132,11 @@ function resolveMemoizedRead<T>(
   key: string,
   em: EntityManager | undefined,
   load: (requestScoped: boolean) => Promise<T>,
-  getMemo: ((em: EntityManager) => Map<string, Promise<T>>) | undefined,
+  getMemo: ((em: EntityManager | undefined, trx?: KyselyPolicyExecutor) => Map<string, Promise<T>>) | undefined,
   options?: MemoizedEncryptionReadOptions,
 ): Promise<T> {
-  const inTransaction = em ? readOpenTransaction(em) !== null : false
+  const kyselyTrx = isKyselyTransaction(options?.trx) ? options.trx : undefined
+  const inTransaction = kyselyTrx !== undefined || (em ? readOpenTransaction(em) !== null : false)
   const requestMemo = inTransaction ? null : currentRequestPolicyMemo()
   if (requestMemo && requestMemo.maxAgeMs > 0) {
     const maxAgeMs = requestMemo.maxAgeMs
@@ -133,14 +160,15 @@ function resolveMemoizedRead<T>(
     rememberUntilRejected(entries, key, policy, policy)
     return policy
   }
-  if (!getMemo || !em || options?.memoizeNonTransactionalEntityManager === false) return load(false)
-  const memo = getMemo(em)
+  if (!getMemo) return load(false)
+  if (!kyselyTrx && (!em || options?.memoizeNonTransactionalEntityManager === false)) return load(false)
+  const memo = getMemo(em, kyselyTrx)
   const pending = memo.get(key)
   if (pending) return pending
   const policy = load(false)
   if (options?.cacheOnlyOnSuccess) {
     return policy.then((value) => {
-      if (getMemo(em) === memo && !memo.has(key)) memo.set(key, Promise.resolve(value))
+      if (getMemo(em, kyselyTrx) === memo && !memo.has(key)) memo.set(key, Promise.resolve(value))
       return value
     })
   }
@@ -172,13 +200,19 @@ export function invalidateEncryptionPolicyMemos(): void {
 }
 
 /** Retire the unit-of-work memo on every flush, including when a request memo survives. */
-export function forgetUnitOfWorkEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
-  if (!em) return
-  for (const owner of resolvePolicyMemoOwners(em)) policyMemos.delete(owner)
+export function forgetUnitOfWorkEncryptionPolicyMemo(
+  em: EntityManager | null | undefined,
+  trx?: KyselyPolicyExecutor,
+): void {
+  if (!em && !isKyselyTransaction(trx)) return
+  for (const owner of resolvePolicyMemoOwners(em ?? undefined, trx)) policyMemos.delete(owner)
 }
 
 /** A map write also retires the bounded request memo shared across EntityManagers. */
-export function forgetEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
-  forgetUnitOfWorkEncryptionPolicyMemo(em)
+export function forgetEncryptionPolicyMemo(
+  em: EntityManager | null | undefined,
+  trx?: KyselyPolicyExecutor,
+): void {
+  forgetUnitOfWorkEncryptionPolicyMemo(em, trx)
   currentRequestPolicyMemo()?.groups.clear()
 }

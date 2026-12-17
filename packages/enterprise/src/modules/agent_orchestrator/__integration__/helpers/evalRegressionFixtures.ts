@@ -4,7 +4,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 /**
  * Fixtures for TC-AGENT-EVAL-REGRESSION-*.
  *
- * Suite runs whose agent runs carry two KNOWN agent versions, with known
+ * Suite runs whose agent runs carry two KNOWN agent versions (stamped on the
+ * suite run's agent_version column, as suite completion does), with known
  * per-case verdicts, cannot be produced through the public API without a live
  * model, so the rows are seeded directly — the dbFixtures precedent of the
  * eval report specs. Every row a spec creates is hard-deleted in cleanup.
@@ -16,6 +17,8 @@ export type SeedCaseRun = {
   caseId: string
   status: 'passed' | 'failed' | 'error' | 'skipped'
   verdicts: Record<string, boolean | null>
+  trialIndex?: number
+  agentRunId?: string
 }
 
 export type SeedSuiteRun = {
@@ -49,8 +52,8 @@ export async function insertEvalCase(
     await client.query(
       `insert into agent_eval_cases
          (id, tenant_id, organization_id, source_type, source_id, agent_definition_id, name, input, status, created_at, updated_at)
-       values ($1, $2, $3, 'golden_run', $4, $5, $6, '{}'::jsonb, 'approved', now(), now())`,
-      [id, scope.tenantId, scope.organizationId, randomUUID(), agentDefinitionId, name],
+       values ($1, $2, $3, 'manual', null, $4, $5, '{}'::jsonb, 'approved', now(), now())`,
+      [id, scope.tenantId, scope.organizationId, agentDefinitionId, name],
     )
   })
   ids.caseIds.push(id)
@@ -64,12 +67,13 @@ export async function insertSuiteRun(
 ): Promise<string> {
   const suiteRunId = randomUUID()
   ids.suiteRunIds.push(suiteRunId)
+  const finishedAt = seed.status === 'completed' ? new Date(seed.createdAt.getTime() + 60_000) : null
   await withClient(async (client) => {
     await client.query(
       `insert into agent_eval_suite_runs
          (id, tenant_id, organization_id, agent_definition_id, trigger, status, outcome, judge_may_gate, repeat_count,
-          case_count, error_count, eval_set_version, pass_score, started_at, finished_at, created_at)
-       values ($1, $2, $3, $4, 'manual', $5, $6, false, 1, $7, 0, $8, $9, $10, $11, $10)`,
+          case_count, error_count, eval_set_version, manifest_hash, agent_version, pass_score, started_at, finished_at, created_at, updated_at)
+       values ($1, $2, $3, $4, 'manual', $5, $6, false, 1, $7, 0, $8, $9, $10, $11, $12, $13, $12, $14)`,
       [
         suiteRunId,
         scope.tenantId,
@@ -79,14 +83,18 @@ export async function insertSuiteRun(
         seed.status === 'completed' ? 'advisory' : null,
         seed.caseRuns.length,
         seed.evalSetVersion,
+        seed.evalSetVersion?.startsWith('sha256:') ? seed.evalSetVersion : null,
+        seed.status === 'completed' ? seed.agentVersion : null,
         seed.passScore,
         seed.createdAt,
-        seed.status === 'completed' ? new Date(seed.createdAt.getTime() + 60_000) : null,
+        finishedAt,
+        finishedAt ?? seed.createdAt,
       ],
     )
     for (const [index, caseRun] of seed.caseRuns.entries()) {
-      const agentRunId = randomUUID()
+      const agentRunId = caseRun.agentRunId ?? randomUUID()
       const caseRunId = randomUUID()
+      const trialIndex = caseRun.trialIndex ?? 0
       ids.agentRunIds.push(agentRunId)
       const createdAt = new Date(seed.createdAt.getTime() + index * 1000)
       await client.query(
@@ -98,7 +106,7 @@ export async function insertSuiteRun(
       await client.query(
         `insert into agent_eval_case_runs
            (id, tenant_id, organization_id, suite_run_id, eval_case_id, agent_run_id, trial_index, status, score, passed, created_at)
-         values ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, $10)`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
           caseRunId,
           scope.tenantId,
@@ -106,6 +114,7 @@ export async function insertSuiteRun(
           suiteRunId,
           caseRun.caseId,
           agentRunId,
+          trialIndex,
           caseRun.status,
           caseRun.status === 'passed' ? 1 : 0,
           caseRun.status === 'passed' ? true : caseRun.status === 'failed' ? false : null,

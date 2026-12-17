@@ -70,6 +70,16 @@ function createFakeEm() {
     async begin() {},
     async commit() {},
     async rollback() {},
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
+      const rows = storeFor(entity).filter((row) =>
+        Object.entries(where).every(([key, value]) => (row[key] ?? null) === value),
+      )
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
+    async transactional<T>(work: (trx: unknown) => Promise<T>): Promise<T> {
+      return work(em)
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
@@ -118,7 +128,8 @@ function seed(
     workflowInstanceId: null,
     stepId: null,
     disposition: 'pending',
-    dispositionBy: null,
+    dispositionByUserId: null,
+    dispositionRule: null,
     dispositionReason: null,
     selectedOptionId: null,
     confidence: 0.4,
@@ -184,7 +195,7 @@ describe('proposal disposition audit log (PR #9648 row 13)', () => {
       resourceKind: 'agent_orchestrator.proposal',
       resourceId: PROPOSAL_ID,
     })
-    expect(entry.context).toMatchObject({ disposition: 'rejected', dispositionBy: USER })
+    expect(entry.context).toMatchObject({ disposition: 'rejected', dispositionByUserId: USER, dispositionRule: null })
     expect(entry.context?.correlation).toEqual({
       proposalId: PROPOSAL_ID,
       agentRunId: RUN_ID,
@@ -263,7 +274,7 @@ describe('proposal disposition audit log (PR #9648 row 13)', () => {
       {
         userId: null,
         disposition: 'auto_approved',
-        dispositionBy: 'rule:threshold',
+        dispositionRule: 'threshold',
         selectedOptionId: OPTION_ID,
         skipResume: true,
       },
@@ -276,9 +287,23 @@ describe('proposal disposition audit log (PR #9648 row 13)', () => {
     expect(entry.context).toMatchObject({
       systemActor: 'system:command',
       disposition: 'auto_approved',
-      dispositionBy: 'rule:threshold',
+      dispositionByUserId: null,
+      dispositionRule: 'threshold',
       correlation: { proposalId: PROPOSAL_ID, agentRunId: RUN_ID, agentId: AGENT_ID },
     })
+  })
+
+  it('stores a human verdict on the user column and a rule verdict on the rule column', async () => {
+    const human = setup()
+    await human.dispose({ userId: USER, disposition: 'rejected', reason: 'not actionable' })
+    expect(human.entriesFor(DISPOSE)[0].snapshotAfter).toMatchObject({ dispositionByUserId: USER, dispositionRule: null })
+
+    const rule = setup()
+    await rule.dispose(
+      { userId: null, disposition: 'auto_approved', selectedOptionId: OPTION_ID, skipResume: true },
+      true,
+    )
+    expect(rule.entriesFor(DISPOSE)[0].snapshotAfter).toMatchObject({ dispositionByUserId: null, dispositionRule: 'threshold' })
   })
 
   it('links a workflow-originated verdict to its workflow instance', async () => {
@@ -309,7 +334,7 @@ describe('proposal disposition audit log (PR #9648 row 13)', () => {
   it('titles an auto-approve and a correction with translated action labels', async () => {
     const autoApprove = setup()
     await autoApprove.dispose(
-      { userId: null, disposition: 'auto_approved', dispositionBy: 'rule:threshold', selectedOptionId: OPTION_ID, skipResume: true },
+      { userId: null, disposition: 'auto_approved', dispositionRule: 'threshold', selectedOptionId: OPTION_ID, skipResume: true },
       true,
     )
     expect(autoApprove.entriesFor(DISPOSE)[0].actionLabel).toBe('t:agent_orchestrator.audit.proposals.autoApprove')
