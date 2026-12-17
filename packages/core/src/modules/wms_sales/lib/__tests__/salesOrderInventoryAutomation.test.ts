@@ -377,28 +377,33 @@ describe('cancelled sales orders (issue #4521)', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
-  it('never reserves stock for a confirmed order that is already fulfilled', async () => {
-    const queryEngine = {
-      query: jest.fn().mockResolvedValue({
-        items: [{ id: 'order-1', order_number: 'SO-9', status: 'confirmed', fulfillment_status: 'fulfilled' }],
-      }),
-    }
-    const featureTogglesService = {
-      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
-      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
-    }
-    await reserveInventoryForConfirmedOrder(payload, {
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction() }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return queryEngine
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
-    })
-    expect(queryEngine.query).toHaveBeenCalledTimes(1)
-    expect(execute).not.toHaveBeenCalled()
-  })
+  it.each(['fulfilled', 'cancelled', 'canceled'])(
+    'never reserves stock, inside the order lock, for a confirmed order whose fulfillment_status is %p',
+    async (fulfillmentStatus) => {
+      const journal: OrderHoldLockJournal = []
+      const queryEngine = {
+        query: jest.fn().mockResolvedValue({
+          items: [{ id: 'order-1', order_number: 'SO-9', status: 'confirmed', fulfillment_status: fulfillmentStatus }],
+        }),
+      }
+      const featureTogglesService = {
+        getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+        invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+      }
+      await reserveInventoryForConfirmedOrder(payload, {
+        resolve: (name: string) => {
+          if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
+          if (name === 'commandBus') return { execute }
+          if (name === 'queryEngine') return queryEngine
+          if (name === 'featureTogglesService') return featureTogglesService
+          throw new Error(`Unexpected resolve: ${name}`)
+        },
+      })
+      expect(queryEngine.query).toHaveBeenCalledTimes(1)
+      expect(execute).not.toHaveBeenCalled()
+      expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'commit'])
+    },
+  )
 })
 
 describe('releaseInventoryForCancelledOrder', () => {
@@ -409,7 +414,7 @@ describe('releaseInventoryForCancelledOrder', () => {
   }
   const payload = { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' }
 
-  function buildCtx(orderRows: Array<{ id: string; status: string | null }>) {
+  function buildCtx(orderRows: Array<{ id: string; status: string | null; fulfillment_status?: string | null }>) {
     const queryEngine = { query: jest.fn().mockResolvedValue({ items: orderRows }) }
     const ctx = {
       resolve: (name: string) => {
@@ -894,6 +899,7 @@ describe('reholdInventoryForRevivedOrder', () => {
 
   function buildWorld(options: {
     orderStatus?: string | null
+    fulfillmentStatus?: string | null
     orderExists?: boolean
     onHand?: number
     lineQuantity?: number
@@ -955,7 +961,16 @@ describe('reholdInventoryForRevivedOrder', () => {
     const query = jest.fn(async (entity: string) => {
       if (entity === 'sales:sales_order') {
         if (options.orderExists === false) return { items: [] }
-        return { items: [{ id: 'order-1', order_number: 'SO-1', status: options.orderStatus ?? 'on_hold' }] }
+        return {
+          items: [
+            {
+              id: 'order-1',
+              order_number: 'SO-1',
+              status: options.orderStatus ?? 'on_hold',
+              fulfillment_status: options.fulfillmentStatus ?? null,
+            },
+          ],
+        }
       }
       return {
         items: [
@@ -1101,6 +1116,49 @@ describe('reholdInventoryForRevivedOrder', () => {
 
     expect(world.execute).not.toHaveBeenCalled()
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancelled', 'canceled', 'fulfilled'])(
+    'holds nothing for a revived order whose fulfillment_status is %p',
+    async (fulfillmentStatus) => {
+      const world = buildWorld({
+        orderStatus: 'confirmed',
+        fulfillmentStatus,
+        reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')],
+      })
+
+      await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(world.activeQuantity()).toBe(0)
+    },
+  )
+
+  it('holds again for a revived order whose fulfillment is still open', async () => {
+    const world = buildWorld({
+      orderStatus: 'confirmed',
+      fulfillmentStatus: 'partially_fulfilled',
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')],
+    })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.activeQuantity()).toBe(3)
+  })
+
+  it('confirm holds nothing for a non-reservable fulfillment_status, and the revive re-hold agrees', async () => {
+    const world = buildWorld({
+      orderStatus: 'confirmed',
+      fulfillmentStatus: 'cancelled',
+      reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')],
+    })
+
+    await reserveInventoryForConfirmedOrder(payload, world.ctx)
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.execute).not.toHaveBeenCalled()
+    expect(world.activeQuantity()).toBe(0)
   })
 
   it('holds what is free and emits one shortfall when stock is short, leaving the order live', async () => {

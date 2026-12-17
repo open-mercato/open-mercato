@@ -657,6 +657,11 @@ const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseR
   'sales.order.deleted',
 ])
 
+function isOrderClosedForHolds(order: SalesOrderRow): boolean {
+  if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) return true
+  return (order.fulfillment_status ?? '').trim().toLowerCase() === 'fulfilled'
+}
+
 function wasReleasedByOrderLifecycle(reservation: WarehouseInventoryReservation): boolean {
   const metadata = reservation.metadata
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
@@ -667,9 +672,10 @@ function wasReleasedByOrderLifecycle(reservation: WarehouseInventoryReservation)
 /**
  * `sales.order.revived` (a revival out of a cancelled status, or the restore of a deleted
  * order): holds again the stock the lifecycle automation released. Acts on the order row read
- * under the lock, never on the event's status fields; an order that never held stock, or whose
- * holds staff released by hand, gets nothing (RL-24). Short stock holds what is free and emits
- * one `wms.inventory.reservation_shortfall`; the order is never cancelled or blocked (RL-25).
+ * under the lock, never on the event's status fields; an order that never held stock, whose
+ * holds staff released by hand, or whose fulfillment is cancelled or fulfilled, gets nothing
+ * (RL-24). Short stock holds what is free and emits one `wms.inventory.reservation_shortfall`;
+ * the order is never cancelled or blocked (RL-25).
  */
 export async function reholdInventoryForRevivedOrder(
   payload: SalesOrderLifecyclePayload,
@@ -677,7 +683,7 @@ export async function reholdInventoryForRevivedOrder(
 ): Promise<void> {
   await runOrderHoldLifecycleHandler('sales.order.revived', payload, ctx, async (orderId, scope) => {
     const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
-    if (!order || typeof order.id !== 'string' || isCancelledOrderStatus(order.status)) return
+    if (!order || typeof order.id !== 'string' || isOrderClosedForHolds(order)) return
     const em = ctx.resolve<EntityManager>('em').fork()
     const releasedReservations = await loadInventoryReservations(em, 'order', order.id, scope, 'released')
     if (!releasedReservations.some(wasReleasedByOrderLifecycle)) {

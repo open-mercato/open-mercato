@@ -21,6 +21,7 @@ import {
   releaseInventoryForCancelledOrder,
   releaseInventoryForDeletedOrder,
   reholdInventoryForRevivedOrder,
+  reserveInventoryForConfirmedOrder,
 } from '../salesOrderInventoryAutomation'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -126,7 +127,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       if (entityId === 'sales:sales_order') {
         const orderId = options.filters?.id?.$eq
         const items = await em.execute(
-          'select id, order_number, status, tenant_id, organization_id from sales_orders where id = ? and tenant_id = ? and organization_id = ?',
+          'select id, order_number, status, fulfillment_status, tenant_id, organization_id from sales_orders where id = ? and tenant_id = ? and organization_id = ?',
           [orderId, options.tenantId, options.organizationId],
         )
         return { items }
@@ -197,6 +198,12 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
 
   async function setOrderStatus(orderId: string, status: string): Promise<void> {
     await activeOrm().em.fork().execute('update sales_orders set status = ? where id = ?', [status, orderId])
+  }
+
+  async function setOrderFulfillmentStatus(orderId: string, fulfillmentStatus: string): Promise<void> {
+    await activeOrm()
+      .em.fork()
+      .execute('update sales_orders set fulfillment_status = ? where id = ?', [fulfillmentStatus, orderId])
   }
 
   async function holdOrder(fixture: Fixture, orderId: string, quantity: number, organizationId = fixture.organizationId) {
@@ -280,7 +287,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     await orm.schema.create()
     const em = orm.em.fork()
     await em.execute(
-      'create table sales_orders (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, order_number text, status text)',
+      'create table sales_orders (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, order_number text, status text, fulfillment_status text)',
     )
     await em.execute(
       'create table sales_order_lines (id uuid primary key, order_id uuid not null, tenant_id uuid not null, organization_id uuid not null, kind text not null, product_variant_id uuid, quantity numeric(16,4) not null, line_number int not null)',
@@ -406,6 +413,30 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     state = await readOrderHolds(fixture, orderId)
     expect(state.activeQuantity).toBe(3)
     expect(state.quantityReserved).toBe(3)
+  })
+
+  it('holds nothing on confirm, releases on cancel and holds nothing on revival for a confirmed order whose fulfillment is cancelled', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await setOrderFulfillmentStatus(orderId, 'cancelled')
+    const trusted = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+
+    await reserveInventoryForConfirmedOrder({ orderId, ...trusted }, buildEventContext(trusted))
+    let state = await readOrderHolds(fixture, orderId)
+    expect(state.active).toHaveLength(0)
+    expect(state.quantityReserved).toBe(0)
+
+    await holdOrder(fixture, orderId, 3)
+    await releaseInventoryForCancelledOrder({ orderId, ...trusted }, buildEventContext(trusted))
+    state = await readOrderHolds(fixture, orderId)
+    expect(state.active).toHaveLength(0)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.released[0]?.metadata).toEqual(expect.objectContaining({ releasedReason: 'sales.order.cancelled' }))
+
+    await reholdInventoryForRevivedOrder({ orderId, ...trusted }, buildEventContext(trusted))
+    state = await readOrderHolds(fixture, orderId)
+    expect(state.active).toHaveLength(0)
+    expect(state.quantityReserved).toBe(0)
   })
 
   it("leaves another organization's rows and balances untouched", async () => {
