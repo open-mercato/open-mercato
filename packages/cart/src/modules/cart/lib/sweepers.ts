@@ -253,9 +253,18 @@ async function releaseStaleCartLock(em: EntityManager, cart: Cart, now: Date): P
               organizationId: cart.organizationId,
               status: 'locked',
               checkoutSessionId,
+              checkoutAttempt: cart.checkoutAttempt ?? null,
               lockExpiresAt: { $lt: now },
             },
-            { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null, updatedAt: now },
+            {
+              status: 'active',
+              lockedAt: null,
+              lockExpiresAt: null,
+              checkoutSessionId: null,
+              checkoutAttempt: null,
+              lockPurpose: null,
+              updatedAt: now,
+            },
           )
           if (affected > 0) releasedSessionId = checkoutSessionId
         },
