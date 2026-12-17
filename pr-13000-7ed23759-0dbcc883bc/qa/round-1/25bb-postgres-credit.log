@@ -1,0 +1,6 @@
+Test Suites: 1 passed, 1 total
+Tests:       23 passed, 23 total
+Snapshots:   0 total
+Time:        2.778 s, estimated 14 s
+Ran all test suites within paths "src/modules/customer_groups/services/__tests__/customerCreditService.concurrency.integration.test.ts".
+Test results written to: ../../../../artifacts/7ed23759-a370-4fef-8c9f-73c89ef23b9e/native/round-25bb-1/postgres-credit.json
