@@ -240,3 +240,58 @@ export function zonedWeeklyAnchor(
   }
   return fallback
 }
+
+/** `HH:mm` wall time of an instant, as seen from `timeZone`. */
+export function zonedTimeOfDay(instant: Date, timeZone: string): string {
+  const clock = zonedWallClock(instant.getTime(), resolveTimeZone(timeZone))
+  return `${String(clock.hours).padStart(2, '0')}:${String(clock.minutes).padStart(2, '0')}`
+}
+
+const WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
+
+function formatDuration(minutes: number): string {
+  const clamped = Math.max(1, minutes)
+  const hours = Math.floor(clamped / 60)
+  const mins = clamped % 60
+  if (hours > 0 && mins > 0) return `PT${hours}H${mins}M`
+  if (hours > 0) return `PT${hours}H`
+  return `PT${mins}M`
+}
+
+/**
+ * The stored RRULE for a weekly window anchored by `zonedWeeklyAnchor`. Shared
+ * by the weekly replace command and the availability editor, so both write the
+ * same zone-anchored row for the same wall-clock window.
+ */
+export function buildWeeklyRrule(start: Date, end: Date, timeZone: string): string {
+  const dtStart = start.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
+  const durationMinutes = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000))
+  const duration = formatDuration(durationMinutes)
+  // `BYDAY` names the weekday the window falls on in its DECLARED zone, which
+  // is the meaningful label for a recurring local-time window. It is therefore
+  // deliberately not consistent with the `Z`-suffixed `DTSTART` beside it: a
+  // Pacific/Auckland Monday 09:00 ships DTSTART:...T210000Z, a Sunday in UTC,
+  // with BYDAY=MO. Nothing in the planner reads BYDAY today (neither the
+  // expander nor `parseAvailabilityRuleWindow`); a future iCal export must
+  // re-derive it from the zone rather than trust it against DTSTART.
+  const dayCode = WEEKDAY_CODES[zonedWeekday(start, timeZone)] ?? 'MO'
+  return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:FREQ=WEEKLY;BYDAY=${dayCode}`
+}
+
+/**
+ * Weekly RRULE for a `weekday` + `HH:mm` window in `timeZone`, or `null` when
+ * the times are invalid or the window is empty. Never reads the host clock's
+ * zone: a browser in New York saving a Europe/Warsaw Monday 09:00 stores the
+ * same row as a server in any zone (#5862).
+ */
+export function buildZonedWeeklyRrule(
+  weekday: number,
+  startTime: string,
+  endTime: string,
+  timeZone: string,
+  from: Date,
+): string | null {
+  const anchor = zonedWeeklyAnchor(weekday, startTime, endTime, timeZone, from)
+  if (!anchor || anchor.start >= anchor.end) return null
+  return buildWeeklyRrule(anchor.start, anchor.end, timeZone)
+}
