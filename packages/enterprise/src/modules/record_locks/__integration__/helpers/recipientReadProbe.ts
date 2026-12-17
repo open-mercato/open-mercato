@@ -29,21 +29,22 @@ const target = { tenantId: input.tenantId, organizationId: input.organizationId,
 const sqlStatements: string[] = []
 const connection = em.getConnection()
 const execute = connection.execute
-connection.execute = function (...args: Parameters<typeof execute>) {
+connection.execute = function (this: typeof connection, ...args: Parameters<typeof execute>) {
   if (typeof args[0] === 'string') sqlStatements.push(args[0])
   return Reflect.apply(execute, this, args)
 } as typeof execute
 const hook = getRecordAccess(container).queryHook
 const entityId = 'customers:customer_deal'
 if (!hook || !hook.governs(entityId)) throw new Error('[internal] Probe requires the actual governing row provider')
+const governingHook = hook
 
 async function measure(ids: string[], withProvider: boolean, resourceId = input.resourceId, resourceKind = input.resourceKind) {
   const decisions: string[] = []
   const firstStatement = sqlStatements.length
   return runInOwnedRequestScope(async () => {
     const allowed = await filterRecordLockTargetReaders(em, rbac, { ...target, resourceId, resourceKind }, ids, withProvider ? (readEm) => createRecordAccess({
-      queryHook: { governs: (entity) => hook.governs(entity), decide: async (entity, subject) => {
-        const decision = await hook.decide(entity, subject)
+      queryHook: { governs: (entity) => governingHook.governs(entity), decide: async (entity, subject) => {
+        const decision = await governingHook.decide(entity, subject)
         decisions.push(decision.kind)
         return decision
       } }, runIdQuery: createKyselyIdQueryRunner(() => readEm),
