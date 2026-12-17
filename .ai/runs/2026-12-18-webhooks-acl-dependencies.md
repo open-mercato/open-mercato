@@ -26,11 +26,13 @@ A misspelled dependency could produce an unknown catalog reference. The resolver
 
 ## Progress
 
+PR: #13049
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Webhook ACL declarations
 
-- [ ] 1.1 Declare the three dependencies from §6.26 and cover the resulting warnings and complete grants.
+- [x] 1.1 Declare the three dependencies from §6.26 and cover the resulting warnings and complete grants. — 26f700b95e
 
 ### Phase 2: Validation
 
