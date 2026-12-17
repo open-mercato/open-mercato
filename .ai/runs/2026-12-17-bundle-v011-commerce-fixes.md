@@ -58,8 +58,8 @@ Non-goals:
 
 ### Phase 2: Sales & Payment Gateways Fixes
 
-- [ ] 2.1 Port #12912 (isolate quote CC edits in QuoteSendDialog)
-- [ ] 2.2 Port #12942 and fix reconciliation detail exposure and localized gateway log warning
+- [x] 2.1 Port #12912 (isolate quote CC edits in QuoteSendDialog) — 863db198c1
+- [x] 2.2 Port #12942 and fix reconciliation detail exposure and localized gateway log warning — bd610463ca
 
 ### Phase 3: Validation, Review & Browser QA
 
