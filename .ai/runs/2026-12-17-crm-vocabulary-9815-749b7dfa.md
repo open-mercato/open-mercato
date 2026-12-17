@@ -57,11 +57,13 @@ Preserve the complete source commit ancestry through an ordinary feature-branch 
 
 ## Progress
 
+PR: #12997
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Complete source integration
 
-- [ ] 1.1 Publish this plan as the first commit and open an early draft replacement.
+- [x] 1.1 Publish this plan as the first commit and open an early draft replacement.
 - [ ] 1.2 Inventory all source commits, source merge resolutions and current-main overlaps; reconcile the complete feature without regressing current behavior.
 - [ ] 1.3 Add meaningful regression coverage and scoped compatibility/env-template checks.
 
