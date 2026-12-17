@@ -1,0 +1,69 @@
+{
+  "currentHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+  "carriedHead": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+  "rootAuthorizedScopeCarry": {
+    "reviewedAndCarriedHead": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+    "proposalDefaultBudgetHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+    "changedFiles": [
+      "packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-12059-proposal-deal-facts-scope.spec.ts"
+    ],
+    "exactChange": "Remove only inherited test.slow() line",
+    "allProductionOtherNativeCasesHelpersLocksConfigUnchanged": true,
+    "proposalTimeoutBeforeMs": 60000,
+    "requiredActualTimeoutAfterMs": 20000,
+    "sourceReviewScope": "Existing three whole-basket reviews at25bb plus this root-requested narrow policy fix; no native/GitHub approval",
+    "carryAuthorization": "root-medium-inherited-test-slow-default-budget.md",
+    "carriedScopes": [
+      "CRM labels case",
+      "WMS/catalog3cases",
+      "credit2cases",
+      "WMS/SalesPG21",
+      "creditPG23"
+    ],
+    "notCarriedAsCurrentBudgetProof": "Proposal60s executions at25bb; retained historical raw only"
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "verdict": "PASS",
+      "proposalHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+      "carriedCasesHead": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+      "proposalTimeoutMs": 20000,
+      "proposalDurationMs": 11267,
+      "nativeCases": 7,
+      "pgWmsPassed": 21,
+      "pgCreditPassed": 23,
+      "report": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-1/report.md",
+      "rawCarried": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-1/25bb-native-results.json",
+      "rawProposal": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-1/proposal-native-results.json"
+    },
+    {
+      "round": 2,
+      "verdict": "PASS",
+      "proposalHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+      "carriedCasesHead": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+      "proposalTimeoutMs": 20000,
+      "proposalDurationMs": 9555,
+      "nativeCases": 7,
+      "pgWmsPassed": 21,
+      "pgCreditPassed": 23,
+      "report": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-2/report.md",
+      "rawCarried": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-2/25bb-native-results.json",
+      "rawProposal": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-2/proposal-native-results.json"
+    },
+    {
+      "round": 3,
+      "verdict": "PASS",
+      "proposalHead": "ecf1b6f0b6710231b8533873aebe10939c5bf8d2",
+      "carriedCasesHead": "25bb9092afb74a09ef76776dd1791570bb8611cf",
+      "proposalTimeoutMs": 20000,
+      "proposalDurationMs": 9552,
+      "nativeCases": 7,
+      "pgWmsPassed": 21,
+      "pgCreditPassed": 23,
+      "report": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-3/report.md",
+      "rawCarried": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-3/25bb-native-results.json",
+      "rawProposal": "https://raw.githubusercontent.com/open-mercato/open-mercato/qa-evidence-pr-13000/pr-13000-7ed23759-0dbcc883bc/qa/round-3/proposal-native-results.json"
+    }
+  ]
+}
