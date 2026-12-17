@@ -2,7 +2,7 @@
 title: "Business extensions belong to the owning module"
 modules: ["customers", "example", "sales", "shared", "ui"]
 areas: ["architecture", "backend-ui", "testing"]
-topics: ["module-boundaries", "template-sync", "public-contracts", "module-coupling", "custom-fields", "i18n", "native-fixtures"]
+topics: ["module-boundaries", "template-sync", "public-contracts", "custom-fields", "i18n", "native-fixtures"]
 ---
 
 # Business extensions belong to the owning module
