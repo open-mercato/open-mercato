@@ -112,7 +112,7 @@ test.describe('TC-CRM-11000: All organizations detail edits persist in the recor
           await page.getByPlaceholder('First name', { exact: true }).fill(edited)
         } else {
           await openDealForm(page)
-          await page.getByRole('textbox', { name: 'Title', exact: true }).fill(edited)
+          await page.getByRole('textbox', { name: /^Title\s*\*?$/ }).fill(edited)
         }
         const saveResponse = page.waitForResponse((response) =>
           new URL(response.url()).pathname === `/api/customers/${collection}`
@@ -143,7 +143,7 @@ test.describe('TC-CRM-11000: All organizations detail edits persist in the recor
           await expect(page.getByRole('button', { name: `First name ${edited}`, exact: true })).toBeVisible()
         } else {
           await openDealForm(page)
-          await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(edited)
+          await expect(page.getByRole('textbox', { name: /^Title\s*\*?$/ })).toHaveValue(edited)
         }
       } finally {
         if (actor) {
