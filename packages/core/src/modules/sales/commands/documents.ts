@@ -9097,11 +9097,14 @@ async function assertShippedOrderLineChangeAllowed(
 ): Promise<void> {
   if (shippedQuantity <= 0) return;
 
-  const nextQuantity = nextSnapshot
+  const requestedQuantity = nextSnapshot
     ? exact
       ? nextSnapshot.quantity
       : (nextSnapshot.quantity ?? existingSnapshot.quantity)
     : 0;
+  const nextQuantity = requestedQuantity == null
+    ? requestedQuantity
+    : toNumeric(requestedQuantity);
   const quantityInvalid =
     nextQuantity === undefined ||
     nextQuantity < shippedQuantity - SHIPPED_QUANTITY_TOLERANCE;
