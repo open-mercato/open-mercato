@@ -95,18 +95,22 @@ describe('translations data-exit GDPR return declaration', () => {
     expect(translationsPrivacy.dataClasses).toEqual([])
     expect(translationsPrivacy.exemptTables).toEqual({
       entity_translations: expect.objectContaining({ reason: expect.any(String) }),
+      entity_translation_reindex_outbox: expect.objectContaining({ reason: expect.any(String) }),
     })
   })
 
-  it('covers 100% of translations ORM entities and snapshot tables with safe scope semantics and no opaque JSONB allowlisting', () => {
+  it('accounts for every translations table while exporting only safe translation metadata', () => {
     const { entities, snapshotTables } = loadTranslationsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(1)
+    expect(entities.map(({ tableName }) => tableName).sort()).toEqual([
+      'entity_translation_reindex_outbox',
+      'entity_translations',
+    ])
 
     const declaredEntities = translationsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities)).toEqual(['translations:entity_translation'])
 
-    const entry = entities[0]
+    const entry = entities.find(({ entityId }) => entityId === 'translations:entity_translation')!
     const physicalColumns = new Set(Object.keys(entry.table.columns))
 
     // Nullable tenant_id (instance rows never exported) and nullable organization_id
