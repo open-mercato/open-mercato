@@ -242,7 +242,7 @@ test('backport opens conflicting cherry-picks as ready PRs flagged for a human',
   assert.match(steps[openIndex].with.experimental, /"conflict_resolution": "draft_commit_conflicts"/)
   assert.ok(readyIndex > openIndex, 'PRs are marked ready after the action opens them')
   const ready = steps[readyIndex]
-  assert.equal(ready.if, "steps.backport.outputs.created_pull_numbers != ''")
+  assert.equal(ready.if, "${{ !cancelled() && steps.backport.outputs.created_pull_numbers != '' }}", 'Drafts created before a failed action step are still marked ready')
   assert.equal(ready.env.GH_TOKEN, '${{ steps.app-token.outputs.token }}')
   assert.equal(ready.env.CREATED_PULL_NUMBERS, '${{ steps.backport.outputs.created_pull_numbers }}')
   assert.match(ready.run, /--json isDraft/)

@@ -104,8 +104,9 @@ line with `git branch -r --list 'origin/release/v*'`.
   Backport copies category, priority, risk, `needs-qa` and `skip-qa`; it never copies
   `qa-approved`, so QA on the line is recorded afresh. It does not copy `needs-human-qa` either:
   the release-line QA pass before each release covers backports (§ Batch QA). When the
-  cherry-pick conflicted and was resolved by hand, the reviewer adds `needs-human-qa` to the
-  backport PR so a tester looks at it in that pass; it does not block the merge.
+  cherry-pick conflicted, Backport still opens a ready-for-review PR with the conflict committed
+  and adds `needs-human-qa` itself, so a tester looks at the hand-resolved change in that pass; it
+  does not block the merge.
 - Auto-skills never push to `release/v*`, never merge into it outside a reviewed PR, and never
   dispatch Release cut, Release or Release publish, and never create or delete `v*` tags (a tag
   starts a publish) — those are maintainer actions.
@@ -326,8 +327,7 @@ with `main` until a tester claims it. The same pass, with an upgrade from the pr
 and migrations, runs on a release line before each release, and the release waits until that pass
 is green. That pass is what covers backports,
 which do not carry `needs-human-qa` over from the original PR; a backport whose cherry-pick
-conflict was resolved by hand gets `needs-human-qa` from the reviewer (§ Release lines and
-backports).
+conflicted gets `needs-human-qa` from the Backport workflow (§ Release lines and backports).
 
 ## Auto-skill protocol
 

@@ -67,7 +67,7 @@ jobs:
       # draft_commit_conflicts opens a conflicting backport as a draft; open every backport as a
       # normal PR, and flag the formerly-draft ones so their committed conflict is resolved by hand.
       - name: Mark backport PRs ready for review
-        if: steps.backport.outputs.created_pull_numbers != ''
+        if: ${{ !cancelled() && steps.backport.outputs.created_pull_numbers != '' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
