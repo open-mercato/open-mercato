@@ -3,13 +3,19 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { Client } from 'pg'
+import { initLockLostExit, observeInitPhases, type InitDiagnostic, type InitFailure } from './release-init-diagnostics'
 import { inspectReleaseDatabase } from './release-state'
 import type { ReleaseStage } from './release'
 import { REDIS_CACHE_PROVIDER_ID, checkPreviewRedisCache } from './redis-cache'
 import { assertRemoteEncryptionCompatible } from './release-preflight'
 
-function stage(value: ReleaseStage): Promise<void> {
+function stage(value: ReleaseStage | InitDiagnostic): Promise<void> {
   return new Promise((resolve, reject) => process.send!(value, (error: Error | null) => error ? reject(error) : resolve()))
+}
+
+async function failInit(initFailure: InitFailure, code = 1): Promise<never> {
+  await stage({ initFailure })
+  process.exit(code)
 }
 
 async function main() {
@@ -28,8 +34,10 @@ async function main() {
   }
   if (checkQueue || checkCache) await stage('connection')
   const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 10_000, keepAlive: true })
-  client.on('error', () => process.exit(1))
-  client.on('end', () => process.exit(1))
+  let initializing = false
+  const connectionLost = () => process.exit(initializing ? initLockLostExit : 1)
+  client.on('error', connectionLost)
+  client.on('end', connectionLost)
   await client.connect()
   await stage('lock')
   await client.query("SET lock_timeout = '2min'")
@@ -49,14 +57,16 @@ async function main() {
   const args = existing ? ['db', 'migrate'] : ['init', '--no-examples', '--no-demo-users']
   await stage(existing ? 'migration' : 'init')
   if (!existing) {
-    await client.query('CREATE SCHEMA open_mercato_vercel_pending_init')
+    initializing = true
+    await client.query('CREATE SCHEMA open_mercato_vercel_pending_init').catch(() => failInit('create-marker'))
     const code = await new Promise<number>((resolve, reject) => {
-      const init = new Worker(cli, { argv: args, execArgv: [] })
+      const init = new Worker(cli, { argv: args, execArgv: [], stdout: true })
+      observeInitPhases(init.stdout, message => { process.send!(message) })
       init.once('error', reject)
       init.once('exit', resolve)
-    })
-    if (code !== 0) process.exit(code)
-    await client.query('DROP SCHEMA open_mercato_vercel_pending_init RESTRICT')
+    }).catch(() => failInit('worker-error'))
+    if (code !== 0) await failInit('worker-exit', code)
+    await client.query('DROP SCHEMA open_mercato_vercel_pending_init RESTRICT').catch(() => failInit('finalize-marker'))
     process.exit(0)
   }
   process.argv = [process.execPath, cli, ...args]

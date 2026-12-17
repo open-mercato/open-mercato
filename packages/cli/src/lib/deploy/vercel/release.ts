@@ -1,6 +1,7 @@
 import { fork } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { initDiagnostic, initLockLostExit, type InitFailure } from './release-init-diagnostics'
 import { z } from 'zod'
 import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './queue-worker'
 import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
@@ -133,7 +134,17 @@ export async function runVercelDatabaseRelease(options: VercelDatabaseReleaseOpt
     let stage: ReleaseStage = env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID ? 'cache' : options.withWorker ? 'queue' : 'connection'
     console.log(stageMessage(environment)[stage])
     let heartbeat: NodeJS.Timeout | undefined
+    let initFailure: InitFailure | undefined
+    let initPhase: string | undefined
     const onMessage = (message: unknown) => {
+      if (stage === 'init' && typeof message === 'object') {
+        const diagnostic = initDiagnostic.safeParse(message)
+        if (diagnostic.success) {
+          if ('initPhase' in diagnostic.data) initPhase = diagnostic.data.initPhase
+          else initFailure = diagnostic.data.initFailure
+        }
+        return
+      }
       const result = releaseFailureSchema.safeParse(message)
       if (!result.success || result.data === stage) return
       clearInterval(heartbeat)
@@ -149,11 +160,23 @@ export async function runVercelDatabaseRelease(options: VercelDatabaseReleaseOpt
         heartbeat.unref()
       }
     }
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal?: NodeJS.Signals | null) => {
       clearInterval(heartbeat)
       child.off('message', onMessage)
       if (code === 0 && (stage === 'init' || stage === 'migration')) resolve()
-      else reject(new Error(failureMessage(environment)[stage]))
+      else if (stage === 'init') {
+        const reasons: Record<InitFailure, string> = {
+          'create-marker': 'Could not create the initialization marker.',
+          'worker-error': 'The standalone initializer worker raised an error.',
+          'worker-exit': `The standalone initializer exited with code ${code}.`,
+          'finalize-marker': 'The initializer completed, but its database marker could not be finalized.',
+        }
+        const reason = initFailure ? reasons[initFailure]
+          : code === initLockLostExit ? 'The database connection holding the release lock was lost.'
+          : signal ? `The release process was terminated by ${signal}.` : 'The release process stopped unexpectedly.'
+        const progress = initPhase ? ` Last reported step: ${initPhase}.` : ''
+        reject(new Error(`${environment} initialization failed. ${reason}${progress} Inspect the installation state before retrying.`))
+      } else reject(new Error(failureMessage(environment)[stage]))
     }
     child.on('message', onMessage)
     child.once('error', () => finish(null))

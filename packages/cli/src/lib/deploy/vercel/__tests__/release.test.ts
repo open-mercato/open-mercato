@@ -1,5 +1,7 @@
 import { ChildProcess, fork } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { PassThrough } from 'node:stream'
+import { initLockLostExit, observeInitPhases } from '../release-init-diagnostics'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { previewReleaseEnvironment, runVercelPreviewRelease, type VercelPreviewReleaseOptions } from '../release'
@@ -108,6 +110,46 @@ it.each([
     log.mockRestore()
     await rm(cwd, { force: true, recursive: true })
   }
+})
+
+it('recognizes only known initializer output across stream boundaries', () => {
+  const stream = new PassThrough()
+  const observe = jest.fn()
+  observeInitPhases(stream, observe)
+  stream.write('🧠 Building search ')
+  stream.write('indexes...\n')
+  stream.write('x'.repeat(256))
+  stream.write('🔍 Rebuilding query indexes...\n')
+  stream.write('password: secret\n🔍 Rebuilding query indexes... secret\n🔍 Rebuilding query indexes...\r\n')
+  stream.end()
+  expect(observe.mock.calls.flat()).toEqual([{ initPhase: 'search indexing' }, { initPhase: 'query indexing' }])
+})
+
+it.each([
+  [undefined, initLockLostExit, null, 'connection holding the release lock was lost'],
+  ['worker-error', 1, null, 'initializer worker raised an error'],
+  ['worker-exit', initLockLostExit, null, `initializer exited with code ${initLockLostExit}`],
+  ['create-marker', 1, null, 'create the initialization marker'],
+  ['finalize-marker', 1, null, 'database marker could not be finalized'],
+  [undefined, null, 'SIGKILL', 'terminated by SIGKILL'],
+] as const)('reports a secret-free reason for init failure %s/%s/%s', async (initFailure, code, signal, reason) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'om-init-diagnostic-'))
+  const child = new ChildProcess()
+  const forked = new Promise<void>(resolve => {
+    jest.mocked(fork).mockImplementationOnce(() => { resolve(); return child })
+  })
+  try {
+    const release = runVercelPreviewRelease({ ...options(), cwd, environment: 'Production' })
+    await forked
+    child.emit('message', 'init')
+    child.emit('message', { initPhase: 'query indexing' })
+    child.emit('message', { initPhase: 'secret' })
+    if (initFailure) child.emit('message', { initFailure, error: 'password' })
+    child.emit('exit', code, signal)
+    await expect(release).rejects.toThrow(reason)
+    await expect(release).rejects.toThrow('Last reported step: query indexing')
+    await expect(release).rejects.not.toThrow(/password|secret|postgresql:/)
+  } finally { await rm(cwd, { force: true, recursive: true }) }
 })
 
 const workerBindings = {
