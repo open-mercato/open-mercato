@@ -15,7 +15,17 @@ Channel-only inbox actions save state in `message_channel_inbox_states`. A saved
 | Mailbox access or effective feature revoked | Deny channel-derived detail, enumeration and actions, including when a cached result exists. | Preserve explicit recipient and sender grants under their existing rules. |
 | Eligibility restored | Reapply the same operator's saved status. Keep archived items out of Inbox and deleted items hidden. | Explicit recipient status remains independent. |
 
-Existing recipient rows remain unchanged. An ordinary `to` row cannot establish historical provenance. A deployment that ran the provisional writer must review ambiguous rows separately before rollout. This change performs no automatic classification or backfill.
+### Rollout evidence and outstanding decisions
+
+On 2026-12-17, GitHub reported no deployment records in `open-mercato/open-mercato` for either PR branch or any of the 34 commits on the ancestry path from [the provisional writer](https://github.com/open-mercato/open-mercato/commit/7e7c191d7e42912cb7e1153584797bb06dd42ed0) through [the last head before separation](https://github.com/open-mercato/open-mercato/commit/161aab239ab2f6f006ddb4ab8c228ce4e90fa387), inclusive. [#6964](https://github.com/open-mercato/open-mercato/pull/6964) closed unmerged and [#9634](https://github.com/open-mercato/open-mercato/pull/9634) remained open. **Whether the writer ran anywhere is unknown.** These checks cannot exclude private deployments, previews, cherry-picks or downstream builds. No application data was inspected.
+
+Before rollout, record the following in a restricted deployment review.
+
+1. Have each environment operator confirm deployed builds and dates against release logs and artifact provenance, including previews that shared persistent storage. Record the operator, environment, evidence and conclusion. If exposure is confirmed or cannot be ruled out, review affected tenants separately.
+2. Within each tenant and organization, use a read-only check to match candidate recipient rows to scoped inbound channel messages during the exposure window. Compare message and user IDs against independent delivery or explicit addressing records and audit evidence of the original write. A `to` row, a read action or a timestamp alone cannot establish its origin.
+3. Record counts, evidence references, reviewer and disposition for confirmed grants, confirmed channel-only writes and unresolved rows. Preserve legitimate grants. Leave ambiguous rows unchanged and escalate them for a documented decision before enabling rollout in that environment. Any corrective data change requires separate authorization. This migration neither deletes nor reclassifies recipients.
+
+**Owner decisions pending.** Both the Messages owner and the Communication Channels owner must record and link their decisions here on independent detail access after reassignment, restoration of saved status when eligibility returns, and treatment of confirmed or ambiguous historical writes. The [review request](https://github.com/open-mercato/open-mercato/pull/9634#pullrequestreview-6386523977) remains open.
 
 ## TLDR
 
@@ -190,6 +200,8 @@ Not a contract-shape change: no route, field, event, DB column or DI name is rem
 - Integration test for the affected API path — ✓ (`TC-CHANNEL-INBOX-001`)
 
 ## Changelog
+
+- 2026-12-17 — Recorded the deployment evidence, its limits and the pre-rollout review of historical recipient grants. Both module owners’ decisions remain pending.
 
 - 2026-12-17 — Restored participant-only archive cache hits for operators with `messages.view`. Added the scoped archive index and PostgreSQL warm-cache transitions alongside the existing `TC-API-MSG-024` invalidation test.
 
