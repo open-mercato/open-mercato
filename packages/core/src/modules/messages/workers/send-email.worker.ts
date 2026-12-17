@@ -15,6 +15,12 @@ import {
   sendMessageEmailToRecipient,
   type MessageEmailAttachmentAccess,
 } from '../lib/email-sender'
+import {
+  defaultOutboundDenialMessage,
+  evaluateOutboundPolicies,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+} from '../lib/outboundPolicy'
 import { canUseMessageEmailFeature } from '../lib/routeHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -265,6 +271,51 @@ export default async function handle(
     const externalClaimTimestamp = await claimExternalDelivery(em, payload)
     if (!externalClaimTimestamp) {
       return
+    }
+
+    if (hasOutboundPoliciesToEvaluate()) {
+      const policyDecision = await evaluateOutboundPolicies({
+        tenantId: message.tenantId,
+        organizationId: message.organizationId ?? null,
+        messageId: message.id,
+        channel: 'email',
+        recipients: normalizeOutboundRecipients({ to: [payload.email] }),
+        policyContext: {
+          version: 1,
+          channel: 'email',
+          objects: objects.map((obj) => ({
+            entityModule: obj.entityModule,
+            entityType: obj.entityType,
+            entityId: obj.entityId,
+          })),
+        },
+        container: ctx,
+      })
+      if (!policyDecision.allowed) {
+        const reasonCode =
+          policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+        const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
+        await releaseExternalClaim(
+          em,
+          payload,
+          externalClaimTimestamp,
+          denialMessage,
+        )
+        await emitEmailDeliveryEvent(ctx, 'messages.message.email_failed', {
+          messageId: message.id,
+          target: 'external',
+          email: payload.email,
+          error: denialMessage,
+          recipientUserId: message.senderUserId,
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? null,
+        })
+        logger.info('External email suppressed by outbound policy', {
+          messageId: message.id,
+          reasonCode,
+        })
+        return
+      }
     }
 
     try {

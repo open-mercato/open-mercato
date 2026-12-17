@@ -1,6 +1,16 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'sync_excel:retention-prune',
+      name: 'Spreadsheet sync uploads retention prune',
+      description:
+        'Prunes expired non-importing sync_excel uploads and releases their stored source files on an installation-wide daily schedule.',
+      tables: ['sync_excel_uploads'],
+      envVars: ['OM_SYNC_EXCEL_SYNC_EXCEL_UPLOADS_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [],
   exemptTables: {
     sync_excel_uploads: {

@@ -412,6 +412,7 @@
   "checkout.payPage.validation.priceSelectionRequired": "Wybierz opcję płatności, aby kontynuować.",
   "checkout.payPage.validation.requiredField": "Uzupełnij pole {field}.",
   "checkout.payPage.validation.thisField": "to pole",
+  "checkout.privacy.classes.transactions": "Zakończone płatności checkout",
   "checkout.search.subtitle.linkTemplate": "Szablon linku",
   "checkout.statusPage.backToPayment": "Wróć do strony płatności",
   "checkout.statusPage.cancel.cancelled": "Płatność anulowana",

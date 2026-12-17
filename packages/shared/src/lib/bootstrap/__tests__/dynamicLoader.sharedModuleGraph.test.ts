@@ -172,10 +172,10 @@ function startLongRunningProcess(appRoot: string, releaseFlag: string) {
       stdout += data.toString()
       if (stdout.includes('ready\n')) resolve()
     })
-    child.on('exit', () => reject(new Error(`long-running process exited early: ${stdout}`)))
+    child.once('close', () => reject(new Error(`long-running process exited early: ${stdout}`)))
   })
   const result = new Promise<LazyLoadResult>((resolve, reject) => {
-    child.on('exit', () => {
+    child.once('close', () => {
       try {
         resolve(JSON.parse(stdout.slice(stdout.indexOf('ready\n') + 'ready\n'.length)) as LazyLoadResult)
       } catch (error) {
